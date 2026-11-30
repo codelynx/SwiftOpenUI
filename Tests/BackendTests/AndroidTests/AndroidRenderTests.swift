@@ -573,9 +573,8 @@ final class AndroidRenderTests: XCTestCase {
             }
         }
         let node = androidRenderView(view)
-        // Optional<Text> when false renders as empty
-        XCTAssertEqual(node.children.count, 1)
-        XCTAssertEqual(node.children[0].type, "empty")
+        // A false `if` contributes no children to its container (SwiftUI parity)
+        XCTAssertTrue(node.children.isEmpty)
     }
 
     // MARK: - Structural state cache
