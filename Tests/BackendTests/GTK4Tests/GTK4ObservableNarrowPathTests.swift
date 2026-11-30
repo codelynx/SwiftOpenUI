@@ -39,6 +39,9 @@ final class GTK4ObservableNarrowPathTests: XCTestCase {
         defer { g_object_unref(gpointer(root)) }
         let gesture = try XCTUnwrap(dragGesture(in: root))
         let area = try XCTUnwrap(find("GtkDrawingArea", in: root))
+        // Held, so a recreated widget can't reuse its address.
+        g_object_ref(gpointer(area))
+        defer { g_object_unref(gpointer(area)) }
 
         emit("begin", on: gesture)
         for n in 1...4 {
@@ -116,6 +119,9 @@ final class GTK4ObservableNarrowPathTests: XCTestCase {
         let gestureA = try XCTUnwrap(dragGesture(in: a))
         let gestureB = try XCTUnwrap(dragGesture(in: b))
         let areaB = try XCTUnwrap(find("GtkDrawingArea", in: b))
+        // Held, so a recreated widget can't reuse its address.
+        g_object_ref(gpointer(areaB))
+        defer { g_object_unref(gpointer(areaB)) }
         emit("begin", on: gestureA)
         emit("begin", on: gestureB)
         emit("drag-update", on: gestureA, 5, 0)
@@ -138,6 +144,9 @@ final class GTK4ObservableNarrowPathTests: XCTestCase {
         let gestures = dragGestures(in: root)
         XCTAssertEqual(gestures.count, 2)
         let area = try XCTUnwrap(find("GtkDrawingArea", in: root))
+        // Held, so a recreated widget can't reuse its address.
+        g_object_ref(gpointer(area))
+        defer { g_object_unref(gpointer(area)) }
         gestures.forEach { emit("begin", on: $0) }
         emit("drag-update", on: gestures[0], 5, 0)
         spin()
