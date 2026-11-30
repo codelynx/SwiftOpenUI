@@ -1,6 +1,6 @@
 # Roadmap
 
-_Last reviewed: 2026-10-16 against `develop` @ `9c5bbfb`._
+_Last reviewed: 2026-11-30 against `develop` @ `4afcacd`._
 
 ## Completed
 
@@ -34,6 +34,12 @@ _Last reviewed: 2026-10-16 against `develop` @ `9c5bbfb`._
 - `.task()` — fires once per view identity, composed over `.onAppear()` plus nested `@State` (GTK4 pilot; see gaps below)
 - Window sizing API — `.defaultWindowSize()`, `.windowSizeConstraints()`, `.windowSizing()`, `.windowResizability()`, `.windowResizeBehavior()`
 - `Image` sources — `Image(resource:)` for bundle-relative files and `Image(decoded:width:height:format:)` for in-memory pixel buffers; SimplePaint ships generated PNG tool icons through the former
+- Win32: re-layout on `WM_DPICHANGED` (RFC #16 D4, PR #39) — the window takes the size Windows suggests and re-renders at the new scale; checked with a synthetic message only (see D4 below)
+- GTK4: 150% fractional scaling confirmed on GNOME Wayland, no conversion code needed (RFC #16 D8, PR #44); adds `SWIFTOPENUI_GTK_CAPTURE` and `screenshots/capture-linux-scaled.sh`
+- GTK4: `List` virtualization — lists over 200 rows build only the rows near the viewport (PR #51); rows of every lazy container now keep the environment, navigation context, and state tracking of the container
+- GTK4: strokes and `.offset()` content draw past a view's frame, and `strokeBorder` stays inside it (PR #49); frame alignment applies to width-filling `.lineLimit(1)` labels (PR #56)
+- Win32: view-shaped `Menu` opens a native popup (PR #53), and the default trigger is a focusable button with a chevron (PR #54)
+- Win32: `OutlineGroup` keeps expansion and scroll across ancestor rebuilds and DPI changes (PR #52), and flexible rows stretch to the list width (PR #55)
 - Cosmetic modifiers — `.textSelection()`, `.monospacedDigit()` (per-backend behavior in the parity matrix)
 
 ## Next
@@ -64,14 +70,20 @@ _Last reviewed: 2026-10-16 against `develop` @ `9c5bbfb`._
 - `@AppStorage`, `@SceneStorage` — not started
 
 ### Logical coordinates & DPI — in progress
-- D4: Win32 re-layout on `WM_DPICHANGED` for dynamic scale changes — PR #39, issue #18
+- D4: merged (PR #39, issue #18 closed). Still to check: a real drag between monitors at different scales. Known limits: nested child `@State`, focus, and scroll position (other than `OutlineGroup`'s) are not preserved, and an open D2D dropdown keeps the old scale until reopened
 - D5: Win32 150%/200% empirical capture verification — issue #19
 - D6: DPI capture tooling and reference captures under version control — issue #20; `screenshots/capture-windows.ps1` and `docs/evidence/dpi/` have landed, so this may be closeable
-- D8: confirm GTK4 fractional (150%) scaling — issue #21; no GTK4 DPI work has landed yet
-- RFC #16 itself (`docs/proposals/dpi-scaling.md`, `docs/plans/dpi-scaling-breakdown.md`) is still unmerged, so the links to it from `logical-coordinates.md` do not resolve on `develop`
+- D8: done (PR #44, issue #21 closed). Not tested: GNOME's "Large Text" setting and X11 sessions
+- RFC #16 itself (`docs/proposals/dpi-scaling.md`, `docs/plans/dpi-scaling-breakdown.md`) is still unmerged, so the links to it from `logical-coordinates.md` do not resolve on `develop` (PR #16)
 
 ### Cross-backend parity gaps
-- Win32 and Web do not reconcile a nested view's `@State` across a parent rebuild; GTK4 does, via positional child-state reconciliation. This is what makes `.task()` re-fire on those backends. RFC in PR #37
+- Win32 and Web do not reconcile a nested view's `@State` across a parent rebuild; GTK4 does, via positional child-state reconciliation. This is what makes `.task()` re-fire on those backends. RFC in PR #37. `OutlineGroup` expansion on Win32 is carried over separately (PR #52)
+- Win32, Web, and Android ignore `StrokedShape.isBorder`, so `strokeBorder` may draw half its line outside the frame there
+- Win32 and Web lazy containers have not been checked for the lost-row-context bugs fixed on GTK4 in PR #51
+- GTK4: `@State` inside a row of a virtualized list resets when the row scrolls out of view and back
+- Modifiers on multi-element views apply to the group rather than to each child — issue #5
+- GTK4: `@Observable` changes during a drag cancel the gesture. PR #12 (external) has changes requested; the contributor has accepted the offer to extract the first focused PR from that branch
+- Win32 `OutlineGroup`/dropdown follow-ups 3 and 4 (`.font()` size on icons; wider `WinMeasurable` adoption and tests) — `docs/issues/win32-outlinegroup-dropdown-followups.md`
 - SimplePaint's generated tool icons are unverified on Win32 and Web; the opaque-white icon backgrounds exist because the Win32 file-image path uses `StretchBlt(SRCCOPY)` and does not alpha-blend
 
 ### State & Data

@@ -42,8 +42,9 @@ Every dimension in the API is a **logical point**, never a device pixel — app 
 never multiplies by a scale factor, exactly as in SwiftUI. The Win32 backend converts
 points to pixels at a single chokepoint, so Windows renders correctly at 100%, 150%,
 and 200% display scaling. See [Logical Coordinates](docs/architecture/logical-coordinates.md).
-Dynamic scale changes (moving a window between monitors) and GTK4 fractional-scale
-confirmation are still in progress.
+GTK4 needs no conversion: 150% fractional scaling is confirmed on GNOME Wayland. Win32
+also re-lays out when a window's scale changes; a real move between monitors at
+different scales has not been tested yet.
 
 ## Feature Parity
 
