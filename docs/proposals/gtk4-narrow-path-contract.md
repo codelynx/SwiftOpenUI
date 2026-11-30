@@ -1,8 +1,11 @@
 # RFC: When GTK4 may update widgets in place
 
-> **Status: Request for Comment (draft, revision 2, 2026-11-30).** Comments
+> **Status: Request for Comment (draft, revision 3, 2026-11-30).** Comments
 > wanted from the GTK4 owner and coordinator first; Win32 and Web owners on
 > question 5. Suggested path: `docs/proposals/gtk4-narrow-path-contract.md`
+>
+> **Revision 3:** rejects alternative B, which the earlier revisions recommended
+> as the bug fix, and refreshes controls in place before requiring rebuilds.
 >
 > **Revision 2** (after external review): separates safe reuse from observation,
 > makes the drag exception explicit, narrows alternative B, requires input
@@ -106,9 +109,10 @@ While a drag is in flight on a widget inside a host:
   cancel, or gesture destruction, the host gets one full rebuild, which restores
   both requirements. A drag in another host must not delay it.
 
-PR #60 (`25fbe0f`, extracted from PR #12; not yet merged) does this for `@Observable` changes. With injected mouse and touch input, drags
-that stopped at 10pt on `develop` reached 200pt. Physical devices, a real system
-cancel, and X11 were not tested. It does not depend on this RFC.
+PR #60 (`25fbe0f`, extracted from PR #12; not yet merged) does this for
+`@Observable` changes. With injected mouse and touch input, drags that stopped at
+10pt on `develop` reached 200pt. Physical devices, a real system cancel, and X11
+were not tested. It does not depend on this RFC.
 
 ## Proposal
 
@@ -116,12 +120,17 @@ cancel, and X11 were not tested. It does not depend on this RFC.
 A node is *complete* if it meets requirement A. The default is incomplete, and
 an incomplete node rejects the narrow path outside the drag exception.
 
+Rejecting has a cost beyond speed: a full rebuild destroys a control the user is
+pressing, dragging, or focused on. So an interactive control that is kept today
+must get an in-place refresh (section 3) **before** it is marked incomplete.
+
 | Node | Today | Proposed |
 | --- | --- | --- |
 | Text, Color, Spacer, Divider | kept or updated | complete |
 | Canvas | draw payload replaced every pass | complete (reuse only; see 5) |
-| Slider | value updates in place | incomplete until its binding is refreshed |
-| Button, tap and drag gestures | always kept | incomplete until section 3 |
+| Slider | value updates in place | refresh its binding in place, then complete |
+| Button | always kept | refresh in place (#58 fix below), then complete except undescribed labels |
+| Tap and drag gestures | always kept | refresh callbacks in place, then complete |
 | Stacks, frame, padding | props compared | complete if their children are |
 | ScrollView | axes not described | incomplete until they are |
 
@@ -136,6 +145,13 @@ RFC #37's identity rules.
 Give these widgets a replaceable closure box, as `Canvas` has for drawing. A
 narrow pass collects new closures and bindings and swaps them in. `Button` also
 describes its label: text as a property, custom labels as children.
+
+**Button is implemented** for #58 in `8deb42a` on `fix/gtk4-button-stale` (stacked
+on PR #60; not yet pushed). A described copy of a nested stateful view holds fresh
+state, so that view's buttons are skipped (see 4). A label with an undescribed
+part, such as an `Image`, is kept with only its action refreshed, which does not
+meet requirement A yet. The action runs in the environment the button was created
+in; a changed environment is not refreshed.
 
 ### 4. Child host boundaries
 A child host rebuilds itself when its own dependencies change, but it captured
@@ -167,31 +183,36 @@ also be read where describing does not run code:
 ## Alternatives
 
 - **A. Leave it.** Buttons stay stale in ordinary `@State` views. Not acceptable.
-- **B. Mark only `Button` incomplete, with a drag exception for it.** A focused
-  fix for the measured table.
-  - Outside a drag, a host containing a button takes a full rebuild.
-  - During a drag in the host, a structurally unchanged button is kept, for
-    `@State` as well as `@Observable`, then reconciled. Without this, a `@State`
-    drag beside a button would be cancelled, which works today.
-  - **Still broken afterwards:** outdated tap and drag callbacks, slider
-    bindings, identity, and nested state.
-- **C. Remove the narrow path outside drags.** Simplest. Costs focus churn and
-  speed on every change; not measured.
-- **D. This proposal, in steps.** Preferred, starting with B as the bug fix.
+- **B. Mark only `Button` incomplete, with a drag exception for it.** Recommended
+  in revisions 1 and 2; **rejected**. A host containing a button would take a full
+  rebuild on every change, which destroys the button:
+  - A press held across an update is lost. Measured with injected mouse input on a
+    custom-label button beside text that ticks every 0.1s: 0 of 3 presses
+    registered on `develop` @ `881aea9`, where such a label appears to force full
+    rebuilds already, and 3 of 3 with `8deb42a`.
+  - From reading, not tested: a button activated by keyboard would lose focus, and
+    a slider dragged beside a button would be destroyed when the drag pauses.
+- **C. Remove the narrow path outside drags.** Simplest, but it has B's problems
+  in every host, and costs speed on every change (not measured).
+- **D. This proposal, in steps.** Preferred, starting with the in-place button
+  refresh as the bug fix.
 
 ## Rollout
 
 1. Merge the drag fix (PR #60) on its own.
-2. Fix the button bug (#58) with B, with the table as tests.
-3. Audit safe reuse and observation **separately**. Add the completeness flag
-   (1) and identity (2).
-4. Callback and binding refresh (3).
+2. Fix the button bug (#58) by refreshing buttons in place, with the table as
+   tests.
+3. Refresh tap and drag callbacks and slider bindings in place (3).
+4. Audit safe reuse and observation **separately**. Then add the completeness
+   flag (1) and identity (2).
 5. Child host boundaries (4), aligned with RFC #37.
 6. Allow `@Observable` outside drags (5). The drag exception stays only for
    nodes that are still incomplete.
 
 ## Testing
 
+- **Interaction:** for each control, a press, drag, or keyboard focus survives an
+  update elsewhere in the host.
 - **Reuse:** for each complete node, change each input and compare with the
   correct update, live state preserved: text, properties, and callback effect.
 - **Observation:** after a narrow update, change each dependency in turn,
@@ -205,7 +226,8 @@ also be read where describing does not run code:
 
 ## Open questions
 
-1. Is B acceptable as an immediate fix, given the extra full rebuilds?
+1. Should an undescribed button label force a rebuild, or stay as it is until
+   `Image` and similar views can be described?
 2. Should completeness be a required protocol member, so that new descriptors
    must decide, or a default of `false`?
 3. Deliver inputs to child hosts, or rebuild the parent? Can delivery be done
