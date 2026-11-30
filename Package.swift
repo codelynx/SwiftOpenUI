@@ -368,7 +368,9 @@ targets += [
 
 #if os(macOS)
 let deps: [Package.Dependency] = [
-    .package(url: "https://github.com/swiftwasm/JavaScriptKit.git", from: "0.20.0"),
+    // Capped: newer releases (0.64.0 at least) need Swift tools 6.3, and the
+    // Wasm build uses 6.2.4. Raise this together with .swift-version.
+    .package(url: "https://github.com/swiftwasm/JavaScriptKit.git", .upToNextMinor(from: "0.47.1")),
 ]
 #else
 let deps: [Package.Dependency] = []
