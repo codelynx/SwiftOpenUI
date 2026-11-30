@@ -106,8 +106,7 @@ While a drag is in flight on a widget inside a host:
   cancel, or gesture destruction, the host gets one full rebuild, which restores
   both requirements. A drag in another host must not delay it.
 
-`fix/gtk4-observable-narrow-path` (`25fbe0f`, extracted from PR #12; not yet
-pushed or merged) does this for `@Observable` changes. With injected mouse and touch input, drags
+PR #60 (`25fbe0f`, extracted from PR #12; not yet merged) does this for `@Observable` changes. With injected mouse and touch input, drags
 that stopped at 10pt on `develop` reached 200pt. Physical devices, a real system
 cancel, and X11 were not tested. It does not depend on this RFC.
 
@@ -182,7 +181,7 @@ also be read where describing does not run code:
 
 ## Rollout
 
-1. Merge the drag fix on its own.
+1. Merge the drag fix (PR #60) on its own.
 2. Fix the button bug (#58) with B, with the table as tests.
 3. Audit safe reuse and observation **separately**. Add the completeness flag
    (1) and identity (2).
