@@ -105,6 +105,66 @@ final class GTK4ObservableNarrowPathTests: XCTestCase {
         XCTAssertEqual(buttonLabels(in: other), ["Count: 2"])
     }
 
+    /// Each host is reconciled when its own drags are over, even while a drag
+    /// in an unrelated host is still in flight.
+    func testReconcileDoesNotWaitForDragInAnotherHost() throws {
+        let modelA = Model(), modelB = Model()
+        let a = try render(DragView(model: modelA))
+        defer { g_object_unref(gpointer(a)) }
+        let b = try render(DragView(model: modelB))
+        defer { g_object_unref(gpointer(b)) }
+        let gestureA = try XCTUnwrap(dragGesture(in: a))
+        let gestureB = try XCTUnwrap(dragGesture(in: b))
+        let areaB = try XCTUnwrap(find("GtkDrawingArea", in: b))
+        emit("begin", on: gestureA)
+        emit("begin", on: gestureB)
+        emit("drag-update", on: gestureA, 5, 0)
+        emit("drag-update", on: gestureB, 6, 0)
+        spin()
+        emit("end", on: gestureA)
+        spin()
+        XCTAssertEqual(buttonLabels(in: a), ["Count: 5"])
+        XCTAssertEqual(find("GtkDrawingArea", in: b), areaB, "B rebuilt during its own drag")
+        emit("end", on: gestureB)
+        spin()
+        XCTAssertEqual(buttonLabels(in: b), ["Count: 6"])
+    }
+
+    /// With two drags in one host, it waits for the last of them.
+    func testReconcileWaitsForAllDragsInTheSameHost() throws {
+        let model = Model()
+        let root = try render(TwoDragsView(model: model))
+        defer { g_object_unref(gpointer(root)) }
+        let gestures = dragGestures(in: root)
+        XCTAssertEqual(gestures.count, 2)
+        let area = try XCTUnwrap(find("GtkDrawingArea", in: root))
+        gestures.forEach { emit("begin", on: $0) }
+        emit("drag-update", on: gestures[0], 5, 0)
+        spin()
+        emit("end", on: gestures[0])
+        spin()
+        XCTAssertEqual(find("GtkDrawingArea", in: root), area, "rebuilt under the second drag")
+        emit("end", on: gestures[1])
+        spin()
+        XCTAssertEqual(buttonLabels(in: root), ["Count: 5"])
+    }
+
+    /// A gesture destroyed without "end" or "cancel" still ends its drag.
+    func testDestroyingTheGestureEndsTheDrag() throws {
+        let model = Model()
+        let root = try render(DragView(model: model))
+        defer { g_object_unref(gpointer(root)) }
+        let gesture = try XCTUnwrap(dragGesture(in: root))
+        emit("begin", on: gesture)
+        emit("drag-update", on: gesture, 5, 0)
+        spin()
+        let controller = OpaquePointer(gesture)
+        let widget = try XCTUnwrap(gtk_event_controller_get_widget(controller))
+        gtk_widget_remove_controller(widget, controller)
+        spin()
+        XCTAssertEqual(buttonLabels(in: root), ["Count: 5"])
+    }
+
     /// Describing a nested view uses its initial @State, so a host with a
     /// stateful host below it must not take the narrow path.
     func testNestedStateIsNotOverwrittenDuringDrag() throws {
@@ -145,6 +205,18 @@ private struct DragView: View {
                 .onDrag(minimumDistance: 0, onChanged: { model.count = Int($0.translation.width) })
             Button("Count: \(model.count)") {}
             if model.showExtra { Text("extra") }
+        }
+    }
+}
+
+private struct TwoDragsView: View {
+    let model: Model
+    var body: some View {
+        VStack {
+            Canvas(width: 40, height: 40) { [n = model.count] _, _, _ in _ = n }
+                .onDrag(minimumDistance: 0, onChanged: { model.count = Int($0.translation.width) })
+            Text("\(model.count)").onDrag(minimumDistance: 0, onChanged: { _ in })
+            Button("Count: \(model.count)") {}
         }
     }
 }
@@ -227,16 +299,18 @@ private func buttonLabels(in root: Widget) -> [String] {
     return result
 }
 
-private func dragGesture(in root: Widget) -> gpointer? {
-    var found: gpointer?
+private func dragGesture(in root: Widget) -> gpointer? { dragGestures(in: root).first }
+
+private func dragGestures(in root: Widget) -> [gpointer] {
+    var found: [gpointer] = []
     walk(root) { widget in
-        guard found == nil, let list = gtk_widget_observe_controllers(widget) else { return }
+        guard let list = gtk_widget_observe_controllers(widget) else { return }
         defer { g_object_unref(gpointer(list)) }
         for i in 0..<g_list_model_get_n_items(list) {
             guard let item = g_list_model_get_item(list, i) else { continue }
             defer { g_object_unref(item) }
             if g_object_get_data(item.assumingMemoryBound(to: GObject.self), "gtk-swift-drag-state") != nil {
-                found = item
+                found.append(item)
             }
         }
     }

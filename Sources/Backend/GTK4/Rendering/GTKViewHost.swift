@@ -275,8 +275,10 @@ public class GTKViewHost: AnyViewHost, DependencyTrackingHost {
     }
 
     /// Safe to call more than once for the same drag (end, cancel, teardown).
+    /// A recorded host that still has a drag inside takes the narrow path
+    /// again and is recorded again; every other one gets its full rebuild now.
     static func endDrag(_ id: ObjectIdentifier) {
-        guard activeDrags.removeValue(forKey: id) != nil, activeDrags.isEmpty else { return }
+        guard activeDrags.removeValue(forKey: id) != nil else { return }
         let hosts = hostsToReconcile
         hostsToReconcile = [:]
         for host in hosts.values {
@@ -289,13 +291,17 @@ public class GTKViewHost: AnyViewHost, DependencyTrackingHost {
         }
     }
 
+    private func hasDragInFlight() -> Bool {
+        GTKViewHost.activeDrags.values.contains {
+            $0 == container || gtk_widget_is_ancestor($0, container) != 0
+        }
+    }
+
     /// A drag is in flight inside this host, and no nested host owns state.
     /// Describing a nested view builds it fresh, with its initial `@State`,
     /// so its canvases and text could be overwritten with the wrong values.
     private func canNarrowDuringDrag() -> Bool {
-        guard GTKViewHost.activeDrags.values.contains(where: {
-            $0 == container || gtk_widget_is_ancestor($0, container) != 0
-        }) else { return false }
+        guard hasDragInFlight() else { return false }
         return !GTKViewHost.containsStatefulHost(below: container)
     }
 
