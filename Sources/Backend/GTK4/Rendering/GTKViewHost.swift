@@ -305,14 +305,17 @@ public class GTKViewHost: AnyViewHost, DependencyTrackingHost {
         return !GTKViewHost.containsStatefulHost(below: container)
     }
 
+    /// `widget` is the container of a host whose view owns state.
+    static func ownsState(container widget: UnsafeMutablePointer<GtkWidget>) -> Bool {
+        let gobject = UnsafeMutableRawPointer(widget).assumingMemoryBound(to: GObject.self)
+        guard let raw = g_object_get_data(gobject, "gtk-swift-view-host") else { return false }
+        return Unmanaged<GTKViewHost>.fromOpaque(raw).takeUnretainedValue().holdsState
+    }
+
     private static func containsStatefulHost(below widget: UnsafeMutablePointer<GtkWidget>) -> Bool {
         var child = gtk_widget_get_first_child(widget)
         while let c = child {
-            let gobject = UnsafeMutableRawPointer(c).assumingMemoryBound(to: GObject.self)
-            if let raw = g_object_get_data(gobject, "gtk-swift-view-host"),
-               Unmanaged<GTKViewHost>.fromOpaque(raw).takeUnretainedValue().holdsState {
-                return true
-            }
+            if ownsState(container: c) { return true }
             if containsStatefulHost(below: c) { return true }
             child = gtk_widget_get_next_sibling(c)
         }

@@ -429,14 +429,80 @@ extension Color: GTKRenderable, GTKDescribable {
     }
 }
 
+/// A button's current action. The narrow path replaces the action and title
+/// without recreating the widget; the environment stays the one the button was
+/// created in, because describing a view doesn't install its environment.
+/// Buttons are looked up by a never-reused id, so one that has been destroyed
+/// is never touched. Main thread only.
+final class GTKButtonBox {
+    /// Slot of a button that a nested stateful host owns and refreshes itself.
+    static let foreignSlotID = -1
+    private static var registry: [Int: GTKButtonBox] = [:]
+    private static var nextID = 1
+    private static let idKey = "gtk-swift-button-id"
+
+    let id: Int
+    var action: () -> Void
+    private let environment = getCurrentEnvironment()
+    private let button: UnsafeMutablePointer<GtkWidget>
+
+    init(button: UnsafeMutablePointer<GtkWidget>, action: @escaping () -> Void) {
+        id = GTKButtonBox.nextID
+        GTKButtonBox.nextID += 1
+        self.button = button
+        self.action = action
+        GTKButtonBox.registry[id] = self
+        let gobject = UnsafeMutableRawPointer(button).assumingMemoryBound(to: GObject.self)
+        g_object_set_data(gobject, GTKButtonBox.idKey, UnsafeMutableRawPointer(bitPattern: id))
+    }
+
+    static func live(_ id: Int) -> GTKButtonBox? { registry[id] }
+
+    static func id(of widget: UnsafeMutablePointer<GtkWidget>) -> Int? {
+        let gobject = UnsafeMutableRawPointer(widget).assumingMemoryBound(to: GObject.self)
+        return g_object_get_data(gobject, idKey).map { Int(bitPattern: $0) }
+    }
+
+    func widgetDestroyed() { GTKButtonBox.registry[id] = nil }
+
+    func perform() {
+        let previous = getCurrentEnvironment()
+        setCurrentEnvironment(environment)
+        defer { setCurrentEnvironment(previous) }
+        action()
+    }
+
+    func setTitle(_ title: String) {
+        let pointer = UnsafeMutableRawPointer(button).assumingMemoryBound(to: GtkButton.self)
+        if gtk_button_get_label(pointer).map({ String(cString: $0) }) != title {
+            gtk_button_set_label(pointer, title)
+        }
+    }
+}
+
+/// An opaque composite anywhere in the tree: a view nothing is known about.
+private func gtkContainsOpaqueNode(_ node: GTK4DescriptorNode) -> Bool {
+    (node.kind == .composite && node.children.isEmpty)
+        || node.children.contains(where: gtkContainsOpaqueNode)
+}
+
 extension Button: GTKRenderable, GTKDescribable {
     public func gtkDescribeNode() -> GTK4DescriptorNode {
-        // Opaque stable leaf — Button action closures are captured at widget
-        // creation and do not need descriptor-level mutation.  Declaring a
-        // dedicated kind prevents the narrow-mutation guard from rejecting
-        // the entire tree when a Button appears alongside mutable nodes
-        // (Canvas, Text, Slider, etc.).
-        GTK4DescriptorNode(kind: .button, typeName: "Button")
+        // The title and action are refreshed in place (GTKButtonBox), so a
+        // Button never forces a full rebuild of the Text or Canvas beside it.
+        let title = (label as? Text)?.content
+        var children: [GTK4DescriptorNode] = []
+        if title == nil {
+            // A label with an undescribed part (an Image, say) can't be
+            // compared; describing it would reject the whole narrow pass, so
+            // such a label is kept as is until the next full rebuild.
+            let described = gtkDescribeView(label)
+            if !gtkContainsOpaqueNode(described) { children = [described] }
+        }
+        return GTK4DescriptorNode(
+            kind: .button, typeName: "Button",
+            props: .button(GTK4ButtonDescriptor(title: title, action: action)),
+            children: children)
     }
 
     public func gtkCreateWidget() -> OpaquePointer {
@@ -524,25 +590,25 @@ extension Button: GTKRenderable, GTKDescribable {
             break // default GTK button styling
         }
 
-        let boundAction = bindActionToCurrentEnvironment(action)
-        let box = Unmanaged.passRetained(ClosureBox(boundAction)).toOpaque()
+        let buttonBox = GTKButtonBox(button: button, action: action)
+        gtkMarkHostedNodeKind(button, kind: .button)
         g_signal_connect_data(
             gpointer(button),
             "clicked",
             unsafeBitCast({ (_: gpointer?, userData: gpointer?) in
-                let box = Unmanaged<ClosureBox>.fromOpaque(userData!).takeUnretainedValue()
-                box.closure()
+                Unmanaged<GTKButtonBox>.fromOpaque(userData!).takeUnretainedValue().perform()
             } as @convention(c) (gpointer?, gpointer?) -> Void, to: GCallback.self),
-            box,
+            Unmanaged.passRetained(buttonBox).toOpaque(),
             { (userData: gpointer?, _: UnsafeMutablePointer<GClosure>?) in
-                Unmanaged<ClosureBox>.fromOpaque(userData!).release()
+                let box = Unmanaged<GTKButtonBox>.fromOpaque(userData!).takeRetainedValue()
+                box.widgetDestroyed()
             },
             GConnectFlags(rawValue: 0)
         )
         // Register keyboard shortcut if present in environment
         if let ks = getCurrentEnvironment().keyboardShortcut {
             let windowID = getCurrentEnvironment().windowID
-            let actionClosure = bindActionToCurrentEnvironment(action)
+            let actionClosure = { buttonBox.perform() }
             let regID = KeyboardShortcutRegistry.shared.register(ks, windowID: windowID, action: actionClosure)
 
             // Unregister by registration ID when the button widget is destroyed
