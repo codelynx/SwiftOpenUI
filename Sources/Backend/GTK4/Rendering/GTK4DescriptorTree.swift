@@ -225,9 +225,12 @@ public struct GTK4ButtonDescriptor: Equatable {
     }
 }
 
-/// Type names of a description's nodes, in order, with their child counts.
+/// Type names of a description's nodes, in order, with their child counts. A
+/// view with its own host counts as one node: what it shows depends on its live
+/// state, which the fresh copy described here doesn't have.
 func gtkStructure(of node: GTK4DescriptorNode) -> [String] {
-    ["\(node.kind) \(node.typeName) \(node.children.count)"] + node.children.flatMap(gtkStructure)
+    if let hostType = node.hostType { return ["host \(hostType)"] }
+    return ["\(node.kind) \(node.typeName) \(node.children.count)"] + node.children.flatMap(gtkStructure)
 }
 
 // MARK: - Descriptor props and node
@@ -270,6 +273,9 @@ public struct GTK4DescriptorNode: Equatable {
     /// in it has a host of its own. Only then may the description stand in for
     /// a button's label.
     var isComplete: Bool
+    /// The type of the outermost view described by this node that gets a host
+    /// of its own; nil if there is none.
+    var hostType: ObjectIdentifier?
 
     public init(kind: GTK4DescriptorKind,
                 typeName: String,
@@ -578,13 +584,27 @@ public func gtkDescribeView<V: View>(_ view: V) -> GTK4DescriptorNode {
     }
     if V.Body.self != Never.self {
         var node = gtkDescribeAnyView(view.body)
-        if node.isComplete, hasReactiveProperties(view) { node.isComplete = false }
+        if hasReactiveProperties(view) {
+            node.isComplete = false
+            // Not the name, which two types may share.
+            node.hostType = ObjectIdentifier(V.self)
+        }
         return node
+    }
+    if let erased = view as? AnyView {
+        // The content isn't described, but a different type is a different view.
+        return GTK4DescriptorNode(
+            kind: .composite, typeName: "AnyView<\(gtkErasedTypeName(erased))>")
     }
     return GTK4DescriptorNode(
         kind: .composite,
         typeName: String(describing: type(of: view))
     )
+}
+
+private func gtkErasedTypeName(_ view: AnyView) -> String {
+    if let inner = view.wrapped as? AnyView { return gtkErasedTypeName(inner) }
+    return String(reflecting: type(of: view.wrapped))
 }
 
 public func gtkDescribeAnyView(_ view: any View) -> GTK4DescriptorNode {

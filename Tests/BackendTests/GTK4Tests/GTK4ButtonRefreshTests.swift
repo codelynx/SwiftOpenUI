@@ -178,11 +178,7 @@ final class GTK4ButtonRefreshTests: XCTestCase {
         defer { g_object_unref(gpointer(root)) }
         set(1)
         XCTAssertEqual(labels(in: root), ["P1", "parent 1 local 0"])
-        var hosts = 0
-        walk(try XCTUnwrap(buttons(in: root).first)) {
-            if GTKViewHost.owner(ofContainer: $0)?.holdsState == true { hosts += 1 }
-        }
-        XCTAssertEqual(hosts, 1)
+        XCTAssertEqual(statefulHosts(in: try XCTUnwrap(buttons(in: root).first)), 1)
     }
 
     /// A described view that leaves out a property (ScrollView's axes).
@@ -290,13 +286,62 @@ final class GTK4ButtonRefreshTests: XCTestCase {
         defer { g_object_unref(gpointer(root)) }
         set(1)
         XCTAssertEqual(labels(in: root), ["parent 1 local 0"])
-        var hosts = 0
-        walk(try XCTUnwrap(buttons(in: root).first)) {
-            if GTKViewHost.owner(ofContainer: $0)?.holdsState == true { hosts += 1 }
-        }
-        XCTAssertEqual(hosts, 1)
+        XCTAssertEqual(statefulHosts(in: try XCTUnwrap(buttons(in: root).first)), 1)
         set(0)
         XCTAssertFalse(labels(in: root).contains { $0.hasPrefix("parent") })
+    }
+
+    /// Describing a view with a host runs its body on fresh state, which says
+    /// nothing about what the host shows, so it must not rebuild the button.
+    func testFreshNestedStateDoesNotRebuildButton() throws {
+        let root = try render(SeededIconParent())
+        defer { g_object_unref(gpointer(root)) }
+        let button = try XCTUnwrap(buttons(in: root).first)
+        g_object_ref(gpointer(button))
+        defer { g_object_unref(gpointer(button)) }
+        set(1)
+        XCTAssertEqual(buttons(in: root), [button])
+        click(button)
+        XCTAssertEqual(Probe.tapped, 1)
+    }
+
+    /// The same image drawn by a view with a host is a different label, also
+    /// when it replaces, wraps, or shares its name with another such view.
+    func testIconReplacedByStatefulIconIsMounted() throws {
+        try checkHosts([0, 1], in: SwappingIcon {
+            if $0 == 0 { Image(systemName: "star") } else { ScopeA.StatefulIcon() }
+        })
+        try checkHosts([1, 2], in: SwappingIcon {
+            if $0 == 0 { ScopeA.StatefulIcon() } else { StatefulIconWrapper() }
+        })
+        try checkHosts([1, 1], in: SwappingIcon {
+            if $0 == 0 { ScopeA.StatefulIcon() } else { ScopeB.StatefulIcon() }
+        })
+    }
+
+    /// `AnyView` hides its content from the description, but not its type.
+    func testErasedIconReplacedByStatefulIconIsMounted() throws {
+        try checkHosts([0, 1], in: SwappingIcon {
+            $0 == 0 ? AnyView(Image(systemName: "star")) : AnyView(ScopeA.StatefulIcon())
+        })
+    }
+
+    /// Each change replaces the button and leaves the given number of hosts in
+    /// its label.
+    private func checkHosts<V: View>(_ hosts: [Int], in view: V, line: UInt = #line) throws {
+        Probe.reset()
+        let root = try render(view)
+        defer { g_object_unref(gpointer(root)) }
+        XCTAssertEqual(statefulHosts(in: try XCTUnwrap(buttons(in: root).first)), hosts[0], line: line)
+        for n in [1, 0] {
+            let before = try XCTUnwrap(buttons(in: root).first)
+            g_object_ref(gpointer(before))
+            defer { g_object_unref(gpointer(before)) }
+            set(n)
+            let after = try XCTUnwrap(buttons(in: root).first)
+            XCTAssertNotEqual(after, before, line: line)
+            XCTAssertEqual(statefulHosts(in: after), hosts[n], line: line)
+        }
     }
 
     /// A label's canvas has no descriptor when the label isn't described; its
@@ -588,6 +633,52 @@ private struct IconToStatefulLabel: View {
     }
 }
 
+private struct SeededIconParent: View {
+    @SwiftOpenUI.State var n = 0
+    var body: some View {
+        Probe.capture($n)
+        let v = n
+        return Button(action: { Probe.tapped = v }) { SeededIcon(seed: v) }
+    }
+}
+
+private struct SeededIcon: View {
+    @SwiftOpenUI.State var flag: Int
+    init(seed: Int) { _flag = SwiftOpenUI.State(wrappedValue: seed) }
+    var body: some View {
+        if flag == 0 { Image(systemName: "star") } else { Image(systemName: "star").padding(8) }
+    }
+}
+
+private enum ScopeA {
+    struct StatefulIcon: View {
+        @SwiftOpenUI.State var local = 0
+        var body: some View { Image(systemName: "star") }
+    }
+}
+
+private enum ScopeB {
+    struct StatefulIcon: View {
+        @SwiftOpenUI.State var local = 0
+        var body: some View { Image(systemName: "star") }
+    }
+}
+
+private struct StatefulIconWrapper: View {
+    @SwiftOpenUI.State var local = 0
+    var body: some View { ScopeA.StatefulIcon() }
+}
+
+private struct SwappingIcon<Label: View>: View {
+    @SwiftOpenUI.State var n = 0
+    let label: (Int) -> Label
+    init(@ViewBuilder label: @escaping (Int) -> Label) { self.label = label }
+    var body: some View {
+        Probe.capture($n)
+        return Button(action: {}) { label(n) }
+    }
+}
+
 // MARK: - Helpers
 
 private typealias Widget = UnsafeMutablePointer<GtkWidget>
@@ -635,6 +726,12 @@ private func buttons(in root: Widget) -> [Widget] {
         if String(cString: g_type_name(gtk_swift_get_widget_type($0))) == "GtkButton" { result.append($0) }
     }
     return result
+}
+
+private func statefulHosts(in root: Widget) -> Int {
+    var hosts = 0
+    walk(root) { if GTKViewHost.owner(ofContainer: $0)?.holdsState == true { hosts += 1 } }
+    return hosts
 }
 
 private func horizontalPolicies(in root: Widget) -> [GtkPolicyType] {
