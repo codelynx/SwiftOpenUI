@@ -146,12 +146,14 @@ Give these widgets a replaceable closure box, as `Canvas` has for drawing. A
 narrow pass collects new closures and bindings and swaps them in. `Button` also
 describes its label: text as a property, custom labels as children.
 
-**Button is implemented** for #58 in `8deb42a` on `fix/gtk4-button-stale` (stacked
-on PR #60; not yet pushed). A described copy of a nested stateful view holds fresh
-state, so that view's buttons are skipped (see 4). A label with an undescribed
-part, such as an `Image`, is kept with only its action refreshed, which does not
-meet requirement A yet. The action runs in the environment the button was created
-in; a changed environment is not refreshed.
+**Button is implemented** for #58 in PR #61 (stacked on PR #60; not yet merged). A
+described copy of a nested stateful view holds fresh state, so that view's buttons
+are skipped (see 4). A custom label is refreshed only if it is fully described and
+no view in it has its own host. Otherwise the host takes a full rebuild if the
+label shows text or another widget that can be updated in place. An icon-only
+label is kept with only its action refreshed, which does not meet requirement A
+yet. The action runs in the environment the button was created in; a changed
+environment is not refreshed.
 
 ### 4. Child host boundaries
 A child host rebuilds itself when its own dependencies change, but it captured
@@ -189,7 +191,7 @@ also be read where describing does not run code:
   - A press held across an update is lost. Measured with injected mouse input on a
     custom-label button beside text that ticks every 0.1s: 0 of 3 presses
     registered on `develop` @ `881aea9`, where such a label appears to force full
-    rebuilds already, and 3 of 3 with `8deb42a`.
+    rebuilds already, and 3 of 3 with PR #61.
   - From reading, not tested: a button activated by keyboard would lose focus, and
     a slider dragged beside a button would be destroyed when the drag pauses.
 - **C. Remove the narrow path outside drags.** Simplest, but it has B's problems
