@@ -211,13 +211,23 @@ public final class GTK4CanvasPayload {
 }
 
 /// A button's title (nil for a custom label) and its action. Closures can't be
-/// compared, so equality is the title only; the action is refreshed on every
+/// compared, so equality leaves the action out; it is refreshed on every
 /// narrow pass.
 public struct GTK4ButtonDescriptor: Equatable {
     public let title: String?
+    /// The view structure of a custom label that isn't described. The label
+    /// can't be refreshed, but a different view in it must be mounted.
+    var omittedLabel: [String] = []
     let action: () -> Void
 
-    public static func == (lhs: Self, rhs: Self) -> Bool { lhs.title == rhs.title }
+    public static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.title == rhs.title && lhs.omittedLabel == rhs.omittedLabel
+    }
+}
+
+/// Type names of a description's nodes, in order, with their child counts.
+func gtkStructure(of node: GTK4DescriptorNode) -> [String] {
+    ["\(node.kind) \(node.typeName) \(node.children.count)"] + node.children.flatMap(gtkStructure)
 }
 
 // MARK: - Descriptor props and node
@@ -731,10 +741,12 @@ private func gtkUpdateIntent(old: GTK4DescriptorNode,
     case .zStack:        return .zStackLayout
     case .animated:      return .animatedTiming
     case .button:
-        // A title appearing or disappearing changes the widget's structure.
+        // These change the widget's structure: a title appearing or
+        // disappearing, or a different view in a label that isn't described.
         guard case let .button(oldButton) = old.props,
               case let .button(newButton) = new.props,
-              (oldButton.title == nil) == (newButton.title == nil) else { return .none }
+              (oldButton.title == nil) == (newButton.title == nil),
+              oldButton.omittedLabel == newButton.omittedLabel else { return .none }
         return .buttonContent
     case .divider:       return .none
     case .font:          return .fontStyle
@@ -1290,8 +1302,13 @@ public func gtkAssignNativeSlots(
 
 /// Check that all update/keep actions in the tree have valid native slots
 /// for supported kinds (text/color/slider). Returns false if any supported leaf
-/// has a nil or dead slot.
+/// has a nil or dead slot, or if a button label would change size inside a
+/// layout that was computed when it was built.
 public func gtkAllSlotsValid(action: GTK4ExecutorAction) -> Bool {
+    gtkAllSlotsValid(action: action, insideLabel: false)
+}
+
+private func gtkAllSlotsValid(action: GTK4ExecutorAction, insideLabel: Bool) -> Bool {
     switch action.kind {
     case .update:
         if action.updateIntent == .buttonContent {
@@ -1309,11 +1326,37 @@ public func gtkAllSlotsValid(action: GTK4ExecutorAction) -> Bool {
                   gtk_swift_is_widget(widget) != 0 else {
                 return false
             }
+            if insideLabel,
+               action.updateIntent == .textContent || action.updateIntent == .paddingLayout,
+               gtkIsInComputedLayout(widget) {
+                return false
+            }
         }
     case .keep, .create, .replace:
         break
     }
-    return action.children.allSatisfy(gtkAllSlotsValid)
+    let insideLabel = insideLabel || action.currentDescriptor.kind == .button
+    return action.children.allSatisfy { gtkAllSlotsValid(action: $0, insideLabel: insideLabel) }
+}
+
+private let gtkComputedLayoutKey = "gtk-swift-computed-layout"
+
+/// Mark a container whose geometry comes from its children's sizes when it was
+/// built, and isn't recomputed when one of them changes size.
+func gtkMarkComputedLayout(_ widget: UnsafeMutablePointer<GtkWidget>) {
+    let gobject = UnsafeMutableRawPointer(widget).assumingMemoryBound(to: GObject.self)
+    g_object_set_data(gobject, gtkComputedLayoutKey, UnsafeMutableRawPointer(bitPattern: 1))
+}
+
+/// Whether such a container lies between `widget` and its host.
+private func gtkIsInComputedLayout(_ widget: UnsafeMutablePointer<GtkWidget>) -> Bool {
+    var ancestor = gtk_widget_get_parent(widget)
+    while let current = ancestor, GTKViewHost.owner(ofContainer: current) == nil {
+        let gobject = UnsafeMutableRawPointer(current).assumingMemoryBound(to: GObject.self)
+        if g_object_get_data(gobject, gtkComputedLayoutKey) != nil { return true }
+        ancestor = gtk_widget_get_parent(current)
+    }
+    return false
 }
 
 // MARK: - GTK mutation helpers

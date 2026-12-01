@@ -486,6 +486,7 @@ extension Button: GTKRenderable, GTKDescribable {
         // Button never forces a full rebuild of the Text or Canvas beside it.
         let title = (label as? Text)?.content
         var children: [GTK4DescriptorNode] = []
+        var omittedLabel: [String] = []
         if title == nil {
             // An incomplete description can't tell whether the label changed.
             // Without one, a label that shows text leaves the host without
@@ -493,11 +494,16 @@ extension Button: GTKRenderable, GTKDescribable {
             // icon) is kept as is, and only its action is refreshed. Its canvas
             // payloads are dropped with it, as they must match descriptors.
             let described = gtkDescribeCapturingCanvasPayloads { gtkDescribeView(label) }.descriptor
-            if described.isComplete { children = [described] }
+            if described.isComplete {
+                children = [described]
+            } else {
+                omittedLabel = gtkStructure(of: described)
+            }
         }
         return GTK4DescriptorNode(
             kind: .button, typeName: "Button",
-            props: .button(GTK4ButtonDescriptor(title: title, action: action)),
+            props: .button(GTK4ButtonDescriptor(
+                title: title, omittedLabel: omittedLabel, action: action)),
             children: children)
     }
 
@@ -974,6 +980,7 @@ private func gtkRenderSharedHStack(
     alignment: VerticalAlignment
 ) -> OpaquePointer {
     let wrapper = gtk_swift_fixed_new()!
+    gtkMarkComputedLayout(wrapper)
     let context = GTKLayoutMeasureContext(widgets: children)
     let layout = computeHStackLayout(
         subviews: children.indices.map(LayoutSubview.init(index:)),
@@ -1373,6 +1380,7 @@ private func gtkRenderSharedZStack(
     alignment: Alignment
 ) -> OpaquePointer {
     let wrapper = gtk_swift_fixed_new()!
+    gtkMarkComputedLayout(wrapper)
     let context = GTKLayoutMeasureContext(widgets: children)
     let layout = computeZStackLayout(
         subviews: children.indices.map(LayoutSubview.init(index:)),
@@ -1631,6 +1639,7 @@ extension FrameView: GTKRenderable, GTKDescribable {
 
         // General case: use GtkFixed for alignment positioning.
         let wrapper = gtk_swift_fixed_new()!
+        gtkMarkComputedLayout(wrapper)
         let naturalSize = gtkMeasureWidgetNaturalSize(child)
         let layout = computeFrameLayout(
             childNaturalSize: naturalSize,
@@ -1749,6 +1758,7 @@ extension FrameView: GTKRenderable, GTKDescribable {
         )
 
         let wrapper = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0)!
+        gtkMarkComputedLayout(wrapper)
         gtkMarkLayoutTransparent(wrapper, content: child)
 
         let widthMayGrowWithParent = width == nil
@@ -1920,6 +1930,7 @@ extension FrameView: GTKRenderable, GTKDescribable {
         // Use GtkBox as wrapper — child fills the flexible axis via expand.
         let orientation = constrainedWidth ? GTK_ORIENTATION_VERTICAL : GTK_ORIENTATION_HORIZONTAL
         let wrapper = gtk_box_new(orientation, 0)!
+        gtkMarkComputedLayout(wrapper)
         gtkMarkLayoutTransparent(wrapper, content: child)
 
         if constrainedWidth {
@@ -4919,7 +4930,13 @@ extension EnvironmentModifierView: GTKRenderable {
 
 extension DisabledView: GTKRenderable, GTKDescribable {
     public func gtkDescribeNode() -> GTK4DescriptorNode {
-        GTK4DescriptorNode(
+        // Describe the content in the environment it is rendered in.
+        let previous = getCurrentEnvironment()
+        var env = previous
+        env.isEnabled = env.isEnabled && !isDisabled
+        setCurrentEnvironment(env)
+        defer { setCurrentEnvironment(previous) }
+        return GTK4DescriptorNode(
             kind: .disabled, typeName: "DisabledView",
             props: .disabled(GTK4DisabledDescriptor(isDisabled: isDisabled)),
             children: [gtkDescribeView(content)])

@@ -213,6 +213,92 @@ final class GTK4ButtonRefreshTests: XCTestCase {
         XCTAssertTrue(labels(in: root).contains("L1"), "\(labels(in: root))")
     }
 
+    /// Layouts computed when built aren't recomputed for new text, so a label
+    /// whose text changes inside one is rebuilt: inside or around the button.
+    func testLabelTextInComputedLayoutFallsBack() throws {
+        func check<V: View>(_ name: String, _ view: V, recreated: Bool) throws {
+            Probe.reset()
+            let root = try render(view)
+            defer { g_object_unref(gpointer(root)) }
+            let button = try XCTUnwrap(buttons(in: root).first)
+            g_object_ref(gpointer(button))
+            defer { g_object_unref(gpointer(button)) }
+            set(1)
+            XCTAssertTrue(labels(in: root).contains("WWWWWWWW"), name)
+            XCTAssertEqual(buttons(in: root) != [button], recreated, name)
+        }
+        try check("HStack", LayoutHost { t in
+            Button(action: {}) { HStack { Text(t); Text("END") } } }, recreated: true)
+        try check("frame", LayoutHost { t in
+            Button(action: {}) { Text(t).frame(width: 250, alignment: .trailing) } }, recreated: true)
+        try check("flexible frame", LayoutHost { t in
+            Button(action: {}) { Text(t).frame(maxWidth: .infinity) } }, recreated: true)
+        try check("frame around expanding content", LayoutHost { t in
+            Button(action: {}) { VStack { Text(t); Color.red }.frame(width: 250) } }, recreated: true)
+        try check("ZStack", LayoutHost { t in
+            Button(action: {}) { ZStack(alignment: .trailing) { Text(t); Text("M") } } }, recreated: true)
+        try check("outer HStack", LayoutHost { t in
+            HStack { Button(action: {}) { VStack { Text(t) } }; Text("END") } }, recreated: true)
+        try check("VStack", LayoutHost { t in
+            Button(action: {}) { VStack { Text(t); Text("END") }.padding(2) } }, recreated: false)
+        // Only a change inside the label counts.
+        try check("plain text in HStack", LayoutHost { t in
+            HStack { Text(t); Button("b") {} } }, recreated: false)
+        try check("unchanged label", LayoutHost { t in
+            VStack { Text(t); Button(action: {}) { HStack { Text("a"); Text("b") } } } }, recreated: false)
+    }
+
+    /// A label's neighbour moves when the label's text grows.
+    func testLabelGeometryFollowsItsText() throws {
+        let root = try render(LayoutHost { t in
+            Button(action: {}) { HStack(spacing: 8) { Text(t); Text("END") } } })
+        defer { g_object_unref(gpointer(root)) }
+        func endX() throws -> Float {
+            var natural: gint = 0
+            gtk_widget_measure(root, GTK_ORIENTATION_HORIZONTAL, -1, nil, &natural, nil, nil)
+            gtk_widget_allocate(root, max(natural, 400), 100, -1, nil)
+            var end: Widget?
+            walk(root) {
+                if gtk_swift_is_label($0) != 0,
+                   let text = gtk_label_get_text(OpaquePointer($0)), String(cString: text) == "END" { end = $0 }
+            }
+            var bounds = graphene_rect_t()
+            XCTAssertNotEqual(gtk_widget_compute_bounds(try XCTUnwrap(end), root, &bounds), 0)
+            return bounds.origin.x
+        }
+        let before = try endX()
+        set(1)
+        XCTAssertGreaterThan(try endX(), before + 20)
+    }
+
+    /// `.disabled` inside or around the button: the label is described in the
+    /// environment it is rendered in.
+    func testDisabledLabelKeepsItsEnvironment() throws {
+        for outside in [false, true] {
+            Probe.reset()
+            let root = try render(DisabledLabelParent(outside: outside))
+            defer { g_object_unref(gpointer(root)) }
+            XCTAssertEqual(labels(in: root), ["L0 enabled:false"])
+            set(1)
+            XCTAssertEqual(labels(in: root), ["L1 enabled:false"])
+        }
+    }
+
+    /// An undescribed label that changes to another view is rebuilt.
+    func testIconReplacedByStatefulLabelIsMounted() throws {
+        let root = try render(IconToStatefulLabel())
+        defer { g_object_unref(gpointer(root)) }
+        set(1)
+        XCTAssertEqual(labels(in: root), ["parent 1 local 0"])
+        var hosts = 0
+        walk(try XCTUnwrap(buttons(in: root).first)) {
+            if GTKViewHost.owner(ofContainer: $0)?.holdsState == true { hosts += 1 }
+        }
+        XCTAssertEqual(hosts, 1)
+        set(0)
+        XCTAssertFalse(labels(in: root).contains { $0.hasPrefix("parent") })
+    }
+
     /// A label's canvas has no descriptor when the label isn't described; its
     /// payload must not be counted against the canvases that have one.
     func testUndescribedLabelContributesNoCanvasPayload() {
@@ -457,6 +543,48 @@ private struct LoneIconTextButton: View {
     var body: some View {
         Probe.capture($n)
         return Button(action: {}) { HStack { Image(systemName: "star"); Text("L\(n)") } }
+    }
+}
+
+private struct LayoutHost<Content: View>: View {
+    @SwiftOpenUI.State var n = 0
+    let content: (String) -> Content
+    init(_ content: @escaping (String) -> Content) { self.content = content }
+    var body: some View {
+        Probe.capture($n)
+        return content(n == 0 ? "i" : "WWWWWWWW")
+    }
+}
+
+private struct EnvironmentLabel: View {
+    let n: Int
+    @SwiftOpenUI.Environment(\.isEnabled) var isEnabled
+    var body: some View { Text("L\(n) enabled:\(isEnabled)") }
+}
+
+private struct DisabledLabelParent: View {
+    @SwiftOpenUI.State var n = 0
+    let outside: Bool
+    init(outside: Bool) { self.outside = outside }
+    var body: some View {
+        Probe.capture($n)
+        return VStack {
+            if outside {
+                Button(action: {}) { EnvironmentLabel(n: n) }.disabled(true)
+            } else {
+                Button(action: {}) { EnvironmentLabel(n: n).disabled(true) }
+            }
+        }
+    }
+}
+
+private struct IconToStatefulLabel: View {
+    @SwiftOpenUI.State var n = 0
+    var body: some View {
+        Probe.capture($n)
+        return Button(action: {}) {
+            if n == 0 { Image(systemName: "star") } else { StatefulLabel(parent: n) }
+        }
     }
 }
 
