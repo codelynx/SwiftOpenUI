@@ -131,7 +131,7 @@ must get an in-place refresh (section 3) **before** it is marked incomplete.
 | Slider | value updates in place | refresh its binding in place, then complete |
 | Button | always kept | refresh in place (#58 fix below), then complete except undescribed labels |
 | Tap and drag gestures | always kept | refresh callbacks in place, then complete |
-| Stacks, frame, padding | props compared | complete if their children are |
+| Stacks, frame, padding | props compared | complete if their children are, and their layout follows a child's size (#62) |
 | ScrollView | axes not described | incomplete until they are |
 
 This table is from reading. It needs an audit, including environment values such
@@ -151,8 +151,10 @@ described copy of a nested stateful view holds fresh state, so that view's butto
 are skipped (see 4). A custom label is refreshed only if it is fully described and
 no view in it has its own host. Otherwise the host takes a full rebuild if the
 label shows text or another widget that can be updated in place. An icon-only
-label is kept with only its action refreshed, which does not meet requirement A
-yet. The action runs in the environment the button was created in; a changed
+label is kept with only its action refreshed unless its view structure changes,
+which does not meet requirement A yet. `HStack`, `ZStack`, and frames don't
+recompute their layout when a child changes size (#62), so a label whose text
+changes inside one also forces a full rebuild. The action runs in the environment the button was created in; a changed
 environment is not refreshed.
 
 ### 4. Child host boundaries
@@ -191,7 +193,9 @@ also be read where describing does not run code:
   - A press held across an update is lost. Measured with injected mouse input on a
     custom-label button beside text that ticks every 0.1s: 0 of 3 presses
     registered on `develop` @ `881aea9`, where such a label appears to force full
-    rebuilds already, and 3 of 3 with PR #61.
+    rebuilds already. With PR #61, 3 of 3 registered for a `Text.padding(...)`
+    label (0 of 3 on `develop`), but still 0 of 3 for the original
+    `Text.frame(...)` label, which is rebuilt because of #62.
   - From reading, not tested: a button activated by keyboard would lose focus, and
     a slider dragged beside a button would be destroyed when the drag pauses.
 - **C. Remove the narrow path outside drags.** Simplest, but it has B's problems
