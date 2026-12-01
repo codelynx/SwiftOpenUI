@@ -35,10 +35,14 @@ final class GTK4ButtonRefreshTests: XCTestCase {
     func testCustomLabelUpdates() throws {
         let root = try render(CustomLabelButton())
         defer { g_object_unref(gpointer(root)) }
+        let button = try XCTUnwrap(buttons(in: root).first)
+        g_object_ref(gpointer(button))
+        defer { g_object_unref(gpointer(button)) }
         set(1)
         XCTAssertEqual(labels(in: root), ["C1"])
         set(2)
         XCTAssertEqual(labels(in: root), ["C2"])
+        XCTAssertEqual(buttons(in: root), [button], "label change recreated the button")
     }
 
     /// The action captured a body-local value, so it must be replaced too.
@@ -127,6 +131,103 @@ final class GTK4ButtonRefreshTests: XCTestCase {
         XCTAssertTrue(labels(in: root).contains("child 2"), "\(labels(in: root))")
     }
 
+    // MARK: - Labels the narrow path can't refresh correctly
+
+    /// Describing a stateful view inside a label gives it fresh state, so a
+    /// parent pass must not write that description into the live label.
+    func testParentPassDoesNotOverwriteStateInsideLabel() throws {
+        let root = try render(StatefulLabelParent())
+        defer { g_object_unref(gpointer(root)) }
+        Probe.childBinding?.wrappedValue = 7
+        spin()
+        XCTAssertEqual(labels(in: root), ["P0", "parent 0 local 7"])
+        set(1)
+        XCTAssertEqual(labels(in: root), ["P1", "parent 1 local 7"])
+    }
+
+    /// The same, with the state owned by a view around the button.
+    func testParentPassDoesNotOverwriteNestedStatefulLabel() throws {
+        let root = try render(StatefulButtonParent())
+        defer { g_object_unref(gpointer(root)) }
+        Probe.childBinding?.wrappedValue = 7
+        spin()
+        XCTAssertEqual(labels(in: root), ["P0", "parent 0 local 7"])
+        set(1)
+        XCTAssertEqual(labels(in: root), ["P1", "parent 1 local 7"])
+    }
+
+    /// The same for a nested host without `@State`: it keeps its own
+    /// description of the label, which a parent's write would make wrong.
+    func testParentPassDoesNotWriteNestedObservedLabel() throws {
+        let model = LabelModel()
+        let root = try render(ObservedLabelParent(model: model))
+        defer { g_object_unref(gpointer(root)) }
+        model.value = 7
+        spin()
+        XCTAssertEqual(labels(in: root), ["P0", "parent 0 value 7"])
+        set(1)
+        XCTAssertEqual(labels(in: root), ["P1", "parent 1 value 7"])
+        model.value = 8
+        spin()
+        XCTAssertEqual(labels(in: root), ["P1", "parent 1 value 8"])
+    }
+
+    /// A stateful view replacing plain text in a label must get its host.
+    func testStatefulViewAppearingInLabelIsMounted() throws {
+        let root = try render(SwappingLabelParent())
+        defer { g_object_unref(gpointer(root)) }
+        set(1)
+        XCTAssertEqual(labels(in: root), ["P1", "parent 1 local 0"])
+        var hosts = 0
+        walk(try XCTUnwrap(buttons(in: root).first)) {
+            if GTKViewHost.owner(ofContainer: $0)?.holdsState == true { hosts += 1 }
+        }
+        XCTAssertEqual(hosts, 1)
+    }
+
+    /// A described view that leaves out a property (ScrollView's axes).
+    func testLabelWithUndescribedPropertyFallsBack() throws {
+        let root = try render(ScrollLabelButton())
+        defer { g_object_unref(gpointer(root)) }
+        XCTAssertEqual(horizontalPolicies(in: root), [GTK_POLICY_NEVER])
+        set(1)
+        XCTAssertEqual(labels(in: root), ["T1", "L"])
+        XCTAssertEqual(horizontalPolicies(in: root), [GTK_POLICY_AUTOMATIC])
+    }
+
+    /// Text beside an icon in the same label.
+    func testIconAndTextLabelUpdatesBesideChangingText() throws {
+        let root = try render(IconTextButton())
+        defer { g_object_unref(gpointer(root)) }
+        set(1)
+        let shown = labels(in: root)
+        XCTAssertTrue(shown.contains("T1") && shown.contains("L1"), "\(shown)")
+        set(2)
+        XCTAssertTrue(labels(in: root).contains("L2"))
+    }
+
+    func testLoneIconAndTextLabelUpdates() throws {
+        let root = try render(LoneIconTextButton())
+        defer { g_object_unref(gpointer(root)) }
+        set(1)
+        XCTAssertTrue(labels(in: root).contains("L1"), "\(labels(in: root))")
+    }
+
+    /// A label's canvas has no descriptor when the label isn't described; its
+    /// payload must not be counted against the canvases that have one.
+    func testUndescribedLabelContributesNoCanvasPayload() {
+        func describe<V: View>(_ view: V) -> (GTK4DescriptorNode, [GTK4CanvasPayload]) {
+            gtkDescribeCapturingCanvasPayloads { gtkDescribeView(view) }
+        }
+        let (_, payloads) = describe(VStack {
+            Button(action: {}) {
+                HStack { Image(systemName: "star"); Canvas(width: 1, height: 1) { _, _, _ in } }
+            }
+            Canvas(width: 2, height: 2) { _, _, _ in }
+        })
+        XCTAssertEqual(payloads.map(\.width), [2])
+    }
+
     /// A destroyed button is never reached through a stale slot.
     func testDestroyedButtonIsUnregistered() throws {
         let root = try render(LoneButton())
@@ -143,9 +244,10 @@ final class GTK4ButtonRefreshTests: XCTestCase {
 
 private enum Probe {
     nonisolated(unsafe) static var binding: Binding<Int>?
+    nonisolated(unsafe) static var childBinding: Binding<Int>?
     nonisolated(unsafe) static var tapped = -1
     nonisolated(unsafe) static var seenEnvironment = ""
-    static func reset() { binding = nil; tapped = -1; seenEnvironment = "" }
+    static func reset() { binding = nil; childBinding = nil; tapped = -1; seenEnvironment = "" }
     /// Keeps the first binding: later describe passes may be on copies.
     static func capture(_ b: Binding<Int>) { if binding == nil { binding = b } }
 }
@@ -162,7 +264,7 @@ private struct CustomLabelButton: View {
     @SwiftOpenUI.State var n = 0
     var body: some View {
         Probe.capture($n)
-        return Button(action: {}) { Text("C\(n)") }
+        return Button(action: {}) { Text("C\(n)").padding(2) }
     }
 }
 
@@ -254,6 +356,110 @@ private struct StatefulChild: View {
     }
 }
 
+private struct StatefulLabel: View {
+    let parent: Int
+    @SwiftOpenUI.State var local = 0
+    var body: some View {
+        if Probe.childBinding == nil { Probe.childBinding = $local }
+        return Text("parent \(parent) local \(local)")
+    }
+}
+
+private struct StatefulLabelParent: View {
+    @SwiftOpenUI.State var n = 0
+    var body: some View {
+        Probe.capture($n)
+        return VStack {
+            Text("P\(n)")
+            Button(action: {}) { StatefulLabel(parent: n) }
+        }
+    }
+}
+
+private struct SwappingLabelParent: View {
+    @SwiftOpenUI.State var n = 0
+    var body: some View {
+        Probe.capture($n)
+        return VStack {
+            Text("P\(n)")
+            Button(action: {}) { if n == 0 { Text("plain") } else { StatefulLabel(parent: n) } }
+        }
+    }
+}
+
+private struct StatefulButton: View {
+    let parent: Int
+    @SwiftOpenUI.State var local = 0
+    var body: some View {
+        if Probe.childBinding == nil { Probe.childBinding = $local }
+        return Button(action: {}) { HStack { Text("parent \(parent) local \(local)") } }
+    }
+}
+
+private struct StatefulButtonParent: View {
+    @SwiftOpenUI.State var n = 0
+    var body: some View {
+        Probe.capture($n)
+        return VStack {
+            Text("P\(n)")
+            StatefulButton(parent: n)
+        }
+    }
+}
+
+private final class LabelModel: SwiftOpenUI.ObservableObject {
+    @SwiftOpenUI.Published var value = 0
+}
+
+private struct ObservedLabel: View {
+    let parent: Int
+    @SwiftOpenUI.ObservedObject var model: LabelModel
+    var body: some View { Text("parent \(parent) value \(model.value)") }
+}
+
+private struct ObservedLabelParent: View {
+    @SwiftOpenUI.State var n = 0
+    let model: LabelModel
+    init(model: LabelModel) { self.model = model }
+    var body: some View {
+        Probe.capture($n)
+        return VStack {
+            Text("P\(n)")
+            Button(action: {}) { ObservedLabel(parent: n, model: model) }
+        }
+    }
+}
+
+private struct ScrollLabelButton: View {
+    @SwiftOpenUI.State var n = 0
+    var body: some View {
+        Probe.capture($n)
+        return VStack {
+            Text("T\(n)")
+            Button(action: {}) { ScrollView(n == 0 ? .vertical : .horizontal) { Text("L") } }
+        }
+    }
+}
+
+private struct IconTextButton: View {
+    @SwiftOpenUI.State var n = 0
+    var body: some View {
+        Probe.capture($n)
+        return VStack {
+            Text("T\(n)")
+            Button(action: {}) { HStack { Image(systemName: "star"); Text("L\(n)") } }
+        }
+    }
+}
+
+private struct LoneIconTextButton: View {
+    @SwiftOpenUI.State var n = 0
+    var body: some View {
+        Probe.capture($n)
+        return Button(action: {}) { HStack { Image(systemName: "star"); Text("L\(n)") } }
+    }
+}
+
 // MARK: - Helpers
 
 private typealias Widget = UnsafeMutablePointer<GtkWidget>
@@ -299,6 +505,17 @@ private func buttons(in root: Widget) -> [Widget] {
     var result: [Widget] = []
     walk(root) {
         if String(cString: g_type_name(gtk_swift_get_widget_type($0))) == "GtkButton" { result.append($0) }
+    }
+    return result
+}
+
+private func horizontalPolicies(in root: Widget) -> [GtkPolicyType] {
+    var result: [GtkPolicyType] = []
+    walk(root) {
+        guard String(cString: g_type_name(gtk_swift_get_widget_type($0))) == "GtkScrolledWindow" else { return }
+        var h = GTK_POLICY_NEVER
+        gtk_scrolled_window_get_policy(OpaquePointer($0), &h, nil)
+        result.append(h)
     }
     return result
 }

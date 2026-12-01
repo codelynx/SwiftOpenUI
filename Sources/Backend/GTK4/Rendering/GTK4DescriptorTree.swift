@@ -256,6 +256,10 @@ public struct GTK4DescriptorNode: Equatable {
     public let typeName: String
     public let props: GTK4DescriptorProps
     public let children: [GTK4DescriptorNode]
+    /// Nothing the subtree shows is missing from its description, and no view
+    /// in it has a host of its own. Only then may the description stand in for
+    /// a button's label.
+    var isComplete: Bool
 
     public init(kind: GTK4DescriptorKind,
                 typeName: String,
@@ -265,6 +269,21 @@ public struct GTK4DescriptorNode: Equatable {
         self.typeName = typeName
         self.props = props
         self.children = children
+        isComplete = gtkKindIsFullyDescribed(kind) && children.allSatisfy(\.isComplete)
+    }
+}
+
+/// Kinds whose properties cover everything the widget is created from. A new
+/// kind starts out as incomplete. `.composite` is incomplete because it has no
+/// properties (ScrollView's axes); `gtkDescribeView` exempts plain child lists.
+private func gtkKindIsFullyDescribed(_ kind: GTK4DescriptorKind) -> Bool {
+    switch kind {
+    case .text, .color, .spacer, .divider, .hStack, .vStack, .zStack, .padding,
+         .frame, .background, .border, .font, .foregroundColor, .opacity,
+         .offset, .scale, .rotation, .disabled, .widgetProperty:
+        return true
+    default:
+        return false
     }
 }
 
@@ -537,14 +556,20 @@ public func gtkDescribeView<V: View>(_ view: V) -> GTK4DescriptorNode {
         return describable.gtkDescribeNode()
     }
     if let multi = view as? MultiChildView {
-        return GTK4DescriptorNode(
+        var node = GTK4DescriptorNode(
             kind: .composite,
             typeName: String(describing: type(of: view)),
             children: multi.children.map(gtkDescribeAnyView)
         )
+        // A plain child list, unlike GridRow or Form, has no properties.
+        node.isComplete = view is any TransparentMultiChildView
+            && node.children.allSatisfy(\.isComplete)
+        return node
     }
     if V.Body.self != Never.self {
-        return gtkDescribeAnyView(view.body)
+        var node = gtkDescribeAnyView(view.body)
+        if node.isComplete, hasReactiveProperties(view) { node.isComplete = false }
+        return node
     }
     return GTK4DescriptorNode(
         kind: .composite,
@@ -1172,83 +1197,78 @@ public func gtkCaptureSupportedNativeSlots(
     descriptorRoot: GTK4IdentifiedDescriptorNode,
     executorRoot: GTK4RetainedExecutorNode
 ) -> GTK4RetainedExecutorNode {
+    let descriptors = gtkCollectSupportedLeafDescriptors(from: descriptorRoot)
     var widgets: [GTK4HostedWidget] = []
-    gtkCollectSupportedHostedWidgets(from: widgetRoot, underStatefulHost: false, into: &widgets)
+    gtkCollectSupportedHostedWidgets(
+        from: widgetRoot, underHost: false, underStatefulHost: false,
+        insideLabel: false, into: &widgets)
 
-    var slotsByIdentity: [GTK4DescriptorIdentity: Int] = [:]
-    guard gtkMatchSlots(gtkCollectSupportedLeafDescriptors(from: descriptorRoot),
-                        widgets, into: &slotsByIdentity) else {
+    // No slots means every change takes the full rebuild. That covers labels
+    // that aren't described but show text (the counts differ), and labels
+    // below a nested host: a description of it made here holds fresh state.
+    guard descriptors.count == widgets.count,
+          zip(descriptors, widgets).allSatisfy({ $0.kind == $1.kind }),
+          !widgets.contains(where: \.isNestedLabelPart) else {
         return executorRoot
+    }
+    var slotsByIdentity: [GTK4DescriptorIdentity: Int] = [:]
+    for (descriptor, widget) in zip(descriptors, widgets) {
+        slotsByIdentity[descriptor.identity] = widget.slotID
     }
     return gtkAssignNativeSlots(executorRoot, slotsByIdentity: slotsByIdentity)
 }
 
-/// A hosted widget, or a button with the hosted widgets of its label.
 private struct GTK4HostedWidget {
     let kind: GTK4HostedNodeKind
     let slotID: Int
-    var label: [GTK4HostedWidget] = []
-}
-
-private struct GTK4HostedDescriptor {
-    let kind: GTK4HostedNodeKind
-    let identity: GTK4DescriptorIdentity
-    var label: [GTK4HostedDescriptor] = []
-}
-
-/// Pair descriptors with widgets in order. A button label that doesn't pair up
-/// gets no slots, so a change in it forces a full rebuild; anything else that
-/// doesn't pair up fails the whole match.
-private func gtkMatchSlots(_ descriptors: [GTK4HostedDescriptor],
-                           _ widgets: [GTK4HostedWidget],
-                           into slots: inout [GTK4DescriptorIdentity: Int]) -> Bool {
-    guard descriptors.count == widgets.count else { return false }
-    var result = slots
-    for (descriptor, widget) in zip(descriptors, widgets) {
-        guard descriptor.kind == widget.kind else { return false }
-        result[descriptor.identity] = widget.slotID
-        _ = gtkMatchSlots(descriptor.label, widget.label, into: &result)
-    }
-    slots = result
-    return true
+    /// Inside a button's label and below a nested host, which refreshes it.
+    let isNestedLabelPart: Bool
 }
 
 private func gtkCollectSupportedLeafDescriptors(
     from node: GTK4IdentifiedDescriptorNode
-) -> [GTK4HostedDescriptor] {
-    let children = node.children.flatMap(gtkCollectSupportedLeafDescriptors)
-    guard let kind = gtkHostedKindForDescriptor(node.descriptor.kind) else { return children }
-    if kind == .button {
-        return [GTK4HostedDescriptor(kind: kind, identity: node.identity, label: children)]
+) -> [(kind: GTK4HostedNodeKind, identity: GTK4DescriptorIdentity)] {
+    var result: [(kind: GTK4HostedNodeKind, identity: GTK4DescriptorIdentity)] = []
+    if let kind = gtkHostedKindForDescriptor(node.descriptor.kind) {
+        result.append((kind: kind, identity: node.identity))
     }
-    return [GTK4HostedDescriptor(kind: kind, identity: node.identity)] + children
+    for child in node.children {
+        result.append(contentsOf: gtkCollectSupportedLeafDescriptors(from: child))
+    }
+    return result
 }
 
 private func gtkCollectSupportedHostedWidgets(
     from widget: UnsafeMutablePointer<GtkWidget>,
+    underHost: Bool,
     underStatefulHost: Bool,
+    insideLabel: Bool,
     into result: inout [GTK4HostedWidget]
 ) {
     let kind = gtkHostedNodeKind(of: widget)
-    let underStatefulHost = underStatefulHost || GTKViewHost.ownsState(container: widget)
-    var children: [GTK4HostedWidget] = []
-    var child = gtk_widget_get_first_child(widget)
-    while let c = child {
-        gtkCollectSupportedHostedWidgets(from: c, underStatefulHost: underStatefulHost, into: &children)
-        child = gtk_widget_get_next_sibling(c)
-    }
+    let nested = GTKViewHost.owner(ofContainer: widget)
+    let underHost = underHost || nested != nil
+    let underStatefulHost = underStatefulHost || nested?.holdsState == true
     switch kind {
     case .unknown:
-        result += children
+        break
     case .button:
         // A described copy of a stateful view holds fresh state, so its action
         // must not replace the live button's; that host refreshes it itself.
         let slotID = underStatefulHost
             ? GTKButtonBox.foreignSlotID : GTKButtonBox.id(of: widget) ?? 0
-        result.append(GTK4HostedWidget(kind: kind, slotID: slotID, label: children))
+        result.append(GTK4HostedWidget(kind: kind, slotID: slotID,
+                                       isNestedLabelPart: insideLabel && underHost))
     default:
-        result.append(GTK4HostedWidget(kind: kind, slotID: gtkNativeSlotID(for: widget)))
-        result += children
+        result.append(GTK4HostedWidget(kind: kind, slotID: gtkNativeSlotID(for: widget),
+                                       isNestedLabelPart: insideLabel && underHost))
+    }
+    var child = gtk_widget_get_first_child(widget)
+    while let c = child {
+        gtkCollectSupportedHostedWidgets(
+            from: c, underHost: underHost, underStatefulHost: underStatefulHost,
+            insideLabel: insideLabel || kind == .button, into: &result)
+        child = gtk_widget_get_next_sibling(c)
     }
 }
 

@@ -480,12 +480,6 @@ final class GTKButtonBox {
     }
 }
 
-/// An opaque composite anywhere in the tree: a view nothing is known about.
-private func gtkContainsOpaqueNode(_ node: GTK4DescriptorNode) -> Bool {
-    (node.kind == .composite && node.children.isEmpty)
-        || node.children.contains(where: gtkContainsOpaqueNode)
-}
-
 extension Button: GTKRenderable, GTKDescribable {
     public func gtkDescribeNode() -> GTK4DescriptorNode {
         // The title and action are refreshed in place (GTKButtonBox), so a
@@ -493,11 +487,13 @@ extension Button: GTKRenderable, GTKDescribable {
         let title = (label as? Text)?.content
         var children: [GTK4DescriptorNode] = []
         if title == nil {
-            // A label with an undescribed part (an Image, say) can't be
-            // compared; describing it would reject the whole narrow pass, so
-            // such a label is kept as is until the next full rebuild.
-            let described = gtkDescribeView(label)
-            if !gtkContainsOpaqueNode(described) { children = [described] }
+            // An incomplete description can't tell whether the label changed.
+            // Without one, a label that shows text leaves the host without
+            // slots, so it is rebuilt on every change; one that doesn't (an
+            // icon) is kept as is, and only its action is refreshed. Its canvas
+            // payloads are dropped with it, as they must match descriptors.
+            let described = gtkDescribeCapturingCanvasPayloads { gtkDescribeView(label) }.descriptor
+            if described.isComplete { children = [described] }
         }
         return GTK4DescriptorNode(
             kind: .button, typeName: "Button",
