@@ -9,7 +9,9 @@ public enum Win32DescriptorKind: Equatable {
     case background
     case border
     case button
+    case buttonStyle
     case composite
+    case disabled
     case divider
     case font
     case spacer
@@ -151,6 +153,10 @@ public enum Win32DescriptorProps: Equatable {
     case background(Win32ColorDescriptor)
     case border(Win32BorderDescriptor)
     case button(Win32ButtonDescriptor)
+    /// `.buttonStyle()`: a change rebuilds, as styles are applied at creation.
+    case buttonStyle(ButtonStyleType)
+    /// `.disabled()`: a change rebuilds, as the subtree is disabled at creation.
+    case disabled(Bool)
     case font(Win32FontDescriptor)
     case text(Win32TextDescriptor)
     case color(Win32ColorDescriptor)
@@ -962,6 +968,9 @@ private func winUpdateIntent(old: Win32DescriptorNode,
               case let .button(newButton) = new.props,
               oldButton.labelSignature == newButton.labelSignature else { return .none }
         return .buttonTitle
+    case .buttonStyle, .disabled:
+        // Applied when the content is created; no in-place update yet.
+        return .none
     case .color:
         return .colorFill
     case .frame:
