@@ -21,6 +21,24 @@ backend.
 
 ---
 
+## 2026-12-02 — Windows (Win32) — button labels compared by value
+
+- **Shared surface:** the Win32 narrow path (view-host behavior). Core is
+  unchanged. A custom button label that isn't fully described is compared by
+  a signature of its structure and recorded values (`winStructure`,
+  `winLabelIsComparedByValue`), as GTK4 does since #66, #68 and #69. An
+  `Image` is recorded by its symbol or file path, scale and resizability; a
+  `Label` by its title and icon.
+- **Impact:** a button labelled with, for example, `Image(systemName:)` keeps
+  its HWND across updates elsewhere in its host, so a press held on it
+  survives (0 of 3 → 3 of 3). A changed icon or title still rebuilds it. Still
+  rebuilt on any change: labels with a view that has its own state, a decoded
+  image, an `AnyView`, or a slider or button inside; and buttons inside
+  `.buttonStyle()` or `.disabled()`. A file edited on disk under the same path
+  isn't noticed. Web: not checked.
+- **Ping:** Windows (Win32).
+- **Refs:** RFC #73 (step 3 follow-up); `Win32NarrowPathChecksTests`.
+
 ## 2026-12-02 — Windows (Win32) — buttons refreshed in place
 
 - **Shared surface:** the Win32 narrow path (view-host behavior). Core is

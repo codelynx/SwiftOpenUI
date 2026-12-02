@@ -326,7 +326,41 @@ private struct PaddedLabelButtonView: View {
     }
 }
 
+private struct SwitchingImageButtonView: View {
+    let probe: Probe
+    @State var n = 0
+    var body: some View {
+        let _ = probe.capture($n)
+        let v = n
+        Button(action: { probe.tapped = v }) {
+            Image(systemName: n == 0 ? "star" : "heart").padding(8)
+        }
+    }
+}
+
+private struct LabelLabelButtonView: View {
+    let probe: Probe
+    @State var n = 0
+    var body: some View {
+        let _ = probe.capture($n)
+        let v = n
+        Button(action: { probe.tapped = v }) { Label("L\(n)", systemImage: "star") }
+    }
+}
+
 // MARK: - Check B views
+
+private struct HoldImageButtonView: View {
+    let probe: Probe
+    @State var n = 0
+    var body: some View {
+        let _ = probe.capture($n)
+        HStack {
+            Text("tick \(n)")
+            Button(action: { probe.taps += 1 }) { Image(systemName: "star").padding(8) }
+        }
+    }
+}
 
 private struct HoldButtonView: View {
     let probe: Probe
@@ -547,7 +581,52 @@ final class Win32NarrowPathChecksTests: XCTestCase {
 
     func testCheckBPressHeldAcrossTicks() {
         let p = Probe()
-        let root = winRenderView(HoldButtonView(probe: p), in: testContext())!
+        let survived = holdButtonAcrossTicks(HoldButtonView(probe: p), probe: p)
+        report("B press held across ticks: taps \(p.taps) of 3; button HWND survived \(survived) of 3")
+        XCTAssertEqual(p.taps, 3)
+    }
+
+    func testPressHeldOnImageLabelButtonAcrossTicks() {
+        // An Image isn't described; its label is compared by signature.
+        let p = Probe()
+        let survived = holdButtonAcrossTicks(HoldImageButtonView(probe: p), probe: p)
+        report("B press held on Image label across ticks: taps \(p.taps) of 3; button HWND survived \(survived) of 3")
+        XCTAssertEqual(p.taps, 3)
+        XCTAssertEqual(survived, 3)
+    }
+
+    func testChangedImageLabelRebuildsButton() {
+        let p = Probe()
+        let root = winRenderView(SwitchingImageButtonView(probe: p), in: testContext())!
+        let before = customButtons(in: root).first!
+        p.n.wrappedValue = 1
+        pump()
+        let after = customButtons(in: root).first!
+        click(after)
+        report("A | Button { Image(n == 0 ? star : heart) } | rebuilt=\(after != before) v=\(String(describing: p.tapped))")
+        XCTAssertNotEqual(after, before, "a different icon must be rendered, so the button is rebuilt")
+        XCTAssertEqual(p.tapped, 1)
+    }
+
+    func testChangedLabelTitleRebuildsButton() {
+        let p = Probe()
+        let root = winRenderView(LabelLabelButtonView(probe: p), in: testContext())!
+        let before = customButtons(in: root).first!
+        p.n.wrappedValue = 1
+        pump()
+        let after = customButtons(in: root).first!
+        let shown = descendants(of: after).first { className(of: $0) == "Static" }.map(windowText) ?? "<none>"
+        click(after)
+        report("A | Button { Label(\"L\\(n)\", systemImage:) } | shown=\"\(shown)\" rebuilt=\(after != before) v=\(String(describing: p.tapped))")
+        XCTAssertNotEqual(after, before)
+        XCTAssertTrue(shown.hasSuffix("L1"), "shown: \(shown)")
+        XCTAssertEqual(p.tapped, 1)
+    }
+
+    /// Press the first custom-label button, tick 8 times, release; 3 times.
+    /// Returns how many times the pressed HWND survived the ticks.
+    private func holdButtonAcrossTicks<V: View>(_ view: V, probe p: Probe) -> Int {
+        let root = winRenderView(view, in: testContext())!
         var survived = 0
         for _ in 0..<3 {
             let button = customButtons(in: root).first!
@@ -563,8 +642,7 @@ final class Win32NarrowPathChecksTests: XCTestCase {
             SendMessageW(current, UINT(WM_LBUTTONUP), 0, lParam(x: 5, y: 5))
             pump(timeoutMs: 5)
         }
-        report("B press held across ticks: taps \(p.taps) of 3; button HWND survived \(survived) of 3")
-        XCTAssertEqual(p.taps, 3)
+        return survived
     }
 
     private func dragSlider<V: View>(_ view: V, probe p: Probe, name: String) {
