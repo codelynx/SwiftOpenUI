@@ -284,9 +284,13 @@ func winLeafValue(_ view: some View) -> String? {
     switch image.source {
     case .systemName, .materialSymbol, .filePath:
         return String(reflecting: (image.source, image.scale, image.isResizable))
-    case .decoded:
-        // The pixels aren't recorded.
-        return nil
+    case let .decoded(pixels, width, height, format):
+        // Pixels by a hash of every byte: `Data.hashValue` covers only a
+        // prefix. About 1 ms per 4 MB, on every describe (#78).
+        var hasher = Hasher()
+        pixels.withUnsafeBytes { hasher.combine(bytes: $0) }
+        return String(reflecting: ("decoded", width, height, format, pixels.count,
+                                   hasher.finalize(), image.scale, image.isResizable))
     }
 }
 
