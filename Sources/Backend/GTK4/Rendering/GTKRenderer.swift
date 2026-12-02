@@ -2005,7 +2005,9 @@ private func gtkComputedLayoutChildren(
     var children: [UnsafeMutablePointer<GtkWidget>] = []
     var child = gtk_widget_get_first_child(widget)
     while let current = child {
-        children.append(current)
+        // As GtkFixed and GtkBox do: hidden children and popovers (a context
+        // menu's, attached to the container) aren't laid out.
+        if gtk_widget_should_layout(current) != 0 { children.append(current) }
         child = gtk_widget_get_next_sibling(current)
     }
     return children
@@ -2101,6 +2103,9 @@ private func gtkChangeFrameSlot(_ wrapper: UnsafeMutablePointer<GtkWidget>) {
     let focusInContent = focus.map { $0 == content || gtk_widget_is_ancestor($0, content) != 0 } ?? false
     g_object_ref(gpointer(content))
     gtk_swift_detach_child(content)
+    // The new slot takes the old one's place among the wrapper's children,
+    // which can include a popover.
+    let previous = gtk_widget_get_prev_sibling(oldSlot)
     gtk_box_remove(boxPointer(wrapper), oldSlot)
     let slot: UnsafeMutablePointer<GtkWidget>
     if let clipSize {
@@ -2109,11 +2114,14 @@ private func gtkChangeFrameSlot(_ wrapper: UnsafeMutablePointer<GtkWidget>) {
         slot = gtkFrameSlot()
         gtk_box_append(boxPointer(slot), content)
     }
-    gtk_box_append(boxPointer(wrapper), slot)
+    gtk_box_insert_child_after(boxPointer(wrapper), slot, previous)
     g_object_unref(gpointer(content))
     context.clipSize = clipSize
     gtk_widget_queue_resize(wrapper)
     if focusInContent, let focus { _ = gtk_widget_grab_focus(focus) }
+    // A viewport scrolls to a control focused inside it, but only once it
+    // has been laid out: reveal whatever has focus then.
+    if clipSize != nil { gtk_swift_clip_window_reveal_focus(slot) }
 }
 
 private func gtkMeasureWidgetNaturalSize(_ widget: UnsafeMutablePointer<GtkWidget>) -> ViewSize {

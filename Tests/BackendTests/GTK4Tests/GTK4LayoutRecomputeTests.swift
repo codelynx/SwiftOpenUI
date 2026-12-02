@@ -114,7 +114,11 @@ final class GTK4LayoutRecomputeTests: XCTestCase {
                 let focused = try XCTUnwrap(firstButton(in: content))
                 _ = gtk_widget_grab_focus(focused)
                 Probe.binding?.wrappedValue = 1
-                for _ in 0..<40 { spin(); usleep(10_000) }
+                // The frame clock lays the window out, then the slot changes
+                // at idle.
+                // Tab may come before the new viewport is laid out.
+                waitUntil { descendant(of: content, typeName: "GtkViewport") != nil }
+                XCTAssertNotNil(descendant(of: content, typeName: "GtkViewport"), "the frame clips")
                 XCTAssertEqual(gtk_window_get_focus(windowPointer(window)), focused)
             }
             var found: [Widget] = []
@@ -129,7 +133,13 @@ final class GTK4LayoutRecomputeTests: XCTestCase {
             _ = gtk_widget_grab_focus(found[0])
             _ = gtk_widget_child_focus(window, GTK_DIR_TAB_FORWARD)
             _ = gtk_widget_child_focus(window, GTK_DIR_TAB_FORWARD)
-            for _ in 0..<40 { spin(); usleep(10_000) }
+            // The viewport scrolls on a later frame.
+            func inView() -> Bool {
+                var b = graphene_rect_t()
+                return gtk_widget_compute_bounds(found[2], frame, &b) != 0
+                    && b.origin.y >= 0 && b.origin.y + b.size.height <= Float(gtk_widget_get_height(frame))
+            }
+            waitUntil(inView)
             // The window isn't active in a headless session, so has_focus is
             // false; the window's focus widget is what keyboard input reaches.
             XCTAssertEqual(gtk_window_get_focus(windowPointer(window)), found[2],
@@ -140,6 +150,41 @@ final class GTK4LayoutRecomputeTests: XCTestCase {
             XCTAssertLessThanOrEqual(bounds.origin.y + bounds.size.height,
                                      Float(gtk_widget_get_height(frame)), "startsClipped: \(startsClipped)")
         }
+    }
+
+    /// A control that has focus when its frame starts clipping is scrolled
+    /// into view once the new slot is laid out.
+    func testFocusedControlStaysVisibleWhenFrameStartsClipping() throws {
+        Probe.binding = nil
+        let view = Stateful(initial: 0) { n in
+            VStack(spacing: 8) {
+                Text(n == 0 ? "" : "a\nb\nc\nd\ne\nf\ng\nh")
+                Button("First") {}
+                Button("Second") {}
+                Button("Third") {}
+            }
+            .frame(width: 120, height: 160, alignment: .topLeading)
+        }
+        let content = widgetFromOpaque(gtkRenderView(view))
+        let window = try presentedWindow(content)
+        defer { gtk_window_destroy(windowPointer(window)); spin() }
+        var found: [Widget] = []
+        walk(content) {
+            if String(cString: g_type_name(gtk_swift_get_widget_type($0))) == "GtkButton" { found.append($0) }
+        }
+        XCTAssertEqual(found.count, 3)
+        _ = gtk_widget_grab_focus(found[2])
+        Probe.binding?.wrappedValue = 1
+        func visible() -> Bool {
+            guard let frame = frameWrapper(of: found[2], in: content) else { return false }
+            var b = graphene_rect_t()
+            return gtk_widget_compute_bounds(found[2], frame, &b) != 0
+                && b.origin.y >= 0 && b.origin.y + b.size.height <= Float(gtk_widget_get_height(frame))
+        }
+        waitUntil { descendant(of: content, typeName: "GtkViewport") != nil && visible() }
+        XCTAssertNotNil(descendant(of: content, typeName: "GtkViewport"), "the frame clips")
+        XCTAssertEqual(gtk_window_get_focus(windowPointer(window)), found[2])
+        XCTAssertTrue(visible(), "the focused button is scrolled into view")
     }
 
     /// A frame that keeps clipping while its clip size changes keeps its
@@ -161,15 +206,59 @@ final class GTK4LayoutRecomputeTests: XCTestCase {
         gtk_adjustment_set_value(adjustment, 80)
         XCTAssertEqual(gtk_adjustment_get_value(adjustment), 80)
         Probe.binding?.wrappedValue = 1
-        for _ in 0..<40 { spin(); usleep(10_000) }
+        waitUntil { label(in: content, text: word(1)).map { gtk_widget_get_width($0) > 100 } ?? false }
         let after = try XCTUnwrap(descendant(of: content, typeName: "GtkScrolledWindow"))
         let afterAdjustment = try XCTUnwrap(gtk_scrolled_window_get_vadjustment(OpaquePointer(after)))
         XCTAssertEqual(gtk_adjustment_get_value(afterAdjustment), 80)
         XCTAssertEqual(after, scrolled, "the clipping slot is kept")
         var bounds = graphene_rect_t()
-        let label = try XCTUnwrap(label(in: content, text: word(1)))
-        XCTAssertNotEqual(gtk_widget_compute_bounds(label, content, &bounds), 0)
+        let wide = try XCTUnwrap(label(in: content, text: word(1)))
+        XCTAssertNotEqual(gtk_widget_compute_bounds(wide, content, &bounds), 0)
         XCTAssertEqual(bounds.size.width, 165, accuracy: 1, "the content has its new width")
+    }
+
+    /// A context menu's popover is attached to the widget it is on, here the
+    /// layout container. It isn't laid out, as with GtkFixed.
+    func testContextMenuPopoverIsNotLaidOut() throws {
+        func width<V: View>(_ view: V) throws -> gint {
+            let root = try render(view)
+            defer { g_object_unref(gpointer(root)) }
+            var natural: gint = 0
+            gtk_widget_measure(root, GTK_ORIENTATION_HORIZONTAL, -1, nil, &natural, nil, nil)
+            return natural
+        }
+        XCTAssertEqual(
+            try width(HStack(spacing: 8) { Text("A"); Text("B") }.contextMenu { MenuItem("Copy") {} }),
+            try width(HStack(spacing: 8) { Text("A"); Text("B") }))
+    }
+
+    /// A frame with a context menu starts and stops clipping.
+    func testFrameWithContextMenuFollowsTextCrossingItsSize() throws {
+        for (from, to) in [(0, 1), (1, 0)] {
+            try check(from: from, to: to) { n in
+                VStack {
+                    Text(word(n)).frame(width: 100, height: 40, alignment: .trailing)
+                        .contextMenu { MenuItem("Copy") {} }
+                }
+            }
+            // The text has its own state inside the frame, so the frame and
+            // its popover stay while the text changes.
+            Probe.binding = nil
+            func make(_ initial: Int) -> some View {
+                Stateful(initial: initial) { n in Text(word(n)) }
+                    .frame(width: 100, height: 40, alignment: .trailing)
+                    .contextMenu { MenuItem("Copy") {} }
+            }
+            let root = try render(make(from))
+            defer { g_object_unref(gpointer(root)) }
+            Probe.binding?.wrappedValue = to
+            spin()
+            _ = positions(in: root)
+            spin()
+            let fresh = try render(make(to))
+            defer { g_object_unref(gpointer(fresh)) }
+            XCTAssertEqual(positions(in: root), positions(in: fresh), "\(from) → \(to)")
+        }
     }
 
     /// Children are placed at the shared layout's origins, half points
@@ -266,9 +355,11 @@ private typealias Widget = UnsafeMutablePointer<GtkWidget>
 
 private struct Frame: Equatable, CustomStringConvertible {
     let x, y, width, height: Int
-    /// An ancestor clips it.
-    let clipped: Bool
-    var description: String { "(\(x), \(y), \(width)×\(height)\(clipped ? ", clipped" : ""))" }
+    /// The size of the nearest ancestor that clips it, if any.
+    let clip: [Int]?
+    var description: String {
+        "(\(x), \(y), \(width)×\(height)\(clip.map { ", clipped to \($0[0])×\($0[1])" } ?? ""))"
+    }
 }
 
 private func render<V: View>(_ view: V) throws -> Widget {
@@ -278,6 +369,17 @@ private func render<V: View>(_ view: V) throws -> Widget {
     let widget = widgetFromOpaque(gtkRenderView(view))
     g_object_ref_sink(gpointer(widget))
     return widget
+}
+
+/// Runs the main loop until `condition` holds, for at most two seconds: the
+/// frame clock of a presented window runs on its own schedule.
+private func waitUntil(_ condition: () -> Bool) {
+    let deadline = Date().addingTimeInterval(2)
+    while !condition(), Date() < deadline {
+        spin()
+        usleep(5_000)
+    }
+    spin()
 }
 
 private func spin() {
@@ -293,13 +395,15 @@ private func walk(_ widget: Widget, _ visit: (Widget) -> Void) {
     }
 }
 
-private func isClipped(_ widget: Widget, below root: Widget) -> Bool {
+private func clipSize(of widget: Widget, below root: Widget) -> [Int]? {
     var ancestor = gtk_widget_get_parent(widget)
     while let current = ancestor, current != root {
-        if gtk_widget_get_overflow(current) == GTK_OVERFLOW_HIDDEN { return true }
+        if gtk_widget_get_overflow(current) == GTK_OVERFLOW_HIDDEN {
+            return [Int(gtk_widget_get_width(current)), Int(gtk_widget_get_height(current))]
+        }
         ancestor = gtk_widget_get_parent(current)
     }
-    return false
+    return nil
 }
 
 private func windowPointer(_ widget: Widget) -> UnsafeMutablePointer<GtkWindow> {
@@ -375,7 +479,7 @@ private func positions(in root: Widget) -> [String: Frame] {
         result[String(cString: text)] = Frame(
             x: Int(bounds.origin.x.rounded()), y: Int(bounds.origin.y.rounded()),
             width: Int(bounds.size.width.rounded()), height: Int(bounds.size.height.rounded()),
-            clipped: isClipped(widget, below: root))
+            clip: clipSize(of: widget, below: root))
     }
     return result
 }

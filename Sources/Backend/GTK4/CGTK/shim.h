@@ -196,6 +196,33 @@ gtk_swift_clip_window_new(GtkWidget *child, int width, int height) {
     return scrolled;
 }
 
+// Once the clip window's viewport has been laid out, scroll the window's
+// focus widget into view if it is inside. A viewport scrolls to a newly
+// focused child itself, but not to one that had focus before the viewport
+// was laid out. Gives up after 60 frames without a size.
+static gboolean
+gtk_swift_clip_window_reveal_tick(GtkWidget *viewport, GdkFrameClock *clock, gpointer data) {
+    (void)clock;
+    guint *frames = data;
+    if (gtk_widget_get_width(viewport) <= 0 || gtk_widget_get_height(viewport) <= 0) {
+        return ++*frames < 60 ? G_SOURCE_CONTINUE : G_SOURCE_REMOVE;
+    }
+    GtkRoot *root = gtk_widget_get_root(viewport);
+    GtkWidget *focus = root ? gtk_root_get_focus(root) : NULL;
+    if (focus && gtk_widget_is_ancestor(focus, viewport)) {
+        gtk_viewport_scroll_to(GTK_VIEWPORT(viewport), focus, NULL);
+    }
+    return G_SOURCE_REMOVE;
+}
+
+static inline void
+gtk_swift_clip_window_reveal_focus(GtkWidget *scrolled) {
+    GtkWidget *viewport = gtk_scrolled_window_get_child(GTK_SCROLLED_WINDOW(scrolled));
+    if (viewport == NULL) return;
+    gtk_widget_add_tick_callback(viewport, gtk_swift_clip_window_reveal_tick,
+                                 g_new0(guint, 1), g_free);
+}
+
 // Take `child` out of its parent, whether a box or a viewport.
 static inline void
 gtk_swift_detach_child(GtkWidget *child) {
