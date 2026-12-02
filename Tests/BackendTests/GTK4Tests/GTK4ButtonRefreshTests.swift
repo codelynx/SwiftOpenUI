@@ -109,6 +109,8 @@ final class GTK4ButtonRefreshTests: XCTestCase {
         try check("padded icon in a frame", Image(systemName: "star").padding(8).frame(width: 60, height: 40))
         try check("icon and fixed text", HStack { Image(systemName: "star"); Text("Save").padding(2) })
         try check("label", Label("Save", systemImage: "star"))
+        try check("file label", Label("Save", image: "/nonexistent/a.png"))
+        try check("padded file image", Image(filePath: "/nonexistent/a.png").padding(8))
     }
 
     /// A canvas's drawing can't be compared, so a label with one is rebuilt
@@ -155,6 +157,13 @@ final class GTK4ButtonRefreshTests: XCTestCase {
             Button(action: {}) { Label("Save \(t)", systemImage: "star") } }
         try check("label icon") { t in
             Button(action: {}) { Label("Save", systemImage: t.count == 1 ? "star" : "heart") } }
+        // Issue #67: file-backed labels, compared by path.
+        try check("file label title") { t in
+            Button(action: {}) { Label("Save \(t)", image: "/nonexistent/a.png") } }
+        try check("file label icon") { t in
+            Button(action: {}) { Label("Save", image: t.count == 1 ? "/nonexistent/a.png" : "/nonexistent/b.png") } }
+        try check("file image") { t in
+            Button(action: {}) { Image(filePath: t.count == 1 ? "/nonexistent/a.png" : "/nonexistent/b.png") } }
         try check("padded icon") { t in
             Button(action: {}) { Image(systemName: t.count == 1 ? "star" : "heart").padding(8) } }
         // Not compared by value: leaves without a description that show text
