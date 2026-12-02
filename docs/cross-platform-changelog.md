@@ -21,6 +21,23 @@ backend.
 
 ---
 
+## 2026-12-02 — Windows (Win32) — buttons refreshed in place
+
+- **Shared surface:** the Win32 narrow path (view-host behavior). Core is
+  unchanged. `Button` now has a Win32 descriptor (`.button`): a plain `Text`
+  label is its title, any other label is described as children. Every narrow
+  pass installs the current action on each kept button, and a changed title
+  in place. This is RFC #73 step 3, the Win32 counterpart of GTK4's #61.
+- **Impact:** a host containing a button no longer rebuilds on every change,
+  so a press held across an update survives (check B: 0 of 3 → 3 of 3, #72).
+  Check A stays correct, now with the button HWND kept. Still rebuilt: labels
+  the descriptor can't see into (an `Image`, a nested stateful view, a
+  `.buttonStyle()` or `.disabled()` wrapper). A slider drag still freezes the
+  rest of its host until release (RFC #73 step 4). Keyboard shortcuts now run
+  the button's current action. Web: not checked.
+- **Ping:** Windows (Win32).
+- **Refs:** issue #72; RFC #73; `Win32NarrowPathChecksTests`.
+
 ## 2026-12-02 — Windows (Win32) — layouts follow children that change size; GTK4 checks run
 
 - **Shared surface:** the Win32 counterpart of the 2026-12-01 GTK4 entry. Core

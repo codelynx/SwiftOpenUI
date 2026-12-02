@@ -3,7 +3,8 @@
 > **Status: run on Windows, 2026-12-02** (`develop` @ `d48892b`). Check 1
 > reproduced (#71, fixed by the layout propagation in
 > `Win32NaturalSize.swift`); check A didn't; check B's held press did (#72,
-> open). Results are in RFC #59's thread and `docs/cross-platform-changelog.md`;
+> fixed by refreshing buttons in place). Results are in RFC #59's thread and
+> `docs/cross-platform-changelog.md`;
 > the fix direction is RFC #73. The notes below are the original handoff, from
 > reading `develop` @ `2b31b3d`; the GTK4 numbers were measured on Linux
 > (GTK 4.22.4).

@@ -316,6 +316,16 @@ private struct BoldTextAndButtonView: View {
     }
 }
 
+private struct PaddedLabelButtonView: View {
+    let probe: Probe
+    @State var n = 0
+    var body: some View {
+        let _ = probe.capture($n)
+        let v = n
+        Button(action: { probe.tapped = v }) { Text("L\(n)").padding(4) }
+    }
+}
+
 // MARK: - Check B views
 
 private struct HoldButtonView: View {
@@ -463,64 +473,79 @@ final class Win32NarrowPathChecksTests: XCTestCase {
 
     // MARK: Check A
 
-    func testCheckATitleButton() {
-        let p = Probe()
-        let root = winRenderView(TitleButtonView(probe: p), in: testContext())!
+    /// Render, set n = 1, click the (first) flat button. Returns the button
+    /// after the change and whether it is the same HWND as before.
+    private func changeAndClickFlatButton<V: View>(_ view: V, probe p: Probe)
+        -> (root: HWND, button: (hwnd: HWND, state: FlatButtonState), kept: Bool) {
+        let root = winRenderView(view, in: testContext())!
+        let before = flatButtons(in: root).first!.hwnd
         p.n.wrappedValue = 1
         pump()
         let button = flatButtons(in: root).first!
         click(button.hwnd)
-        report("A Button(\"Count: \\(n)\") title=\"\(button.state.title)\" tapped=\(String(describing: p.tapped))")
-        XCTAssertEqual(button.state.title, "Count: 1")
+        return (root, button, button.hwnd == before)
+    }
+
+    func testCheckATitleButton() {
+        let p = Probe()
+        let r = changeAndClickFlatButton(TitleButtonView(probe: p), probe: p)
+        report("A | Button(\"Count: \\(n)\") | title=\"\(r.button.state.title)\" tapped=\(String(describing: p.tapped)) kept=\(r.kept)")
+        XCTAssertEqual(r.button.state.title, "Count: 1")
         XCTAssertEqual(p.tapped, 1)
+        XCTAssertTrue(r.kept, "the button should be refreshed in place, not rebuilt")
     }
 
     func testCheckACustomLabelButton() {
-        let p = Probe()
-        let root = winRenderView(CustomLabelButtonView(probe: p), in: testContext())!
-        p.n.wrappedValue = 1
-        pump()
         // A plain Text label takes createNativeButton (flat D2D button), not
         // the custom-label container.
-        let button = flatButtons(in: root).first!
-        click(button.hwnd)
-        report("A | Button { Text(\"C\\(n)\") } | title=\"\(button.state.title)\" tapped=\(String(describing: p.tapped))")
-        XCTAssertEqual(button.state.title, "C1")
+        let p = Probe()
+        let r = changeAndClickFlatButton(CustomLabelButtonView(probe: p), probe: p)
+        report("A | Button { Text(\"C\\(n)\") } | title=\"\(r.button.state.title)\" tapped=\(String(describing: p.tapped)) kept=\(r.kept)")
+        XCTAssertEqual(r.button.state.title, "C1")
         XCTAssertEqual(p.tapped, 1)
+        XCTAssertTrue(r.kept)
     }
 
     func testCheckATextAndButton() {
         let p = Probe()
-        let root = winRenderView(TextAndButtonView(probe: p), in: testContext())!
-        p.n.wrappedValue = 1
-        pump()
-        let text = staticLabel(prefix: "T", in: root).map(windowText) ?? "<none>"
-        let button = flatButtons(in: root).first!
-        click(button.hwnd)
-        report("A Text+Button text=\"\(text)\" title=\"\(button.state.title)\" v=\(String(describing: p.tapped))")
+        let r = changeAndClickFlatButton(TextAndButtonView(probe: p), probe: p)
+        let text = staticLabel(prefix: "T", in: r.root).map(windowText) ?? "<none>"
+        report("A | Text + Button | text=\"\(text)\" title=\"\(r.button.state.title)\" v=\(String(describing: p.tapped)) kept=\(r.kept)")
         XCTAssertEqual(text, "T1")
-        XCTAssertEqual(button.state.title, "B1")
-        XCTAssertEqual(p.tapped, 1)
+        XCTAssertEqual(r.button.state.title, "B1")
+        XCTAssertEqual(p.tapped, 1, "the action must be the one captured with v = 1")
+        XCTAssertTrue(r.kept)
     }
 
     func testCheckABoldTextAndButton() {
         let p = Probe()
-        let root = winRenderView(BoldTextAndButtonView(probe: p), in: testContext())!
+        let r = changeAndClickFlatButton(BoldTextAndButtonView(probe: p), probe: p)
+        let text = staticLabel(prefix: "X", in: r.root).map(windowText) ?? "<none>"
+        report("A | bold Text + Button | text=\"\(text)\" title=\"\(r.button.state.title)\" tapped=\(String(describing: p.tapped)) kept=\(r.kept)")
+        XCTAssertEqual(text, "X1")
+        XCTAssertEqual(r.button.state.title, "B1")
+        XCTAssertEqual(p.tapped, 1)
+        XCTAssertFalse(r.kept, ".bold() is opaque, so the host still rebuilds fully")
+    }
+
+    func testCustomLabelButtonRefreshesActionInPlace() {
+        let p = Probe()
+        let root = winRenderView(PaddedLabelButtonView(probe: p), in: testContext())!
+        let before = customButtons(in: root).first!
         p.n.wrappedValue = 1
         pump()
-        let text = staticLabel(prefix: "X", in: root).map(windowText) ?? "<none>"
-        let button = flatButtons(in: root).first!
-        click(button.hwnd)
-        report("A bold Text+Button text=\"\(text)\" title=\"\(button.state.title)\" tapped=\(String(describing: p.tapped))")
-        XCTAssertEqual(text, "X1")
-        XCTAssertEqual(button.state.title, "B1")
-        XCTAssertEqual(p.tapped, 1)
+        let button = customButtons(in: root).first!
+        let label = staticLabel(prefix: "L", in: root).map(windowText) ?? "<none>"
+        click(button)
+        report("A | Button { Text(\"L\\(n)\").padding(4) } | label=\"\(label)\" v=\(String(describing: p.tapped)) kept=\(button == before)")
+        XCTAssertEqual(button, before)
+        XCTAssertEqual(label, "L1")
+        XCTAssertEqual(p.tapped, 1, "the action must be the one captured with v = 1")
     }
 
     // MARK: Check B (message-level: WM_LBUTTONDOWN, ticks, WM_LBUTTONUP)
 
-    func testCheckBPressHeldAcrossTicks() throws {
-        throw XCTSkip("#72: a host with a Button rebuilds fully, destroying a held button (0 of 3 taps)")
+    func testCheckBPressHeldAcrossTicks() {
         let p = Probe()
         let root = winRenderView(HoldButtonView(probe: p), in: testContext())!
         var survived = 0

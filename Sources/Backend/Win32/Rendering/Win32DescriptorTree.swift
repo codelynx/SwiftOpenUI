@@ -8,6 +8,7 @@ import CWin32
 public enum Win32DescriptorKind: Equatable {
     case background
     case border
+    case button
     case composite
     case divider
     case font
@@ -25,6 +26,23 @@ public enum Win32DescriptorKind: Equatable {
 
 public struct Win32TextDescriptor: Equatable {
     public let content: String
+}
+
+/// A `Button`. `title` is set for a plain `Text` label (a flat button);
+/// a custom label is described as the node's children instead.
+public struct Win32ButtonDescriptor: Equatable {
+    public let title: String?
+    /// The action, bound to the environment it was described in. Not
+    /// compared: closures have no identity, so every narrow pass installs
+    /// the latest one on the kept button (#72).
+    public let action: () -> Void
+
+    public init(title: String?, action: @escaping () -> Void) {
+        self.title = title
+        self.action = action
+    }
+
+    public static func == (lhs: Self, rhs: Self) -> Bool { lhs.title == rhs.title }
 }
 
 public struct Win32ColorDescriptor: Equatable {
@@ -108,6 +126,7 @@ public enum Win32DescriptorProps: Equatable {
     case none
     case background(Win32ColorDescriptor)
     case border(Win32BorderDescriptor)
+    case button(Win32ButtonDescriptor)
     case font(Win32FontDescriptor)
     case text(Win32TextDescriptor)
     case color(Win32ColorDescriptor)
@@ -231,6 +250,7 @@ public enum Win32DescriptorUpdateIntent: Equatable {
     case none
     case backgroundColor
     case borderStyle
+    case buttonTitle
     case colorFill
     case fontStyle
     case frameLayout
@@ -426,11 +446,12 @@ public func winCanApplyTextColorHostMutation(plan: Win32DescriptorPlan) -> Bool 
         }
         return plan.children.allSatisfy(winCanApplyTextColorHostMutation)
     case .update:
-        // Host gate stays narrow: textContent + colorFill only.
+        // Host gate stays narrow: textContent, colorFill and buttonTitle only.
         // Other intents (sliderValue, paddingLayout, fontStyle) are recognized
         // by the descriptor layer but NOT eligible for the narrow mutation path
         // until real Win32 mutation hooks exist for them.
-        guard plan.updateIntent == .textContent || plan.updateIntent == .colorFill else {
+        guard plan.updateIntent == .textContent || plan.updateIntent == .colorFill
+                || plan.updateIntent == .buttonTitle else {
             return false
         }
         return plan.children.allSatisfy(winCanApplyTextColorHostMutation)
@@ -585,17 +606,24 @@ public func winApplyHook(action: Win32ExecutorAction) -> Win32HookResult {
 /// Validate that all update actions have live native HWNDs before mutation.
 /// Mirrors GTK4's gtkAllSlotsValid — prevents writing to destroyed HWNDs.
 public func winAllSlotsValid(action: Win32ExecutorAction) -> Bool {
+    // A kept button always needs its slot: its action is refreshed on every
+    // narrow pass, and without the slot it would keep a stale one.
+    let needsSlot: Bool
     switch action.kind {
     case .update:
-        if action.updateIntent == .textContent || action.updateIntent == .colorFill {
-            guard let slotID = action.resultingNode.nativeSlotID ?? action.previousNode?.nativeSlotID,
-                  let hwnd = HWND(bitPattern: slotID),
-                  IsWindow(hwnd) else {
-                return false
-            }
+        needsSlot = action.updateIntent == .textContent || action.updateIntent == .colorFill
+            || action.currentDescriptor.kind == .button
+    case .keep:
+        needsSlot = action.currentDescriptor.kind == .button
+    case .create, .replace:
+        needsSlot = false
+    }
+    if needsSlot {
+        guard let slotID = action.resultingNode.nativeSlotID ?? action.previousNode?.nativeSlotID,
+              let hwnd = HWND(bitPattern: slotID),
+              IsWindow(hwnd) else {
+            return false
         }
-    case .keep, .create, .replace:
-        break
     }
     return action.children.allSatisfy(winAllSlotsValid)
 }
@@ -672,6 +700,8 @@ private func winApplyHook(action: Win32ExecutorAction,
             return winApplySliderValueHook(action: action, performMutation: performMutation)
         case .textContent:
             return winApplyTextContentHook(action: action, performMutation: performMutation)
+        case .buttonTitle:
+            return winApplyKeepHook(action: action, performMutation: performMutation)
         case .vStackLayout:
             return winApplyVStackLayoutHook(action: action, performMutation: performMutation)
         case .zStackLayout:
@@ -778,6 +808,8 @@ private func winHostedNodeKind(for descriptorKind: Win32DescriptorKind) -> Win32
         return .text
     case .color:
         return .color
+    case .button:
+        return .button
     default:
         return nil
     }
@@ -785,7 +817,7 @@ private func winHostedNodeKind(for descriptorKind: Win32DescriptorKind) -> Win32
 
 private func winSupportsNativeSlotCapture(_ kind: Win32HostedNodeKind) -> Bool {
     switch kind {
-    case .text, .color:
+    case .text, .color, .button:
         return true
     default:
         return false
@@ -809,6 +841,8 @@ private func winUpdateIntent(old: Win32DescriptorNode,
         return .backgroundColor
     case .border:
         return .borderStyle
+    case .button:
+        return .buttonTitle
     case .color:
         return .colorFill
     case .frame:
@@ -858,13 +892,21 @@ private func winApplyCreateHook(action: Win32ExecutorAction,
 
 private func winApplyKeepHook(action: Win32ExecutorAction,
                               performMutation: Bool) -> Win32HookResult {
+    // A kept button gets its current title and action (#72).
+    var refreshed = true
+    if performMutation, case let .button(button) = action.currentDescriptor.props {
+        refreshed = action.resultingNode.nativeSlotID.flatMap { HWND(bitPattern: $0) }
+            .map { winRefreshButton($0, title: button.title, action: button.action) } ?? false
+    }
     let childResults = action.children.map { winApplyHook(action: $0, performMutation: performMutation) }
+    let isButtonTitleUpdate = action.kind == .update && action.updateIntent == .buttonTitle
     return Win32HookResult(
         identity: action.identity,
-        kind: .noOp,
+        kind: isButtonTitleUpdate ? .updated : .noOp,
+        updateIntent: isButtonTitleUpdate ? .buttonTitle : .none,
         currentDescriptor: action.currentDescriptor,
         previousDescriptor: action.previousDescriptor,
-        mutationSucceeded: childResults.allSatisfy(winHookMutationSucceeded),
+        mutationSucceeded: refreshed && childResults.allSatisfy(winHookMutationSucceeded),
         children: childResults
     )
 }
