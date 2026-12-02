@@ -1081,3 +1081,101 @@ final class Win32ChildHostBoundaryTests: XCTestCase {
         XCTAssertEqual(shown, "t1 c0")
     }
 }
+
+// MARK: - Keyboard focus across a full rebuild (#81)
+
+/// `.bold()` is opaque, so each tick takes a full rebuild.
+private struct FocusAcrossRebuildView: View {
+    let probe: Probe
+    let insertBefore: Bool
+    @State var n = 0
+    var body: some View {
+        let _ = probe.capture($n)
+        VStack {
+            Text("tick \(n)").bold()
+            if insertBefore && n > 0 {
+                Button("New") {}
+            }
+            Button("A") {}
+            Button("B") {}
+        }
+    }
+}
+
+private struct CustomFocusView: View {
+    let probe: Probe
+    @State var n = 0
+    var body: some View {
+        let _ = probe.capture($n)
+        VStack {
+            if n > 0 {
+                Button(action: {}) { Text("New").padding(4) }
+            }
+            Button(action: {}) { Text("A").padding(4) }
+            Button(action: {}) { Text("B").padding(4) }
+        }
+    }
+}
+
+final class Win32FocusAcrossRebuildTests: XCTestCase {
+    override func tearDown() {
+        super.tearDown()
+        cleanupChildren()
+    }
+
+    private func focusedTitle(in root: HWND) -> String {
+        guard let focused = GetFocus() else { return "<none>" }
+        return flatButtons(in: root).first { $0.hwnd == focused }?.state.title ?? "<not a button>"
+    }
+
+    private func run(insertBefore: Bool) -> (before: String, after: String, rebuilt: Bool) {
+        let p = Probe()
+        let root = winRenderView(FocusAcrossRebuildView(probe: p, insertBefore: insertBefore), in: testContext())!
+        ShowWindow(GetAncestor(root, UINT(GA_ROOT)), SW_SHOW)
+        let b = flatButtons(in: root).first { $0.state.title == "B" }!.hwnd
+        SetFocus(b)
+        let before = focusedTitle(in: root)
+        p.n.wrappedValue = 1
+        pump()
+        return (before, focusedTitle(in: root), !IsWindow(b))
+    }
+
+    func testFocusStaysOnButtonAcrossFullRebuild() {
+        let r = run(insertBefore: false)
+        print("NARROW-CHECK | #81 | focus on B, full rebuild | \(r.before) -> \(r.after) rebuilt=\(r.rebuilt)")
+        XCTAssertEqual(r.before, "B")
+        XCTAssertTrue(r.rebuilt, "the tick must force a full rebuild for this check")
+        XCTAssertEqual(r.after, "B")
+    }
+
+    func testFocusStaysOnButtonWhenAControlIsInsertedBeforeIt() {
+        let r = run(insertBefore: true)
+        print("NARROW-CHECK | #81 | focus on B, button inserted before it | \(r.before) -> \(r.after) rebuilt=\(r.rebuilt)")
+        XCTAssertEqual(r.before, "B")
+        XCTAssertTrue(r.rebuilt)
+        XCTAssertEqual(r.after, "B")
+    }
+}
+
+extension Win32FocusAcrossRebuildTests {
+    /// Custom-label buttons have no title: found by their label text.
+    func testFocusStaysOnCustomLabelButtonWhenOneIsInsertedBeforeIt() {
+        let p = Probe()
+        let root = winRenderView(CustomFocusView(probe: p), in: testContext())!
+        ShowWindow(GetAncestor(root, UINT(GA_ROOT)), SW_SHOW)
+        func label(_ button: HWND?) -> String {
+            guard let button else { return "<none>" }
+            return descendants(of: button).first { className(of: $0) == "Static" }.map(windowText) ?? "?"
+        }
+        let b = customButtons(in: root).first { label($0) == "B" }!
+        SetFocus(b)
+        let before = label(GetFocus())
+        p.n.wrappedValue = 1
+        pump()
+        let after = label(GetFocus())
+        print("NARROW-CHECK | #81 | focus on custom-label B, one inserted before it | \(before) -> \(after) rebuilt=\(!IsWindow(b))")
+        XCTAssertEqual(before, "B")
+        XCTAssertFalse(IsWindow(b), "inserting a button is a structural change: full rebuild")
+        XCTAssertEqual(after, "B")
+    }
+}
