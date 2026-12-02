@@ -487,23 +487,30 @@ extension Button: GTKRenderable, GTKDescribable {
         let title = (label as? Text)?.content
         var children: [GTK4DescriptorNode] = []
         var omittedLabel: [String] = []
+        var skipsLabelWidgets = title != nil
+        var labelHostedKinds: [GTK4HostedNodeKind] = []
         if title == nil {
-            // An incomplete description can't tell whether the label changed.
-            // Without one, a label that shows text leaves the host without
-            // slots, so it is rebuilt on every change; one that doesn't (an
-            // icon) is kept as is, and only its action is refreshed. Its canvas
-            // payloads are dropped with it, as they must match descriptors.
+            // A label that isn't completely described can't be updated in
+            // place. Its structure and described values are compared instead:
+            // a change rebuilds the button, and an unchanged label is kept with
+            // its action refreshed. Parts described only by structure (an icon)
+            // stay as they are. Its canvas payloads are dropped with it, as they
+            // must match descriptors.
             let described = gtkDescribeCapturingCanvasPayloads { gtkDescribeView(label) }.descriptor
             if described.isComplete {
                 children = [described]
             } else {
                 omittedLabel = gtkStructure(of: described)
+                skipsLabelWidgets = gtkLabelIsComparedByValue(described)
+                labelHostedKinds = gtkHostedKinds(of: described)
             }
         }
         return GTK4DescriptorNode(
             kind: .button, typeName: "Button",
             props: .button(GTK4ButtonDescriptor(
-                title: title, omittedLabel: omittedLabel, action: action)),
+                title: title, omittedLabel: omittedLabel,
+                skipsLabelWidgets: skipsLabelWidgets, labelHostedKinds: labelHostedKinds,
+                action: action)),
             children: children)
     }
 

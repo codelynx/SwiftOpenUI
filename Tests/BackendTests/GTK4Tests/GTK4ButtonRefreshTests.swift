@@ -87,6 +87,82 @@ final class GTK4ButtonRefreshTests: XCTestCase {
         XCTAssertEqual(Probe.tapped, 4)
     }
 
+    /// Issue #63: a label that isn't described, with padding or a color in it,
+    /// is kept while it doesn't change, and only its action is refreshed.
+    func testUnchangedUndescribedLabelIsKept() throws {
+        func check<L: View>(_ name: String, _ label: L) throws {
+            Probe.reset()
+            let root = try render(ChangingAction(label: label))
+            defer { g_object_unref(gpointer(root)) }
+            let button = try XCTUnwrap(buttons(in: root).first)
+            g_object_ref(gpointer(button))
+            defer { g_object_unref(gpointer(button)) }
+            set(3)
+            XCTAssertTrue(labels(in: root).contains("T3"), name)
+            XCTAssertEqual(buttons(in: root), [button], name)
+            click(button)
+            XCTAssertEqual(Probe.tapped, 3, name)
+        }
+        try check("padded icon", Image(systemName: "star").padding(8))
+        try check("icon on a color", ZStack { Color.red; Image(systemName: "star") })
+        try check("icon with background", Image(systemName: "star").padding(4).background(Color.gray))
+        try check("padded icon in a frame", Image(systemName: "star").padding(8).frame(width: 60, height: 40))
+        try check("icon and fixed text", HStack { Image(systemName: "star"); Text("Save").padding(2) })
+    }
+
+    /// A canvas's drawing can't be compared, so a label with one is rebuilt
+    /// on every change, even when nothing else in it changed.
+    func testUndescribedLabelWithCanvasIsRebuilt() throws {
+        Probe.reset()
+        let root = try render(ChangingAction(label: HStack {
+            Image(systemName: "star")
+            Canvas(width: 4, height: 4) { _, _, _ in }
+        }))
+        defer { g_object_unref(gpointer(root)) }
+        let button = try XCTUnwrap(buttons(in: root).first)
+        g_object_ref(gpointer(button))
+        defer { g_object_unref(gpointer(button)) }
+        set(3)
+        XCTAssertNotEqual(buttons(in: root), [button])
+    }
+
+    /// A value that changes in such a label rebuilds the button, so it shows
+    /// the new value.
+    func testChangedUndescribedLabelIsRebuilt() throws {
+        func check<V: View>(_ name: String, _ make: @escaping (String) -> V) throws {
+            Probe.reset()
+            let root = try render(LayoutHost(make))
+            defer { g_object_unref(gpointer(root)) }
+            let button = try XCTUnwrap(buttons(in: root).first)
+            g_object_ref(gpointer(button))
+            defer { g_object_unref(gpointer(button)) }
+            set(1)
+            XCTAssertNotEqual(buttons(in: root), [button], name)
+            let fresh = try render(LayoutHost(initial: 1, make))
+            defer { g_object_unref(gpointer(fresh)) }
+            XCTAssertEqual(labelFrames(in: root), labelFrames(in: fresh), name)
+            XCTAssertEqual(labels(in: root), labels(in: fresh), name)
+        }
+        try check("padding") { t in
+            Button(action: {}) { HStack { Image(systemName: "star"); Text("x") }.padding(t.count) } }
+        try check("text") { t in
+            Button(action: {}) { HStack { Image(systemName: "star"); Text(t) } } }
+        try check("color") { t in
+            Button(action: {}) { ZStack { t.count == 1 ? Color.red : Color.blue; Image(systemName: "star") } } }
+        try check("padded icon") { t in
+            Button(action: {}) { Image(systemName: t.count == 1 ? "star" : "heart").padding(8) } }
+        // Not compared by value: leaves without a description that show text
+        // or a state, and a canvas.
+        try check("toggle") { t in
+            Button(action: {}) { Toggle("Check\(t.count)", isOn: .constant(t.count > 1)).padding(8) } }
+        try check("text field") { t in
+            Button(action: {}) { TextField("Hint \(t)", text: .constant(t)).padding(8) } }
+        try check("bold text") { t in
+            Button(action: {}) { HStack { Image(systemName: "star"); Text(t).bold() } } }
+        try check("canvas") { t in
+            Button(action: {}) { HStack { Image(systemName: "star"); Text(t); Canvas(width: 4, height: 4) { _, _, _ in } } } }
+    }
+
     /// A label change that has no in-place update falls back to a rebuild.
     func testLabelBackgroundChangeFallsBack() throws {
         let root = try render(BackgroundLabelButton())
@@ -559,6 +635,20 @@ private struct LoneIconTextButton: View {
     var body: some View {
         Probe.capture($n)
         return Button(action: {}) { HStack { Image(systemName: "star"); Text("L\(n)") } }
+    }
+}
+
+/// A button whose action changes with every update, beside changing text.
+private struct ChangingAction<Label: View>: View {
+    @SwiftOpenUI.State var n = 0
+    let label: Label
+    var body: some View {
+        Probe.capture($n)
+        let v = n
+        return VStack {
+            Text("T\(v)")
+            Button(action: { Probe.tapped = v }) { label }
+        }
     }
 }
 
