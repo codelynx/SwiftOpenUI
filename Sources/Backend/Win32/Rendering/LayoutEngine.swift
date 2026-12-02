@@ -125,9 +125,13 @@ class StackLayoutInfo {
     let flexibleIndices: Set<Int>
     /// Cross-axis alignment: 0 = leading, 1 = center, 2 = trailing
     let crossAlignment: Int
-    /// Each child's natural (intrinsic) size, captured at creation time.
+    /// Each child's natural (intrinsic) size, captured at creation time and
+    /// updated by `winPropagateNaturalSize` when a child's size changes.
     /// Used to avoid stretching leaf controls to fill the cross-axis.
-    let naturalSizes: [(width: Int32, height: Int32)]
+    var naturalSizes: [(width: Int32, height: Int32)]
+    /// False where the natural size can't be derived from this row alone
+    /// (grid rows share column widths), so propagation stops below it.
+    var tracksNaturalSize = true
 
     init(direction: StackDirection, spacing: Int32, children: [HWND],
          flexibleIndices: Set<Int>, crossAlignment: Int = 1) {
@@ -327,10 +331,18 @@ func performHorizontalLayout(container: HWND, info: StackLayoutInfo) {
 class ZStackLayoutInfo {
     let alignment: SwiftOpenUI.Alignment
     let children: [HWND]
+    /// Each child's natural size, captured at creation time and updated by
+    /// `winPropagateNaturalSize`. Layout still reads the children's rects.
+    var naturalSizes: [(width: Int32, height: Int32)]
 
     init(alignment: SwiftOpenUI.Alignment, children: [HWND]) {
         self.alignment = alignment
         self.children = children
+        self.naturalSizes = children.map { child in
+            var r = RECT()
+            GetWindowRect(child, &r)
+            return (width: r.right - r.left, height: r.bottom - r.top)
+        }
     }
 }
 

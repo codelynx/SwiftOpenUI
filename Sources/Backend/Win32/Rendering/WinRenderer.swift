@@ -2235,11 +2235,15 @@ extension SafeAreaPaddingView: WinRenderable {
 class PaddingLayoutInfo {
     let child: HWND
     let top: Int32, bottom: Int32, leading: Int32, trailing: Int32
+    /// The child's natural size, captured at creation time and updated by
+    /// `winPropagateNaturalSize`.
+    var childNaturalSize: WinSize
 
     init(child: HWND, top: Int32, bottom: Int32, leading: Int32, trailing: Int32) {
         self.child = child
         self.top = top; self.bottom = bottom
         self.leading = leading; self.trailing = trailing
+        self.childNaturalSize = windowSize(of: child)
     }
 }
 
@@ -2407,7 +2411,7 @@ extension FrameView: WinRenderable {
 class FrameLayoutInfo {
     let child: HWND
     let alignment: Alignment
-    let childNaturalSize: ViewSize
+    var childNaturalSize: ViewSize
     let expandsToFillWidth: Bool
     let expandsToFillHeight: Bool
     // Original constraints for resize-time recomputation
@@ -3242,19 +3246,11 @@ private func remeasureControlIfNeeded(hwnd: HWND, hfont: HFONT) {
     let length = GetWindowTextW(hwnd, buffer, 256)
     guard length > 0 else { return }
 
-    let hdc = GetDC(hwnd)
-    defer { ReleaseDC(hwnd, hdc) }
-
-    let oldFont = SelectObject(hdc, hfont)
-    defer { SelectObject(hdc, oldFont) }
-
-    var size = SIZE()
-    win32_GetTextExtentPoint32W(hdc, buffer, length, &size)
-    let widthPadding: Int32 = px(className == "Button" ? 24 : 4, for: hwnd)
-    let heightPadding: Int32 = px(className == "Button" ? 12 : 2, for: hwnd)
-    SetWindowPos(hwnd, nil, 0, 0,
-                 size.cx + widthPadding, size.cy + heightPadding,
-                 UINT(SWP_NOZORDER | SWP_NOMOVE))
+    let size = winGDITextControlSize(hwnd, text: String(decodingCString: buffer, as: UTF16.self),
+                                     hfont: hfont, className: className)
+    SetWindowPos(hwnd, nil, 0, 0, size.width, size.height, UINT(SWP_NOZORDER | SWP_NOMOVE))
+    // A later in-place text change must be measured the same way.
+    SetPropW(hwnd, gdiMeasuredTextPropName, HANDLE(bitPattern: 1))
 }
 
 extension BorderView: WinRenderable {
@@ -6585,6 +6581,7 @@ extension Grid: WinRenderable {
                 }
                 let rowInfo = StackLayoutInfo(direction: .horizontal, spacing: Int32(hSpacing),
                                               children: rowHwnds, flexibleIndices: [])
+                rowInfo.tracksNaturalSize = false  // columns are shared across rows
                 let rowInfoPtr = Unmanaged.passRetained(rowInfo).toOpaque()
                 SetWindowSubclass(rowContainer, stackLayoutProc, 1, DWORD_PTR(UInt(bitPattern: rowInfoPtr)))
                 let rowSize = computeNaturalSize(info: rowInfo)
@@ -6697,6 +6694,7 @@ extension LazyHGrid: WinRenderable {
             }
             let rowInfo = StackLayoutInfo(direction: .horizontal, spacing: 0,
                                           children: rowHwnds, flexibleIndices: [])
+            rowInfo.tracksNaturalSize = false  // columns are shared across rows
             let rowInfoPtr = Unmanaged.passRetained(rowInfo).toOpaque()
             SetWindowSubclass(rowContainer, stackLayoutProc, 1, DWORD_PTR(UInt(bitPattern: rowInfoPtr)))
             let rowSize = computeNaturalSize(info: rowInfo)

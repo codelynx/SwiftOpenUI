@@ -1,8 +1,12 @@
 # Win32: checks suggested by the GTK4 narrow-path fixes
 
-> **Status: handoff, 2026-12-01. Nothing here has been run on Windows.** The
-> Win32 notes below come from reading `develop` @ `2b31b3d`. The GTK4 numbers
-> were measured on Linux (GTK 4.22.4).
+> **Status: run on Windows, 2026-12-02** (`develop` @ `d48892b`). Check 1
+> reproduced (#71, fixed by the layout propagation in
+> `Win32NaturalSize.swift`); check A didn't; check B's held press did (#72,
+> open). Results are in RFC #59's thread and `docs/cross-platform-changelog.md`;
+> the fix direction is RFC #73. The notes below are the original handoff, from
+> reading `develop` @ `2b31b3d`; the GTK4 numbers were measured on Linux
+> (GTK 4.22.4).
 
 GTK4 and Win32 both keep widgets on a *narrow path*: after a state change, the
 host describes the new body, compares it with the last description, and
