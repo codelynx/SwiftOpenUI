@@ -1,0 +1,202 @@
+import WinSDK
+import CWin32
+import SwiftOpenUI
+
+// MARK: - Natural-size propagation (#71)
+//
+// Win32 has no measure pass: a container measures its children once, from
+// their window rects at creation, and keeps those sizes (e.g.
+// `StackLayoutInfo.naturalSizes`). When a child's natural size changes later,
+// by an in-place text update or a child host's own rebuild, nothing told the
+// containers above it, so they kept the old geometry: text was clipped and
+// its neighbours didn't move.
+//
+// `winPropagateNaturalSize` walks up from the changed HWND. Each container
+// that knows how it sizes itself records the child's new natural size and
+// reports its own. The walk stops at the first container whose natural size
+// didn't change, or below a parent that doesn't take part (a window, a
+// ScrollView, a grid row, ...); that topmost node keeps its current size.
+// Then the path is laid out again from the top down. Every container here
+// lays its children out on WM_SIZE, so "lay out again" is a WM_SIZE at the
+// container's current size.
+
+/// How a container's natural size follows its children's.
+private enum Win32NaturalSizer {
+    case stack(StackLayoutInfo)
+    case zStack(ZStackLayoutInfo)
+    case padding(PaddingLayoutInfo)
+    case frame(FrameLayoutInfo)
+    /// Fills its child into its client rect minus fixed insets
+    /// (foregroundColor, background, border).
+    case wrapper
+    case host(Win32ViewHost)
+
+    init?(container: HWND) {
+        var ref: DWORD_PTR = 0
+        if GetWindowSubclass(container, stackLayoutProc, 1, &ref), ref != 0 {
+            let info = Unmanaged<StackLayoutInfo>
+                .fromOpaque(UnsafeMutableRawPointer(bitPattern: UInt(ref))!).takeUnretainedValue()
+            guard info.tracksNaturalSize else { return nil }
+            self = .stack(info)
+        } else if GetWindowSubclass(container, zStackLayoutProc, 1, &ref), ref != 0 {
+            self = .zStack(Unmanaged<ZStackLayoutInfo>
+                .fromOpaque(UnsafeMutableRawPointer(bitPattern: UInt(ref))!).takeUnretainedValue())
+        } else if GetWindowSubclass(container, paddingLayoutProc, 2, &ref), ref != 0 {
+            self = .padding(Unmanaged<PaddingLayoutInfo>
+                .fromOpaque(UnsafeMutableRawPointer(bitPattern: UInt(ref))!).takeUnretainedValue())
+        } else if GetWindowSubclass(container, frameLayoutProc, 3, &ref), ref != 0 {
+            self = .frame(Unmanaged<FrameLayoutInfo>
+                .fromOpaque(UnsafeMutableRawPointer(bitPattern: UInt(ref))!).takeUnretainedValue())
+        } else if let host = win32ViewHost(ofContainer: container) {
+            self = .host(host)
+        } else {
+            switch hostedNodeKind(of: container) {
+            case .foregroundColor, .background, .border:
+                self = .wrapper
+            default:
+                return nil
+            }
+        }
+    }
+
+    /// The container's natural size from its recorded children.
+    func naturalSize(of container: HWND) -> WinSize {
+        switch self {
+        case .stack(let info):
+            let sizes = info.naturalSizes.map { WinSize(width: $0.width, height: $0.height) }
+            return winComposeSize(sizes, axis: info.direction == .horizontal ? .horizontal : .vertical,
+                                  spacing: info.spacing)
+        case .zStack(let info):
+            return WinSize(width: info.naturalSizes.map(\.width).max() ?? 0,
+                           height: info.naturalSizes.map(\.height).max() ?? 0)
+        case .padding(let info):
+            let child = info.childNaturalSize
+            return WinSize(width: child.width + info.leading + info.trailing,
+                           height: child.height + info.top + info.bottom)
+        case .frame(let info):
+            let result = computeFrameLayout(
+                childNaturalSize: info.childNaturalSize,
+                width: info.frameWidth, height: info.frameHeight,
+                minWidth: info.frameMinWidth, minHeight: info.frameMinHeight,
+                maxWidth: info.frameMaxWidth, maxHeight: info.frameMaxHeight,
+                alignment: info.alignment,
+                expandsToFillWidth: info.expandsToFillWidth,
+                expandsToFillHeight: info.expandsToFillHeight
+            )
+            return WinSize(width: Int32(ceil(result.containerSize.width)),
+                           height: Int32(ceil(result.containerSize.height)))
+        case .wrapper:
+            return windowSize(of: container)
+        case .host(let host):
+            return host.childNaturalSize ?? windowSize(of: container)
+        }
+    }
+
+    /// Record `child`'s new natural size; returns the container's new one.
+    func record(child: HWND, natural: WinSize, in container: HWND) -> WinSize {
+        switch self {
+        case .stack(let info):
+            if let i = info.children.firstIndex(of: child) {
+                info.naturalSizes[i] = (width: natural.width, height: natural.height)
+            }
+        case .zStack(let info):
+            if let i = info.children.firstIndex(of: child) {
+                info.naturalSizes[i] = (width: natural.width, height: natural.height)
+            }
+        case .padding(let info):
+            info.childNaturalSize = natural
+        case .frame(let info):
+            info.childNaturalSize = natural.viewSize
+        case .wrapper:
+            // The insets around the child stay the same.
+            let container = windowSize(of: container), old = windowSize(of: child)
+            return WinSize(width: container.width + natural.width - old.width,
+                           height: container.height + natural.height - old.height)
+        case .host(let host):
+            host.childNaturalSize = natural
+        }
+        return naturalSize(of: container)
+    }
+}
+
+func windowSize(of hwnd: HWND) -> WinSize {
+    var r = RECT()
+    GetWindowRect(hwnd, &r)
+    return WinSize(width: r.right - r.left, height: r.bottom - r.top)
+}
+
+/// Tell the layouts above `node` that its natural size is now `natural`, and
+/// lay the affected path out again.
+func winPropagateNaturalSize(of node: HWND, to natural: WinSize) {
+    // path[i + 1] is the parent of path[i].
+    var path: [(hwnd: HWND, natural: WinSize)] = [(node, natural)]
+    while let parent = GetParent(path.last!.hwnd),
+          let sizer = Win32NaturalSizer(container: parent) {
+        let old = sizer.naturalSize(of: parent)
+        let new = sizer.record(child: path.last!.hwnd, natural: path.last!.natural, in: parent)
+        path.append((parent, new))
+        if new == old { break }
+    }
+    guard path.count > 1 else { return }
+
+    // The topmost node keeps its size; size each node below it to its new
+    // natural size (a ZStack reads that back), then let its parent place it.
+    for i in stride(from: path.count - 1, through: 1, by: -1) {
+        let child = path[i - 1]
+        SetWindowPos(child.hwnd, nil, 0, 0, child.natural.width, child.natural.height,
+                     UINT(SWP_NOZORDER | SWP_NOMOVE | SWP_NOACTIVATE))
+        relayout(path[i].hwnd)
+    }
+    InvalidateRect(path.last!.hwnd, nil, true)
+}
+
+/// Re-run a container's WM_SIZE layout at its current size.
+private func relayout(_ container: HWND) {
+    var r = RECT()
+    GetClientRect(container, &r)
+    let size = (UInt(UInt16(truncatingIfNeeded: r.bottom)) << 16) | UInt(UInt16(truncatingIfNeeded: r.right))
+    SendMessageW(container, UINT(WM_SIZE), WPARAM(SIZE_RESTORED), LPARAM(Int(bitPattern: size)))
+}
+
+// MARK: - Text controls
+
+/// Marks a Static whose size was measured with its HFONT through GDI
+/// (`.font()`), rather than DirectWrite at creation.
+let gdiMeasuredTextPropName: UnsafePointer<WCHAR> = {
+    "SwiftUIGDIMeasuredText".withCString(encodedAs: UTF16.self) { ptr in
+        let len = wcslen(ptr) + 1
+        let buf = UnsafeMutablePointer<WCHAR>.allocate(capacity: len)
+        buf.initialize(from: ptr, count: len)
+        return UnsafePointer(buf)
+    }
+}()
+
+/// The natural size a `Text` Static would have for `text`, measured the
+/// same way it was measured when created (or when `.font()` remeasured it).
+func winTextControlNaturalSize(_ hwnd: HWND, text: String) -> WinSize {
+    if GetPropW(hwnd, gdiMeasuredTextPropName) != nil,
+       let hfont = HFONT(bitPattern: UInt(SendMessageW(hwnd, UINT(WM_GETFONT), 0, 0))) {
+        return winGDITextControlSize(hwnd, text: text, hfont: hfont, className: "Static")
+    }
+    let fontFamily = containsEmoji(text) ? "Segoe UI Emoji" : "Segoe UI"
+    let measured = measureText(text, fontFamily: fontFamily, hwnd: GetParent(hwnd) ?? hwnd)
+    let parent = GetParent(hwnd) ?? hwnd
+    return WinSize(width: measured.width + px(4, for: parent), height: measured.height + px(2, for: parent))
+}
+
+/// A Static or Button sized for `text` in `hfont`, measured with GDI.
+func winGDITextControlSize(_ hwnd: HWND, text: String, hfont: HFONT, className: String) -> WinSize {
+    let hdc = GetDC(hwnd)
+    defer { ReleaseDC(hwnd, hdc) }
+    let oldFont = SelectObject(hdc, hfont)
+    defer { SelectObject(hdc, oldFont) }
+
+    var size = SIZE()
+    let units = Array(text.utf16)
+    units.withUnsafeBufferPointer { buffer in
+        _ = win32_GetTextExtentPoint32W(hdc, buffer.baseAddress, Int32(units.count), &size)
+    }
+    let widthPadding: Int32 = px(className == "Button" ? 24 : 4, for: hwnd)
+    let heightPadding: Int32 = px(className == "Button" ? 12 : 2, for: hwnd)
+    return WinSize(width: size.cx + widthPadding, height: size.cy + heightPadding)
+}

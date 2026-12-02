@@ -71,6 +71,11 @@ public class Win32ViewHost: AnyViewHost, DependencyTrackingHost {
     /// Current child HWND inside the container.
     private var currentChild: HWND?
 
+    /// The current child's natural size, as built (before the container's
+    /// size is applied to it). A full rebuild that changes it tells the
+    /// layouts above the host (#71).
+    var childNaturalSize: WinSize?
+
     /// Descriptor/executor bookkeeping for narrow text/color host integration.
     private(set) var retainedDescriptorRoot: Win32RetainedDescriptorNode?
     private(set) var retainedExecutorRoot: Win32RetainedExecutorNode?
@@ -120,6 +125,7 @@ public class Win32ViewHost: AnyViewHost, DependencyTrackingHost {
         GetWindowRect(child, &childRect)
         let w = childRect.right - childRect.left
         let h = childRect.bottom - childRect.top
+        childNaturalSize = WinSize(width: w, height: h)
         if w > 0 || h > 0 {
             SetWindowPos(container, nil, 0, 0, w, h, UINT(SWP_NOZORDER | SWP_NOMOVE))
         }
@@ -367,8 +373,16 @@ public class Win32ViewHost: AnyViewHost, DependencyTrackingHost {
         if let newChild = newChild {
             currentChild = newChild
             syncExpandFlagsFromChild()
+            let previousNatural = childNaturalSize
+            let natural = windowSize(of: newChild)
+            childNaturalSize = natural
             layoutChild()
             captureRetainedDescriptorState()
+            // The container keeps the size its parent gave it; if the new
+            // content wants a different size, the parent must lay out again.
+            if let previousNatural, previousNatural != natural {
+                winPropagateNaturalSize(of: container, to: natural)
+            }
         } else {
             retainedDescriptorRoot = nil
             retainedExecutorRoot = nil
@@ -494,6 +508,16 @@ public class Win32ViewHost: AnyViewHost, DependencyTrackingHost {
 
         RegisterClassExW(&wc)
     }
+}
+
+/// The host whose container is exactly `hwnd`, if any.
+func win32ViewHost(ofContainer hwnd: HWND) -> Win32ViewHost? {
+    guard getWindowClassName(hwnd) == "SwiftUIContainer" else { return nil }
+    let userData = win32_GetWindowLongPtrW(hwnd, GWLP_USERDATA)
+    guard userData != 0 else { return nil }
+    return Unmanaged<Win32ViewHost>.fromOpaque(
+        UnsafeMutableRawPointer(bitPattern: Int(userData))!
+    ).takeUnretainedValue()
 }
 
 func findContainingViewHost(from hwnd: HWND?) -> Win32ViewHost? {

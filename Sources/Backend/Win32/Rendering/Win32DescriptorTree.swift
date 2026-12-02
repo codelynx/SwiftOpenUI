@@ -625,6 +625,24 @@ public func winSetTextContent(nativeSlotID: Int, text: String) -> Bool {
     return winSetTextContent(hwnd: hwnd, text: text)
 }
 
+/// Set a `Text` control's content in place and, when that changes its
+/// natural size, resize it and lay out the containers above it again (#71).
+func winUpdateTextContent(nativeSlotID: Int, text: String) -> Bool {
+    guard let hwnd = HWND(bitPattern: nativeSlotID) else { return false }
+    guard hostedNodeKind(of: hwnd) == .text else {
+        return winSetTextContent(hwnd: hwnd, text: text)
+    }
+    var buffer = [WCHAR](repeating: 0, count: 512)
+    GetWindowTextW(hwnd, &buffer, Int32(buffer.count))
+    let oldNatural = winTextControlNaturalSize(hwnd, text: String(decodingCString: buffer, as: UTF16.self))
+    guard winSetTextContent(hwnd: hwnd, text: text) else { return false }
+    let newNatural = winTextControlNaturalSize(hwnd, text: text)
+    if newNatural != oldNatural {
+        winPropagateNaturalSize(of: hwnd, to: newNatural)
+    }
+    return true
+}
+
 private func winApplyHook(action: Win32ExecutorAction,
                           performMutation: Bool) -> Win32HookResult {
     switch action.kind {
@@ -870,7 +888,7 @@ private func winApplyTextContentHook(action: Win32ExecutorAction,
     if performMutation,
        case let .text(textDescriptor) = action.currentDescriptor.props,
        let nativeSlotID = action.resultingNode.nativeSlotID ?? action.previousNode?.nativeSlotID {
-        mutationSucceeded = winSetTextContent(nativeSlotID: nativeSlotID, text: textDescriptor.content)
+        mutationSucceeded = winUpdateTextContent(nativeSlotID: nativeSlotID, text: textDescriptor.content)
     } else if performMutation {
         mutationSucceeded = false
     }
