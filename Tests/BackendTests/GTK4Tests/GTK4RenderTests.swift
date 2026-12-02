@@ -1966,7 +1966,7 @@ final class GTK4RenderTests: XCTestCase {
         )
     }
 
-    func testMiddleTruncationFrameRendersScrolledWindowWithSingleLabel() throws {
+    func testMiddleTruncationFrameRendersSingleTruncatedLabel() throws {
         try requireGTK()
 
         let wrapper = widgetFromOpaque(gtkRenderView(
@@ -1975,16 +1975,19 @@ final class GTK4RenderTests: XCTestCase {
                 .truncationMode(.middle)
                 .frame(width: 100)
         ))
-        let scrolled = try unwrapFirstDescendant(ofType: "GtkScrolledWindow", in: wrapper)
+        allocate(widget: wrapper, size: measuredSize(of: wrapper))
 
         var labels: [UnsafeMutablePointer<GtkWidget>] = []
-        gtkCollectLabels(in: scrolled, into: &labels)
+        gtkCollectLabels(in: wrapper, into: &labels)
 
         XCTAssertEqual(
             labels.count,
             1,
-            "Middle-truncated text clipped by a fixed-width frame must render a single label inside the scroll clip."
+            "Middle-truncated text clipped by a fixed-width frame must render a single label."
         )
+        let label = try XCTUnwrap(labels.first)
+        XCTAssertEqual(gtk_label_get_ellipsize(OpaquePointer(label)), PANGO_ELLIPSIZE_MIDDLE)
+        XCTAssertEqual(gtk_widget_get_width(label), 100)
     }
 
     // MARK: - LayoutStress regressions (2026-04-17)

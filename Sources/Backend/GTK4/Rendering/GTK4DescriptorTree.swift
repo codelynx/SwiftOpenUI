@@ -1322,13 +1322,8 @@ public func gtkAssignNativeSlots(
 
 /// Check that all update/keep actions in the tree have valid native slots
 /// for supported kinds (text/color/slider). Returns false if any supported leaf
-/// has a nil or dead slot, or if a button label would change size inside a
-/// layout that was computed when it was built.
+/// has a nil or dead slot.
 public func gtkAllSlotsValid(action: GTK4ExecutorAction) -> Bool {
-    gtkAllSlotsValid(action: action, insideLabel: false)
-}
-
-private func gtkAllSlotsValid(action: GTK4ExecutorAction, insideLabel: Bool) -> Bool {
     switch action.kind {
     case .update:
         if action.updateIntent == .buttonContent {
@@ -1346,37 +1341,11 @@ private func gtkAllSlotsValid(action: GTK4ExecutorAction, insideLabel: Bool) -> 
                   gtk_swift_is_widget(widget) != 0 else {
                 return false
             }
-            if insideLabel,
-               action.updateIntent == .textContent || action.updateIntent == .paddingLayout,
-               gtkIsInComputedLayout(widget) {
-                return false
-            }
         }
     case .keep, .create, .replace:
         break
     }
-    let insideLabel = insideLabel || action.currentDescriptor.kind == .button
-    return action.children.allSatisfy { gtkAllSlotsValid(action: $0, insideLabel: insideLabel) }
-}
-
-private let gtkComputedLayoutKey = "gtk-swift-computed-layout"
-
-/// Mark a container whose geometry comes from its children's sizes when it was
-/// built, and isn't recomputed when one of them changes size.
-func gtkMarkComputedLayout(_ widget: UnsafeMutablePointer<GtkWidget>) {
-    let gobject = UnsafeMutableRawPointer(widget).assumingMemoryBound(to: GObject.self)
-    g_object_set_data(gobject, gtkComputedLayoutKey, UnsafeMutableRawPointer(bitPattern: 1))
-}
-
-/// Whether such a container lies between `widget` and its host.
-private func gtkIsInComputedLayout(_ widget: UnsafeMutablePointer<GtkWidget>) -> Bool {
-    var ancestor = gtk_widget_get_parent(widget)
-    while let current = ancestor, GTKViewHost.owner(ofContainer: current) == nil {
-        let gobject = UnsafeMutableRawPointer(current).assumingMemoryBound(to: GObject.self)
-        if g_object_get_data(gobject, gtkComputedLayoutKey) != nil { return true }
-        ancestor = gtk_widget_get_parent(current)
-    }
-    return false
+    return action.children.allSatisfy(gtkAllSlotsValid)
 }
 
 // MARK: - GTK mutation helpers
@@ -1495,40 +1464,15 @@ private func gtkCollectCanvasDescriptorIdentities(
     return result
 }
 
-/// Update CSS padding on a hosted PaddedView wrapper widget in place.
-private let gtkPaddingProviderKey = "gtk-swift-padding-provider"
-
+/// Set the padding of a `PaddedView` wrapper in place. It is rendered as
+/// margins on the wrapper's child, so it is updated there.
 public func gtkSetPadding(slotID: Int, padding: GTK4PaddingDescriptor) -> Bool {
-    guard let widget = gtkWidgetFromSlotID(slotID) else { return false }
-    guard gtk_swift_is_widget(widget) != 0 else { return false }
-
-    let gobject = UnsafeMutableRawPointer(widget).assumingMemoryBound(to: GObject.self)
-    let className = "gtk-swift-padding-\(gtkNativeSlotID(for: widget))"
-    let css = """
-        .\(className) {
-            padding-top: \(padding.top)px;
-            padding-bottom: \(padding.bottom)px;
-            padding-left: \(padding.leading)px;
-            padding-right: \(padding.trailing)px;
-        }
-        """
-
-    if let existingRaw = g_object_get_data(gobject, gtkPaddingProviderKey) {
-        let provider = UnsafeMutableRawPointer(existingRaw)
-            .assumingMemoryBound(to: GtkCssProvider.self)
-        gtk_css_provider_load_from_string(provider, css)
-    } else {
-        gtk_widget_add_css_class(widget, className)
-
-        let provider = gtk_css_provider_new()!
-        gtk_css_provider_load_from_string(provider, css)
-        let display = gtk_widget_get_display(widget)!
-        gtk_swift_add_css_provider_to_display(display, provider, UInt32(GTK_STYLE_PROVIDER_PRIORITY_USER))
-
-        g_object_set_data_full(gobject, gtkPaddingProviderKey, gpointer(provider), { userData in
-            g_object_unref(userData)
-        })
-    }
-
+    guard let widget = gtkWidgetFromSlotID(slotID),
+          gtk_swift_is_widget(widget) != 0,
+          let child = gtk_widget_get_first_child(widget) else { return false }
+    gtk_widget_set_margin_top(child, gint(padding.top))
+    gtk_widget_set_margin_bottom(child, gint(padding.bottom))
+    gtk_widget_set_margin_start(child, gint(padding.leading))
+    gtk_widget_set_margin_end(child, gint(padding.trailing))
     return true
 }
