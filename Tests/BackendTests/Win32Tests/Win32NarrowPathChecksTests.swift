@@ -744,7 +744,9 @@ final class Win32NarrowPathChecksTests: XCTestCase {
     private func holdButtonAcrossTicks<V: View>(_ view: V, probe p: Probe) -> Int {
         let root = winRenderView(view, in: testContext())!
         var survived = 0
-        for _ in 0..<3 {
+        var rounds = 0, attempts = 0
+        while rounds < 3 && attempts < 10 {
+            attempts += 1
             let button = customButtons(in: root).first!
             SendMessageW(button, UINT(WM_LBUTTONDOWN), WPARAM(MK_LBUTTON), lParam(x: 5, y: 5))
             // 0.8 s of 0.1 s ticks.
@@ -752,20 +754,23 @@ final class Win32NarrowPathChecksTests: XCTestCase {
                 p.n.wrappedValue += 1
                 pump(timeoutMs: 5)
             }
-            if IsWindow(button) { survived += 1 }
+            // The pressed button holds mouse capture, so a real mouse release
+            // on this machine during the round reaches it and ends the press
+            // (#83). A kept button without capture was disturbed by input
+            // outside the test: redo the round rather than count it.
+            let disturbed = IsWindow(button) && GetCapture() != button
             // The release lands on whatever button is under the cursor now.
             let current = customButtons(in: root).first!
             let tapsBefore = p.taps
-            var rect = RECT()
-            GetClientRect(current, &rect)
-            let capture = GetCapture() == current
             SendMessageW(current, UINT(WM_LBUTTONUP), 0, lParam(x: 5, y: 5))
-            // Intermittent in full-suite runs (a tap missed with the HWND
-            // kept); record the state when it happens.
-            if p.taps == tapsBefore {
-                report("missed tap: client=\(rect.right)x\(rect.bottom) capture=\(capture) enabled=\(IsWindowEnabled(current)) same=\(current == button)")
-            }
             pump(timeoutMs: 5)
+            if disturbed {
+                p.taps = tapsBefore
+                report("round redone: the held button lost capture to input outside the test")
+                continue
+            }
+            rounds += 1
+            if IsWindow(button) { survived += 1 }
         }
         return survived
     }
@@ -1121,6 +1126,9 @@ final class Win32FocusAcrossRebuildTests: XCTestCase {
     override func tearDown() {
         super.tearDown()
         cleanupChildren()
+        // These tests show the shared test window; hide it again so later
+        // tests run as before, off screen and out of reach of real input.
+        if let window = testWindow { ShowWindow(window, SW_HIDE) }
     }
 
     private func focusedTitle(in root: HWND) -> String {
