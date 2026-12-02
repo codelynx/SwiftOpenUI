@@ -1,10 +1,16 @@
 # RFC: When Win32 may update controls in place
 
-> **Status: implemented through proposal section 4 (revision 2, 2026-12-02).**
-> Sections 1–2 landed in #74 (fixes #71), section 3 in #75 and #76 (fixes #72),
-> and section 4 in #77; `develop` @ `acaaf52`. Open questions 1–3 are answered
-> below; question 4 is #81. What still takes a full rebuild is tracked in #78,
-> #79 and #80. The tests are `Win32NarrowPathChecksTests`.
+> **Status: implemented through proposal section 4; all open questions answered
+> (revision 3, 2026-12-02).** Sections 1–2 landed in #74 (fixes #71), section 3
+> in #75, #76 and #82 (fixes #72, #79), and section 4 in #77 and #84 (fixes
+> #80); question 4 in #85 (fixes #81); `develop` @ `fa98cb5`. #84 also fixed a
+> regression from #75 and #77: a parent's narrow pass refreshed a child host's
+> controls from a fresh copy with detached `@State`; a child host is now one
+> `.childHost` node (RFC #59, section 4). Still open: labels that rebuild (#78)
+> and an intermittent test (#83). The tests are `Win32NarrowPathChecksTests`,
+> `Win32ChildHostBoundaryTests` and `Win32FocusAcrossRebuildTests`.
+>
+> **Revision 2** marked sections 1–4 implemented (`develop` @ `acaaf52`).
 >
 > **Revision 1** (request for comment) measured on `develop` @ `d48892b`,
 > Windows 11 (aarch64), Swift 6.2.4. The measurements and proposal below are
@@ -160,11 +166,11 @@ An in-place update of the ticking text would then go through during a drag.
    check 1 as tests. Fixes #71.
 2. **Done (#75, #76):** buttons refreshed in place (3), with check A and the
    held-press row as tests. Fixes #72. #76 compares undescribed labels
-   (`Image`, `Label`) by signature; the labels that still rebuild are #78, and
-   buttons inside `.buttonStyle()` / `.disabled()` are #79.
-3. **Done (#77):** narrow the interaction deferral (4). Only a full rebuild
-   waits for the end of an interaction; a slider dragged in a child host
-   isn't covered (#80).
+   (`Image`, `Label`) by signature; the labels that still rebuild are #78.
+   Buttons inside `.buttonStyle()` / `.disabled()` stay in place since #82.
+3. **Done (#77, #84):** narrow the interaction deferral (4). Only a full
+   rebuild waits for the end of an interaction, in every host from the
+   dragged control to the root since #84.
 4. **Partly done:** revisit the gate's other intents against RFC #59's
    completeness table. `sliderValue` passes the gate since #77;
    `sliderConfiguration`, padding, frame, font and the stack layouts still
@@ -194,7 +200,9 @@ An in-place update of the ticking text would then go through during a drag.
    land with the fixes?~~ **With the fixes,** in `Win32NarrowPathChecksTests`.
 3. ~~Is alternative A worth shipping as a stopgap before (3)?~~ **No.** Buttons
    are refreshed in place, and #77 replaced the whole-host deferral.
-4. Should keyboard focus on a button survive a full rebuild through
-   `saveInputState`/`restoreFocus` regardless of (3)? **Open: #81.** It matters
-   less now, since hosts with buttons and sliders mostly stay on the narrow
-   path.
+4. ~~Should keyboard focus on a button survive a full rebuild through
+   `saveInputState`/`restoreFocus` regardless of (3)?~~ **Yes, fixed in #85
+   (#81).** It already survived a plain full rebuild, but moved to another
+   button when a control of the same class was inserted before it. A focused
+   button is now found by its label text; other controls still use class and
+   index.
