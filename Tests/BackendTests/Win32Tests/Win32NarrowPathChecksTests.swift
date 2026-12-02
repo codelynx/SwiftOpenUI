@@ -573,6 +573,33 @@ private struct HoldChildHostLabelButtonView: View {
     }
 }
 
+// MARK: - Decoded image in a button label (#78)
+
+/// 16 × 16 RGBA, so a change in the last byte is past what
+/// `Data.hashValue` covers.
+private func decodedPixels(lastByte: UInt8) -> Data {
+    var pixels = Data(repeating: 0x80, count: 16 * 16 * 4)
+    pixels[pixels.count - 1] = lastByte
+    return pixels
+}
+
+private struct HoldDecodedImageButtonView: View {
+    let probe: Probe
+    /// The image's last byte at tick `n`.
+    var lastByte: (Int) -> UInt8 = { _ in 0xFF }
+    @State var n = 0
+    var body: some View {
+        let _ = probe.capture($n)
+        HStack {
+            Text("tick \(n)")
+            Button(action: { probe.taps += 1 }) {
+                Image(decoded: decodedPixels(lastByte: lastByte(n)), width: 16, height: 16)
+                    .padding(8)
+            }
+        }
+    }
+}
+
 // MARK: - Tests
 
 final class Win32NarrowPathChecksTests: XCTestCase {
@@ -1101,6 +1128,31 @@ final class Win32NarrowPathChecksTests: XCTestCase {
         XCTAssertEqual(after, before, "the label's own state change shouldn't rebuild the parent", line: line)
         XCTAssertEqual(r.right, fresh.right, "button width", line: line)
         XCTAssertEqual(r.bottom, fresh.bottom, "button height", line: line)
+    }
+
+    // MARK: Decoded image in a button label (#78)
+
+    func testPressHeldOnDecodedImageLabelButtonAcrossTicks() {
+        let p = Probe()
+        let survived = holdButtonAcrossTicks(HoldDecodedImageButtonView(probe: p), probe: p)
+        report("#78 | press held on decoded-image label across ticks: taps \(p.taps) of 3; button HWND survived \(survived) of 3")
+        XCTAssertEqual(p.taps, 3)
+        XCTAssertEqual(survived, 3, "the pixels don't change, so the button should be kept")
+    }
+
+    func testChangedDecodedPixelsRebuildButton() {
+        let p = Probe()
+        let root = winRenderView(
+            HoldDecodedImageButtonView(probe: p, lastByte: { $0 == 0 ? 0xFF : 0x00 }),
+            in: testContext())!
+        let before = customButtons(in: root).first!
+        p.n.wrappedValue = 1
+        pump()
+        let after = customButtons(in: root).first!
+        click(after)
+        report("#78 | decoded-image label, last byte changed | rebuilt=\(after != before) taps=\(p.taps)")
+        XCTAssertNotEqual(after, before, "different pixels must be rendered, so the button is rebuilt")
+        XCTAssertEqual(p.taps, 1)
     }
 
     // MARK: Interaction in a child host (#80)

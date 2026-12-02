@@ -21,6 +21,25 @@ backend.
 
 ---
 
+## 2026-12-02 — Windows (Win32) — decoded images in button labels compared by value
+
+- **Shared surface:** the Win32 narrow path's leaf values (`winLeafValue`).
+  Core is unchanged. An `Image(decoded:)` is now recorded by its size,
+  format, byte count and a hash of every pixel byte, so a button label that
+  contains one can be compared by value.
+- **Impact:** #78 proposal C. Such a label rebuilt its host on every change
+  and lost a held press (0 of 3 rounds); it is now kept (3 of 3), and a
+  change in the last byte of the pixels still rebuilds the button.
+  `Data.hashValue` was measured on Win32 (Swift 6.2.4) to cover only a prefix
+  of the bytes (a change at byte 100 of 4 MB went unnoticed), so it isn't
+  used; a control run with it fails the changed-pixels test. A full hash
+  costs about 1.1 ms per 4 MB, on every describe. Win32 still draws a
+  placeholder for decoded images, so the visible output is unchanged.
+  **GTK4:** `gtkLeafValue` still returns nil for `.decoded` (same gap); if it
+  adopts this, hash every byte, not `Data.hashValue`. Web: not affected.
+- **Ping:** Windows (Win32); Linux (GTK4) for the matching gap.
+- **Refs:** issue #78; `Win32NarrowPathChecksTests` (decoded image section).
+
 ## 2026-12-02 — Windows (Win32) — button labels with a child host compared by value
 
 - **Shared surface:** the Win32 narrow path's button-label comparison
