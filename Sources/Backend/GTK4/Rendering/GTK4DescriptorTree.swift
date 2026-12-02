@@ -1495,40 +1495,15 @@ private func gtkCollectCanvasDescriptorIdentities(
     return result
 }
 
-/// Update CSS padding on a hosted PaddedView wrapper widget in place.
-private let gtkPaddingProviderKey = "gtk-swift-padding-provider"
-
+/// Set the padding of a `PaddedView` wrapper in place. It is rendered as
+/// margins on the wrapper's child, so it is updated there.
 public func gtkSetPadding(slotID: Int, padding: GTK4PaddingDescriptor) -> Bool {
-    guard let widget = gtkWidgetFromSlotID(slotID) else { return false }
-    guard gtk_swift_is_widget(widget) != 0 else { return false }
-
-    let gobject = UnsafeMutableRawPointer(widget).assumingMemoryBound(to: GObject.self)
-    let className = "gtk-swift-padding-\(gtkNativeSlotID(for: widget))"
-    let css = """
-        .\(className) {
-            padding-top: \(padding.top)px;
-            padding-bottom: \(padding.bottom)px;
-            padding-left: \(padding.leading)px;
-            padding-right: \(padding.trailing)px;
-        }
-        """
-
-    if let existingRaw = g_object_get_data(gobject, gtkPaddingProviderKey) {
-        let provider = UnsafeMutableRawPointer(existingRaw)
-            .assumingMemoryBound(to: GtkCssProvider.self)
-        gtk_css_provider_load_from_string(provider, css)
-    } else {
-        gtk_widget_add_css_class(widget, className)
-
-        let provider = gtk_css_provider_new()!
-        gtk_css_provider_load_from_string(provider, css)
-        let display = gtk_widget_get_display(widget)!
-        gtk_swift_add_css_provider_to_display(display, provider, UInt32(GTK_STYLE_PROVIDER_PRIORITY_USER))
-
-        g_object_set_data_full(gobject, gtkPaddingProviderKey, gpointer(provider), { userData in
-            g_object_unref(userData)
-        })
-    }
-
+    guard let widget = gtkWidgetFromSlotID(slotID),
+          gtk_swift_is_widget(widget) != 0,
+          let child = gtk_widget_get_first_child(widget) else { return false }
+    gtk_widget_set_margin_top(child, gint(padding.top))
+    gtk_widget_set_margin_bottom(child, gint(padding.bottom))
+    gtk_widget_set_margin_start(child, gint(padding.leading))
+    gtk_widget_set_margin_end(child, gint(padding.trailing))
     return true
 }
