@@ -21,6 +21,22 @@ backend.
 
 ---
 
+## 2026-12-02 — Windows (Win32) — AnyView described as the view it wraps
+
+- **Shared surface:** the Win32 descriptor tree. Core is unchanged. `AnyView`
+  is now `WinDescribable` and is described as its wrapped view; it was an
+  undescribed leaf, which rejected the narrow path for its whole host.
+- **Impact:** #78 proposal B, everywhere `AnyView` is used, not only in
+  button labels. A text inside `AnyView` now updates in place (it was
+  recreated), and a press held on a button with an `AnyView` label is kept
+  (0 of 3 rounds before, 3 of 3 after). A changed wrapped type or content
+  still rebuilds. **Backends differ here:** GTK4 records only the wrapped
+  type (`AnyView<T>`), so it still rebuilds on a content change. Both are
+  correct; RFC #59 question 2 asks whether GTK4 should follow. Web: not
+  affected.
+- **Ping:** Windows (Win32); Linux (GTK4) for RFC #59 question 2.
+- **Refs:** issue #78; RFC #59; `Win32NarrowPathChecksTests` (AnyView section).
+
 ## 2026-12-02 — Windows (Win32) — decoded images in button labels compared by value
 
 - **Shared surface:** the Win32 narrow path's leaf values (`winLeafValue`).

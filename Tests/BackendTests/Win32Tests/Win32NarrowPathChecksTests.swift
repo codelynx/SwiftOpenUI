@@ -600,6 +600,34 @@ private struct HoldDecodedImageButtonView: View {
     }
 }
 
+// MARK: - AnyView (#78)
+
+private struct HoldAnyViewLabelButtonView: View {
+    let probe: Probe
+    /// The label at tick `n`.
+    var label: (Int) -> AnyView = { _ in AnyView(Image(systemName: "star")) }
+    @State var n = 0
+    var body: some View {
+        let _ = probe.capture($n)
+        HStack {
+            Text("tick \(n)")
+            Button(action: { probe.taps += 1 }) { label(n).padding(8) }
+        }
+    }
+}
+
+private struct AnyViewTickerView: View {
+    let probe: Probe
+    @State var n = 0
+    var body: some View {
+        let _ = probe.capture($n)
+        VStack {
+            AnyView(Text("tick \(n)"))
+            Button("hold") { probe.taps += 1 }
+        }
+    }
+}
+
 // MARK: - Tests
 
 final class Win32NarrowPathChecksTests: XCTestCase {
@@ -1152,6 +1180,60 @@ final class Win32NarrowPathChecksTests: XCTestCase {
         click(after)
         report("#78 | decoded-image label, last byte changed | rebuilt=\(after != before) taps=\(p.taps)")
         XCTAssertNotEqual(after, before, "different pixels must be rendered, so the button is rebuilt")
+        XCTAssertEqual(p.taps, 1)
+    }
+
+    // MARK: AnyView (#78)
+
+    func testPressHeldOnAnyViewLabelButtonAcrossTicks() {
+        let p = Probe()
+        let survived = holdButtonAcrossTicks(HoldAnyViewLabelButtonView(probe: p), probe: p)
+        report("#78 | press held on AnyView label across ticks: taps \(p.taps) of 3; button HWND survived \(survived) of 3")
+        XCTAssertEqual(p.taps, 3)
+        XCTAssertEqual(survived, 3, "the wrapped view doesn't change, so the button should be kept")
+    }
+
+    func testTextInAnyViewUpdatesInPlace() {
+        let p = Probe()
+        let root = winRenderView(AnyViewTickerView(probe: p), in: testContext())!
+        let text = staticLabel(prefix: "tick", in: root)!
+        p.n.wrappedValue = 1
+        pump()
+        let after = staticLabel(prefix: "tick", in: root)
+        report("#78 | AnyView(Text) tick 0 -> 1 | shown=\"\(after.map(windowText) ?? "<none>")\" kept=\(after == text)")
+        XCTAssertEqual(after.map(windowText), "tick 1")
+        XCTAssertEqual(after, text, "the wrapped text should update in place")
+    }
+
+    func testChangedContentInAnyViewLabelRebuildsButton() {
+        let p = Probe()
+        let root = winRenderView(HoldAnyViewLabelButtonView(probe: p, label: {
+            AnyView(Image(systemName: $0 == 0 ? "star" : "heart"))
+        }), in: testContext())!
+        let before = customButtons(in: root).first!
+        p.n.wrappedValue = 1
+        pump()
+        let after = customButtons(in: root).first!
+        click(after)
+        report("#78 | AnyView(Image(star -> heart)) label | rebuilt=\(after != before) taps=\(p.taps)")
+        XCTAssertNotEqual(after, before, "a different icon must be rendered, so the button is rebuilt")
+        XCTAssertEqual(p.taps, 1)
+    }
+
+    func testChangedTypeInAnyViewLabelRebuildsButton() {
+        let p = Probe()
+        let root = winRenderView(HoldAnyViewLabelButtonView(probe: p, label: {
+            $0 == 0 ? AnyView(Image(systemName: "star")) : AnyView(Text("now text"))
+        }), in: testContext())!
+        let before = customButtons(in: root).first!
+        p.n.wrappedValue = 1
+        pump()
+        let after = customButtons(in: root).first!
+        let shown = staticLabel("now text", in: root) != nil
+        click(after)
+        report("#78 | AnyView(Image -> Text) label | rebuilt=\(after != before) shows text=\(shown) taps=\(p.taps)")
+        XCTAssertNotEqual(after, before)
+        XCTAssertTrue(shown)
         XCTAssertEqual(p.taps, 1)
     }
 
