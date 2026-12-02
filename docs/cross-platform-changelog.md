@@ -21,6 +21,32 @@ backend.
 
 ---
 
+## 2026-12-02 — Windows (Win32) — layouts follow children that change size; GTK4 checks run
+
+- **Shared surface:** the Win32 counterpart of the 2026-12-01 GTK4 entry. Core
+  is unchanged; the shared layout functions are still called as before. Win32
+  containers now record a child's new natural size and lay out again when it
+  changes (`winPropagateNaturalSize`, `Win32NaturalSize.swift`), after an
+  in-place text update or a child host's full rebuild.
+- **Impact:** answers RFC #59, question 5, for Win32. The checks in
+  `docs/issues/win32-narrow-path-checks-from-gtk4.md` were run on `develop` @
+  `d48892b`:
+  - **Check 1 (layouts, #62's table):** reproduced in all four rows, including
+    a child host's full rebuild (#71). Fixed here: every row now matches a fresh
+    render.
+  - **Check A (stale button label or action, #58):** doesn't reproduce. A host
+    with a `Button` always takes the full rebuild.
+  - **Check B (interaction):** a press held across an update is lost, 0 of 3
+    (#72, open). A slider drag survives, but its host's other content is frozen
+    until release.
+  - **Web:** not checked.
+  - **Tests that catch it:** `Win32NarrowPathChecksTests`; the held-press test
+    is skipped until #72.
+- **Direction:** RFC #73 proposes adopting RFC #59's contract for Win32: these
+  layouts first, then buttons refreshed in place for #72.
+- **Ping:** Windows (Win32).
+- **Refs:** issues #71, #72; RFC #73.
+
 ## 2026-12-01 — Linux (GTK4) — layouts follow children that change size in place
 
 - **Shared surface:** cross-cutting behavior of `HStack`, `ZStack` and
