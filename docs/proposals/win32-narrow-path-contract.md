@@ -1,10 +1,14 @@
 # RFC: When Win32 may update controls in place
 
-> **Status: Request for Comment (draft, revision 1, 2026-12-02).** Comments
-> wanted from the coordinator and the Win32 owner first, and from the GTK4 owner
-> on how far RFC #59's contract should be shared. Tracks #71 and #72. Measured on
-> `develop` @ `d48892b`, Windows 11 (aarch64), Swift 6.2.4; tests in `601f5d2`
-> (branch `test/win32-narrow-path-checks`).
+> **Status: implemented through proposal section 4 (revision 2, 2026-12-02).**
+> Sections 1–2 landed in #74 (fixes #71), section 3 in #75 and #76 (fixes #72),
+> and section 4 in #77; `develop` @ `acaaf52`. Open questions 1–3 are answered
+> below; question 4 is #81. What still takes a full rebuild is tracked in #78,
+> #79 and #80. The tests are `Win32NarrowPathChecksTests`.
+>
+> **Revision 1** (request for comment) measured on `develop` @ `d48892b`,
+> Windows 11 (aarch64), Swift 6.2.4. The measurements and proposal below are
+> unchanged from it.
 
 ## Summary
 
@@ -152,12 +156,19 @@ An in-place update of the ticking text would then go through during a drag.
 
 ## Rollout
 
-1. Layouts recompute (1) and size changes propagate (2), with check 1 as tests.
-   Fixes #71.
-2. Buttons refreshed in place (3), with check A and the held-press row as tests.
-   Fixes #72.
-3. Narrow the interaction deferral (4).
-4. Revisit the gate's other intents against RFC #59's completeness table.
+1. **Done (#74):** layouts recompute (1) and size changes propagate (2), with
+   check 1 as tests. Fixes #71.
+2. **Done (#75, #76):** buttons refreshed in place (3), with check A and the
+   held-press row as tests. Fixes #72. #76 compares undescribed labels
+   (`Image`, `Label`) by signature; the labels that still rebuild are #78, and
+   buttons inside `.buttonStyle()` / `.disabled()` are #79.
+3. **Done (#77):** narrow the interaction deferral (4). Only a full rebuild
+   waits for the end of an interaction; a slider dragged in a child host
+   isn't covered (#80).
+4. **Partly done:** revisit the gate's other intents against RFC #59's
+   completeness table. `sliderValue` passes the gate since #77;
+   `sliderConfiguration`, padding, frame, font and the stack layouts still
+   take a full rebuild.
 
 ## Testing
 
@@ -174,10 +185,16 @@ An in-place update of the ticking text would then go through during a drag.
 
 ## Open questions
 
-1. Should the size propagation in (2) be a core API, so GTK4 and Web share one
-   "my natural size changed" signal?
-2. Should the `601f5d2` tests land now, skipped and pointing at #71 and #72, or
-   land with the fixes?
-3. Is alternative A worth shipping as a stopgap before (3)?
+1. ~~Should the size propagation in (2) be a core API, so GTK4 and Web share one
+   "my natural size changed" signal?~~ **No.** It stays in the Win32 backend
+   (`winPropagateNaturalSize`, `Win32NaturalSize.swift`). GTK4 gets
+   measurement from GTK; Win32 is the backend whose natural sizes exist only
+   as window rects. Revisit if Web needs the same signal.
+2. ~~Should the `601f5d2` tests land now, skipped and pointing at #71 and #72, or
+   land with the fixes?~~ **With the fixes,** in `Win32NarrowPathChecksTests`.
+3. ~~Is alternative A worth shipping as a stopgap before (3)?~~ **No.** Buttons
+   are refreshed in place, and #77 replaced the whole-host deferral.
 4. Should keyboard focus on a button survive a full rebuild through
-   `saveInputState`/`restoreFocus` regardless of (3)?
+   `saveInputState`/`restoreFocus` regardless of (3)? **Open: #81.** It matters
+   less now, since hosts with buttons and sliders mostly stay on the narrow
+   path.
