@@ -21,6 +21,27 @@ backend.
 
 ---
 
+## 2026-12-02 — Windows (Win32) — interactions defer only full rebuilds
+
+- **Shared surface:** the Win32 view-host's interaction deferral
+  (`beginInteractiveUpdate`/`endInteractiveUpdate`). Core is unchanged.
+  Rebuilds are no longer held back during an interaction: what the narrow
+  path can apply in place runs, and only a full rebuild, which would destroy
+  the control being used, waits for the end of the interaction. A deferred
+  rebuild triggered by `@Observable` keeps its observation flag, so it isn't
+  skipped as "inputs unchanged". The slider's value is now applied in place
+  (`sliderValue` passes the host gate), except while it's being dragged, and
+  every narrow pass installs its current binding. RFC #73, step 4; GTK4's
+  drag exception (#60) solves the same problem differently.
+- **Impact:** text beside a dragged slider keeps updating (check B: frozen at
+  "tick 0" → "tick 12" during the drag), and the slider is kept across the
+  drag and its release. A slider value set from code is updated without a
+  rebuild. Still deferred: a change needing a full rebuild (an opaque node,
+  `@Observable`). A parent host's full rebuild can still destroy a slider
+  dragged in a child host, as before. Web: not checked.
+- **Ping:** Windows (Win32).
+- **Refs:** RFC #73; `Win32NarrowPathChecksTests`.
+
 ## 2026-12-02 — Windows (Win32) — button labels compared by value
 
 - **Shared surface:** the Win32 narrow path (view-host behavior). Core is
