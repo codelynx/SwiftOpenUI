@@ -652,6 +652,12 @@ public func gtkDescribeView<V: View>(_ view: V) -> GTK4DescriptorNode {
 /// Everything a leaf without a description shows, as a value, for the views
 /// where that is known.
 private func gtkLeafValue(_ view: some View) -> String? {
+    if let label = view as? Label {
+        // Rendered from its title and icon alone. A file can change without
+        // its path.
+        guard label.imagePath == nil else { return nil }
+        return String(reflecting: (label.title, label.systemImage))
+    }
     guard let image = view as? Image else { return nil }
     switch image.source {
     case .systemName, .materialSymbol:

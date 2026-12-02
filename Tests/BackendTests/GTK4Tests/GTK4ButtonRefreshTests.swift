@@ -108,6 +108,7 @@ final class GTK4ButtonRefreshTests: XCTestCase {
         try check("icon with background", Image(systemName: "star").padding(4).background(Color.gray))
         try check("padded icon in a frame", Image(systemName: "star").padding(8).frame(width: 60, height: 40))
         try check("icon and fixed text", HStack { Image(systemName: "star"); Text("Save").padding(2) })
+        try check("label", Label("Save", systemImage: "star"))
     }
 
     /// A canvas's drawing can't be compared, so a label with one is rebuilt
@@ -149,6 +150,11 @@ final class GTK4ButtonRefreshTests: XCTestCase {
             Button(action: {}) { HStack { Image(systemName: "star"); Text(t) } } }
         try check("color") { t in
             Button(action: {}) { ZStack { t.count == 1 ? Color.red : Color.blue; Image(systemName: "star") } } }
+        // Issue #65: a plain `Label` as the whole label.
+        try check("label title") { t in
+            Button(action: {}) { Label("Save \(t)", systemImage: "star") } }
+        try check("label icon") { t in
+            Button(action: {}) { Label("Save", systemImage: t.count == 1 ? "star" : "heart") } }
         try check("padded icon") { t in
             Button(action: {}) { Image(systemName: t.count == 1 ? "star" : "heart").padding(8) } }
         // Not compared by value: leaves without a description that show text
