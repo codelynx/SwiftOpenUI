@@ -28,21 +28,30 @@ public struct Win32TextDescriptor: Equatable {
     public let content: String
 }
 
-/// A `Button`. `title` is set for a plain `Text` label (a flat button);
-/// a custom label is described as the node's children instead.
+/// A `Button`. `title` is set for a plain `Text` label (a flat button). A
+/// custom label is described as the node's children if it is fully
+/// described, or else by `labelSignature` when it can be compared by value.
 public struct Win32ButtonDescriptor: Equatable {
     public let title: String?
+    /// The structure and recorded values of a custom label that isn't fully
+    /// described (`winStructure`); empty otherwise. The label can't be
+    /// updated in place, so a different signature rebuilds the host, and an
+    /// equal one keeps the button with its action refreshed.
+    public let labelSignature: [String]
     /// The action, bound to the environment it was described in. Not
     /// compared: closures have no identity, so every narrow pass installs
     /// the latest one on the kept button (#72).
     public let action: () -> Void
 
-    public init(title: String?, action: @escaping () -> Void) {
+    public init(title: String?, labelSignature: [String] = [], action: @escaping () -> Void) {
         self.title = title
+        self.labelSignature = labelSignature
         self.action = action
     }
 
-    public static func == (lhs: Self, rhs: Self) -> Bool { lhs.title == rhs.title }
+    public static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.title == rhs.title && lhs.labelSignature == rhs.labelSignature
+    }
 }
 
 public struct Win32ColorDescriptor: Equatable {
@@ -144,6 +153,12 @@ public struct Win32DescriptorNode: Equatable {
     public let typeName: String
     public let props: Win32DescriptorProps
     public let children: [Win32DescriptorNode]
+    /// Everything an undescribed leaf shows, as a value, where that is known
+    /// (an `Image`'s source, a `Label`'s title and icon). See `winLeafValue`.
+    public var leafValue: String?
+    /// Set on the description of a view with its own host: what it shows
+    /// depends on live state that the fresh copy described here doesn't have.
+    public var hostType: ObjectIdentifier?
 
     public init(kind: Win32DescriptorKind,
                 typeName: String,
@@ -154,6 +169,76 @@ public struct Win32DescriptorNode: Equatable {
         self.props = props
         self.children = children
     }
+}
+
+// MARK: - Button labels compared by value
+
+/// Type names of a description's nodes, in order, with their child counts,
+/// properties and recorded leaf values. A view with its own host counts as
+/// one node.
+func winStructure(of node: Win32DescriptorNode) -> [String] {
+    if let hostType = node.hostType { return ["host \(hostType)"] }
+    return ["\(node.kind) \(node.typeName) \(node.children.count) \(node.props) \(node.leafValue ?? "")"]
+        + node.children.flatMap(winStructure)
+}
+
+/// Whether every node can be updated in place or compared: no undescribed
+/// leaf. Such a label stays a child of its button.
+func winIsFullyDescribed(_ node: Win32DescriptorNode) -> Bool {
+    if node.kind == .composite && node.children.isEmpty { return false }
+    return node.children.allSatisfy(winIsFullyDescribed)
+}
+
+/// Whether everything a label shows is captured by `winStructure`, so it can
+/// be compared by value and its HWNDs left out of slot capture. Not when it
+/// contains a view with its own host, a slider's binding or a button's
+/// action (not values), or an undescribed leaf without a recorded value.
+func winLabelIsComparedByValue(_ node: Win32DescriptorNode) -> Bool {
+    if node.hostType != nil { return false }
+    if node.kind == .composite && node.children.isEmpty && node.leafValue == nil { return false }
+    switch node.kind {
+    case .slider, .button: return false
+    default: return node.children.allSatisfy(winLabelIsComparedByValue)
+    }
+}
+
+/// Everything an undescribed leaf shows, as a value, for the views where
+/// that is known. A file is recorded by its path, so one changed on disk
+/// under the same path isn't noticed.
+func winLeafValue(_ view: some View) -> String? {
+    if let label = view as? Label {
+        return String(reflecting: (label.title, label.systemImage, label.imagePath))
+    }
+    guard let image = view as? Image else { return nil }
+    switch image.source {
+    case .systemName, .materialSymbol, .filePath:
+        return String(reflecting: (image.source, image.scale, image.isResizable))
+    case .decoded:
+        // The pixels aren't recorded.
+        return nil
+    }
+}
+
+/// Marks a custom-label button whose label is described by signature: its
+/// HWNDs are left out of slot capture.
+let buttonLabelBySignaturePropName: UnsafePointer<WCHAR> = {
+    "SwiftUIButtonLabelBySignature".withCString(encodedAs: UTF16.self) { ptr in
+        let len = wcslen(ptr) + 1
+        let buf = UnsafeMutablePointer<WCHAR>.allocate(capacity: len)
+        buf.initialize(from: ptr, count: len)
+        return UnsafePointer(buf)
+    }
+}()
+
+/// How a custom button label is described: as children when fully
+/// described, by signature when it can be compared by value, else as
+/// children anyway, so an undescribed leaf rejects the narrow path.
+func winDescribeButtonLabel<L: View>(_ label: L) -> (children: [Win32DescriptorNode], signature: [String]) {
+    let described = winDescribeView(label)
+    if !winIsFullyDescribed(described), winLabelIsComparedByValue(described) {
+        return ([], winStructure(of: described))
+    }
+    return ([described], [])
 }
 
 /// Structural identity for the current descriptor-first scaffold.
@@ -375,13 +460,19 @@ public func winDescribeView<V: View>(_ view: V) -> Win32DescriptorNode {
     }
 
     if V.Body.self != Never.self {
-        return winDescribeAnyView(view.body)
+        var node = winDescribeAnyView(view.body)
+        if hasReactiveProperties(view) {
+            node.hostType = ObjectIdentifier(V.self)
+        }
+        return node
     }
 
-    return Win32DescriptorNode(
+    var leaf = Win32DescriptorNode(
         kind: .composite,
         typeName: String(describing: type(of: view))
     )
+    leaf.leafValue = winLeafValue(view)
+    return leaf
 }
 
 public func winDescribeAnyView(_ view: any View) -> Win32DescriptorNode {
@@ -783,6 +874,8 @@ private func winCollectSupportedHostedWindows(from hwnd: HWND, into result: inou
     if winSupportsNativeSlotCapture(hostedNodeKind(of: hwnd)) {
         result.append(hwnd)
     }
+    // A label described by signature has no descriptors for its HWNDs.
+    if GetPropW(hwnd, buttonLabelBySignaturePropName) != nil { return }
 
     var child = GetWindow(hwnd, UINT(GW_CHILD))
     while let current = child {
@@ -842,6 +935,11 @@ private func winUpdateIntent(old: Win32DescriptorNode,
     case .border:
         return .borderStyle
     case .button:
+        // A label described by signature can't be updated in place: a
+        // different one has no intent, which the host gate rejects.
+        guard case let .button(oldButton) = old.props,
+              case let .button(newButton) = new.props,
+              oldButton.labelSignature == newButton.labelSignature else { return .none }
         return .buttonTitle
     case .color:
         return .colorFill

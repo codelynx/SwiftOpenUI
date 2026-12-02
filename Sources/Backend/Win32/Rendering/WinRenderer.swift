@@ -737,7 +737,14 @@ extension Button: WinRenderable {
             hwnd = createCustomLabelButton(label: label, action: action, context: context)
         }
         // Lets the narrow path find this button and refresh it in place (#72).
-        if let hwnd { markHostedNodeKind(hwnd, .button) }
+        if let hwnd {
+            markHostedNodeKind(hwnd, .button)
+            // Matches winDescribeNode: a label described by signature has no
+            // descriptors for its HWNDs, so slot capture must skip them.
+            if !(label is Text), !winDescribeButtonLabel(label).signature.isEmpty {
+                SetPropW(hwnd, buttonLabelBySignaturePropName, HANDLE(bitPattern: 1))
+            }
+        }
 
         // Register keyboard shortcut if present in environment.
         // Guard the action with IsWindowEnabled so disabled buttons
@@ -763,9 +770,11 @@ extension Button: WinRenderable {
 }
 
 extension Button: WinDescribable {
-    /// A plain `Text` label is the flat button's title; any other label is
-    /// described as a child, so a change inside it is planned like any other
-    /// view and an undescribed one rejects the narrow path.
+    /// A plain `Text` label is the flat button's title. Any other label is a
+    /// child, so a change inside it is planned like any other view, unless
+    /// it isn't fully described: then it is compared by signature when it
+    /// can be (`winDescribeButtonLabel`), else an undescribed leaf in it
+    /// rejects the narrow path.
     public func winDescribeNode() -> Win32DescriptorNode {
         let action = bindActionToCurrentEnvironment(action)
         if let textLabel = label as? Text {
@@ -775,11 +784,13 @@ extension Button: WinDescribable {
                 props: .button(Win32ButtonDescriptor(title: textLabel.content, action: action))
             )
         }
+        let described = winDescribeButtonLabel(label)
         return Win32DescriptorNode(
             kind: .button,
             typeName: String(describing: Self.self),
-            props: .button(Win32ButtonDescriptor(title: nil, action: action)),
-            children: [winDescribeView(label)]
+            props: .button(Win32ButtonDescriptor(title: nil, labelSignature: described.signature,
+                                                 action: action)),
+            children: described.children
         )
     }
 }
