@@ -1,8 +1,12 @@
 # RFC: When GTK4 may update widgets in place
 
-> **Status: Request for Comment (draft, revision 4, 2026-12-01).** Comments
+> **Status: Request for Comment (draft, revision 5, 2026-12-01).** Comments
 > wanted from the GTK4 owner and coordinator first; Win32 and Web owners on
 > question 5. Suggested path: `docs/proposals/gtk4-narrow-path-contract.md`
+>
+> **Revision 5:** open question 1 is answered by #66 and #68: an undescribed
+> button label is compared by its recorded values. File-backed labels remain
+> (#67).
 >
 > **Revision 4:** rollout steps 1 and 2 are merged (#60, #61), and the layouts
 > that weren't recomputed are fixed (#64, closing #62). The remaining button
@@ -133,7 +137,7 @@ must get an in-place refresh (section 3) **before** it is marked incomplete.
 | Text, Color, Spacer, Divider | kept or updated | complete |
 | Canvas | draw payload replaced every pass | complete (reuse only; see 5) |
 | Slider | value updates in place | refresh its binding in place, then complete |
-| Button | refreshed in place since #61 | complete except undescribed labels (#63) |
+| Button | refreshed in place since #61; undescribed labels compared by value since #66 | complete except labels with values that aren't recorded (#67) |
 | Tap and drag gestures | always kept | refresh callbacks in place, then complete |
 | Stacks, frame, padding | props compared; layout follows a child's size since #64 | complete if their children are |
 | ScrollView | axes not described | incomplete until they are |
@@ -156,11 +160,18 @@ refreshed on every narrow pass, and the button widget is kept.
   buttons are skipped (see 4).
 - **Custom labels** are refreshed in place only if fully described and no view
   in them has its own host.
-- **Undescribed labels:** a structural change forces a full rebuild; a nested
-  host counts as one node, matched by type. An icon-only label is otherwise kept
-  with only its action refreshed, which does not meet requirement A yet. A label
-  with padding or a `Color` but no described text forces a full rebuild on every
-  pass, losing a press or a drag beside it (#63).
+- **Undescribed labels** (PR #66 for #63, PR #68 for #65):
+  - **Signature:** the label's structure and the values of its described nodes,
+    plus the symbol of an `Image` and the title and icon of a `Label` with a
+    system icon.
+  - **Changes:** a changed signature forces a full rebuild. An unchanged label
+    is kept with its action refreshed; its widgets are left out of slot
+    matching.
+  - **Fallback:** labels with a canvas, slider, nested button, nested host, a
+    node that leaves out what it shows, or a leaf without a recorded value keep
+    the old rule. They rebuild when something updatable in them changes.
+  - **Still stale:** a lone file `Image` or a file-icon `Label`, whose content
+    isn't recorded (#67).
 - **Layouts:** #61 also rebuilt labels whose text changed inside an `HStack`,
   `ZStack`, or frame, because those layouts kept their old geometry (#62). PR #64
   makes them recompute when a child changes size, and removes that fallback.
@@ -220,7 +231,8 @@ also be read where describing does not run code:
 2. **Done:** fix the button bug (#58) by refreshing buttons in place, with the
    table as tests (PR #61). Layouts that follow a child's size, which this
    needed for labels in an `HStack`, `ZStack`, or frame, came with PR #64.
-   Undescribed labels remain (#63).
+   Undescribed labels are compared by value (PRs #66, #68); file-backed ones
+   remain (#67).
 3. Refresh tap and drag callbacks and slider bindings in place (3).
 4. Audit safe reuse and observation **separately**. Then add the completeness
    flag (1) and identity (2).
@@ -245,9 +257,10 @@ also be read where describing does not run code:
 
 ## Open questions
 
-1. Should an undescribed button label force a rebuild, or stay as it is until
-   `Image` and similar views can be described? #63 proposes putting its
-   described values in the button's signature instead.
+1. ~~Should an undescribed button label force a rebuild, or stay as it is until
+   `Image` and similar views can be described?~~ **Answered by #66 and #68:**
+   neither. Its recorded values are compared, and it is rebuilt only when they
+   change. Open for file-backed labels, whose content isn't recorded (#67).
 2. Should completeness be a required protocol member, so that new descriptors
    must decide, or a default of `false`?
 3. Deliver inputs to child hosts, or rebuild the parent? Can delivery be done
