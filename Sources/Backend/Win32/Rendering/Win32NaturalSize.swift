@@ -27,7 +27,8 @@ private enum Win32NaturalSizer {
     case padding(PaddingLayoutInfo)
     case frame(FrameLayoutInfo)
     /// Fills its child into its client rect minus fixed insets
-    /// (foregroundColor, background, border).
+    /// (foregroundColor, background, border), or centers it in a box of the
+    /// child's size (a custom-label button).
     case wrapper
     case host(Win32ViewHost)
 
@@ -51,7 +52,8 @@ private enum Win32NaturalSizer {
             self = .host(host)
         } else {
             switch hostedNodeKind(of: container) {
-            case .foregroundColor, .background, .border:
+            case .foregroundColor, .background, .border, .button:
+                // A custom-label button sizes to its label and centers it.
                 self = .wrapper
             default:
                 return nil

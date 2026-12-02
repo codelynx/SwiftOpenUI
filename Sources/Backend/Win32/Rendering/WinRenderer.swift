@@ -736,17 +736,19 @@ extension Button: WinRenderable {
             // not D2D. Full style support for custom labels requires D2D conversion.
             hwnd = createCustomLabelButton(label: label, action: action, context: context)
         }
+        // Lets the narrow path find this button and refresh it in place (#72).
+        if let hwnd { markHostedNodeKind(hwnd, .button) }
 
         // Register keyboard shortcut if present in environment.
         // Guard the action with IsWindowEnabled so disabled buttons
-        // don't fire when their shortcut key is pressed.
+        // don't fire when their shortcut key is pressed. Run the button's
+        // current action, which a narrow pass may have replaced.
         if let hwnd = hwnd, let ks = getCurrentEnvironment().keyboardShortcut {
             let windowID = getCurrentEnvironment().windowID
             let buttonHwnd = hwnd
-            let actionClosure = action
             let guardedAction: () -> Void = {
                 if IsWindowEnabled(buttonHwnd) {
-                    actionClosure()
+                    winCurrentButtonAction(buttonHwnd)?()
                 }
             }
             let regID = KeyboardShortcutRegistry.shared.register(ks, windowID: windowID, action: guardedAction)
@@ -757,6 +759,28 @@ extension Button: WinRenderable {
         }
 
         return hwnd
+    }
+}
+
+extension Button: WinDescribable {
+    /// A plain `Text` label is the flat button's title; any other label is
+    /// described as a child, so a change inside it is planned like any other
+    /// view and an undescribed one rejects the narrow path.
+    public func winDescribeNode() -> Win32DescriptorNode {
+        let action = bindActionToCurrentEnvironment(action)
+        if let textLabel = label as? Text {
+            return Win32DescriptorNode(
+                kind: .button,
+                typeName: String(describing: Self.self),
+                props: .button(Win32ButtonDescriptor(title: textLabel.content, action: action))
+            )
+        }
+        return Win32DescriptorNode(
+            kind: .button,
+            typeName: String(describing: Self.self),
+            props: .button(Win32ButtonDescriptor(title: nil, action: action)),
+            children: [winDescribeView(label)]
+        )
     }
 }
 
@@ -1209,8 +1233,8 @@ func createNativeButton(title: String, action: @escaping () -> Void,
 class FlatButtonState {
     var backgroundCache = InheritedBackgroundCache()
     let hwnd: HWND
-    let title: String
-    let action: () -> Void
+    var title: String
+    var action: () -> Void
     let buttonStyle: ButtonStyleType
     var pressed: Bool = false
     var hovered: Bool = false
@@ -1551,6 +1575,57 @@ func createCustomLabelButton<Label: View>(label: Label, action: @escaping () -> 
     return container
 }
 
+private func flatButtonState(_ hwnd: HWND) -> FlatButtonState? {
+    var ref: DWORD_PTR = 0
+    guard GetWindowSubclass(hwnd, flatButtonProc, 48, &ref), ref != 0 else { return nil }
+    return Unmanaged<FlatButtonState>
+        .fromOpaque(UnsafeMutableRawPointer(bitPattern: UInt(ref))!).takeUnretainedValue()
+}
+
+private func customButtonInfo(_ hwnd: HWND) -> CustomButtonInfo? {
+    var ref: DWORD_PTR = 0
+    guard GetWindowSubclass(hwnd, customButtonProc, 30, &ref), ref != 0 else { return nil }
+    return Unmanaged<CustomButtonInfo>
+        .fromOpaque(UnsafeMutableRawPointer(bitPattern: UInt(ref))!).takeUnretainedValue()
+}
+
+/// The action a button runs now; a narrow pass may have replaced it.
+func winCurrentButtonAction(_ hwnd: HWND) -> (() -> Void)? {
+    flatButtonState(hwnd)?.action ?? customButtonInfo(hwnd)?.action
+}
+
+/// Refresh a kept button in place (#72): install the latest action, and for
+/// a flat button the latest title, resizing it and the layouts above it when
+/// the title's size changes. The HWND, its press state and capture are kept.
+/// Returns false if `hwnd` isn't a button, so the host falls back to a full
+/// rebuild rather than keep a stale action.
+func winRefreshButton(_ hwnd: HWND, title: String?, action: @escaping () -> Void) -> Bool {
+    if let state = flatButtonState(hwnd) {
+        state.action = action
+        guard let title, title != state.title else { return true }
+        let parent = GetParent(hwnd) ?? hwnd
+        let oldSize = winFlatButtonSize(state.title, against: parent)
+        state.title = title
+        InvalidateRect(hwnd, nil, false)
+        let newSize = winFlatButtonSize(title, against: parent)
+        if newSize != oldSize {
+            winPropagateNaturalSize(of: hwnd, to: newSize)
+        }
+        return true
+    }
+    if let info = customButtonInfo(hwnd), title == nil {
+        info.action = action
+        return true
+    }
+    return false
+}
+
+/// A flat button's natural size for `title`, as `createNativeButton` sizes it.
+private func winFlatButtonSize(_ title: String, against parent: HWND) -> WinSize {
+    let measured = measureText(title, hwnd: parent)
+    return WinSize(width: measured.width + px(24, for: parent), height: measured.height + px(12, for: parent))
+}
+
 /// Subclass proc that returns HTTRANSPARENT for WM_NCHITTEST,
 /// making the HWND pass mouse events through to the parent.
 /// Unlike WS_EX_TRANSPARENT, this does NOT affect painting.
@@ -1577,7 +1652,7 @@ private func makeMouseTransparent(_ hwnd: HWND) {
 }
 
 private class CustomButtonInfo {
-    let action: () -> Void
+    var action: () -> Void
     let child: HWND?
     var pressed: Bool = false
     init(action: @escaping () -> Void, child: HWND?) {
