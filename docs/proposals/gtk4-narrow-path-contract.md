@@ -1,8 +1,12 @@
 # RFC: When GTK4 may update widgets in place
 
-> **Status: Request for Comment (draft, revision 3, 2026-11-30).** Comments
+> **Status: Request for Comment (draft, revision 4, 2026-12-01).** Comments
 > wanted from the GTK4 owner and coordinator first; Win32 and Web owners on
 > question 5. Suggested path: `docs/proposals/gtk4-narrow-path-contract.md`
+>
+> **Revision 4:** rollout steps 1 and 2 are merged (#60, #61), and the layouts
+> that weren't recomputed are fixed (#64, closing #62). The remaining button
+> label gaps are tracked in #63. The proposal itself is unchanged.
 >
 > **Revision 3:** rejects alternative B, which the earlier revisions recommended
 > as the bug fix, and refreshes controls in place before requiring rebuilds.
@@ -30,7 +34,7 @@ Neither requirement implies the other.
 
 ## The bug today (#58)
 
-Measured on `develop` @ `881aea9` (GTK 4.22.4, Linux). Each view has
+Measured on `develop` @ `881aea9` (GTK 4.22.4, Linux), before the fix in #61. Each view has
 `@State var n = 0`; the test sets it to 1, runs the main loop, then emits
 "clicked" on the button. No `@Observable` is involved.
 
@@ -109,10 +113,10 @@ While a drag is in flight on a widget inside a host:
   cancel, or gesture destruction, the host gets one full rebuild, which restores
   both requirements. A drag in another host must not delay it.
 
-PR #60 (`25fbe0f`, extracted from PR #12; not yet merged) does this for
-`@Observable` changes. With injected mouse and touch input, drags that stopped at
-10pt on `develop` reached 200pt. Physical devices, a real system cancel, and X11
-were not tested. It does not depend on this RFC.
+PR #60 (extracted from PR #12; merged) does this for `@Observable` changes.
+With injected mouse and touch input, drags that stopped at 10pt on `develop`
+reached 200pt. Physical devices, a real system cancel, and X11 were not tested.
+It does not depend on this RFC.
 
 ## Proposal
 
@@ -129,9 +133,9 @@ must get an in-place refresh (section 3) **before** it is marked incomplete.
 | Text, Color, Spacer, Divider | kept or updated | complete |
 | Canvas | draw payload replaced every pass | complete (reuse only; see 5) |
 | Slider | value updates in place | refresh its binding in place, then complete |
-| Button | always kept | refresh in place (#58 fix below), then complete except undescribed labels |
+| Button | refreshed in place since #61 | complete except undescribed labels (#63) |
 | Tap and drag gestures | always kept | refresh callbacks in place, then complete |
-| Stacks, frame, padding | props compared | complete if their children are, and their layout follows a child's size (#62) |
+| Stacks, frame, padding | props compared; layout follows a child's size since #64 | complete if their children are |
 | ScrollView | axes not described | incomplete until they are |
 
 This table is from reading. It needs an audit, including environment values such
@@ -146,16 +150,22 @@ Give these widgets a replaceable closure box, as `Canvas` has for drawing. A
 narrow pass collects new closures and bindings and swaps them in. `Button` also
 describes its label: text as a property, custom labels as children.
 
-**Button is implemented** for #58 in PR #61 (stacked on PR #60; not yet merged). A
-described copy of a nested stateful view holds fresh state, so that view's buttons
-are skipped (see 4). A custom label is refreshed only if it is fully described and
-no view in it has its own host. Otherwise the host takes a full rebuild if the
-label shows text or another widget that can be updated in place. An icon-only
-label is kept with only its action refreshed unless its view structure changes,
-which does not meet requirement A yet. `HStack`, `ZStack`, and frames don't
-recompute their layout when a child changes size (#62), so a label whose text
-changes inside one also forces a full rebuild. The action runs in the environment the button was created in; a changed
-environment is not refreshed.
+**Button is implemented** for #58 in PR #61 (merged). The title and action are
+refreshed on every narrow pass, and the button widget is kept.
+- **Nested stateful views:** a described copy holds fresh state, so that view's
+  buttons are skipped (see 4).
+- **Custom labels** are refreshed in place only if fully described and no view
+  in them has its own host.
+- **Undescribed labels:** a structural change forces a full rebuild; a nested
+  host counts as one node, matched by type. An icon-only label is otherwise kept
+  with only its action refreshed, which does not meet requirement A yet. A label
+  with padding or a `Color` but no described text forces a full rebuild on every
+  pass, losing a press or a drag beside it (#63).
+- **Layouts:** #61 also rebuilt labels whose text changed inside an `HStack`,
+  `ZStack`, or frame, because those layouts kept their old geometry (#62). PR #64
+  makes them recompute when a child changes size, and removes that fallback.
+- **Environment:** the action runs in the environment the button was created
+  in; a changed environment is not refreshed.
 
 ### 4. Child host boundaries
 A child host rebuilds itself when its own dependencies change, but it captured
@@ -194,8 +204,9 @@ also be read where describing does not run code:
     custom-label button beside text that ticks every 0.1s: 0 of 3 presses
     registered on `develop` @ `881aea9`, where such a label appears to force full
     rebuilds already. With PR #61, 3 of 3 registered for a `Text.padding(...)`
-    label (0 of 3 on `develop`), but still 0 of 3 for the original
-    `Text.frame(...)` label, which is rebuilt because of #62.
+    label, but still 0 of 3 for the original `Text.frame(...)` label, which was
+    rebuilt because of #62. With PR #64, the `Text.frame(...)` label also
+    registered 3 of 3.
   - From reading, not tested: a button activated by keyboard would lose focus, and
     a slider dragged beside a button would be destroyed when the drag pauses.
 - **C. Remove the narrow path outside drags.** Simplest, but it has B's problems
@@ -205,9 +216,11 @@ also be read where describing does not run code:
 
 ## Rollout
 
-1. Merge the drag fix (PR #60) on its own.
-2. Fix the button bug (#58) by refreshing buttons in place, with the table as
-   tests.
+1. **Done:** merge the drag fix (PR #60) on its own.
+2. **Done:** fix the button bug (#58) by refreshing buttons in place, with the
+   table as tests (PR #61). Layouts that follow a child's size, which this
+   needed for labels in an `HStack`, `ZStack`, or frame, came with PR #64.
+   Undescribed labels remain (#63).
 3. Refresh tap and drag callbacks and slider bindings in place (3).
 4. Audit safe reuse and observation **separately**. Then add the completeness
    flag (1) and identity (2).
@@ -233,7 +246,8 @@ also be read where describing does not run code:
 ## Open questions
 
 1. Should an undescribed button label force a rebuild, or stay as it is until
-   `Image` and similar views can be described?
+   `Image` and similar views can be described? #63 proposes putting its
+   described values in the button's signature instead.
 2. Should completeness be a required protocol member, so that new descriptors
    must decide, or a default of `false`?
 3. Deliver inputs to child hosts, or rebuild the parent? Can delivery be done
