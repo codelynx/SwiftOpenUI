@@ -406,6 +406,29 @@ private struct SwitchingDisabledButtonView: View {
     }
 }
 
+/// The slider lives in a child host with its own state; the parent's tick
+/// needs a full rebuild (`.bold()` is opaque), which would recreate the child.
+private struct ChildSliderView: View {
+    let probe: Probe
+    @State var value = 0.0
+    var body: some View {
+        let _ = probe.capture(value: $value)
+        Slider(value: $value, in: 0...100)
+    }
+}
+
+private struct ParentOfChildSliderView: View {
+    let probe: Probe
+    @State var n = 0
+    var body: some View {
+        let _ = probe.capture($n)
+        VStack {
+            Text("p\(n)").bold()
+            ChildSliderView(probe: probe)
+        }
+    }
+}
+
 // MARK: - Check B views
 
 private struct HoldImageButtonView: View {
@@ -935,5 +958,126 @@ final class Win32NarrowPathChecksTests: XCTestCase {
         XCTAssertFalse(enabledBefore)
         XCTAssertNotEqual(after, before)
         XCTAssertTrue(IsWindowEnabled(after))
+    }
+
+    // MARK: Interaction in a child host (#80)
+
+    func testParentFullRebuildIsDeferredWhileChildSliderIsDragged() {
+        let p = Probe()
+        let root = winRenderView(ParentOfChildSliderView(probe: p), in: testContext())!
+        let slider = sliders(in: root).first!
+        SendMessageW(slider, UINT(WM_LBUTTONDOWN), WPARAM(MK_LBUTTON), lParam(x: 2, y: 5))
+        for _ in 0..<3 {
+            p.n.wrappedValue += 1
+            pump(timeoutMs: 5)
+        }
+        var r = RECT()
+        GetClientRect(slider, &r)
+        SendMessageW(slider, UINT(WM_MOUSEMOVE), WPARAM(MK_LBUTTON), lParam(x: r.right / 2, y: 5))
+        let aliveDuring = IsWindow(slider)
+        let during = staticLabel(prefix: "p", in: root).map(windowText) ?? "?"
+        let value = p.value.wrappedValue
+        if aliveDuring { SendMessageW(slider, UINT(WM_LBUTTONUP), 0, lParam(x: r.right / 2, y: 5)) }
+        pump()
+        let afterRelease = staticLabel(prefix: "p", in: root).map(windowText) ?? "?"
+        report("#80 | parent full rebuild during a child-host slider drag | alive=\(aliveDuring) during \(during) value \(Int(value.rounded())) / release \(afterRelease)")
+        XCTAssertTrue(aliveDuring, "the parent's full rebuild must not destroy the dragged slider")
+        XCTAssertEqual(during, "p0", "the parent's full rebuild waits for the release")
+        XCTAssertGreaterThan(value, 40, "the drag keeps writing the binding")
+        XCTAssertEqual(afterRelease, "p3", "the deferred parent rebuild runs on release")
+    }
+}
+
+// MARK: - Child host boundaries
+//
+// A parent's narrow pass must not apply a description of a child host's
+// body: that description comes from a fresh copy with detached @State.
+
+private struct CountingChildView: View {
+    @State var count = 0
+    var body: some View {
+        Button("c\(count)") { count += 1 }
+    }
+}
+
+private struct ParentOfCountingChildView: View {
+    let probe: Probe
+    @State var n = 0
+    var body: some View {
+        let _ = probe.capture($n)
+        VStack {
+            Text("p\(n)")
+            CountingChildView()
+        }
+    }
+}
+
+private struct TitledChildView: View {
+    let title: String
+    @State var count = 0
+    var body: some View {
+        Text("\(title) c\(count)")
+    }
+}
+
+private struct ParentPassingInputView: View {
+    let probe: Probe
+    @State var n = 0
+    var body: some View {
+        let _ = probe.capture($n)
+        TitledChildView(title: "t\(n)")
+    }
+}
+
+final class Win32ChildHostBoundaryTests: XCTestCase {
+    override func tearDown() {
+        super.tearDown()
+        cleanupChildren()
+    }
+
+    /// Regression from #75: the parent's narrow pass installed the action
+    /// of a fresh copy of the child, whose @State is detached.
+    func testChildButtonKeepsWritingItsLiveStateAfterParentNarrowPass() {
+        let p = Probe()
+        let root = winRenderView(ParentOfCountingChildView(probe: p), in: testContext())!
+        let parentText = staticLabel(prefix: "p", in: root)!
+        p.n.wrappedValue = 1
+        pump()
+        click(flatButtons(in: root).first!.hwnd)
+        pump()
+        let shown = flatButtons(in: root).first!.state.title
+        let parent = staticLabel(prefix: "p", in: root)!
+        print("NARROW-CHECK | child host | parent \(windowText(of: parent)) kept=\(parent == parentText) child \(shown)")
+        XCTAssertEqual(windowText(of: parent), "p1")
+        XCTAssertEqual(parent, parentText, "the parent's text still updates in place")
+        XCTAssertEqual(shown, "c1", "the child's button must still write the child's live state")
+    }
+
+    /// The parent's narrow pass must not overwrite the child's live state
+    /// with the fresh copy's (c1 back to c0).
+    func testChildStateSurvivesParentNarrowPass() {
+        let p = Probe()
+        let root = winRenderView(ParentOfCountingChildView(probe: p), in: testContext())!
+        click(flatButtons(in: root).first!.hwnd)
+        pump()
+        let before = flatButtons(in: root).first!.state.title
+        p.n.wrappedValue = 1
+        pump()
+        let after = flatButtons(in: root).first!.state.title
+        print("NARROW-CHECK | child host | child \(before) -> \(after) after a parent narrow pass")
+        XCTAssertEqual(before, "c1")
+        XCTAssertEqual(after, "c1")
+    }
+
+    /// A changed input can't be handed to the live child host, so the
+    /// parent rebuilds and the child shows it.
+    func testChangedInputReachesChildHost() {
+        let p = Probe()
+        let root = winRenderView(ParentPassingInputView(probe: p), in: testContext())!
+        p.n.wrappedValue = 1
+        pump()
+        let shown = staticLabel(prefix: "t", in: root).map(windowText) ?? "?"
+        print("NARROW-CHECK | child host | input changed -> \(shown)")
+        XCTAssertEqual(shown, "t1 c0")
     }
 }

@@ -3578,6 +3578,10 @@ private class D2DSliderState {
     let step: Double
     var currentValue: Double
     var dragging: Bool = false
+    /// The hosts whose full rebuild is held back while this slider is
+    /// dragged: every host from the slider up to the root (#80). A parent
+    /// host's full rebuild would destroy the slider just as its own would.
+    var interactionHosts: [Win32ViewHost] = []
 
     var renderTarget: D2DRenderTarget?
     var brush: D2DBrush?
@@ -3597,6 +3601,13 @@ private class D2DSliderState {
         self.rangeMax = range.upperBound
         self.step = step
         self.currentValue = binding.wrappedValue
+    }
+
+    /// End the interaction on exactly the hosts it was begun on.
+    func endInteraction() {
+        let hosts = interactionHosts
+        interactionHosts = []
+        hosts.forEach { $0.endInteractiveUpdate() }
     }
 
     func ensureTarget(width: UInt32, height: UInt32) {
@@ -3723,7 +3734,10 @@ private let d2dSliderProc: SUBCLASSPROC = { (hwnd, uMsg, wParam, lParam, uIdSubc
         GetClientRect(hwnd, &rect)
         let x = Float(Int16(truncatingIfNeeded: win32_LOWORD(DWORD_PTR(lParam))))
         let newValue = state.valueFromX(x, trackWidth: Float(rect.right))
-        findContainingViewHost(from: hwnd)?.beginInteractiveUpdate()
+        if !state.dragging {
+            state.interactionHosts = winContainingViewHosts(from: hwnd!)
+            state.interactionHosts.forEach { $0.beginInteractiveUpdate() }
+        }
         state.currentValue = newValue
         state.binding.wrappedValue = newValue
         state.dragging = true
@@ -3749,13 +3763,13 @@ private let d2dSliderProc: SUBCLASSPROC = { (hwnd, uMsg, wParam, lParam, uIdSubc
         if state.dragging {
             state.dragging = false
             ReleaseCapture()
-            findContainingViewHost(from: hwnd)?.endInteractiveUpdate()
+            state.endInteraction()
         }
         return 0
 
     case UINT(WM_NCDESTROY):
         if state.dragging {
-            findContainingViewHost(from: hwnd)?.endInteractiveUpdate()
+            state.endInteraction()
         }
         Unmanaged<D2DSliderState>.fromOpaque(
             UnsafeMutableRawPointer(bitPattern: UInt(dwRefData))!
