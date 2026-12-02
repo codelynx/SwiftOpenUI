@@ -209,62 +209,33 @@ final class GTK4ButtonRefreshTests: XCTestCase {
         XCTAssertTrue(labels(in: root).contains("L1"), "\(labels(in: root))")
     }
 
-    /// Layouts computed when built aren't recomputed for new text, so a label
-    /// whose text changes inside one is rebuilt: inside or around the button.
-    func testLabelTextInComputedLayoutFallsBack() throws {
-        func check<V: View>(_ name: String, _ view: V, recreated: Bool) throws {
+    /// A label's text changes in place inside any layout, inside or around
+    /// the button, and the layout follows it (#62).
+    func testLabelTextInLayoutUpdatesInPlace() throws {
+        func check<V: View>(_ name: String, _ make: @escaping (String) -> V) throws {
             Probe.reset()
-            let root = try render(view)
+            let root = try render(LayoutHost(make))
             defer { g_object_unref(gpointer(root)) }
             let button = try XCTUnwrap(buttons(in: root).first)
             g_object_ref(gpointer(button))
             defer { g_object_unref(gpointer(button)) }
             set(1)
             XCTAssertTrue(labels(in: root).contains("WWWWWWWW"), name)
-            XCTAssertEqual(buttons(in: root) != [button], recreated, name)
+            XCTAssertEqual(buttons(in: root), [button], name)
+            let fresh = try render(LayoutHost(initial: 1, make))
+            defer { g_object_unref(gpointer(fresh)) }
+            XCTAssertEqual(labelFrames(in: root), labelFrames(in: fresh), name)
         }
-        try check("HStack", LayoutHost { t in
-            Button(action: {}) { HStack { Text(t); Text("END") } } }, recreated: true)
-        try check("frame", LayoutHost { t in
-            Button(action: {}) { Text(t).frame(width: 250, alignment: .trailing) } }, recreated: true)
-        try check("flexible frame", LayoutHost { t in
-            Button(action: {}) { Text(t).frame(maxWidth: .infinity) } }, recreated: true)
-        try check("frame around expanding content", LayoutHost { t in
-            Button(action: {}) { VStack { Text(t); Color.red }.frame(width: 250) } }, recreated: true)
-        try check("ZStack", LayoutHost { t in
-            Button(action: {}) { ZStack(alignment: .trailing) { Text(t); Text("M") } } }, recreated: true)
-        try check("outer HStack", LayoutHost { t in
-            HStack { Button(action: {}) { VStack { Text(t) } }; Text("END") } }, recreated: true)
-        try check("VStack", LayoutHost { t in
-            Button(action: {}) { VStack { Text(t); Text("END") }.padding(2) } }, recreated: false)
-        // Only a change inside the label counts.
-        try check("plain text in HStack", LayoutHost { t in
-            HStack { Text(t); Button("b") {} } }, recreated: false)
-        try check("unchanged label", LayoutHost { t in
-            VStack { Text(t); Button(action: {}) { HStack { Text("a"); Text("b") } } } }, recreated: false)
-    }
-
-    /// A label's neighbour moves when the label's text grows.
-    func testLabelGeometryFollowsItsText() throws {
-        let root = try render(LayoutHost { t in
-            Button(action: {}) { HStack(spacing: 8) { Text(t); Text("END") } } })
-        defer { g_object_unref(gpointer(root)) }
-        func endX() throws -> Float {
-            var natural: gint = 0
-            gtk_widget_measure(root, GTK_ORIENTATION_HORIZONTAL, -1, nil, &natural, nil, nil)
-            gtk_widget_allocate(root, max(natural, 400), 100, -1, nil)
-            var end: Widget?
-            walk(root) {
-                if gtk_swift_is_label($0) != 0,
-                   let text = gtk_label_get_text(OpaquePointer($0)), String(cString: text) == "END" { end = $0 }
-            }
-            var bounds = graphene_rect_t()
-            XCTAssertNotEqual(gtk_widget_compute_bounds(try XCTUnwrap(end), root, &bounds), 0)
-            return bounds.origin.x
-        }
-        let before = try endX()
-        set(1)
-        XCTAssertGreaterThan(try endX(), before + 20)
+        try check("HStack") { t in Button(action: {}) { HStack { Text(t); Text("END") } } }
+        try check("frame") { t in Button(action: {}) { Text(t).frame(width: 250, alignment: .trailing) } }
+        try check("flexible frame") { t in Button(action: {}) { Text(t).frame(maxWidth: .infinity) } }
+        try check("frame around expanding content") { t in
+            Button(action: {}) { VStack { Text(t); Color.red }.frame(width: 250) } }
+        try check("ZStack") { t in Button(action: {}) { ZStack(alignment: .trailing) { Text(t); Text("M") } } }
+        try check("padding") { t in Button(action: {}) { Text(t).padding(t.count) } }
+        try check("outer HStack") { t in HStack { Button(action: {}) { VStack { Text(t) } }; Text("END") } }
+        try check("title in HStack") { t in HStack { Button(t) {}; Text("END") } }
+        try check("VStack") { t in Button(action: {}) { VStack { Text(t); Text("END") }.padding(2) } }
     }
 
     /// `.disabled` inside or around the button: the label is described in the
@@ -592,9 +563,12 @@ private struct LoneIconTextButton: View {
 }
 
 private struct LayoutHost<Content: View>: View {
-    @SwiftOpenUI.State var n = 0
+    @SwiftOpenUI.State var n: Int
     let content: (String) -> Content
-    init(_ content: @escaping (String) -> Content) { self.content = content }
+    init(initial: Int = 0, _ content: @escaping (String) -> Content) {
+        _n = SwiftOpenUI.State(wrappedValue: initial)
+        self.content = content
+    }
     var body: some View {
         Probe.capture($n)
         return content(n == 0 ? "i" : "WWWWWWWW")
@@ -716,6 +690,23 @@ private func labels(in root: Widget) -> [String] {
         if gtk_swift_is_label($0) != 0, let text = gtk_label_get_text(OpaquePointer($0)) {
             result.append(String(cString: text))
         }
+    }
+    return result
+}
+
+/// Allocates `root` at its natural size; each label's frame in it, by text.
+private func labelFrames(in root: Widget) -> [String: [Int]] {
+    var width: gint = 0, height: gint = 0
+    gtk_widget_measure(root, GTK_ORIENTATION_HORIZONTAL, -1, nil, &width, nil, nil)
+    gtk_widget_measure(root, GTK_ORIENTATION_VERTICAL, width, nil, &height, nil, nil)
+    gtk_widget_allocate(root, width, height, -1, nil)
+    var result: [String: [Int]] = [:]
+    walk(root) {
+        guard gtk_swift_is_label($0) != 0, let text = gtk_label_get_text(OpaquePointer($0)) else { return }
+        var b = graphene_rect_t()
+        guard gtk_widget_compute_bounds($0, root, &b) != 0 else { return }
+        result[String(cString: text)] = [b.origin.x, b.origin.y, b.size.width, b.size.height]
+            .map { Int($0.rounded()) }
     }
     return result
 }
