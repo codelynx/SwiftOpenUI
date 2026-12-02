@@ -21,6 +21,37 @@ backend.
 
 ---
 
+## 2026-12-01 — Linux (GTK4) — layouts follow children that change size in place
+
+- **Shared surface:** cross-cutting behavior of `HStack`, `ZStack` and
+  `.frame`. The shared layout functions in `Sources/SwiftOpenUI/Layout/`
+  (`computeHStackLayout`, `computeZStackLayout`, `computeFrameLayout`) are
+  unchanged. GTK4 now calls them on every layout pass
+  (`gtkComputedLayoutContainer` in `GTKRenderer.swift`) instead of once when
+  the container is built.
+- **Impact:** a layout computed once from its children's sizes keeps that
+  geometry when a child changes size in place, as after an update that
+  rewrites a label's text without rebuilding the view. On GTK4, text overlapped
+  its neighbour or left its frame (measurements in #62).
+  - **Win32:** its shared `HStack` path places children from natural sizes
+    measured when built (`info.naturalSizes`, `WinRenderer.swift`), which looks
+    like the same pattern. It matters only where Win32 changes a child's size
+    without rebuilding the stack, as its in-place update path may. This is from
+    reading; Win32 was not run. Check it with #62's table:
+    `HStack { Text(t); Text("END") }`, `t` changing from "i" to twelve W's.
+  - **Web:** not checked.
+  - **Tests that catch it:** `GTK4LayoutRecomputeTests`, which compare every
+    label's frame after an in-place change with a fresh render.
+- **Related, same backends:** GTK4's in-place update also kept stale button
+  labels and actions (#58, fixed by #61, #66, #68, #69). Win32 and Web have
+  their own descriptor trees and in-place update paths. RFC #59, question 5,
+  asks whether they share that bug.
+- **Win32 checks:** `docs/issues/win32-narrow-path-checks-from-gtk4.md`
+  has views to run, GTK4's numbers to compare against, and what reading
+  suggests for Win32.
+- **Ping:** Linux (GTK4).
+- **Refs:** issue #62, PR #64.
+
 ## 2026-10-16 — Linux (GTK4) — lazily built rows keep the list's render context
 
 - **Shared surface:** cross-cutting behavior of lazy containers (`List` over
