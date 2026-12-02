@@ -3572,7 +3572,7 @@ extension Toggle: WinRenderable {
 private class D2DSliderState {
     var backgroundCache = InheritedBackgroundCache()
     let hwnd: HWND
-    let binding: Binding<Double>
+    var binding: Binding<Double>
     let rangeMin: Double
     let rangeMax: Double
     let step: Double
@@ -3799,11 +3799,37 @@ extension Slider: WinDescribable {
                 Win32SliderDescriptor(
                     value: value.wrappedValue,
                     range: range,
-                    step: step
+                    step: step,
+                    binding: value
                 )
             )
         )
     }
+}
+
+/// Refresh a kept slider in place: install the latest binding, and show
+/// `value` unless the user is dragging it (the drag already shows its own
+/// value, and is what wrote it). Returns false if `hwnd` isn't a slider,
+/// so the host falls back to a full rebuild.
+func winRefreshSlider(_ hwnd: HWND, value: Double, binding: Binding<Double>?) -> Bool {
+    var ref: DWORD_PTR = 0
+    guard GetWindowSubclass(hwnd, d2dSliderProc, 47, &ref), ref != 0 else { return false }
+    let state = Unmanaged<D2DSliderState>
+        .fromOpaque(UnsafeMutableRawPointer(bitPattern: UInt(ref))!).takeUnretainedValue()
+    if let binding { state.binding = binding }
+    if !state.dragging, state.currentValue != value {
+        state.currentValue = value
+        InvalidateRect(hwnd, nil, false)
+    }
+    return true
+}
+
+/// The value a slider shows, or nil if `hwnd` isn't a slider.
+func winSliderValue(_ hwnd: HWND) -> Double? {
+    var ref: DWORD_PTR = 0
+    guard GetWindowSubclass(hwnd, d2dSliderProc, 47, &ref), ref != 0 else { return nil }
+    return Unmanaged<D2DSliderState>
+        .fromOpaque(UnsafeMutableRawPointer(bitPattern: UInt(ref))!).takeUnretainedValue().currentValue
 }
 
 extension VStack: WinDescribable {

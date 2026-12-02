@@ -4,6 +4,7 @@ import XCTest
 import WinSDK
 import CWin32
 import CWin32Bridge
+import Observation
 
 // Win32 runs of the checks in docs/issues/win32-narrow-path-checks-from-gtk4.md
 // (check 1, check A, check B). Every view owns `@State var n` and hands its
@@ -410,6 +411,41 @@ private struct SliderBesideTitleButtonView: View {
     }
 }
 
+@available(macOS 14.0, iOS 17.0, *)
+@Observable
+private final class DragObservedModel {
+    var count = 0
+}
+
+@available(macOS 14.0, iOS 17.0, *)
+private struct SliderBesideObservedTextView: View {
+    let model: DragObservedModel
+    let probe: Probe
+    @State var value = 0.0
+    var body: some View {
+        let _ = probe.capture(value: $value)
+        VStack {
+            Text("c\(model.count)")
+            Slider(value: $value, in: 0...100)
+        }
+    }
+}
+
+/// `.bold()` is opaque, so a tick needs a full rebuild.
+private struct SliderBesideBoldTickerView: View {
+    let probe: Probe
+    @State var n = 0
+    @State var value = 0.0
+    var body: some View {
+        let _ = probe.capture($n)
+        let _ = probe.capture(value: $value)
+        VStack {
+            Text("tick \(n)").bold()
+            Slider(value: $value, in: 0...100)
+        }
+    }
+}
+
 // MARK: - Tests
 
 final class Win32NarrowPathChecksTests: XCTestCase {
@@ -677,6 +713,11 @@ final class Win32NarrowPathChecksTests: XCTestCase {
         let tickAfter = staticLabel(prefix: "tick", in: root).map(windowText) ?? "?"
         report("B slider beside \(name): reached \(reached.joined(separator: ", ")); slider alive=\(IsWindow(slider)); ticker \(ticksBefore) / during drag \(tickDuring) / after release \(tickAfter)")
         XCTAssertFalse(reached.contains("cancelled"))
+        // RFC #73 step 4: in-place updates aren't held back by the drag, and
+        // nothing needs a full rebuild, so the slider is kept throughout.
+        XCTAssertEqual(tickDuring, "tick 12", "the text beside the slider should update during the drag")
+        XCTAssertTrue(IsWindow(slider), "the slider should be kept across the drag and its release")
+        XCTAssertEqual(tickAfter, "tick 12")
     }
 
     func testCheckBSliderBesideImageButton() {
@@ -687,5 +728,88 @@ final class Win32NarrowPathChecksTests: XCTestCase {
     func testCheckBSliderBesideTitleButton() {
         let p = Probe()
         dragSlider(SliderBesideTitleButtonView(probe: p), probe: p, name: "title button")
+    }
+
+    func testFullRebuildDuringDragIsDeferredToRelease() {
+        let p = Probe()
+        let root = winRenderView(SliderBesideBoldTickerView(probe: p), in: testContext())!
+        let slider = sliders(in: root).first!
+        SendMessageW(slider, UINT(WM_LBUTTONDOWN), WPARAM(MK_LBUTTON), lParam(x: 2, y: 5))
+        for _ in 0..<3 {
+            p.n.wrappedValue += 1
+            pump(timeoutMs: 5)
+        }
+        let tickDuring = staticLabel(prefix: "tick", in: root).map(windowText) ?? "?"
+        let aliveDuring = IsWindow(slider)
+        SendMessageW(slider, UINT(WM_LBUTTONUP), 0, lParam(x: 2, y: 5))
+        pump()
+        let tickAfter = staticLabel(prefix: "tick", in: root).map(windowText) ?? "?"
+        report("B | bold ticker beside a dragged slider | during drag \(tickDuring) alive=\(aliveDuring) / after release \(tickAfter)")
+        XCTAssertTrue(aliveDuring, "a full rebuild must not destroy the slider mid-drag")
+        XCTAssertEqual(tickDuring, "tick 0", "the full rebuild waits for the release")
+        XCTAssertEqual(tickAfter, "tick 3", "the deferred rebuild runs on release")
+    }
+
+    /// An @Observable change takes the full rebuild (it must re-register
+    /// observation), so during a drag it is deferred, and the deferred
+    /// rebuild must still re-register: a later change must show too.
+    @available(macOS 14.0, iOS 17.0, *)
+    func testObservableChangeDuringDragKeepsObservationAlive() {
+        let p = Probe()
+        let model = DragObservedModel()
+        let root = winRenderView(SliderBesideObservedTextView(model: model, probe: p), in: testContext())!
+        let slider = sliders(in: root).first!
+        SendMessageW(slider, UINT(WM_LBUTTONDOWN), WPARAM(MK_LBUTTON), lParam(x: 2, y: 5))
+        model.count = 1
+        pump()
+        let during = staticLabel(prefix: "c", in: root).map(windowText) ?? "?"
+        let aliveDuring = IsWindow(slider)
+        SendMessageW(slider, UINT(WM_LBUTTONUP), 0, lParam(x: 2, y: 5))
+        pump()
+        let afterRelease = staticLabel(prefix: "c", in: root).map(windowText) ?? "?"
+        model.count = 2
+        pump()
+        let later = staticLabel(prefix: "c", in: root).map(windowText) ?? "?"
+        report("B | @Observable change during drag | during \(during) alive=\(aliveDuring) / release \(afterRelease) / later \(later)")
+        XCTAssertTrue(aliveDuring)
+        XCTAssertEqual(during, "c0")
+        XCTAssertEqual(afterRelease, "c1")
+        XCTAssertEqual(later, "c2", "observation must still be registered after the deferred rebuild")
+    }
+
+    /// Same, with the interaction started through the host API, so no @State
+    /// write (as a slider press makes) forces the deferred rebuild: only the
+    /// kept observation flag stops it from being skipped as "inputs unchanged".
+    @available(macOS 14.0, iOS 17.0, *)
+    func testDeferredObservableRebuildIsNotSkippedAsUnchanged() {
+        let model = DragObservedModel()
+        let root = winRenderView(SliderBesideObservedTextView(model: model, probe: Probe()), in: testContext())!
+        let host = win32ViewHost(ofContainer: root)!
+        host.beginInteractiveUpdate()
+        model.count = 1
+        pump()
+        let during = staticLabel(prefix: "c", in: root).map(windowText) ?? "?"
+        host.endInteractiveUpdate()
+        pump()
+        let afterEnd = staticLabel(prefix: "c", in: root).map(windowText) ?? "?"
+        model.count = 2
+        pump()
+        let later = staticLabel(prefix: "c", in: root).map(windowText) ?? "?"
+        report("B | @Observable change during an interaction | during \(during) / end \(afterEnd) / later \(later)")
+        XCTAssertEqual(during, "c0")
+        XCTAssertEqual(afterEnd, "c1")
+        XCTAssertEqual(later, "c2")
+    }
+
+    func testProgrammaticSliderValueUpdatesInPlace() {
+        let p = Probe()
+        let root = winRenderView(SliderBesideTitleButtonView(probe: p), in: testContext())!
+        let before = sliders(in: root).first!
+        p.value.wrappedValue = 40
+        pump()
+        let after = sliders(in: root).first!
+        report("B | slider value set from code | kept=\(after == before) shows \(winSliderValue(after) ?? -1)")
+        XCTAssertEqual(after, before, "a value change alone should be applied in place")
+        XCTAssertEqual(winSliderValue(after), 40)
     }
 }

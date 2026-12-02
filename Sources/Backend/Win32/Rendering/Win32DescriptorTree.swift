@@ -65,6 +65,21 @@ public struct Win32SliderDescriptor: Equatable {
     public let value: Double
     public let range: ClosedRange<Double>
     public let step: Double
+    /// The binding, installed on a kept slider by every narrow pass. Not
+    /// compared: bindings have no identity.
+    public let binding: Binding<Double>?
+
+    public init(value: Double, range: ClosedRange<Double>, step: Double,
+                binding: Binding<Double>? = nil) {
+        self.value = value
+        self.range = range
+        self.step = step
+        self.binding = binding
+    }
+
+    public static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.value == rhs.value && lhs.range == rhs.range && lhs.step == rhs.step
+    }
 }
 
 public enum Win32AlignmentDescriptor: String, Equatable {
@@ -537,12 +552,13 @@ public func winCanApplyTextColorHostMutation(plan: Win32DescriptorPlan) -> Bool 
         }
         return plan.children.allSatisfy(winCanApplyTextColorHostMutation)
     case .update:
-        // Host gate stays narrow: textContent, colorFill and buttonTitle only.
-        // Other intents (sliderValue, paddingLayout, fontStyle) are recognized
-        // by the descriptor layer but NOT eligible for the narrow mutation path
-        // until real Win32 mutation hooks exist for them.
+        // Host gate stays narrow: textContent, colorFill, buttonTitle and
+        // sliderValue only. Other intents (sliderConfiguration, paddingLayout,
+        // fontStyle) are recognized by the descriptor layer but NOT eligible
+        // for the narrow mutation path until real Win32 mutation hooks exist
+        // for them.
         guard plan.updateIntent == .textContent || plan.updateIntent == .colorFill
-                || plan.updateIntent == .buttonTitle else {
+                || plan.updateIntent == .buttonTitle || plan.updateIntent == .sliderValue else {
             return false
         }
         return plan.children.allSatisfy(winCanApplyTextColorHostMutation)
@@ -697,15 +713,18 @@ public func winApplyHook(action: Win32ExecutorAction) -> Win32HookResult {
 /// Validate that all update actions have live native HWNDs before mutation.
 /// Mirrors GTK4's gtkAllSlotsValid — prevents writing to destroyed HWNDs.
 public func winAllSlotsValid(action: Win32ExecutorAction) -> Bool {
-    // A kept button always needs its slot: its action is refreshed on every
-    // narrow pass, and without the slot it would keep a stale one.
+    // A kept button or slider always needs its slot: its action or binding
+    // is refreshed on every narrow pass, and without the slot it would keep
+    // a stale one.
+    let refreshesInPlace = action.currentDescriptor.kind == .button
+        || action.currentDescriptor.kind == .slider
     let needsSlot: Bool
     switch action.kind {
     case .update:
         needsSlot = action.updateIntent == .textContent || action.updateIntent == .colorFill
-            || action.currentDescriptor.kind == .button
+            || refreshesInPlace
     case .keep:
-        needsSlot = action.currentDescriptor.kind == .button
+        needsSlot = refreshesInPlace
     case .create, .replace:
         needsSlot = false
     }
@@ -903,6 +922,8 @@ private func winHostedNodeKind(for descriptorKind: Win32DescriptorKind) -> Win32
         return .color
     case .button:
         return .button
+    case .slider:
+        return .slider
     default:
         return nil
     }
@@ -910,7 +931,7 @@ private func winHostedNodeKind(for descriptorKind: Win32DescriptorKind) -> Win32
 
 private func winSupportsNativeSlotCapture(_ kind: Win32HostedNodeKind) -> Bool {
     switch kind {
-    case .text, .color, .button:
+    case .text, .color, .button, .slider:
         return true
     default:
         return false
@@ -990,11 +1011,15 @@ private func winApplyCreateHook(action: Win32ExecutorAction,
 
 private func winApplyKeepHook(action: Win32ExecutorAction,
                               performMutation: Bool) -> Win32HookResult {
-    // A kept button gets its current title and action (#72).
+    // A kept button gets its current title and action (#72); a kept slider
+    // its binding and, unless it's being dragged, its value.
     var refreshed = true
+    let slot = action.resultingNode.nativeSlotID.flatMap { HWND(bitPattern: $0) }
     if performMutation, case let .button(button) = action.currentDescriptor.props {
-        refreshed = action.resultingNode.nativeSlotID.flatMap { HWND(bitPattern: $0) }
-            .map { winRefreshButton($0, title: button.title, action: button.action) } ?? false
+        refreshed = slot.map { winRefreshButton($0, title: button.title, action: button.action) } ?? false
+    }
+    if performMutation, case let .slider(slider) = action.currentDescriptor.props {
+        refreshed = slot.map { winRefreshSlider($0, value: slider.value, binding: slider.binding) } ?? false
     }
     let childResults = action.children.map { winApplyHook(action: $0, performMutation: performMutation) }
     let isButtonTitleUpdate = action.kind == .update && action.updateIntent == .buttonTitle
@@ -1060,7 +1085,22 @@ private func winApplyColorFillHook(action: Win32ExecutorAction,
 
 private func winApplySliderValueHook(action: Win32ExecutorAction,
                                      performMutation: Bool) -> Win32HookResult {
-    winUpdatedHookResult(action: action, intent: .sliderValue, performMutation: performMutation)
+    var mutationSucceeded = true
+    if performMutation {
+        if case let .slider(slider) = action.currentDescriptor.props,
+           let slotID = action.resultingNode.nativeSlotID ?? action.previousNode?.nativeSlotID,
+           let hwnd = HWND(bitPattern: slotID) {
+            mutationSucceeded = winRefreshSlider(hwnd, value: slider.value, binding: slider.binding)
+        } else {
+            mutationSucceeded = false
+        }
+    }
+    return winUpdatedHookResult(
+        action: action,
+        intent: .sliderValue,
+        performMutation: performMutation,
+        mutationSucceeded: mutationSucceeded
+    )
 }
 
 private func winApplySliderConfigurationHook(action: Win32ExecutorAction,

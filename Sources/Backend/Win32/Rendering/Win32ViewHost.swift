@@ -141,11 +141,8 @@ public class Win32ViewHost: AnyViewHost, DependencyTrackingHost {
             lock.unlock()
             return
         }
-        if interactiveUpdateDepth > 0 {
-            rebuildDeferredDuringInteraction = true
-            lock.unlock()
-            return
-        }
+        // Scheduled even during an interaction: `rebuild()` applies what it
+        // can in place and defers only a full rebuild.
         if let currentAnim {
             pendingAnimation = currentAnim
         }
@@ -162,8 +159,10 @@ public class Win32ViewHost: AnyViewHost, DependencyTrackingHost {
         }
     }
 
-    /// Defer coalesced rebuilds while an interactive control owns pointer capture.
-    /// Controls still repaint locally; one rebuild is posted when interaction ends.
+    /// While an interactive control owns pointer capture, rebuilds that the
+    /// narrow path can apply in place still run (text beside a dragged
+    /// slider keeps updating); a full rebuild, which would destroy the
+    /// control, is deferred and posted once when the interaction ends.
     public func beginInteractiveUpdate() {
         lock.lock()
         defer { lock.unlock() }
@@ -352,6 +351,19 @@ public class Win32ViewHost: AnyViewHost, DependencyTrackingHost {
         if !fromObservation, tryTextColorMutationRebuild() {
             return
         }
+
+        // A full rebuild would destroy the control being dragged: defer it
+        // to the end of the interaction. Keep the observation flag, so the
+        // deferred rebuild re-runs body under observation tracking instead
+        // of being skipped as "inputs unchanged".
+        lock.lock()
+        if interactiveUpdateDepth > 0 {
+            rebuildDeferredDuringInteraction = true
+            if fromObservation { observationDidFire = true }
+            lock.unlock()
+            return
+        }
+        lock.unlock()
 
         if let oldChild = currentChild {
             DestroyWindow(oldChild)
