@@ -532,6 +532,17 @@ func win32ViewHost(ofContainer hwnd: HWND) -> Win32ViewHost? {
     ).takeUnretainedValue()
 }
 
+/// Every host containing `hwnd`, innermost first, up to the root window.
+func winContainingViewHosts(from hwnd: HWND) -> [Win32ViewHost] {
+    var hosts: [Win32ViewHost] = []
+    var current: HWND? = hwnd
+    while let window = current {
+        if let host = win32ViewHost(ofContainer: window) { hosts.append(host) }
+        current = GetParent(window)
+    }
+    return hosts
+}
+
 func findContainingViewHost(from hwnd: HWND?) -> Win32ViewHost? {
     var current = hwnd
     while let window = current {

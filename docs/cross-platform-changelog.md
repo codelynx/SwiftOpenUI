@@ -21,6 +21,32 @@ backend.
 
 ---
 
+## 2026-12-02 — Windows (Win32) — child host boundaries; drags hold every host
+
+- **Shared surface:** the Win32 narrow path and interaction deferral
+  (view-host behavior). Core is unchanged.
+  - **Child hosts:** a view with its own state, inside another host's body, is
+    now described as one `.childHost` node carrying the signature of what its
+    parent passes in (`winInputSignature`), not by its body. Slot capture stops
+    at nested host containers.
+  - **Drags:** a dragged slider holds back full rebuilds in every host from
+    itself to the root, not only the nearest one.
+- **Impact:**
+  - **Fixes a regression from #75 and #77:** a parent's narrow pass described
+    a child host's body from a fresh copy with detached `@State`, then
+    installed that copy's button actions and slider bindings on the child's
+    live controls. The child's button then wrote nowhere (`c0` stayed `c0`),
+    and its shown state was reset (`c1` → `c0`).
+  - **Changed inputs:** a parent input that changes now rebuilds the parent,
+    recreating the child with it. Inputs that can't be compared (a closure,
+    an `ObservedObject`) always rebuild.
+  - **Fixes #80:** a slider dragged in a child host survives the parent's full
+    rebuild, which runs on release.
+  - **Web:** not checked. GTK4 skips nested stateful views' buttons for the
+    same reason (RFC #59, section 3).
+- **Ping:** Windows (Win32).
+- **Refs:** issue #80; RFC #73; RFC #59 section 4; `Win32ChildHostBoundaryTests`.
+
 ## 2026-12-02 — Windows (Win32) — .buttonStyle() and .disabled() described
 
 - **Shared surface:** the Win32 narrow path (view-host behavior). Core is

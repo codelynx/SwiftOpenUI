@@ -10,6 +10,7 @@ public enum Win32DescriptorKind: Equatable {
     case border
     case button
     case buttonStyle
+    case childHost
     case composite
     case disabled
     case divider
@@ -155,6 +156,8 @@ public enum Win32DescriptorProps: Equatable {
     case button(Win32ButtonDescriptor)
     /// `.buttonStyle()`: a change rebuilds, as styles are applied at creation.
     case buttonStyle(ButtonStyleType)
+    /// A view with its own host: the signature of what its parent passes in.
+    case childHost(String)
     /// `.disabled()`: a change rebuilds, as the subtree is disabled at creation.
     case disabled(Bool)
     case font(Win32FontDescriptor)
@@ -177,9 +180,6 @@ public struct Win32DescriptorNode: Equatable {
     /// Everything an undescribed leaf shows, as a value, where that is known
     /// (an `Image`'s source, a `Label`'s title and icon). See `winLeafValue`.
     public var leafValue: String?
-    /// Set on the description of a view with its own host: what it shows
-    /// depends on live state that the fresh copy described here doesn't have.
-    public var hostType: ObjectIdentifier?
 
     public init(kind: Win32DescriptorKind,
                 typeName: String,
@@ -192,14 +192,60 @@ public struct Win32DescriptorNode: Equatable {
     }
 }
 
+// MARK: - Child host boundaries
+
+/// A view with its own host is described as one `.childHost` node, not by
+/// its body: describing evaluates a fresh copy whose `@State` is detached
+/// from the live one, so anything taken from it (a text, a button's
+/// action, a slider's binding) would be wrong to apply to the child's
+/// widgets. The child host updates itself when its own state changes.
+///
+/// What the parent passes in is compared instead (`winInputSignature`): a
+/// different input has no update intent, so the parent takes a full
+/// rebuild, which recreates the child with it. Inputs that can't be
+/// compared make the node an opaque leaf, which rejects the narrow path.
+func winDescribeChildHost<V: View>(_ view: V) -> Win32DescriptorNode {
+    let typeName = String(reflecting: V.self)
+    guard let inputs = winInputSignature(view) else {
+        return Win32DescriptorNode(kind: .composite, typeName: typeName)
+    }
+    return Win32DescriptorNode(kind: .childHost, typeName: typeName, props: .childHost(inputs))
+}
+
+/// The stored properties a parent passes to a view, as a value, or nil if
+/// one can't be compared: a closure (anywhere inside it), or an
+/// `ObservedObject`. The view's own state is left out; an object is
+/// recorded by identity.
+func winInputSignature<V>(_ view: V) -> String? {
+    var parts: [String] = []
+    for child in Mirror(reflecting: view).children {
+        let value = child.value
+        // Its own state, and environment lookups, aren't inputs. A binding
+        // reads and writes the parent's storage, which a narrow pass of the
+        // parent keeps.
+        if value is AnyStateStorageProvider || value is AnyObjectInjectionEnvironment { continue }
+        let valueType = String(describing: type(of: value))
+        if ["State<", "StateObject<", "FocusState<", "Environment<", "EnvironmentObject<", "Binding<"]
+            .contains(where: valueType.hasPrefix) { continue }
+        if valueType.hasPrefix("ObservedObject<") { return nil }
+        if type(of: value) is AnyObject.Type {
+            parts.append("\(child.label ?? "") \(valueType) @\(ObjectIdentifier(value as AnyObject))")
+            continue
+        }
+        let described = String(reflecting: value)
+        if valueType.contains("->") || described.contains("(Function)") { return nil }
+        parts.append("\(child.label ?? "") \(described)")
+    }
+    return parts.joined(separator: "\n")
+}
+
 // MARK: - Button labels compared by value
 
 /// Type names of a description's nodes, in order, with their child counts,
-/// properties and recorded leaf values. A view with its own host counts as
-/// one node.
+/// properties and recorded leaf values. A view with its own host is one
+/// node (`.childHost`).
 func winStructure(of node: Win32DescriptorNode) -> [String] {
-    if let hostType = node.hostType { return ["host \(hostType)"] }
-    return ["\(node.kind) \(node.typeName) \(node.children.count) \(node.props) \(node.leafValue ?? "")"]
+    ["\(node.kind) \(node.typeName) \(node.children.count) \(node.props) \(node.leafValue ?? "")"]
         + node.children.flatMap(winStructure)
 }
 
@@ -215,7 +261,8 @@ func winIsFullyDescribed(_ node: Win32DescriptorNode) -> Bool {
 /// contains a view with its own host, a slider's binding or a button's
 /// action (not values), or an undescribed leaf without a recorded value.
 func winLabelIsComparedByValue(_ node: Win32DescriptorNode) -> Bool {
-    if node.hostType != nil { return false }
+    // What a child host shows depends on its live state, not its inputs.
+    if node.kind == .childHost { return false }
     if node.kind == .composite && node.children.isEmpty && node.leafValue == nil { return false }
     switch node.kind {
     case .slider, .button: return false
@@ -481,11 +528,10 @@ public func winDescribeView<V: View>(_ view: V) -> Win32DescriptorNode {
     }
 
     if V.Body.self != Never.self {
-        var node = winDescribeAnyView(view.body)
         if hasReactiveProperties(view) {
-            node.hostType = ObjectIdentifier(V.self)
+            return winDescribeChildHost(view)
         }
-        return node
+        return winDescribeAnyView(view.body)
     }
 
     var leaf = Win32DescriptorNode(
@@ -899,8 +945,10 @@ private func winCollectSupportedHostedWindows(from hwnd: HWND, into result: inou
     if winSupportsNativeSlotCapture(hostedNodeKind(of: hwnd)) {
         result.append(hwnd)
     }
-    // A label described by signature has no descriptors for its HWNDs.
+    // A label described by signature has no descriptors for its HWNDs, and
+    // neither does a child host (`.childHost`), which updates itself.
     if GetPropW(hwnd, buttonLabelBySignaturePropName) != nil { return }
+    if hostedNodeKind(of: hwnd) == .hostContainer { return }
 
     var child = GetWindow(hwnd, UINT(GW_CHILD))
     while let current = child {
@@ -970,6 +1018,10 @@ private func winUpdateIntent(old: Win32DescriptorNode,
         return .buttonTitle
     case .buttonStyle, .disabled:
         // Applied when the content is created; no in-place update yet.
+        return .none
+    case .childHost:
+        // New inputs can't be handed to the live child host; the parent
+        // rebuilds, recreating it with them.
         return .none
     case .color:
         return .colorFill
