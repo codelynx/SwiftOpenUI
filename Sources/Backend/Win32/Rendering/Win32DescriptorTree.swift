@@ -258,11 +258,14 @@ func winIsFullyDescribed(_ node: Win32DescriptorNode) -> Bool {
 
 /// Whether everything a label shows is captured by `winStructure`, so it can
 /// be compared by value and its HWNDs left out of slot capture. Not when it
-/// contains a view with its own host, a slider's binding or a button's
-/// action (not values), or an undescribed leaf without a recorded value.
+/// contains a slider's binding or a button's action (not values), or an
+/// undescribed leaf without a recorded value.
+///
+/// A view with its own host (`.childHost`) is compared by its inputs, which
+/// its props record: what it shows also depends on its live state, but it
+/// keeps that current itself (#78).
 func winLabelIsComparedByValue(_ node: Win32DescriptorNode) -> Bool {
-    // What a child host shows depends on its live state, not its inputs.
-    if node.kind == .childHost { return false }
+    if node.kind == .childHost { return true }
     if node.kind == .composite && node.children.isEmpty && node.leafValue == nil { return false }
     switch node.kind {
     case .slider, .button: return false

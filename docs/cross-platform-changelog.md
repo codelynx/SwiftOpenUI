@@ -21,6 +21,23 @@ backend.
 
 ---
 
+## 2026-12-02 — Windows (Win32) — button labels with a child host compared by value
+
+- **Shared surface:** the Win32 narrow path's button-label comparison
+  (`winLabelIsComparedByValue`). Core is unchanged. A view with its own state
+  in a button label (`.childHost`) is now compared by its inputs
+  (`winInputSignature`), like the rest of the label, instead of making the
+  label uncomparable.
+- **Impact:** #78 proposal A. A label made only of a child host was already
+  kept (it counts as fully described). A label that also needs comparing by
+  value, e.g. an `Image` beside the child host, rebuilt its host on every
+  change and lost a held press (0 of 3 rounds); it is now kept (3 of 3). A
+  changed input still rebuilds, and the child's own state change resizes the
+  kept button to match a fresh render. `AnyView` and decoded images are
+  unchanged (#78 B, C). GTK4/Web: not affected.
+- **Ping:** Windows (Win32).
+- **Refs:** issue #78; RFC #73; `Win32NarrowPathChecksTests` (#78 section).
+
 ## 2026-12-02 — Windows (Win32) — focused button found by its label after a full rebuild
 
 - **Shared surface:** the Win32 view-host's focus restore after a full rebuild

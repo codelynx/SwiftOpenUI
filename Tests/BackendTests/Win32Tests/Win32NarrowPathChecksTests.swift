@@ -526,6 +526,53 @@ private struct SliderBesideBoldTickerView: View {
     }
 }
 
+// MARK: - Child host in a button label (#78)
+
+/// Hands a label's own `@State` binding to the test.
+private final class CountProbe {
+    var count: Binding<Int>!
+    func capture(_ b: Binding<Int>) { count = b }
+}
+
+/// A button label with its own state, so it's described as a child host.
+private struct CountingLabel: View {
+    let title: String
+    let counter: CountProbe
+    @State var count: Int
+    init(title: String, counter: CountProbe, count: Int = 0) {
+        self.title = title
+        self.counter = counter
+        _count = State(wrappedValue: count)
+    }
+    var body: some View {
+        let _ = counter.capture($count)
+        Text("\(title) \(count)").padding(8)
+    }
+}
+
+private struct HoldChildHostLabelButtonView: View {
+    let probe: Probe
+    let counter: CountProbe
+    var title: (Int) -> String = { _ in "hold" }
+    var count = 0
+    /// An `Image` beside the child host: the label isn't fully described,
+    /// so it's kept only if it can be compared by value.
+    var withImage = false
+    @State var n = 0
+    var body: some View {
+        let _ = probe.capture($n)
+        HStack {
+            Text("tick \(n)")
+            Button(action: { probe.taps += 1 }) {
+                HStack {
+                    if withImage { Image(systemName: "star") }
+                    CountingLabel(title: title(n), counter: counter, count: count)
+                }
+            }
+        }
+    }
+}
+
 // MARK: - Tests
 
 final class Win32NarrowPathChecksTests: XCTestCase {
@@ -963,6 +1010,97 @@ final class Win32NarrowPathChecksTests: XCTestCase {
         XCTAssertFalse(enabledBefore)
         XCTAssertNotEqual(after, before)
         XCTAssertTrue(IsWindowEnabled(after))
+    }
+
+    // MARK: Child host in a button label (#78)
+
+    func testPressHeldOnChildHostLabelButtonAcrossTicks() {
+        let p = Probe()
+        let survived = holdButtonAcrossTicks(
+            HoldChildHostLabelButtonView(probe: p, counter: CountProbe()), probe: p)
+        report("#78 | press held on child-host label across ticks: taps \(p.taps) of 3; button HWND survived \(survived) of 3")
+        XCTAssertEqual(p.taps, 3)
+        XCTAssertEqual(survived, 3, "the label's inputs don't change, so the button should be kept")
+    }
+
+    func testPressHeldOnImageAndChildHostLabelButtonAcrossTicks() {
+        let p = Probe()
+        let survived = holdButtonAcrossTicks(
+            HoldChildHostLabelButtonView(probe: p, counter: CountProbe(), withImage: true), probe: p)
+        report("#78 | press held on Image + child-host label across ticks: taps \(p.taps) of 3; button HWND survived \(survived) of 3")
+        XCTAssertEqual(p.taps, 3)
+        XCTAssertEqual(survived, 3, "the label's inputs don't change, so the button should be kept")
+    }
+
+    func testChangedInputToImageAndChildHostLabelRebuildsButton() {
+        let p = Probe()
+        let root = winRenderView(
+            HoldChildHostLabelButtonView(probe: p, counter: CountProbe(), title: { "t\($0)" }, withImage: true),
+            in: testContext())!
+        let before = customButtons(in: root).first!
+        p.n.wrappedValue = 1
+        pump()
+        let after = customButtons(in: root).first!
+        let shown = staticLabel(prefix: "t1", in: root).map(windowText) ?? "<none>"
+        click(after)
+        report("#78 | Image + child-host label input t0 -> t1 | shown=\"\(shown)\" rebuilt=\(after != before) taps=\(p.taps)")
+        XCTAssertNotEqual(after, before, "a changed input can't be handed to the live child host")
+        XCTAssertEqual(shown, "t1 0")
+        XCTAssertEqual(p.taps, 1)
+    }
+
+    func testChangedInputToChildHostLabelRebuildsButton() {
+        let p = Probe()
+        let root = winRenderView(
+            HoldChildHostLabelButtonView(probe: p, counter: CountProbe(), title: { "t\($0)" }),
+            in: testContext())!
+        let before = customButtons(in: root).first!
+        p.n.wrappedValue = 1
+        pump()
+        let after = customButtons(in: root).first!
+        let shown = staticLabel(prefix: "t1", in: root).map(windowText) ?? "<none>"
+        click(after)
+        report("#78 | child-host label input t0 -> t1 | shown=\"\(shown)\" rebuilt=\(after != before) taps=\(p.taps)")
+        XCTAssertNotEqual(after, before, "a changed input can't be handed to the live child host")
+        XCTAssertEqual(shown, "t1 0")
+        XCTAssertEqual(p.taps, 1)
+    }
+
+    func testChildHostLabelStateChangeKeepsAndResizesButton() {
+        assertChildHostLabelStateChangeKeepsAndResizesButton(withImage: false)
+    }
+
+    func testImageAndChildHostLabelStateChangeKeepsAndResizesButton() {
+        assertChildHostLabelStateChangeKeepsAndResizesButton(withImage: true)
+    }
+
+    private func assertChildHostLabelStateChangeKeepsAndResizesButton(withImage: Bool,
+                                                                      line: UInt = #line) {
+        let p = Probe(), counter = CountProbe()
+        let root = winRenderView(
+            HoldChildHostLabelButtonView(probe: p, counter: counter, withImage: withImage),
+            in: testContext())!
+        let before = customButtons(in: root).first!
+        // A tick first, so the parent has taken its narrow path once.
+        p.n.wrappedValue = 1
+        pump()
+        counter.count.wrappedValue = 100000
+        pump()
+        let after = customButtons(in: root).first!
+        let shown = staticLabel(prefix: "hold", in: root).map(windowText) ?? "<none>"
+        var r = RECT()
+        GetClientRect(after, &r)
+        cleanupChildren()
+        let freshRoot = winRenderView(
+            HoldChildHostLabelButtonView(probe: Probe(), counter: CountProbe(), count: 100000, withImage: withImage),
+            in: testContext())!
+        var fresh = RECT()
+        GetClientRect(customButtons(in: freshRoot).first!, &fresh)
+        report("#78 | \(withImage ?"Image + " : "")child-host label state 0 -> 100000 | shown=\"\(shown)\" kept=\(after == before) w=\(r.right) (fresh \(fresh.right)) h=\(r.bottom) (fresh \(fresh.bottom))")
+        XCTAssertEqual(shown, "hold 100000", line: line)
+        XCTAssertEqual(after, before, "the label's own state change shouldn't rebuild the parent", line: line)
+        XCTAssertEqual(r.right, fresh.right, "button width", line: line)
+        XCTAssertEqual(r.bottom, fresh.bottom, "button height", line: line)
     }
 
     // MARK: Interaction in a child host (#80)
