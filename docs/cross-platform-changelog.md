@@ -21,6 +21,21 @@ backend.
 
 ---
 
+## 2026-12-02 — Windows (Win32) — .buttonStyle() and .disabled() described
+
+- **Shared surface:** the Win32 narrow path (view-host behavior). Core is
+  unchanged. `ButtonStyleModifier` and `DisabledView` now have Win32
+  descriptors (`.buttonStyle`, `.disabled`), with their style or flag as a
+  property and their content described in the same environment it is
+  rendered in. Neither creates an HWND, so slot capture and layout are
+  unaffected.
+- **Impact:** buttons inside them stay on the narrow path, so a press held
+  across an update survives (0 of 3 → 3 of 3), and a disabled button beside
+  changing text is kept, still disabled. A changed style or flag has no update
+  intent yet, so it rebuilds the host. Web: not checked.
+- **Ping:** Windows (Win32).
+- **Refs:** issue #79; RFC #73; `Win32NarrowPathChecksTests`.
+
 ## 2026-12-02 — Windows (Win32) — interactions defer only full rebuilds
 
 - **Shared surface:** the Win32 view-host's interaction deferral

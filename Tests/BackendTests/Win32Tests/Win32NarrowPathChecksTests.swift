@@ -349,6 +349,63 @@ private struct LabelLabelButtonView: View {
     }
 }
 
+private struct HoldStyledButtonView: View {
+    let probe: Probe
+    @State var n = 0
+    var body: some View {
+        let _ = probe.capture($n)
+        HStack {
+            Text("tick \(n)")
+            Button(action: { probe.taps += 1 }) { Text("hold").padding(8) }
+                .buttonStyle(.bordered)
+        }
+    }
+}
+
+private struct HoldDisabledFalseButtonView: View {
+    let probe: Probe
+    @State var n = 0
+    var body: some View {
+        let _ = probe.capture($n)
+        HStack {
+            Text("tick \(n)")
+            Button(action: { probe.taps += 1 }) { Text("hold").padding(8) }
+                .disabled(false)
+        }
+    }
+}
+
+private struct DisabledButtonBesideTickerView: View {
+    let probe: Probe
+    let disabled: Bool
+    @State var n = 0
+    var body: some View {
+        let _ = probe.capture($n)
+        HStack {
+            Text("tick \(n)")
+            Button("Go") {}.disabled(disabled)
+        }
+    }
+}
+
+private struct SwitchingStyleButtonView: View {
+    let probe: Probe
+    @State var n = 0
+    var body: some View {
+        let _ = probe.capture($n)
+        Button("Go") {}.buttonStyle(n == 0 ? .bordered : .plain)
+    }
+}
+
+private struct SwitchingDisabledButtonView: View {
+    let probe: Probe
+    @State var n = 0
+    var body: some View {
+        let _ = probe.capture($n)
+        Button("Go") {}.disabled(n == 0)
+    }
+}
+
 // MARK: - Check B views
 
 private struct HoldImageButtonView: View {
@@ -675,7 +732,16 @@ final class Win32NarrowPathChecksTests: XCTestCase {
             if IsWindow(button) { survived += 1 }
             // The release lands on whatever button is under the cursor now.
             let current = customButtons(in: root).first!
+            let tapsBefore = p.taps
+            var rect = RECT()
+            GetClientRect(current, &rect)
+            let capture = GetCapture() == current
             SendMessageW(current, UINT(WM_LBUTTONUP), 0, lParam(x: 5, y: 5))
+            // Intermittent in full-suite runs (a tap missed with the HWND
+            // kept); record the state when it happens.
+            if p.taps == tapsBefore {
+                report("missed tap: client=\(rect.right)x\(rect.bottom) capture=\(capture) enabled=\(IsWindowEnabled(current)) same=\(current == button)")
+            }
             pump(timeoutMs: 5)
         }
         return survived
@@ -811,5 +877,63 @@ final class Win32NarrowPathChecksTests: XCTestCase {
         report("B | slider value set from code | kept=\(after == before) shows \(winSliderValue(after) ?? -1)")
         XCTAssertEqual(after, before, "a value change alone should be applied in place")
         XCTAssertEqual(winSliderValue(after), 40)
+    }
+
+    // MARK: .buttonStyle() and .disabled() (#79)
+
+    func testPressHeldOnStyledButtonAcrossTicks() {
+        let p = Probe()
+        let survived = holdButtonAcrossTicks(HoldStyledButtonView(probe: p), probe: p)
+        report("#79 | press held on .buttonStyle(.bordered) button: taps \(p.taps) of 3; survived \(survived) of 3")
+        XCTAssertEqual(p.taps, 3)
+        XCTAssertEqual(survived, 3)
+    }
+
+    func testPressHeldOnEnabledButtonInDisabledFalseAcrossTicks() {
+        let p = Probe()
+        let survived = holdButtonAcrossTicks(HoldDisabledFalseButtonView(probe: p), probe: p)
+        report("#79 | press held on .disabled(false) button: taps \(p.taps) of 3; survived \(survived) of 3")
+        XCTAssertEqual(p.taps, 3)
+        XCTAssertEqual(survived, 3)
+    }
+
+    func testDisabledButtonIsKeptDisabledAcrossTicks() {
+        let p = Probe()
+        let root = winRenderView(DisabledButtonBesideTickerView(probe: p, disabled: true), in: testContext())!
+        let before = flatButtons(in: root).first!.hwnd
+        p.n.wrappedValue = 1
+        pump()
+        let after = flatButtons(in: root).first!.hwnd
+        let tick = staticLabel(prefix: "tick", in: root).map(windowText) ?? "?"
+        report("#79 | .disabled(true) button beside ticking text | kept=\(after == before) enabled=\(IsWindowEnabled(after)) \(tick)")
+        XCTAssertEqual(after, before)
+        XCTAssertFalse(IsWindowEnabled(after), "a kept button must stay disabled")
+        XCTAssertEqual(tick, "tick 1")
+    }
+
+    func testChangedButtonStyleRebuilds() {
+        let p = Probe()
+        let root = winRenderView(SwitchingStyleButtonView(probe: p), in: testContext())!
+        let before = flatButtons(in: root).first!.hwnd
+        p.n.wrappedValue = 1
+        pump()
+        let after = flatButtons(in: root).first!
+        report("#79 | .buttonStyle(n == 0 ? .bordered : .plain) | rebuilt=\(after.hwnd != before) style=\(after.state.buttonStyle)")
+        XCTAssertNotEqual(after.hwnd, before)
+        XCTAssertEqual(after.state.buttonStyle, .plain)
+    }
+
+    func testChangedDisabledRebuilds() {
+        let p = Probe()
+        let root = winRenderView(SwitchingDisabledButtonView(probe: p), in: testContext())!
+        let before = flatButtons(in: root).first!.hwnd
+        let enabledBefore = IsWindowEnabled(before)
+        p.n.wrappedValue = 1
+        pump()
+        let after = flatButtons(in: root).first!.hwnd
+        report("#79 | .disabled(n == 0) | enabled \(enabledBefore) -> \(IsWindowEnabled(after)) rebuilt=\(after != before)")
+        XCTAssertFalse(enabledBefore)
+        XCTAssertNotEqual(after, before)
+        XCTAssertTrue(IsWindowEnabled(after))
     }
 }

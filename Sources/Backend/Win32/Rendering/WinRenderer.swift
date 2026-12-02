@@ -6119,6 +6119,25 @@ extension DisabledView: WinRenderable {
     }
 }
 
+extension DisabledView: WinDescribable {
+    /// Lets the controls inside stay on the narrow path (#79). The content is
+    /// described in the same environment it is rendered in. The narrow path
+    /// creates no windows, so a kept subtree stays disabled as created.
+    public func winDescribeNode() -> Win32DescriptorNode {
+        let previousEnv = getCurrentEnvironment()
+        var env = previousEnv
+        env.isEnabled = previousEnv.isEnabled && !isDisabled
+        setCurrentEnvironment(env)
+        defer { setCurrentEnvironment(previousEnv) }
+        return Win32DescriptorNode(
+            kind: .disabled,
+            typeName: String(describing: Self.self),
+            props: .disabled(isDisabled),
+            children: [winDescribeView(content)]
+        )
+    }
+}
+
 /// Recursively disable a window and all its children via EnableWindow.
 private func win32DisableTree(_ hwnd: HWND) {
     EnableWindow(hwnd, false)
@@ -7669,6 +7688,24 @@ extension ButtonStyleModifier: WinRenderable {
         setCurrentEnvironment(env)
         defer { setCurrentEnvironment(prev) }
         return winRenderView(content, in: context)
+    }
+}
+
+extension ButtonStyleModifier: WinDescribable {
+    /// Lets the buttons inside stay on the narrow path (#79). The content is
+    /// described in the same environment it is rendered in.
+    public func winDescribeNode() -> Win32DescriptorNode {
+        let prev = getCurrentEnvironment()
+        var env = prev
+        env.buttonStyle = style
+        setCurrentEnvironment(env)
+        defer { setCurrentEnvironment(prev) }
+        return Win32DescriptorNode(
+            kind: .buttonStyle,
+            typeName: String(describing: Self.self),
+            props: .buttonStyle(style),
+            children: [winDescribeView(content)]
+        )
     }
 }
 
