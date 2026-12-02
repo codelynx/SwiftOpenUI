@@ -2231,6 +2231,14 @@ extension AnyView: WinRenderable {
     }
 }
 
+/// Described as the wrapped view, which is rendered with no HWND of its own:
+/// a different wrapped type gives a different structure (#78).
+extension AnyView: WinDescribable {
+    public func winDescribeNode() -> Win32DescriptorNode {
+        winDescribeAnyView(wrapped)
+    }
+}
+
 extension _ConditionalView: WinRenderable {
     public func winCreateWidget(in context: RenderContext) -> HWND? {
         switch self {
