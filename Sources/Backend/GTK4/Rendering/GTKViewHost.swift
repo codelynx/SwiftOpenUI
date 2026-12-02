@@ -42,6 +42,8 @@ public class GTKViewHost: AnyViewHost, DependencyTrackingHost {
     /// and can't see @Observable mutations, so it would wrongly declare the inputs
     /// unchanged and leave observation permanently unsubscribed.
     private var observationDidFire = false
+    /// True when this host's view owns `@State`-like storage.
+    var holdsState = false
     var capturedEnvironment: EnvironmentValues
 
     /// Positional cache of nested stateful children's @State storages.
@@ -260,6 +262,80 @@ public class GTKViewHost: AnyViewHost, DependencyTrackingHost {
         return result
     }
 
+    // MARK: - Drags in flight
+
+    /// Widgets whose drag gesture is between begin and end, by gesture state.
+    /// Main thread only, like the rest of the rebuild path.
+    private static var activeDrags: [ObjectIdentifier: UnsafeMutablePointer<GtkWidget>] = [:]
+    /// Hosts updated by the narrow path during a drag; fully rebuilt after it.
+    private static var hostsToReconcile: [ObjectIdentifier: GTKViewHost] = [:]
+
+    static func beginDrag(_ id: ObjectIdentifier, widget: UnsafeMutablePointer<GtkWidget>) {
+        activeDrags[id] = widget
+    }
+
+    /// Safe to call more than once for the same drag (end, cancel, teardown).
+    /// A recorded host that still has a drag inside takes the narrow path
+    /// again and is recorded again; every other one gets its full rebuild now.
+    static func endDrag(_ id: ObjectIdentifier) {
+        guard activeDrags.removeValue(forKey: id) != nil else { return }
+        let hosts = hostsToReconcile
+        hostsToReconcile = [:]
+        for host in hosts.values {
+            host.lock.lock()
+            // Forces the full rebuild: an observation-triggered one is never
+            // skipped as "inputs unchanged".
+            host.observationDidFire = true
+            host.lock.unlock()
+            host.scheduleRebuild()
+        }
+    }
+
+    private func hasDragInFlight() -> Bool {
+        GTKViewHost.activeDrags.values.contains {
+            $0 == container || gtk_widget_is_ancestor($0, container) != 0
+        }
+    }
+
+    /// A drag is in flight inside this host, and no nested host owns state.
+    /// Describing a nested view builds it fresh, with its initial `@State`,
+    /// so its canvases and text could be overwritten with the wrong values.
+    private func canNarrowDuringDrag() -> Bool {
+        guard hasDragInFlight() else { return false }
+        return !GTKViewHost.containsStatefulHost(below: container)
+    }
+
+    private static func containsStatefulHost(below widget: UnsafeMutablePointer<GtkWidget>) -> Bool {
+        var child = gtk_widget_get_first_child(widget)
+        while let c = child {
+            let gobject = UnsafeMutableRawPointer(c).assumingMemoryBound(to: GObject.self)
+            if let raw = g_object_get_data(gobject, "gtk-swift-view-host"),
+               Unmanaged<GTKViewHost>.fromOpaque(raw).takeUnretainedValue().holdsState {
+                return true
+            }
+            if containsStatefulHost(below: c) { return true }
+            child = gtk_widget_get_next_sibling(c)
+        }
+        return false
+    }
+
+    /// Run `work` with its @Observable reads tracked; a change to any of them
+    /// schedules an observation-triggered rebuild of this host.
+    private func withObservationRebuild<T>(_ work: () -> T) -> T {
+        #if canImport(Observation)
+        if #available(macOS 14.0, iOS 17.0, *) {
+            return withObservationTracking(work) { [weak self] in
+                guard let self else { return }
+                self.lock.lock()
+                self.observationDidFire = true
+                self.lock.unlock()
+                self.scheduleRebuild()
+            }
+        }
+        #endif
+        return work()
+    }
+
     func rebuild() {
         lock.lock()
         scheduled = false
@@ -276,18 +352,25 @@ public class GTKViewHost: AnyViewHost, DependencyTrackingHost {
         lock.unlock()
 
         // --- Narrow mutation path: try text/color in-place update ---
-        // Skipped when withObservationTracking's onChange fired — the narrow
-        // path returns without re-running body under withObservationTracking,
-        // which would leave @Observable subscriptions dead after the first
-        // change. Fall through to the full rebuild so observation re-registers.
-        if !fromObservation,
+        // An @Observable change normally skips it and takes the full rebuild:
+        // the descriptor doesn't cover everything the render reads (a Button's
+        // label, action closures), so an accepted narrow pass could leave the
+        // widget stale and the one-shot observation without some dependencies.
+        // The exception is a drag in flight inside this host: a full rebuild
+        // would destroy the dragged widget and cancel the gesture. Then the
+        // describe pass runs under observation tracking, and a full rebuild
+        // when the drag ends picks up whatever the narrow passes missed.
+        let duringDrag = fromObservation && canNarrowDuringDrag()
+        if !fromObservation || duringDrag,
            let describeBody = describeBody,
            let oldRetained = lastRetainedDescriptor,
            let oldExecutor = retainedExecutor {
 
             let previousEnv = getCurrentEnvironment()
             installRebuildEnvironment()
-            let described = gtkDescribeCapturingCanvasPayloads(describeBody)
+            let described = duringDrag
+                ? withObservationRebuild { gtkDescribeCapturingCanvasPayloads(describeBody) }
+                : gtkDescribeCapturingCanvasPayloads(describeBody)
             setCurrentEnvironment(previousEnv)
 
             let newIdentified = gtkIdentifyDescriptorTree(described.descriptor)
@@ -312,6 +395,9 @@ public class GTKViewHost: AnyViewHost, DependencyTrackingHost {
                         // Success — update retained state, skip full rebuild
                         lastRetainedDescriptor = gtkRetainDescriptorTree(newIdentified)
                         retainedExecutor = action.resultingNode
+                        if duringDrag {
+                            GTKViewHost.hostsToReconcile[ObjectIdentifier(self)] = self
+                        }
                         return
                     }
                 }

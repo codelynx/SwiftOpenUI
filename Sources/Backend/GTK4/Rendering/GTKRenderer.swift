@@ -2905,6 +2905,39 @@ extension LongPressGestureView: GTKRenderable {
     }
 }
 
+/// Tell the view hosts when `gesture` starts and stops dragging.
+/// "end" and "cancel" both stop it, and so does the gesture's destruction, so
+/// a drag whose widget goes away mid-sequence can't stay registered.
+private func gtkTrackDrag(_ gesture: OpaquePointer, state: GTKDragState) {
+    typealias Handler = @convention(c) (gpointer?, gpointer?, gpointer?) -> Void
+    let begin: Handler = { gesture, _, _ in
+        guard let gesture, let id = gtkDragID(gesture),
+              let widget = gtk_event_controller_get_widget(OpaquePointer(gesture)) else { return }
+        GTKViewHost.beginDrag(id, widget: widget)
+    }
+    let end: Handler = { gesture, _, _ in
+        guard let gesture, let id = gtkDragID(gesture) else { return }
+        GTKViewHost.endDrag(id)
+    }
+    let gobject = UnsafeMutableRawPointer(gesture).assumingMemoryBound(to: GObject.self)
+    g_object_set_data_full(gobject, gtkSwiftDragStateKey, Unmanaged.passRetained(state).toOpaque()) { raw in
+        let state = Unmanaged<GTKDragState>.fromOpaque(raw!).takeRetainedValue()
+        GTKViewHost.endDrag(ObjectIdentifier(state))
+    }
+    for (signal, handler) in [("begin", begin), ("end", end), ("cancel", end)] {
+        g_signal_connect_data(gpointer(gesture), signal,
+                              unsafeBitCast(handler, to: GCallback.self),
+                              nil, nil, GConnectFlags(rawValue: 0))
+    }
+}
+
+private let gtkSwiftDragStateKey = "gtk-swift-drag-state"
+
+private func gtkDragID(_ gesture: gpointer) -> ObjectIdentifier? {
+    g_object_get_data(gesture.assumingMemoryBound(to: GObject.self), gtkSwiftDragStateKey)
+        .map { ObjectIdentifier(Unmanaged<GTKDragState>.fromOpaque($0).takeUnretainedValue()) }
+}
+
 /// Mutable state for tracking drag start location across GTK signal callbacks.
 private class GTKDragState {
     var startX: Double = 0
@@ -2931,6 +2964,7 @@ extension DragGestureView: GTKRenderable, GTKDescribable {
         let gesture = gtk_gesture_drag_new()!
 
         let dragState = GTKDragState()
+        gtkTrackDrag(gesture, state: dragState)
 
         if let onChanged = onChanged {
             let boundOnChanged = bindActionToCurrentEnvironment(onChanged)
@@ -7377,6 +7411,9 @@ private func gtkRenderStatefulView<V: View>(_ view: V) -> OpaquePointer {
     })
     host.describeBody = {
         gtkDescribeView(view.body)
+    }
+    host.holdsState = Mirror(reflecting: view).children.contains {
+        $0.value is AnyStateStorageProvider
     }
 
     installState(view, host: host)
