@@ -21,6 +21,23 @@ backend.
 
 ---
 
+## 2026-12-02 — Windows (Win32) — focused button found by its label after a full rebuild
+
+- **Shared surface:** the Win32 view-host's focus restore after a full rebuild
+  (`saveInputState`/`restoreFocus`). Core is unchanged. A focused button is
+  now found again by its label text (`winButtonLabelText`: a flat button's
+  title, or the texts in a custom label) and which of the same-labelled
+  buttons it is. Other controls, and buttons whose label changed, still use
+  window class and index.
+- **Impact:** answers RFC #73 open question 4 (#81). Focus already survived a
+  plain full rebuild. When a control of the same class was inserted before the
+  focused button, focus moved to the wrong button (`B` → `A`); it now stays on
+  `B`, for flat and custom-label buttons. A descriptor-identity key was tried
+  and rejected: a false `if` adds no child to the description, so paths shift.
+  Web: not checked.
+- **Ping:** Windows (Win32).
+- **Refs:** issue #81; RFC #73; `Win32FocusAcrossRebuildTests`.
+
 ## 2026-12-02 — Windows (Win32) — child host boundaries; drags hold every host
 
 - **Shared surface:** the Win32 narrow path and interaction deferral

@@ -1593,6 +1593,31 @@ private func flatButtonState(_ hwnd: HWND) -> FlatButtonState? {
         .fromOpaque(UnsafeMutableRawPointer(bitPattern: UInt(ref))!).takeUnretainedValue()
 }
 
+/// What a button shows as text: a flat button's title, or the texts of the
+/// Statics in a custom label, in order. Nil if `hwnd` isn't a button. Used
+/// to find a focused button again after a full rebuild (#81).
+func winButtonLabelText(_ hwnd: HWND) -> String? {
+    if let state = flatButtonState(hwnd) { return state.title }
+    guard customButtonInfo(hwnd) != nil else { return nil }
+    var texts: [String] = []
+    func collect(_ parent: HWND) {
+        var child = GetWindow(parent, UINT(GW_CHILD))
+        while let c = child {
+            var className = [WCHAR](repeating: 0, count: 64)
+            if GetClassNameW(c, &className, Int32(className.count)) > 0,
+               String(decodingCString: className, as: UTF16.self) == "Static" {
+                var text = [WCHAR](repeating: 0, count: 256)
+                GetWindowTextW(c, &text, Int32(text.count))
+                texts.append(String(decodingCString: text, as: UTF16.self))
+            }
+            collect(c)
+            child = GetWindow(c, UINT(GW_HWNDNEXT))
+        }
+    }
+    collect(hwnd)
+    return texts.joined(separator: "\n")
+}
+
 private func customButtonInfo(_ hwnd: HWND) -> CustomButtonInfo? {
     var ref: DWORD_PTR = 0
     guard GetWindowSubclass(hwnd, customButtonProc, 30, &ref), ref != 0 else { return nil }

@@ -615,6 +615,12 @@ struct FocusSnapshot {
     let selStart: Int
     let selEnd: Int
     let hasFocus: Bool
+    /// For a button: its label text (`winButtonLabelText`), and which of the
+    /// same-class controls with that label it is. Found by these first,
+    /// since a control of the same class added or removed before it shifts
+    /// `classIndex` (#81).
+    var buttonLabel: String? = nil
+    var buttonLabelIndex = 0
 }
 
 struct EditControlSnapshot {
@@ -641,8 +647,14 @@ func saveInputState(in container: HWND) -> InputStateSnapshot {
             selStart = Int(win32_LOWORD(DWORD_PTR(sel)))
             selEnd = Int(win32_HIWORD(DWORD_PTR(sel)))
         }
-        focus = FocusSnapshot(className: className, classIndex: classIndex,
-                              selStart: selStart, selEnd: selEnd, hasFocus: true)
+        var snapshot = FocusSnapshot(className: className, classIndex: classIndex,
+                                     selStart: selStart, selEnd: selEnd, hasFocus: true)
+        if let label = winButtonLabelText(focused) {
+            snapshot.buttonLabel = label
+            snapshot.buttonLabelIndex = controlsLabelled(label, className: className, in: container)
+                .firstIndex(of: focused) ?? 0
+        }
+        focus = snapshot
     } else {
         focus = FocusSnapshot(className: "", classIndex: 0, selStart: 0, selEnd: 0, hasFocus: false)
     }
@@ -675,6 +687,13 @@ func restoreEditStates(_ editStates: [EditControlSnapshot], in parent: HWND) {
 
 func restoreFocus(_ snapshot: FocusSnapshot, in parent: HWND) {
     guard snapshot.hasFocus else { return }
+    if let label = snapshot.buttonLabel {
+        let labelled = controlsLabelled(label, className: snapshot.className, in: parent)
+        if snapshot.buttonLabelIndex < labelled.count {
+            SetFocus(labelled[snapshot.buttonLabelIndex])
+            return
+        }
+    }
     if let target = findNthControlByClass(className: snapshot.className,
                                           index: snapshot.classIndex, in: parent) {
         SetFocus(target)
@@ -683,6 +702,13 @@ func restoreFocus(_ snapshot: FocusSnapshot, in parent: HWND) {
                          WPARAM(snapshot.selStart), LPARAM(snapshot.selEnd))
         }
     }
+}
+
+/// The buttons of `className` under `parent` whose label text is `label`.
+private func controlsLabelled(_ label: String, className: String, in parent: HWND) -> [HWND] {
+    var controls: [HWND] = []
+    collectControlsByClass(parent: parent, className: className, into: &controls)
+    return controls.filter { winButtonLabelText($0) == label }
 }
 
 private func getWindowClassName(_ hwnd: HWND) -> String {
