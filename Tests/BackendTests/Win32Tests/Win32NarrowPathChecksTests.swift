@@ -1,0 +1,567 @@
+import XCTest
+@testable import SwiftOpenUI
+@testable import BackendWin32
+import WinSDK
+import CWin32
+import CWin32Bridge
+
+// Win32 runs of the checks in docs/issues/win32-narrow-path-checks-from-gtk4.md
+// (check 1, check A, check B). Every view owns `@State var n` and hands its
+// binding out through a `Probe`, so the test drives the real runtime path:
+// state write → scheduleRebuild → WM_SWIFTUI_REBUILD → rebuild().
+
+// MARK: - Test harness
+
+private var testWindow: HWND!
+private var testHInstance: HINSTANCE!
+
+private let testClassName: [WCHAR] = Array("SwiftUINarrowPathTest".utf16) + [0]
+private var testClassRegistered = false
+
+private func ensureTestWindow() {
+    guard testWindow == nil else { return }
+    testHInstance = GetModuleHandleW(nil)!
+
+    if !testClassRegistered {
+        testClassRegistered = true
+        var wc = WNDCLASSEXW()
+        wc.cbSize = UINT(MemoryLayout<WNDCLASSEXW>.size)
+        wc.lpfnWndProc = DefWindowProcW
+        wc.hInstance = testHInstance
+        wc.hbrBackground = GetSysColorBrush(COLOR_WINDOW)
+        testClassName.withUnsafeBufferPointer { ptr in
+            wc.lpszClassName = ptr.baseAddress!
+            RegisterClassExW(&wc)
+        }
+    }
+
+    testWindow = testClassName.withUnsafeBufferPointer { ptr in
+        CreateWindowExW(
+            0, ptr.baseAddress!, nil,
+            DWORD(WS_OVERLAPPEDWINDOW),
+            0, 0, 600, 400,
+            nil, nil, testHInstance, nil
+        )
+    }
+    SetWindowSubclass(testWindow, narrowRebuildDispatchProc, 92, 0)
+}
+
+private func testContext() -> RenderContext {
+    ensureTestWindow()
+    return RenderContext(parent: testWindow, hInstance: testHInstance)
+}
+
+private func cleanupChildren() {
+    guard let parent = testWindow else { return }
+    while let child = GetWindow(parent, UINT(GW_CHILD)) {
+        DestroyWindow(child)
+    }
+}
+
+/// Mirrors the real root window's WM_SWIFTUI_REBUILD handling (Win32Backend.swift).
+private let narrowRebuildDispatchProc: SUBCLASSPROC = { (hwnd, uMsg, wParam, lParam, _, _) in
+    if uMsg == WM_SWIFTUI_REBUILD {
+        let ptr = UnsafeMutableRawPointer(bitPattern: Int(lParam))!
+        let host = Unmanaged<Win32ViewHost>.fromOpaque(ptr).takeRetainedValue()
+        host.rebuild()
+        return 0
+    }
+    return DefSubclassProc(hwnd, uMsg, wParam, lParam)
+}
+
+private func pump(timeoutMs: DWORD = 30) {
+    let start = GetTickCount()
+    var msg = MSG()
+    repeat {
+        while PeekMessageW(&msg, nil, 0, 0, UINT(PM_REMOVE)) {
+            TranslateMessage(&msg)
+            DispatchMessageW(&msg)
+        }
+        Sleep(1)
+    } while (GetTickCount() - start) < timeoutMs
+}
+
+private func className(of hwnd: HWND) -> String {
+    var buffer = [WCHAR](repeating: 0, count: 64)
+    guard GetClassNameW(hwnd, &buffer, Int32(buffer.count)) > 0 else { return "" }
+    return String(decodingCString: buffer, as: UTF16.self)
+}
+
+private func windowText(of hwnd: HWND) -> String {
+    var buffer = [WCHAR](repeating: 0, count: 256)
+    GetWindowTextW(hwnd, &buffer, Int32(buffer.count))
+    return String(decodingCString: buffer, as: UTF16.self)
+}
+
+private func descendants(of parent: HWND) -> [HWND] {
+    var result: [HWND] = []
+    var child = GetWindow(parent, UINT(GW_CHILD))
+    while let c = child {
+        result.append(c)
+        result.append(contentsOf: descendants(of: c))
+        child = GetWindow(c, UINT(GW_HWNDNEXT))
+    }
+    return result
+}
+
+private func staticLabel(_ text: String, in root: HWND) -> HWND? {
+    descendants(of: root).first { className(of: $0) == "Static" && windowText(of: $0) == text }
+}
+
+private func staticLabel(prefix: String, in root: HWND) -> HWND? {
+    descendants(of: root).first { className(of: $0) == "Static" && windowText(of: $0).hasPrefix(prefix) }
+}
+
+/// Frame of `hwnd` in `root`'s client coordinates.
+private func frame(of hwnd: HWND, in root: HWND) -> RECT {
+    var r = RECT()
+    GetWindowRect(hwnd, &r)
+    var pts = [POINT(x: r.left, y: r.top), POINT(x: r.right, y: r.bottom)]
+    MapWindowPoints(nil, root, &pts, 2)
+    return RECT(left: pts[0].x, top: pts[0].y, right: pts[1].x, bottom: pts[1].y)
+}
+
+/// The host's current body child (changes identity on a full rebuild).
+private func hostChild(_ hostContainer: HWND) -> HWND? {
+    GetWindow(hostContainer, UINT(GW_CHILD))
+}
+
+private func flatButtons(in root: HWND) -> [(hwnd: HWND, state: FlatButtonState)] {
+    descendants(of: root).compactMap { hwnd in
+        var ref: DWORD_PTR = 0
+        guard GetWindowSubclass(hwnd, flatButtonProc, 48, &ref), ref != 0 else { return nil }
+        let state = Unmanaged<FlatButtonState>
+            .fromOpaque(UnsafeMutableRawPointer(bitPattern: UInt(ref))!)
+            .takeUnretainedValue()
+        return (hwnd, state)
+    }
+}
+
+private func customButtons(in root: HWND) -> [HWND] {
+    descendants(of: root).filter { className(of: $0) == "SwiftUICustomButton" }
+}
+
+private func sliders(in root: HWND) -> [HWND] {
+    // d2dSliderProc is private; identify sliders by their hosted node kind.
+    descendants(of: root).filter { hostedNodeKind(of: $0) == .slider }
+}
+
+private func lParam(x: Int32, y: Int32) -> LPARAM {
+    LPARAM(Int(bitPattern: UInt((UInt32(UInt16(truncatingIfNeeded: y)) << 16) | UInt32(UInt16(truncatingIfNeeded: x)))))
+}
+
+private func click(_ hwnd: HWND) {
+    SendMessageW(hwnd, UINT(WM_LBUTTONDOWN), WPARAM(MK_LBUTTON), lParam(x: 2, y: 2))
+    SendMessageW(hwnd, UINT(WM_LBUTTONUP), 0, lParam(x: 2, y: 2))
+}
+
+/// Hands the view's `@State` binding to the test.
+private final class Probe {
+    var n: Binding<Int>!
+    var value: Binding<Double>!
+    var tapped: Int?
+    var taps = 0
+    func capture(_ b: Binding<Int>) { n = b }
+    func capture(value b: Binding<Double>) { value = b }
+}
+
+private func wide(_ n: Int) -> String { n == 0 ? "i" : "WWWWWWWWWWWW" }
+
+// MARK: - Check 1 views
+//
+// `bold` makes the label opaque to Win32's descriptor gate, forcing a full
+// rebuild instead of the in-place text update. `n` is injectable so a fresh
+// render at n = 1 gives the reference layout.
+
+private struct HStackInPlace: View {
+    let probe: Probe
+    @State var n: Int
+    init(probe: Probe, n: Int) { self.probe = probe; _n = State(wrappedValue: n) }
+    var body: some View {
+        let _ = probe.capture($n)
+        HStack { Text(wide(n)); Text("END") }
+    }
+}
+
+private struct HStackFull: View {
+    let probe: Probe
+    @State var n: Int
+    init(probe: Probe, n: Int) { self.probe = probe; _n = State(wrappedValue: n) }
+    var body: some View {
+        let _ = probe.capture($n)
+        HStack { Text(wide(n)).bold(); Text("END") }
+    }
+}
+
+private struct ZStackInPlace: View {
+    let probe: Probe
+    @State var n: Int
+    init(probe: Probe, n: Int) { self.probe = probe; _n = State(wrappedValue: n) }
+    var body: some View {
+        let _ = probe.capture($n)
+        ZStack(alignment: .trailing) { Text(wide(n)); Text("END") }
+    }
+}
+
+private struct ZStackFull: View {
+    let probe: Probe
+    @State var n: Int
+    init(probe: Probe, n: Int) { self.probe = probe; _n = State(wrappedValue: n) }
+    var body: some View {
+        let _ = probe.capture($n)
+        ZStack(alignment: .trailing) { Text(wide(n)).bold(); Text("END") }
+    }
+}
+
+private struct FrameInPlace: View {
+    let probe: Probe
+    @State var n: Int
+    init(probe: Probe, n: Int) { self.probe = probe; _n = State(wrappedValue: n) }
+    var body: some View {
+        let _ = probe.capture($n)
+        VStack { Text(wide(n)).frame(width: 250, alignment: .trailing) }
+    }
+}
+
+private struct FrameFull: View {
+    let probe: Probe
+    @State var n: Int
+    init(probe: Probe, n: Int) { self.probe = probe; _n = State(wrappedValue: n) }
+    var body: some View {
+        let _ = probe.capture($n)
+        VStack { Text(wide(n)).bold().frame(width: 250, alignment: .trailing) }
+    }
+}
+
+private struct OwningChild: View {
+    let probe: Probe
+    @State var n: Int
+    init(probe: Probe, n: Int) { self.probe = probe; _n = State(wrappedValue: n) }
+    var body: some View {
+        let _ = probe.capture($n)
+        Text(wide(n)).bold()
+    }
+}
+
+private struct ParentOfOwningChild: View {
+    let probe: Probe
+    let n: Int
+    var body: some View {
+        HStack { OwningChild(probe: probe, n: n); Text("END") }
+    }
+}
+
+// MARK: - Check A views
+
+private struct TitleButtonView: View {
+    let probe: Probe
+    @State var n = 0
+    var body: some View {
+        let _ = probe.capture($n)
+        Button("Count: \(n)") { probe.tapped = n }
+    }
+}
+
+private struct CustomLabelButtonView: View {
+    let probe: Probe
+    @State var n = 0
+    var body: some View {
+        let _ = probe.capture($n)
+        Button(action: { probe.tapped = n }) { Text("C\(n)") }
+    }
+}
+
+private struct TextAndButtonView: View {
+    let probe: Probe
+    @State var n = 0
+    var body: some View {
+        let _ = probe.capture($n)
+        let v = n
+        VStack {
+            Text("T\(n)")
+            Button("B\(n)") { probe.tapped = v }
+        }
+    }
+}
+
+private struct BoldTextAndButtonView: View {
+    let probe: Probe
+    @State var n = 0
+    var body: some View {
+        let _ = probe.capture($n)
+        VStack {
+            Text("X\(n)").bold()
+            Button("B\(n)") { probe.tapped = n }
+        }
+    }
+}
+
+// MARK: - Check B views
+
+private struct HoldButtonView: View {
+    let probe: Probe
+    @State var n = 0
+    var body: some View {
+        let _ = probe.capture($n)
+        HStack {
+            Text("tick \(n)")
+            Button(action: { probe.taps += 1 }) {
+                Text("hold \(n)").frame(width: 120, height: 30)
+            }
+        }
+    }
+}
+
+private struct SliderBesideImageButtonView: View {
+    let probe: Probe
+    @State var n = 0
+    @State var value = 0.0
+    var body: some View {
+        let _ = probe.capture($n)
+        let _ = probe.capture(value: $value)
+        VStack {
+            Text("tick \(n)")
+            HStack {
+                Slider(value: $value, in: 0...100)
+                Button(action: {}) { Image(systemName: "star").padding(8) }
+            }
+        }
+    }
+}
+
+private struct SliderBesideTitleButtonView: View {
+    let probe: Probe
+    @State var n = 0
+    @State var value = 0.0
+    var body: some View {
+        let _ = probe.capture($n)
+        let _ = probe.capture(value: $value)
+        VStack {
+            Text("tick \(n)")
+            HStack {
+                Slider(value: $value, in: 0...100)
+                Button("Title") {}
+            }
+        }
+    }
+}
+
+// MARK: - Tests
+
+final class Win32NarrowPathChecksTests: XCTestCase {
+
+    override func tearDown() {
+        super.tearDown()
+        cleanupChildren()
+    }
+
+    private func report(_ line: String) {
+        print("NARROW-CHECK | \(line)")
+    }
+
+    private struct Probed {
+        var before: RECT
+        var after: RECT
+        var fresh: RECT
+        var fullRebuild: Bool
+    }
+
+    /// Render at n = 0, set n = 1 through the state binding and pump the
+    /// rebuild, then compare `read`'s frame with a fresh render at n = 1.
+    private func probe<V: View>(_ make: (Probe, Int) -> V, read: (HWND) -> HWND?) -> Probed {
+        let p = Probe()
+        let root = winRenderView(make(p, 0), in: testContext())!
+        let bodyBefore = hostChild(root)
+        let before = frame(of: read(root)!, in: root)
+        p.n.wrappedValue = 1
+        pump()
+        let after = frame(of: read(root)!, in: root)
+        let full = hostChild(root) != bodyBefore
+        cleanupChildren()
+        let freshRoot = winRenderView(make(Probe(), 1), in: testContext())!
+        let fresh = frame(of: read(freshRoot)!, in: freshRoot)
+        cleanupChildren()
+        return Probed(before: before, after: after, fresh: fresh, fullRebuild: full)
+    }
+
+    private func describe(_ r: Probed) -> String {
+        "x \(r.before.left) -> \(r.after.left) w=\(r.after.right - r.after.left) "
+            + "(fresh n=1: x \(r.fresh.left) w=\(r.fresh.right - r.fresh.left)) "
+            + "path=\(r.fullRebuild ? "full" : "in place")"
+    }
+
+    private func assertMatchesFresh(_ r: Probed, _ what: String,
+                                    file: StaticString = #filePath, line: UInt = #line) {
+        XCTAssertEqual(r.after.left, r.fresh.left, "\(what) x", file: file, line: line)
+        XCTAssertEqual(r.after.right, r.fresh.right, "\(what) right edge", file: file, line: line)
+    }
+
+    // MARK: Check 1
+
+    private let end: (HWND) -> HWND? = { staticLabel("END", in: $0) }
+    private let wideText: (HWND) -> HWND? = { root in
+        descendants(of: root).first { className(of: $0) == "Static" && windowText(of: $0) != "END" }
+    }
+
+    func testCheck1HStack() {
+        let inPlace = probe({ HStackInPlace(probe: $0, n: $1) }, read: end)
+        let full = probe({ HStackFull(probe: $0, n: $1) }, read: end)
+        report("1 | HStack END | in place: \(describe(inPlace)) | full: \(describe(full))")
+        XCTAssertFalse(inPlace.fullRebuild, "a plain text change should take the narrow path")
+        XCTAssertTrue(full.fullRebuild)
+        assertMatchesFresh(inPlace, "END after in-place change")
+        assertMatchesFresh(full, "END after full rebuild")
+    }
+
+    func testCheck1ZStack() {
+        let inPlace = probe({ ZStackInPlace(probe: $0, n: $1) }, read: end)
+        let full = probe({ ZStackFull(probe: $0, n: $1) }, read: end)
+        report("1 | ZStack END | in place: \(describe(inPlace)) | full: \(describe(full))")
+        XCTAssertFalse(inPlace.fullRebuild)
+        XCTAssertTrue(full.fullRebuild)
+        assertMatchesFresh(inPlace, "END after in-place change")
+        assertMatchesFresh(full, "END after full rebuild")
+    }
+
+    func testCheck1Frame() {
+        let inPlace = probe({ FrameInPlace(probe: $0, n: $1) }, read: wideText)
+        let full = probe({ FrameFull(probe: $0, n: $1) }, read: wideText)
+        report("1 | .frame text | in place: \(describe(inPlace)) | full: \(describe(full))")
+        XCTAssertFalse(inPlace.fullRebuild)
+        XCTAssertTrue(full.fullRebuild)
+        assertMatchesFresh(inPlace, "text after in-place change")
+        assertMatchesFresh(full, "text after full rebuild")
+    }
+
+    func testCheck1ChildHostRebuild() {
+        let endProbe = probe({ ParentOfOwningChild(probe: $0, n: $1) }, read: end)
+        let textProbe = probe({ ParentOfOwningChild(probe: $0, n: $1) }, read: wideText)
+        report("1 | child host END | \(describe(endProbe)) | child text: \(describe(textProbe))")
+        assertMatchesFresh(endProbe, "END after child host rebuild")
+        assertMatchesFresh(textProbe, "child text after child host rebuild")
+    }
+
+    // MARK: Check A
+
+    func testCheckATitleButton() {
+        let p = Probe()
+        let root = winRenderView(TitleButtonView(probe: p), in: testContext())!
+        p.n.wrappedValue = 1
+        pump()
+        let button = flatButtons(in: root).first!
+        click(button.hwnd)
+        report("A Button(\"Count: \\(n)\") title=\"\(button.state.title)\" tapped=\(String(describing: p.tapped))")
+        XCTAssertEqual(button.state.title, "Count: 1")
+        XCTAssertEqual(p.tapped, 1)
+    }
+
+    func testCheckACustomLabelButton() {
+        let p = Probe()
+        let root = winRenderView(CustomLabelButtonView(probe: p), in: testContext())!
+        p.n.wrappedValue = 1
+        pump()
+        // A plain Text label takes createNativeButton (flat D2D button), not
+        // the custom-label container.
+        let button = flatButtons(in: root).first!
+        click(button.hwnd)
+        report("A | Button { Text(\"C\\(n)\") } | title=\"\(button.state.title)\" tapped=\(String(describing: p.tapped))")
+        XCTAssertEqual(button.state.title, "C1")
+        XCTAssertEqual(p.tapped, 1)
+    }
+
+    func testCheckATextAndButton() {
+        let p = Probe()
+        let root = winRenderView(TextAndButtonView(probe: p), in: testContext())!
+        p.n.wrappedValue = 1
+        pump()
+        let text = staticLabel(prefix: "T", in: root).map(windowText) ?? "<none>"
+        let button = flatButtons(in: root).first!
+        click(button.hwnd)
+        report("A Text+Button text=\"\(text)\" title=\"\(button.state.title)\" v=\(String(describing: p.tapped))")
+        XCTAssertEqual(text, "T1")
+        XCTAssertEqual(button.state.title, "B1")
+        XCTAssertEqual(p.tapped, 1)
+    }
+
+    func testCheckABoldTextAndButton() {
+        let p = Probe()
+        let root = winRenderView(BoldTextAndButtonView(probe: p), in: testContext())!
+        p.n.wrappedValue = 1
+        pump()
+        let text = staticLabel(prefix: "X", in: root).map(windowText) ?? "<none>"
+        let button = flatButtons(in: root).first!
+        click(button.hwnd)
+        report("A bold Text+Button text=\"\(text)\" title=\"\(button.state.title)\" tapped=\(String(describing: p.tapped))")
+        XCTAssertEqual(text, "X1")
+        XCTAssertEqual(button.state.title, "B1")
+        XCTAssertEqual(p.tapped, 1)
+    }
+
+    // MARK: Check B (message-level: WM_LBUTTONDOWN, ticks, WM_LBUTTONUP)
+
+    func testCheckBPressHeldAcrossTicks() {
+        let p = Probe()
+        let root = winRenderView(HoldButtonView(probe: p), in: testContext())!
+        var survived = 0
+        for _ in 0..<3 {
+            let button = customButtons(in: root).first!
+            SendMessageW(button, UINT(WM_LBUTTONDOWN), WPARAM(MK_LBUTTON), lParam(x: 5, y: 5))
+            // 0.8 s of 0.1 s ticks.
+            for _ in 0..<8 {
+                p.n.wrappedValue += 1
+                pump(timeoutMs: 5)
+            }
+            if IsWindow(button) { survived += 1 }
+            // The release lands on whatever button is under the cursor now.
+            let current = customButtons(in: root).first!
+            SendMessageW(current, UINT(WM_LBUTTONUP), 0, lParam(x: 5, y: 5))
+            pump(timeoutMs: 5)
+        }
+        report("B press held across ticks: taps \(p.taps) of 3; button HWND survived \(survived) of 3")
+        XCTAssertEqual(p.taps, 3)
+    }
+
+    private func dragSlider<V: View>(_ view: V, probe p: Probe, name: String) {
+        let root = winRenderView(view, in: testContext())!
+        let slider = sliders(in: root).first!
+        var r = RECT()
+        GetClientRect(slider, &r)
+        let width = r.right
+        let ticksBefore = staticLabel(prefix: "tick", in: root).map(windowText) ?? "?"
+        var reached: [String] = []
+        let stops: [Double] = [0.26, 0.41, 0.55, 0.70]
+        SendMessageW(slider, UINT(WM_LBUTTONDOWN), WPARAM(MK_LBUTTON), lParam(x: 2, y: 5))
+        for stop in stops {
+            let target = Int32(Double(width) * stop)
+            var x: Int32 = 2
+            while x < target {
+                x = min(target, x + 4)
+                SendMessageW(slider, UINT(WM_MOUSEMOVE), WPARAM(MK_LBUTTON), lParam(x: x, y: 5))
+            }
+            // Pause: ticks keep arriving.
+            for _ in 0..<3 {
+                p.n.wrappedValue += 1
+                pump(timeoutMs: 5)
+            }
+            reached.append(IsWindow(slider) ? String(Int(p.value.wrappedValue.rounded())) : "cancelled")
+        }
+        let tickDuring = staticLabel(prefix: "tick", in: root).map(windowText) ?? "?"
+        if IsWindow(slider) {
+            SendMessageW(slider, UINT(WM_LBUTTONUP), 0, lParam(x: 2, y: 5))
+        }
+        pump()
+        let tickAfter = staticLabel(prefix: "tick", in: root).map(windowText) ?? "?"
+        report("B slider beside \(name): reached \(reached.joined(separator: ", ")); slider alive=\(IsWindow(slider)); ticker \(ticksBefore) / during drag \(tickDuring) / after release \(tickAfter)")
+        XCTAssertFalse(reached.contains("cancelled"))
+    }
+
+    func testCheckBSliderBesideImageButton() {
+        let p = Probe()
+        dragSlider(SliderBesideImageButtonView(probe: p), probe: p, name: "image button")
+    }
+
+    func testCheckBSliderBesideTitleButton() {
+        let p = Probe()
+        dragSlider(SliderBesideTitleButtonView(probe: p), probe: p, name: "title button")
+    }
+}
