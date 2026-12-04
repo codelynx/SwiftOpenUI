@@ -21,9 +21,6 @@ OUTDIR=".build/plugins/PackageToJS/outputs/Package"
 if [[ -d Resources ]]; then
     mkdir -p "$OUTDIR/Resources"
     cp -R Resources/. "$OUTDIR/Resources/"
-    # Image(resource: "name") has no app bundle on Wasm and loads "name"
-    # relative to the page, so the top-level resource files go beside it too.
-    find Resources -maxdepth 1 -type f ! -name '.*' -exec cp {} "$OUTDIR/" \;
 fi
 
 # The bundled Material Symbols font, loaded from fonts/ beside index.html.
