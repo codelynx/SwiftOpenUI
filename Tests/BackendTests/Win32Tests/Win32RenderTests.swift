@@ -2612,6 +2612,22 @@ final class Win32RenderTests: XCTestCase {
         XCTAssertTrue(shouldExpandWidth(wideContent), "content that expands makes it expand")
     }
 
+    /// A ScrollView that hugs content taller than itself is widened by its
+    /// scrollbar, so the content keeps its full natural width.
+    func testHuggingScrollViewLeavesRoomForItsScrollbar() {
+        let ctx = testContext()
+        let sv = winRenderView(ScrollView {
+            VStack(spacing: 0) { ForEach(0..<30) { i in Text("Scroll item \(i)") } }
+        }, in: ctx)!
+        XCTAssertFalse(shouldExpandWidth(sv))
+        let content = GetWindow(sv, UINT(GW_CHILD))!
+        var client = RECT(), contentRect = RECT()
+        GetClientRect(sv, &client)
+        GetWindowRect(content, &contentRect)
+        XCTAssertGreaterThanOrEqual(client.right, contentRect.right - contentRect.left,
+                                    "the client area fits the content beside the scrollbar")
+    }
+
     /// Content of a horizontally scrolling ScrollView keeps its natural width
     /// at the leading edge; a vertical-only one stretches it to the width.
     func testHorizontalScrollViewContentKeepsItsWidth() {

@@ -4110,6 +4110,17 @@ extension ScrollView: WinRenderable {
         // Set initial scroll range
         updateScrollRange(container, state: scrollState)
 
+        // A visible scrollbar takes its width from the client area. Add it to
+        // the natural width so content the ScrollView hugs isn't squeezed.
+        // (The bar only shows when the content is taller than the view.)
+        var windowRect = RECT(), clientRect = RECT()
+        GetWindowRect(container, &windowRect)
+        GetClientRect(container, &clientRect)
+        let scrollbarW = (windowRect.right - windowRect.left) - (clientRect.right - clientRect.left)
+        if scrollbarW > 0 {
+            SetWindowPos(container, nil, 0, 0, contentW + scrollbarW, displayH, UINT(SWP_NOZORDER | SWP_NOMOVE))
+        }
+
         // A ScrollView is flexible along the axes it scrolls on. On the other
         // axis it sizes like its content, as in SwiftUI: a vertical ScrollView
         // of narrow text hugs the text beside a flexible sibling.
