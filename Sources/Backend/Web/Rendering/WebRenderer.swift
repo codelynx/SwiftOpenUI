@@ -632,6 +632,8 @@ extension ClipShapeView: WebRenderable {
         }
         wrapper.style = .string(css)
         _ = wrapper.appendChild(child)
+        // The clip takes its content's size, so it expands with it.
+        webAdoptFlexRoot(wrapper, child: child)
         return wrapper
     }
 }
@@ -642,6 +644,7 @@ extension ClippedView: WebRenderable {
         let wrapper = document.createElement("div")
         wrapper.style = .string("display: inline-block; overflow: hidden;")
         _ = wrapper.appendChild(child)
+        webAdoptFlexRoot(wrapper, child: child)
         return wrapper
     }
 }
@@ -777,16 +780,23 @@ private func webUnitPointToDeg(start: UnitPoint, end: UnitPoint) -> String {
     return "180deg" // fallback: top to bottom
 }
 
+// A gradient takes all the space it's offered, as a Color does: a stack or
+// frame sizes it through data-flex, and the percentages fill other
+// containers.
+let webGradientFlexAxes: Axis = [.horizontal, .vertical]
+
+func webGradientCSS(background: String?) -> String {
+    "width: 100%; height: 100%;" + (background.map { " background: \($0);" } ?? "")
+}
+
 extension LinearGradient: WebRenderable {
     public func webCreateElement() -> JSValue {
         let div = document.createElement("div")
         let stops = webGradientStopsCSS(gradient.stops)
-        if stops.isEmpty {
-            div.style = .string("width: 100%; height: 100%; min-height: 20px;")
-        } else {
-            let angle = webUnitPointToDeg(start: startPoint, end: endPoint)
-            div.style = .string("width: 100%; height: 100%; min-height: 20px; background: linear-gradient(\(angle), \(stops));")
-        }
+        let angle = webUnitPointToDeg(start: startPoint, end: endPoint)
+        div.style = .string(webGradientCSS(
+            background: stops.isEmpty ? nil : "linear-gradient(\(angle), \(stops))"))
+        webSetFlexAxes(div, webGradientFlexAxes)
         return div
     }
 }
@@ -795,13 +805,11 @@ extension RadialGradient: WebRenderable {
     public func webCreateElement() -> JSValue {
         let div = document.createElement("div")
         let stops = webGradientStopsCSS(gradient.stops)
-        if stops.isEmpty {
-            div.style = .string("width: 100%; height: 100%; min-height: 20px;")
-        } else {
-            let cx = Int(center.x * 100)
-            let cy = Int(center.y * 100)
-            div.style = .string("width: 100%; height: 100%; min-height: 20px; background: radial-gradient(circle at \(cx)% \(cy)%, \(stops));")
-        }
+        let cx = Int(center.x * 100)
+        let cy = Int(center.y * 100)
+        div.style = .string(webGradientCSS(
+            background: stops.isEmpty ? nil : "radial-gradient(circle at \(cx)% \(cy)%, \(stops))"))
+        webSetFlexAxes(div, webGradientFlexAxes)
         return div
     }
 }
@@ -2328,10 +2336,20 @@ extension BackgroundView: WebRenderable, WebDescribable {
             return wrapper
         }
 
-        return webRenderView(ZStack(alignment: alignment) {
+        let stack = webRenderView(ZStack(alignment: alignment) {
             self.background
             content
         })
+        // A background takes its content's size and never changes it (an
+        // expanding gradient stretches to the content, not beyond): the
+        // stack expands only as its content does.
+        var contentAxes: Axis = []
+        let count = Int(stack.children.length.number ?? 0)
+        for index in stride(from: 1, to: count, by: 1) {
+            contentAxes.formUnion(webFlexAxes(fromAttribute: stack.children[index].getAttribute(webFlexAttribute).string))
+        }
+        webSetFlexAxes(stack, contentAxes)
+        return stack
     }
 
     public func webDescribeNode() -> WebDescriptorNode {
@@ -2740,6 +2758,7 @@ extension CornerRadiusView: WebRenderable {
         let wrapper = document.createElement("div")
         wrapper.style = .string("display: inline-block; border-radius: \(radius)px; overflow: hidden;")
         _ = wrapper.appendChild(child)
+        webAdoptFlexRoot(wrapper, child: child)
         return wrapper
     }
 }

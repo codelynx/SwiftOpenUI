@@ -191,3 +191,23 @@ final class WebExpandingViewTests: XCTestCase {
     }
 }
 
+/// LinearGradient and RadialGradient take the space offered, as a Color does
+/// (SwiftUI, macOS 27.2.1, 400x600 window: the window; the rest of a VStack
+/// below a 100pt Color; the rest of an HStack beside one; a 200x120 frame).
+final class WebGradientTests: XCTestCase {
+
+    func testGradientsExpandOnBothAxes() {
+        XCTAssertEqual(webFlexAttributeValue(webGradientFlexAxes), "hv")
+    }
+
+    /// No fixed minimum: a gradient as a background takes its content's
+    /// size (a padded Text: 63x48), and in a frame the frame's.
+    func testGradientHasNoMinimumSize() {
+        let css = webGradientCSS(background: "linear-gradient(90deg, red, blue)")
+        XCTAssertFalse(css.contains("min-height"))
+        XCTAssertTrue(css.contains("width: 100%; height: 100%;"))
+        XCTAssertTrue(css.hasSuffix(" background: linear-gradient(90deg, red, blue);"))
+        XCTAssertEqual(webGradientCSS(background: nil), "width: 100%; height: 100%;")
+    }
+}
+
