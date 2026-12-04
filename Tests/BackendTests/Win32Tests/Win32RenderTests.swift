@@ -3095,6 +3095,77 @@ final class Win32RenderTests: XCTestCase {
         XCTAssertEqual(nav.entries.last?.title, "Word")
     }
 
+    // MARK: - NavigationStack(path:) with values already in the path (#157)
+
+    /// A stack created with values in its path (as after path.append(42) from
+    /// a Button re-renders the view that owns the path) shows a page for each,
+    /// without appending them to the path again.
+    func testNavigationStackPushesValuesAlreadyInPath() {
+        let ctx = testContext()
+        var path = NavigationPath()
+        path.append(42)
+        path.append(99)
+        var stored = path
+        let binding = Binding<NavigationPath>(get: { stored }, set: { stored = $0 })
+
+        let view = NavigationStack(path: binding) {
+            Text("Root")
+                .navigationDestination(for: Int.self) { value in
+                    Text("Number: \(value)")
+                }
+        }
+        let hwnd = winRenderView(view, in: ctx)!
+        let nav = navigationContext(of: hwnd)
+
+        XCTAssertEqual(nav?.entries.count, 3, "root + one page per path element")
+        XCTAssertEqual(stored.count, 2, "replaying the path must not append to it again")
+        let texts = collectStaticLabels(in: hwnd).map { windowText(of: $0) }
+        XCTAssertTrue(texts.contains("Number: 99"))
+
+        // Back pops the top page and removes it from the path.
+        nav?.pop()
+        XCTAssertEqual(nav?.entries.count, 2)
+        XCTAssertEqual(stored.count, 1)
+    }
+
+    /// A value link inside NavigationStack(path:) appends its value to the
+    /// path, as in SwiftUI; Back removes it.
+    func testValueLinkAppendsToBoundPath() {
+        let ctx = testContext()
+        var stored = NavigationPath()
+        let binding = Binding<NavigationPath>(get: { stored }, set: { stored = $0 })
+        let view = NavigationStack(path: binding) {
+            NavigationLink("Go to Alpha", value: "Alpha")
+                .navigationDestination(for: String.self) { value in
+                    TitledDetailView(item: value)
+                }
+        }
+        let hwnd = winRenderView(view, in: ctx)!
+        click(findFlatButton(in: hwnd, titled: "Go to Alpha"))
+
+        let nav = navigationContext(of: hwnd)
+        XCTAssertEqual(nav?.entries.count, 2)
+        XCTAssertEqual(nav?.entries.last?.title, "Alpha")
+        XCTAssertEqual(stored.count, 1)
+
+        nav?.pop()
+        XCTAssertEqual(stored.count, 0)
+    }
+
+    /// An empty path shows only the root page.
+    func testNavigationStackWithEmptyPathShowsRoot() {
+        let ctx = testContext()
+        var stored = NavigationPath()
+        let binding = Binding<NavigationPath>(get: { stored }, set: { stored = $0 })
+        let view = NavigationStack(path: binding) {
+            Text("Root")
+                .navigationDestination(for: Int.self) { value in Text("Number: \(value)") }
+        }
+        let hwnd = winRenderView(view, in: ctx)!
+        XCTAssertEqual(navigationContext(of: hwnd)?.entries.count, 1)
+        XCTAssertEqual(stored.count, 0)
+    }
+
     func testMenuItemCommandDispatchUsesCapturedEnvironment() {
         let previousEnv = getCurrentEnvironment()
         defer { setCurrentEnvironment(previousEnv) }

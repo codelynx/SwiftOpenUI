@@ -524,6 +524,22 @@ extension NavigationStack: WinRenderable {
             SetWindowTextW(titleLabel, wstr)
         }
 
+        // Push a page for each value already in the path, as GTK does. A
+        // change to the path (path.append(42) from a Button) re-renders the
+        // view that owns it, which recreates this stack; without this the
+        // stack would show only its root page. Sync is suppressed: these
+        // values are already in the binding.
+        if let pb = pathBinding, !navCtx.entries.isEmpty {
+            let path = pb.wrappedValue
+            if !path.isEmpty {
+                navCtx.beginSync()
+                for element in path.elements {
+                    navCtx.pushValue(element)
+                }
+                navCtx.endSync()
+            }
+        }
+
         return container
     }
 }
@@ -539,15 +555,13 @@ extension NavigationLink: WinRenderable {
         let hInst = context.hInstance
 
         if let value = pushValue {
-            // Value-based NavigationLink — resolve via destination registry,
-            // titled with the destination's .navigationTitle. It doesn't go
-            // through pushValue: syncing a path binding re-renders the
-            // parent, and the stack isn't rebuilt from the path, so the
-            // pushed page would be lost.
+            // Value-based NavigationLink — push the value, as GTK, a path
+            // binding and NavigateAction do: the registry resolves the
+            // destination and its title, and a bound path stays in sync.
+            // (Syncing re-renders the view that owns the path; the new stack
+            // pushes the path's values again.)
             let action = bindActionToCurrentEnvironment { [weak navCtx] in
-                guard let navCtx = navCtx,
-                      let resolved = navCtx.destinationRegistry.resolve(value) else { return }
-                navCtx.push(title: navCtx.pageTitle(for: resolved)) { resolved.makeWidget() }
+                navCtx?.pushValue(value)
             }
             if label.isEmpty {
                 return createCustomLabelButton(label: labelView, action: action, context: context)
