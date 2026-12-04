@@ -198,7 +198,8 @@ extension Spacer: WinRenderable {
         )
 
         if let hwnd = hwnd {
-            SetPropW(hwnd, spacerPropName, HANDLE(bitPattern: 1))
+            // SwiftUI keeps 8pt for a nil minLength, whatever the stack's spacing.
+            markSpacer(hwnd, minLength: px(minLength.map(Double.init) ?? defaultSpacerMinLength, for: context.parent))
         }
 
         return hwnd

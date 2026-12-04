@@ -149,9 +149,8 @@ final class Win32LayoutParityTests: XCTestCase {
         "toolbar-content-layout",
         "scrollview-vertical-hstack-sibling",
         "scrollview-vertical-fixed-frame",
-        // Spacer flex affected by text height
-        "unequal-flex-spacers",
-        // Flex algorithm mismatch
+        // Sizes match since #131; the leaves are normalized to the "Fixed"
+        // label, which DirectWrite draws wider, so x is 5pt off.
         "mixed-fixed-flexible-hstack",
     ]
 

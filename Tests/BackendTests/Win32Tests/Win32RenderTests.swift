@@ -1519,12 +1519,72 @@ final class Win32RenderTests: XCTestCase {
                        "Inner .foregroundColor() should override an outer one")
     }
 
-    func testDistributeFlexibleSpaceRespectsCaps() {
-        // Capped child stops at its max; the rest goes to the uncapped one.
-        XCTAssertEqual(distributeFlexibleSpace(300, caps: [100, nil]), [100, 200])
-        // A cap above the even share doesn't bind.
-        XCTAssertEqual(distributeFlexibleSpace(300, caps: [200, nil]), [150, 150])
-        XCTAssertEqual(distributeFlexibleSpace(90, caps: [nil, nil, nil]), [30, 30, 30])
+    /// The x and width of each child of `stack` after laying it out 400px wide.
+    private func childFramesInWideHStack(_ stack: HWND) -> [(x: Int32, width: Int32)] {
+        SetWindowPos(stack, nil, 0, 0, 400, 40, UINT(SWP_NOZORDER | SWP_NOMOVE))
+        var frames: [(x: Int32, width: Int32)] = []
+        var stackRect = RECT()
+        GetWindowRect(stack, &stackRect)
+        var child = GetWindow(stack, UINT(GW_CHILD))
+        while let c = child {
+            var r = RECT()
+            GetWindowRect(c, &r)
+            frames.append((r.left - stackRect.left, r.right - r.left))
+            child = GetWindow(c, UINT(GW_HWNDNEXT))
+        }
+        return frames
+    }
+
+    /// #131 case 1: the Spacer keeps its 8pt and the Color takes the rest.
+    func testSpacerKeepsMinLengthBesideColor() {
+        let stack = winRenderView(HStack(spacing: 0) {
+            Text("F").frame(width: 80)
+            Color.blue
+            Spacer()
+            Text("E").frame(width: 60)
+        }, in: testContext())!
+        XCTAssertEqual(childFramesInWideHStack(stack).map(\.width), [80, 252, 8, 60])
+    }
+
+    /// #131 case 4: a Spacer's own minLength.
+    func testSpacerKeepsItsOwnMinLength() {
+        let stack = winRenderView(HStack(spacing: 0) {
+            Color.blue
+            Spacer(minLength: 50)
+        }, in: testContext())!
+        XCTAssertEqual(childFramesInWideHStack(stack).map(\.width), [350, 50])
+    }
+
+    /// #131 case 6: a capped child leaves the rest to the Spacer.
+    func testSpacerTakesWhatACappedChildLeaves() {
+        let stack = winRenderView(HStack(spacing: 0) {
+            Color.blue.frame(maxWidth: 100)
+            Spacer()
+        }, in: testContext())!
+        XCTAssertEqual(childFramesInWideHStack(stack).map(\.width), [100, 300])
+    }
+
+    /// #131 case 9: default spacing adds no gap beside a Spacer.
+    func testNoSpacingBesideSpacer() {
+        let stack = winRenderView(HStack {
+            Color.blue
+            Spacer()
+        }, in: testContext())!
+        let frames = childFramesInWideHStack(stack)
+        XCTAssertEqual(frames.map(\.width), [392, 8])
+        XCTAssertEqual(frames.map(\.x), [0, 392])
+    }
+
+    func testStackGapsSkipSpacerNeighbors() {
+        XCTAssertEqual(stackGaps(isSpacer: [false, true, false, false], spacing: 8), [0, 0, 8])
+        XCTAssertEqual(stackGaps(isSpacer: [false], spacing: 8), [])
+    }
+
+    func testSpacerMinLengthRoundTripsThroughProperty() {
+        let hwnd = winRenderView(Spacer(minLength: 0), in: testContext())!
+        XCTAssertTrue(isSpacerHwnd(hwnd), "minLength 0 must still mark the Spacer")
+        XCTAssertEqual(spacerMinLength(hwnd), 0)
+        XCTAssertEqual(spacerMinLength(winRenderView(Spacer(), in: testContext())!), 8)
     }
 
     /// Width of the HStack's first child after laying the stack out at 400px.
