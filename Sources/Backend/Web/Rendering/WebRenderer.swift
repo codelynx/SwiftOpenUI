@@ -995,9 +995,10 @@ extension PositionView: WebRenderable {
 
 extension LayoutPriorityView: WebRenderable {
     public func webCreateElement() -> JSValue {
-        // Priority stored on modifier. CSS flex has order/flex-grow
-        // but integrating with stack layout is deferred.
-        webRenderView(content)
+        // The stack reads it to weight its flexible children (webApplyLayoutPriorities).
+        let element = webRenderView(content)
+        _ = element.setAttribute(webLayoutPriorityAttribute, String(priority))
+        return element
     }
 }
 
@@ -1716,7 +1717,7 @@ func webFlexChildCSS(_ axes: Axis, mainAxis: Axis,
         axis == .horizontal ? ("min-width", webCSSLength(minWidth)) : ("min-height", webCSSLength(minHeight))
     }
     if axes.contains(mainAxis) {
-        css.append(("flex", "1 1 0"))
+        css.append(("flex", "\(webFlexGrow(priorityRank: 0)) 1 0"))
         css.append(minimum(mainAxis))
     }
     if axes.contains(crossAxis) {
@@ -1731,10 +1732,52 @@ func webFlexChildCSS(_ axes: Axis, mainAxis: Axis,
 /// Marks a Spacer; the value is its minimum length along its stack.
 let webSpacerAttribute = "data-spacer"
 
+// How a stack splits its length (#131, core's distributeStackSpace): a
+// Spacer keeps its minLength while other flexible children take the free
+// space, and Spacers take only what is left once those are capped (or when
+// there are none). In CSS flex that's grow weights: a Spacer grows 1, a
+// flexible child 10^6 times more, so the Spacer's share stays below Chrome's
+// 1/64px layout unit. When a capped child freezes, the rest of the free space
+// goes to the Spacers. (A near-zero Spacer weight wouldn't work: when the
+// unfrozen weights add up to less than 1, CSS hands out only that fraction.)
+
+/// The flex-grow of a Spacer.
+let webSpacerFlexGrow = "1"
+
+/// The flex-grow of a flexible child whose layoutPriority is the
+/// `priorityRank`-th lowest in its stack (0 for most). Each rank is 10^6
+/// times the one below it, so a higher priority takes all it can first.
+func webFlexGrow(priorityRank: Int) -> String {
+    // 10^(6(rank+1)): CSS reads the exponent form; 10^36 still fits a float.
+    "1e\(6 * (min(max(priorityRank, 0), 5) + 1))"
+}
+
+/// Marks a child with `.layoutPriority(_:)`; the value is the priority.
+let webLayoutPriorityAttribute = "data-layout-priority"
+
+/// The rank of each priority among the distinct priorities given, lowest 0.
+func webPriorityRanks(_ priorities: [Double]) -> [Int] {
+    let distinct = Set(priorities).sorted()
+    return priorities.map { distinct.firstIndex(of: $0)! }
+}
+
+/// Weights a stack's flexible children by their layoutPriority, as SwiftUI
+/// gives space to higher priorities first. Children without one count as 0.
+func webApplyLayoutPriorities(_ children: [JSValue]) {
+    let flexible = children.filter {
+        $0.hasAttribute(webSpacerAttribute).boolean != true && $0.hasAttribute(webFlexAttribute).boolean == true
+    }
+    let priorities = flexible.map { Double($0.getAttribute(webLayoutPriorityAttribute).string ?? "") ?? 0 }
+    guard Set(priorities).count > 1 else { return }
+    for (child, rank) in zip(flexible, webPriorityRanks(priorities)) {
+        _ = child.style.setProperty("flex-grow", webFlexGrow(priorityRank: rank))
+    }
+}
+
 /// CSS for a Spacer in a stack laid out along `mainAxis`: it grows along the
 /// stack, no shorter than `minLength`, and takes nothing across it.
 func webSpacerChildCSS(minLength: Int, mainAxis: Axis) -> [(property: String, value: String)] {
-    [("flex", "1 1 0"),
+    [("flex", "\(webSpacerFlexGrow) 1 0"),
      (mainAxis == .horizontal ? "min-width" : "min-height", webCSSLength(Double(minLength)))]
 }
 
@@ -1828,6 +1871,11 @@ func webAdoptFlexRoot(_ host: JSValue, child: JSValue) {
         _ = host.style.setProperty(property, max)
     }
     webSetFlexAxes(host, axes)
+    // A modifier around a prioritized view keeps its priority in the stack.
+    if let priority = child.getAttribute(webLayoutPriorityAttribute).string,
+       host.hasAttribute(webLayoutPriorityAttribute).boolean != true {
+        _ = host.setAttribute(webLayoutPriorityAttribute, priority)
+    }
 }
 
 extension VStack: WebRenderable, WebDescribable {
@@ -1844,6 +1892,7 @@ extension VStack: WebRenderable, WebDescribable {
             children.append(child)
         }
         webCancelGapsAroundSpacers(children, gap: spacing, mainAxis: .vertical)
+        webApplyLayoutPriorities(children)
         webSetFlexAxes(div, flex)
         return div
     }
@@ -1887,6 +1936,7 @@ extension HStack: WebRenderable, WebDescribable {
             children.append(child)
         }
         webCancelGapsAroundSpacers(children, gap: spacing, mainAxis: .horizontal)
+        webApplyLayoutPriorities(children)
         webSetFlexAxes(div, flex)
         return div
     }
