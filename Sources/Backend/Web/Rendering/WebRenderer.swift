@@ -4512,6 +4512,13 @@ extension Canvas: WebRenderable {
 
 // MARK: - GeometryReader
 
+/// The content size a ResizeObserver callback reports for its first entry.
+/// The callback's first argument is the array of entries.
+func webObservedContentSize(_ args: [JSValue]) -> (width: Double, height: Double)? {
+    guard let rect = args.first?.object?[0].object?.contentRect.object else { return nil }
+    return (rect.width.number ?? 0, rect.height.number ?? 0)
+}
+
 /// Retains GeometryReader contexts so ResizeObserver callbacks survive.
 private var _webGeometryContexts: [WebGeometryContext] = []
 
@@ -4560,11 +4567,8 @@ extension GeometryReader: WebRenderable {
 
         // Set up ResizeObserver to detect actual dimensions
         let observerCallback = webMakeClosure { entries in
-            guard let entry = entries.first?.object,
-                  let contentRect = entry.contentRect.object else { return .undefined }
-            let w = contentRect.width.number ?? 0
-            let h = contentRect.height.number ?? 0
-            ctx.renderWithSize(width: w, height: h)
+            guard let size = webObservedContentSize(entries) else { return .undefined }
+            ctx.renderWithSize(width: size.width, height: size.height)
             return .undefined
         }
 
