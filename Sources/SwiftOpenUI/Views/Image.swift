@@ -85,12 +85,26 @@ public struct Image: View {
     /// not found, the `name` is kept as the file path so the renderer can
     /// report the missing file consistently with other `filePath` loads.
     public init(resource name: String, withExtension ext: String? = nil) {
+        #if os(WASI)
+        // No app bundle on Wasm: the page serves the package's Resources/
+        // folder beside it (web/build-wasm.sh), so resolve the name there,
+        // folders included.
+        self.source = .filePath(Image.wasmResourcePath(name, withExtension: ext))
+        #else
         if let bundle = AppBundle.main,
            let resolvedPath = bundle.path(forResource: name, ofType: ext) {
             self.source = .filePath(resolvedPath)
         } else {
             self.source = .filePath(name)
         }
+        #endif
+    }
+
+    /// The page-relative URL path of a resource on Wasm: `Resources/` plus
+    /// the name, with `ext` appended when given.
+    static func wasmResourcePath(_ name: String, withExtension ext: String?) -> String {
+        let file = ext.map { name + "." + $0 } ?? name
+        return "Resources/" + file
     }
 
     /// Create an image from a Google Material Symbols name.
