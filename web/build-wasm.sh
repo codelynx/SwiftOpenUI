@@ -33,7 +33,16 @@ mkdir -p "$WEB_EXAMPLES"
 if [[ -d Resources ]]; then
     rm -rf "$WEB_EXAMPLES/Resources"
     cp -R Resources "$WEB_EXAMPLES/Resources"
+    # Image(resource: "name") has no app bundle on Wasm and loads "name"
+    # relative to the page, so the top-level resource files go beside it too.
+    find Resources -maxdepth 1 -type f ! -name '.*' -exec cp {} "$WEB_EXAMPLES/" \;
 fi
+
+# The bundled Material Symbols font (and its license), loaded by the Web
+# backend from fonts/ beside the pages when a symbol is first drawn.
+SYMBOLS="Sources/SwiftOpenUISymbols/Resources"
+mkdir -p "$WEB_EXAMPLES/fonts"
+cp "$SYMBOLS/MaterialSymbolsRounded-Regular.ttf" "$SYMBOLS/LICENSES/Material-Symbols-Apache-2.0.txt" "$WEB_EXAMPLES/fonts/"
 
 for product in $PRODUCTS; do
     echo "Building $product for Wasm..."

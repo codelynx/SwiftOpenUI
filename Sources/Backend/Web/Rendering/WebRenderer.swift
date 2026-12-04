@@ -1,4 +1,5 @@
 import JavaScriptKit
+import SwiftOpenUISymbols
 import SwiftOpenUI
 
 // MARK: - JSClosure lifetime management
@@ -2476,18 +2477,11 @@ extension FontModifiedView: WebRenderable, WebDescribable {
     public func webCreateElement() -> JSValue {
         let child = webRenderView(content)
         let css: String
+        let presetSize = "font-size: \(Int(webFontPointSize(font)))px;"
         switch font {
-        case .largeTitle: css = "font-size: 34px; font-weight: bold;"
-        case .title:      css = "font-size: 28px; font-weight: bold;"
-        case .title2:     css = "font-size: 22px; font-weight: bold;"
-        case .title3:     css = "font-size: 20px; font-weight: 600;"
-        case .headline:   css = "font-size: 17px; font-weight: 600;"
-        case .subheadline: css = "font-size: 15px;"
-        case .body:       css = "font-size: 17px;"
-        case .callout:    css = "font-size: 16px;"
-        case .footnote:   css = "font-size: 13px;"
-        case .caption:    css = "font-size: 12px;"
-        case .caption2:   css = "font-size: 11px;"
+        case .largeTitle, .title, .title2: css = presetSize + " font-weight: bold;"
+        case .title3, .headline: css = presetSize + " font-weight: 600;"
+        case .subheadline, .body, .callout, .footnote, .caption, .caption2: css = presetSize
         case .custom(let size, let weight, _):
             let w: String
             switch weight {
@@ -2504,7 +2498,8 @@ extension FontModifiedView: WebRenderable, WebDescribable {
             css = "font-size: \(size)px; font-weight: \(w);"
         }
         let wrapper = document.createElement("div")
-        wrapper.style = .string(css)
+        // Symbols inside take their size from the font (webMaterialSymbolCSS).
+        wrapper.style = .string(css + " \(webSymbolFontSizeProperty): \(webFontPointSize(font))px;")
         _ = wrapper.appendChild(child)
         webAdoptFlexRoot(wrapper, child: child)
         return wrapper
@@ -2948,6 +2943,81 @@ extension List: WebRenderable {
     }
 }
 
+// MARK: - Material Symbols
+
+/// The bundled Material Symbols font, served beside the example pages by
+/// web/build-wasm.sh and registered once at startup (webRegisterSymbolFont).
+let webSymbolFontURL = "fonts/MaterialSymbolsRounded-Regular.ttf"
+
+/// Set by `.font()` to its point size, so a symbol inside takes the font's
+/// size, as in SwiftUI (and Win32 since #144).
+let webSymbolFontSizeProperty = "--swiftopenui-font-size"
+
+/// The Material name drawn for `Image(systemName:)`: the SF→Material map,
+/// or the `help_outline` placeholder for a name it doesn't know, as GTK4.
+func webMaterialName(forSystemName name: String) -> String {
+    SFSymbolCompatibility.materialName(for: name)
+        ?? SFSymbolCompatibility.missingSymbolPlaceholderName
+}
+
+/// The point size of a `Font` as the Web backend renders it (its CSS
+/// font-size). Core's `Font.pointSize` holds GTK4's sizes, which differ.
+func webFontPointSize(_ font: Font) -> Double {
+    switch font {
+    case .largeTitle: return 34
+    case .title: return 28
+    case .title2: return 22
+    case .title3: return 20
+    case .headline, .body: return 17
+    case .subheadline: return 15
+    case .callout: return 16
+    case .footnote: return 13
+    case .caption: return 12
+    case .caption2: return 11
+    case .custom(let size, _, _): return Double(size)
+    }
+}
+
+/// CSS for a Material Symbols glyph. The glyph is the symbol's name, which
+/// the font's ligatures replace. Its size is the image scale's point size,
+/// or inside `.font()` the font's size scaled by `.imageScale` relative to
+/// `.medium`; its color is inherited, so `.foregroundColor` applies.
+func webMaterialSymbolCSS(scale: ImageScale) -> String {
+    let medium = Double(ImageScale.medium.pointSize)
+    let ratio = Double(scale.pointSize) / medium
+    let ratioText = ratio == 1 ? "1" : String(ratio)
+    return "font-family: '\(MaterialSymbolsResources.roundedRegularFamilyName)'; "
+        + "font-size: calc(var(\(webSymbolFontSizeProperty), \(Int(medium))px) * \(ratioText)); "
+        + "font-weight: normal; font-style: normal; line-height: 1; letter-spacing: normal; "
+        + "text-transform: none; white-space: nowrap; font-feature-settings: 'liga'; "
+        + "display: inline-block; width: 1em; height: 1em; overflow: hidden; user-select: none;"
+}
+
+/// A glyph element. `accessibleName` is the name the app gave (the SF name
+/// for `Image(systemName:)`), so a screen reader doesn't read the drawn
+/// Material name, which for an unmapped SF name is the placeholder's.
+func webMaterialSymbolElement(_ name: String, scale: ImageScale, accessibleName: String) -> JSValue {
+    let span = document.createElement("span")
+    span.textContent = .string(name)
+    span.style = .string(webMaterialSymbolCSS(scale: scale))
+    _ = span.setAttribute("role", "img")
+    _ = span.setAttribute("aria-label", accessibleName)
+    return span
+}
+
+/// Registers the bundled Material Symbols font with the page once. The
+/// browser downloads it only when a symbol is first drawn; until then (at
+/// most 3s) symbol text stays invisible rather than showing the name.
+func webRegisterSymbolFont() {
+    guard let fontFace = JSObject.global.FontFace.function,
+          let fonts = document.fonts.object else { return }
+    let descriptors = JSObject.global.Object.function!.new()
+    descriptors.display = "block"
+    let face = fontFace.new(MaterialSymbolsResources.roundedRegularFamilyName,
+                            "url(\(webSymbolFontURL))", descriptors)
+    _ = fonts.add?(face)
+}
+
 extension SwiftOpenUI.Image: WebRenderable {
     public func webCreateElement() -> JSValue {
         let size = scale.pointSize
@@ -2968,19 +3038,10 @@ extension SwiftOpenUI.Image: WebRenderable {
             }
             return img
         case .systemName(let name):
-            // No browser icon theme — render as text placeholder
-            let span = document.createElement("span")
-            span.textContent = .string("[\(name)]")
-            span.style = .string("font-size: \(size)px; color: #888;")
-            return span
+            return webMaterialSymbolElement(webMaterialName(forSystemName: name), scale: scale,
+                                            accessibleName: name)
         case .materialSymbol(let name):
-            // Web adoption of SwiftOpenUISymbols is deferred (M-Symbols-2
-            // per-backend rollout). Same placeholder treatment as
-            // .systemName until the font ships to the Web backend.
-            let span = document.createElement("span")
-            span.textContent = .string("[\(name)]")
-            span.style = .string("font-size: \(size)px; color: #888;")
-            return span
+            return webMaterialSymbolElement(name, scale: scale, accessibleName: name)
         case .decoded(_, let width, let height, _):
             // TODO(Image-decoded, Web): render via a <canvas> + ImageData
             // (canvas is RGBA — swizzle from .bgra8). Placeholder until the Web
@@ -3076,10 +3137,8 @@ extension SwiftOpenUI.Label: WebRenderable {
             img.style = "width: 16px; height: 16px; object-fit: contain;"
             _ = container.appendChild(img)
         } else if let sysName = systemImage {
-            let icon = document.createElement("span")
-            icon.textContent = .string("[\(sysName)]")
-            icon.style = "font-size: 14px; color: #888;"
-            _ = container.appendChild(icon)
+            _ = container.appendChild(webMaterialSymbolElement(
+                webMaterialName(forSystemName: sysName), scale: .medium, accessibleName: sysName))
         }
 
         let text = document.createTextNode(title)
