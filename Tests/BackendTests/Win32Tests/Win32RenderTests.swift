@@ -2596,6 +2596,62 @@ final class Win32RenderTests: XCTestCase {
         XCTAssertEqual(className(of: hwnd!), "SwiftUIScrollView")
     }
 
+    /// A ScrollView is flexible along the axes it scrolls on; on the other
+    /// axis it sizes like its content (SwiftUI parity).
+    func testScrollViewExpandsOnlyAlongItsScrollAxes() {
+        let ctx = testContext()
+        let vertical = winRenderView(ScrollView { Text("Row") }, in: ctx)!
+        XCTAssertFalse(shouldExpandWidth(vertical), "narrow text: hugs it horizontally")
+        XCTAssertTrue(shouldExpandHeight(vertical))
+
+        let both = winRenderView(ScrollView([.horizontal, .vertical]) { Text("Row") }, in: ctx)!
+        XCTAssertTrue(shouldExpandWidth(both))
+        XCTAssertTrue(shouldExpandHeight(both))
+
+        let wideContent = winRenderView(ScrollView { Color.red.frame(height: 10) }, in: ctx)!
+        XCTAssertTrue(shouldExpandWidth(wideContent), "content that expands makes it expand")
+    }
+
+    /// A ScrollView that hugs content taller than itself is widened by its
+    /// scrollbar, so the content keeps its full natural width.
+    func testHuggingScrollViewLeavesRoomForItsScrollbar() {
+        let ctx = testContext()
+        let sv = winRenderView(ScrollView {
+            VStack(spacing: 0) { ForEach(0..<30) { i in Text("Scroll item \(i)") } }
+        }, in: ctx)!
+        XCTAssertFalse(shouldExpandWidth(sv))
+        let content = GetWindow(sv, UINT(GW_CHILD))!
+        var client = RECT(), contentRect = RECT()
+        GetClientRect(sv, &client)
+        GetWindowRect(content, &contentRect)
+        XCTAssertGreaterThanOrEqual(client.right, contentRect.right - contentRect.left,
+                                    "the client area fits the content beside the scrollbar")
+    }
+
+    /// Content of a horizontally scrolling ScrollView keeps its natural width
+    /// at the leading edge; a vertical-only one stretches it to the width.
+    func testHorizontalScrollViewContentKeepsItsWidth() {
+        let ctx = testContext()
+        /// Content x and width, the client width, and 100pt, all in pixels,
+        /// for a ScrollView made 300pt wide.
+        func measure(_ axes: Axis) -> (x: Int32, width: Int32, clientWidth: Int32, natural: Int32) {
+            let sv = winRenderView(ScrollView(axes) { Color.blue.frame(width: 100, height: 50) }, in: ctx)!
+            SetWindowPos(sv, nil, 0, 0, px(300, for: sv), px(80, for: sv), UINT(SWP_NOZORDER))
+            let child = GetWindow(sv, UINT(GW_CHILD))!
+            var r = RECT(), client = RECT()
+            GetWindowRect(child, &r)
+            GetClientRect(sv, &client)
+            var origin = POINT(x: 0, y: 0)
+            ClientToScreen(sv, &origin)
+            return (r.left - origin.x, r.right - r.left, client.right, px(100, for: sv))
+        }
+        let both = measure([.horizontal, .vertical])
+        XCTAssertEqual(both.x, 0, "at the leading edge")
+        XCTAssertEqual(both.width, both.natural, "keeps its natural width")
+        let vertical = measure(.vertical)
+        XCTAssertEqual(vertical.width, vertical.clientWidth, "fills the visible width")
+    }
+
     func testListCreatesScrollView() {
         let ctx = testContext()
         let hwnd = winRenderView(List {
