@@ -14,8 +14,8 @@ and what's shipped vs. deferred.
 |---------|-------------|----------|
 | macOS (native SwiftUI) | SF Symbols, provided by the OS | No bundle needed |
 | GTK4 (Linux) | Material Symbols Rounded, bundled via `SwiftOpenUISymbols` target | Yes (~1.7 MB static) |
-| Win32 (Windows) | Same as GTK4 — adoption pending (follow-up milestone) | Planned |
-| Web (Wasm) | Same — adoption pending | Planned |
+| Win32 (Windows) | Same as GTK4; registered process-locally with `AddFontResourceExW(FR_PRIVATE)` | Yes |
+| Web (Wasm) | Same; `web/build-wasm.sh` serves the font in `fonts/` beside the pages, registered with `FontFace` (#164) | Yes (downloaded when a page first draws a symbol) |
 | Android | Same — adoption pending | Planned |
 
 macOS builds carry zero icon-font weight: SF Symbols are provided by the
@@ -170,8 +170,10 @@ new API; no pretense of SF compatibility yet.
 initializer and the `.materialSymbol(String)` source case on `Image`
 live in `Sources/SwiftOpenUI/Views/Image.swift`. The GTK4 backend
 renders them via Pango markup against the `SwiftOpenUISymbols`-
-bundled font; Win32 and Web currently render a text placeholder
-pending per-backend font adoption. macOS renders the same placeholder
+bundled font; Win32 renders them with the same font (registered with
+`AddFontResourceExW(FR_PRIVATE)`), and Web draws them through the font's
+ligatures after registering it with `FontFace` (#164). Android still
+renders a text placeholder. macOS renders a placeholder
 since the font is deliberately absent from macOS bundles — macOS
 consumers should write `Image(systemName:)` with SF names and wait
 for M-Symbols-3 for cross-platform portability.

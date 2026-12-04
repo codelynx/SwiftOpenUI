@@ -21,7 +21,7 @@ Last updated: 2026-12-04
 | TextField | Y | Y | Y | Y | Y | Y | Single-line; Binding<String> |
 | Toggle | Y | Y | Y | Y | Y | Y | GtkCheckButton / Win32 checkbox / Web checkbox |
 | Slider | Y | Y | Y | Y | Y | Y | Debounced on GTK4; container subclass on Win32; Web range input |
-| Image | Y | Y | Y | Y | ~ | - | GTK icon theme + file; Win32: WIC; Web: img tag (systemName as text placeholder) |
+| Image | Y | Y | Y | Y | Y | - | GTK icon theme + file; Win32: WIC; Web: img tag. `Image(systemName:)` / `Image(material:)` draw Material Symbols glyphs on GTK4/Win32/Web (Web #164). `Image(resource:)` on Wasm resolves under `Resources/` (#166) |
 | Color | Y | Y | Y | Y | Y | Y | RGBA, hex, HSB constructors |
 | Spacer | Y | Y | Y | Y | Y | Y | |
 | Divider | Y | Y | Y | Y | Y | Y | |
@@ -43,7 +43,7 @@ Last updated: 2026-12-04
 | TextEditor | Y | Y | Y | Y | Y | Y | GTK: TextView+ScrolledWindow; Win32: EDIT+ES_MULTILINE; Web: textarea |
 | ProgressView | Y | Y | Y | Y | Y | Y | GTK: GtkProgressBar; Win32: msctls_progress32; Web: progress element |
 | Stepper | Y | Y | Y | Y | Y | - | Label and −/+ only, no value readout (as in SwiftUI); the button that can't move the value is disabled at a range end. GTK: linked buttons; Win32: native BUTTONs; Web: buttons. `format:` initializers not yet (RFC `docs/proposals/stepper-value-display.md`) |
-| Label | Y | Y | Y | Y | Y | - | GTK: icon+text; Win32/Web: text with icon placeholder |
+| Label | Y | Y | Y | Y | Y | - | Icon + text; the icon is a Material Symbols glyph on GTK4/Win32/Web |
 | Link | Y | Y | Y | Y | Y | - | GTK: LinkButton; Win32: ShellExecuteW; Web: anchor tag |
 | TabView | Y | Y | Y | Y | Y | - | GTK: Stack+Switcher; Win32: button bar; Web: tab bar+panels |
 | Grid | Y | Y | Y | Y | Y | - | GTK: GtkGrid; Win32: VStack of HStacks; Web: CSS grid |
@@ -202,8 +202,8 @@ Last updated: 2026-12-04
 | @FocusedValue / .focusedValue() | Y | Y | Active-window-scoped state. GTK4 + Win32. M2.1 |
 | .keyboardShortcut() | Y | Y | Window-scoped registry. GTK4: GtkEventControllerKey; Win32: ACCEL. M1 |
 | .dropDestination(for:) | Y | Y | URL payloads. GTK4: GtkDropTarget; Win32: OLE IDropTarget. M3 |
-| Image(systemName:) | Y | ~ | macOS: native SF Symbols via SwiftUI. GTK4: bundled Material Symbols font loads process-locally (M-Symbols-1, packaging only); SF→Material name mapping phased (M-Symbols-3). Win32/Web/Android packaging deferred. See `docs/architecture/icon-symbols.md` |
-| Image(material:) | N/A (SwiftOpenUI-specific) | ~ | Direct Material Symbols name rendering on non-macOS. API shipped; GTK4 renders glyphs via Pango + SwiftOpenUISymbols font. Win32/Web/Android render text placeholder pending per-backend font adoption. macOS renders placeholder — use `Image(systemName:)` instead. M-Symbols-2 |
+| Image(systemName:) | Y | ~ | macOS: native SF Symbols via SwiftUI. GTK4: bundled Material Symbols font loads process-locally (M-Symbols-1, packaging only); SF→Material name mapping phased (M-Symbols-3). Win32 and Web (#164) use the same font and map; unmapped names draw `help_outline`. Android packaging deferred. See `docs/architecture/icon-symbols.md` |
+| Image(material:) | N/A (SwiftOpenUI-specific) | ~ | Direct Material Symbols name rendering on non-macOS. API shipped; GTK4 renders glyphs via Pango + SwiftOpenUISymbols font. Win32 and Web (#164) render glyphs with the same font; Android renders a text placeholder. macOS renders placeholder — use `Image(systemName:)` instead. M-Symbols-2 |
 | Image(decoded:) | - (use SwiftUI `Image(decorative: cgImage)`) | ~ | In-memory pixel buffer (rgba8/bgra8, straight + premultiplied variants), for runtime-rendered content (PDF pages, generated bitmaps). **GTK4: implemented + runtime-verified** (GdkMemoryTexture → GtkPicture; honors `.resizable()`). Win32/Web: API present but **placeholder glyph** pending a platform pass (Win32: WIC/DIB bitmap; Web: `<canvas>` + ImageData). macOS: not bridged (real SwiftUI has its own CGImage init). |
 
 ## Layout System
