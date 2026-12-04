@@ -1,11 +1,36 @@
 # RFC: What should Stepper show?
 
-> **Status: request for comment (revision 3, 2026-12-03).** Measured on
-> `develop` @ `8cd96bc`, Windows 11 (aarch64), Swift 6.2.4. Tracks #96.
-> This RFC sets out options and makes no recommendation.
+> **Status: decided, not implemented (revision 4, 2026-12-04).** Option C,
+> with the range-end buttons disabled. Answers are in the
+> [review comment on PR #97](https://github.com/codelynx/SwiftOpenUI/pull/97#issuecomment-7401065214)
+> and summarised under "Decision" below. Tracks #96.
 >
-> **Revision 2** listed the options but ended with the author's lean.
-> **Revision 1** argued for one option. Revision 3 drops both.
+> **Revision 3** (request for comment) set out the options without a
+> recommendation, measured on `develop` @ `8cd96bc`, Windows 11 (aarch64),
+> Swift 6.2.4. Everything below "Decision" is unchanged from it.
+> Revisions 1 and 2 argued for, then leaned toward, one option.
+
+## Decision
+
+1. **Weighting.** The behaviour promised by the SwiftUI initializer, and
+   consistency across backends, weigh most. Native widgets, visible values
+   and typed input should be deliberate API choices, not differences that
+   come from which backend renders the view.
+2. **Option C.** `Stepper(_:value:in:step:)` renders the label and the −/+
+   control, with no readout, on every backend. A `format:` initializer is a
+   separate design and implementation decision.
+3. **Range ends.** Disable the direction that can't change the value. This
+   is a design choice. It is not claimed as macOS parity until question 6
+   is measured.
+4. **Formatting.** For a future `format:` readout, core produces the string
+   and passes it to the backends.
+5. **`Stepper(_:onIncrement:onDecrement:)`** is separate work.
+6. **macOS at the range ends:** unverified. A Mac capture at both bounds is
+   needed before it is used as a parity argument.
+
+Implementation follows option A's render changes, plus the range-end rule:
+GTK4, Win32 and Web; the tests and docs listed under "Work under any
+option"; and a `Stepper` in a parity example.
 
 ## Problem
 
