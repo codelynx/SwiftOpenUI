@@ -55,9 +55,15 @@ final class GTKLayoutParityTests: XCTestCase {
     ///   text ends. "Row" is 26pt wide in SF but ~30pt in common Linux fonts
     ///   (Ubuntu Sans), so the sibling's x and width are off by that text
     ///   width alone (26/374 vs 30/370). A real split bug shows as 200/200.
+    ///
+    /// - `scrollview-vertical-fixed-frame`: a vertical ScrollView of one
+    ///   Text, hugging it inside a 120pt frame. Its background leaf is as
+    ///   wide as the text: ~30pt in common Linux fonts (Ubuntu Sans) against
+    ///   SF's 26pt. A ScrollView that wrongly filled the frame shows as 120.
     static let knownStructuralResiduals: Set<String> = [
         "sidebar-detail-split",
         "scrollview-vertical-hstack-sibling",
+        "scrollview-vertical-fixed-frame",
     ]
 
     func testCompareAllScenariosAgainstReference() throws {
@@ -337,11 +343,22 @@ func captureGTKWidgetTree(
         child = gtk_widget_get_next_sibling(c)
     }
 
+    // A solid `.background(Color)` is CSS `background-color` on the content
+    // widget itself, so it has no widget of its own. Record the fill as a
+    // color leaf covering the widget, inserted first, as the macOS capture
+    // records its fill layer (and as the Win32 capture does).
+    let gobjectForMarkers = UnsafeMutableRawPointer(widget).assumingMemoryBound(to: GObject.self)
+    let solidBackground: LayoutNode? =
+        g_object_get_data(gobjectForMarkers, gtkSwiftSolidBackgroundMarker) == nil ? nil
+        : LayoutNode(tag: "color:background", viewType: "Color",
+                     x: origin.x, y: origin.y, width: size.width, height: size.height)
+    if let solidBackground { children.insert(solidBackground, at: 0) }
+
     let typeName = String(cString: g_type_name(gtk_swift_get_widget_type(widget)))
     if typeName == "GtkScrolledWindow",
        let clippedLabel = gtkSingleLabelDescendant(in: widget) {
         let tag = gtkIdentifyWidget(clippedLabel, typeName: "GtkLabel")
-        return LayoutNode(
+        let label = LayoutNode(
             tag: tag,
             viewType: "GtkLabel",
             x: origin.x,
@@ -349,6 +366,17 @@ func captureGTKWidgetTree(
             width: size.width,
             height: size.height,
             children: []
+        )
+        guard let solidBackground else { return label }
+        // Keep the clipped label as a leaf, beside the background's.
+        return LayoutNode(
+            tag: gtkIdentifyWidget(widget, typeName: typeName),
+            viewType: typeName,
+            x: origin.x,
+            y: origin.y,
+            width: size.width,
+            height: size.height,
+            children: [solidBackground, label]
         )
     }
     let tag = gtkIdentifyWidget(widget, typeName: typeName)
