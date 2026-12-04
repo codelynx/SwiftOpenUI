@@ -4263,50 +4263,67 @@ extension ProgressView: GTKRenderable {
 // MARK: - Stepper GTK extension
 
 extension Stepper: GTKRenderable {
+    /// SwiftUI's `Stepper(_:value:in:step:)`: the label and a −/+ pair, with
+    /// no value readout (RFC `docs/proposals/stepper-value-display.md`,
+    /// option C). The pair is two buttons in a `linked` box, GNOME's usual
+    /// −/+ control. The button that can't move the value is insensitive.
     public func gtkCreateWidget() -> OpaquePointer {
-        let spin = gtk_swift_spin_button_new_with_range(
-            range.lowerBound,
-            range.upperBound,
-            step
-        )!
-
-        gtk_swift_spin_button_set_value(spin, value.wrappedValue)
+        let pair = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0)!
+        gtk_widget_add_css_class(pair, "linked")
+        let minus = gtk_button_new_from_icon_name("list-remove-symbolic")!
+        let plus = gtk_button_new_from_icon_name("list-add-symbolic")!
+        gtk_box_append(boxPointer(pair), minus)
+        gtk_box_append(boxPointer(pair), plus)
 
         let binding = value
         let stepVal = step
-        let box = Unmanaged.passRetained(DoubleClosureBox { newValue in
-            if abs(newValue - binding.wrappedValue) > stepVal * 0.01 {
-                binding.wrappedValue = newValue
-            }
-        }).toOpaque()
-        g_signal_connect_data(
-            gpointer(spin),
-            "value-changed",
-            unsafeBitCast({ (widget: gpointer?, userData: gpointer?) in
-                let box = Unmanaged<DoubleClosureBox>.fromOpaque(userData!).takeUnretainedValue()
-                let val = gtk_swift_spin_button_get_value(
-                    UnsafeMutableRawPointer(widget!).assumingMemoryBound(to: GtkWidget.self)
-                )
-                box.closure(val)
-            } as @convention(c) (gpointer?, gpointer?) -> Void, to: GCallback.self),
-            box,
-            { (userData: gpointer?, _: UnsafeMutablePointer<GClosure>?) in
-                Unmanaged<DoubleClosureBox>.fromOpaque(userData!).release()
-            },
-            GConnectFlags(rawValue: 0)
-        )
+        let lo = range.lowerBound
+        let hi = range.upperBound
+        // `.disabled` makes the whole row insensitive (gtkApplyEnabledState
+        // below); a child set sensitive here stays insensitive under it.
+        let updateEnabled = {
+            let v = binding.wrappedValue
+            gtk_widget_set_sensitive(minus, v > lo ? 1 : 0)
+            gtk_widget_set_sensitive(plus, v < hi ? 1 : 0)
+        }
+        updateEnabled()
 
-        if !label.isEmpty {
-            let hbox = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8)!
-            let lbl = gtk_label_new(label)!
-            gtk_box_append(boxPointer(hbox), lbl)
-            gtk_box_append(boxPointer(hbox), spin)
-            gtkApplyEnabledState(to: spin)
-            return opaqueFromWidget(hbox)
+        func connectClicked(_ button: UnsafeMutablePointer<GtkWidget>, _ action: @escaping () -> Void) {
+            let box = Unmanaged.passRetained(ClosureBox(action)).toOpaque()
+            g_signal_connect_data(
+                gpointer(button),
+                "clicked",
+                unsafeBitCast({ (_: gpointer?, userData: gpointer?) in
+                    Unmanaged<ClosureBox>.fromOpaque(userData!).takeUnretainedValue().closure()
+                } as @convention(c) (gpointer?, gpointer?) -> Void, to: GCallback.self),
+                box,
+                { (userData: gpointer?, _: UnsafeMutablePointer<GClosure>?) in
+                    Unmanaged<ClosureBox>.fromOpaque(userData!).release()
+                },
+                GConnectFlags(rawValue: 0)
+            )
+        }
+        connectClicked(minus) {
+            let newVal = max(binding.wrappedValue - stepVal, lo)
+            if newVal != binding.wrappedValue { binding.wrappedValue = newVal }
+            updateEnabled()
+        }
+        connectClicked(plus) {
+            let newVal = min(binding.wrappedValue + stepVal, hi)
+            if newVal != binding.wrappedValue { binding.wrappedValue = newVal }
+            updateEnabled()
         }
 
-        gtkApplyEnabledState(to: spin)
-        return opaqueFromWidget(spin)
+        let row: UnsafeMutablePointer<GtkWidget>
+        if label.isEmpty {
+            row = pair
+        } else {
+            row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8)!
+            gtk_box_append(boxPointer(row), gtk_label_new(label)!)
+            gtk_box_append(boxPointer(row), pair)
+        }
+        gtkApplyEnabledState(to: row)
+        return opaqueFromWidget(row)
     }
 }
 
