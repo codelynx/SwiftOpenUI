@@ -21,7 +21,7 @@ final class WebFlexTests: XCTestCase {
     func testMainAxisGrows() {
         let css = webFlexChildCSS(.horizontal, mainAxis: .horizontal)
         XCTAssertEqual(css.map(\.property), ["flex", "min-width"])
-        XCTAssertEqual(css.map(\.value), ["1 1 0", "0"])
+        XCTAssertEqual(css.map(\.value), ["1e6 1 0", "0"])
     }
 
     /// A cross size such as a Color's 100% is reset so the stretch applies.
@@ -59,6 +59,24 @@ final class WebSpacerFlexTests: XCTestCase {
         let css = webSpacerChildCSS(minLength: 0, mainAxis: .vertical)
         XCTAssertEqual(css.map(\.property), ["flex", "min-height"])
         XCTAssertEqual(css.map(\.value), ["1 1 0", "0"])
+    }
+
+    /// #131: a flexible child outweighs a Spacer by 10^6, so the Spacer keeps
+    /// its minimum while the child grows (Color 252, Spacer 8 in
+    /// mixed-fixed-flexible-hstack), and takes the rest only once the child is
+    /// capped. Each layoutPriority rank is another 10^6.
+    func testFlexibleChildOutweighsSpacer() {
+        XCTAssertEqual(webSpacerFlexGrow, "1")
+        XCTAssertEqual(webFlexGrow(priorityRank: 0), "1e6")
+        XCTAssertEqual(webFlexGrow(priorityRank: 1), "1e12")
+        XCTAssertEqual(webFlexGrow(priorityRank: 9), "1e36", "capped so it fits a float")
+    }
+
+    /// Case 10: Color.layoutPriority(1); Color; Spacer: the first ranks above.
+    func testPriorityRanks() {
+        XCTAssertEqual(webPriorityRanks([1, 0]), [1, 0])
+        XCTAssertEqual(webPriorityRanks([-1, 0, 5, 0]), [0, 1, 2, 1])
+        XCTAssertEqual(webPriorityRanks([]), [])
     }
 
     /// VStack { Text; Spacer; Text; Spacer; Spacer; Text } (unequal-flex-spacers):
