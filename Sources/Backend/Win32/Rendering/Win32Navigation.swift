@@ -90,13 +90,18 @@ class Win32NavigationContext {
 
     /// Push a hashable value, resolving destination via the registry.
     func pushValue(_ value: AnyHashable) {
-        guard let factory = destinationRegistry.resolve(value) else { return }
-        let title = String(describing: value.base)
-
-        push(title: title) {
-            factory()
+        guard let resolved = destinationRegistry.resolve(value) else { return }
+        push(title: pageTitle(for: resolved)) {
+            resolved.makeWidget()
         }
         syncPathAfterPush(value)
+    }
+
+    /// The title of a page pushed by value. SwiftUI (macOS) shows the
+    /// destination's .navigationTitle; a destination without one shows the
+    /// root page's title. The pushed value is never used (#155).
+    func pageTitle(for resolved: Win32ResolvedDestination) -> String {
+        resolved.title.isEmpty ? (entries.first?.title ?? "") : resolved.title
     }
 
     /// Pop the top view from the navigation stack.
@@ -167,19 +172,26 @@ class Win32NavigationContext {
 
 // MARK: - Destination registry
 
-class Win32DestinationRegistry {
-    private var factories: [ObjectIdentifier: (AnyHashable) -> HWND?] = [:]
+/// A destination resolved for a pushed value: the page's title (the
+/// destination's .navigationTitle, or empty) and a factory for its widget.
+struct Win32ResolvedDestination {
+    let title: String
+    let makeWidget: () -> HWND?
+}
 
-    func register<V: Hashable>(for type: V.Type, factory: @escaping (V) -> HWND?) {
+class Win32DestinationRegistry {
+    private var factories: [ObjectIdentifier: (AnyHashable) -> Win32ResolvedDestination] = [:]
+
+    func register<V: Hashable>(for type: V.Type, factory: @escaping (V) -> Win32ResolvedDestination) {
         factories[ObjectIdentifier(type)] = { anyValue in
             factory(anyValue.base as! V)
         }
     }
 
-    func resolve(_ value: AnyHashable) -> (() -> HWND?)? {
+    func resolve(_ value: AnyHashable) -> Win32ResolvedDestination? {
         let typeId = ObjectIdentifier(type(of: value.base))
         guard let factory = factories[typeId] else { return nil }
-        return { factory(value) }
+        return factory(value)
     }
 }
 
@@ -224,7 +236,17 @@ private func win32ExtractTitleAny(from view: Any, depth: Int = 0) -> String {
             if !result.isEmpty { return result }
         }
     }
+    // A custom view (DetailView { ... .navigationTitle(item) }) sets its
+    // title inside its body.
+    if let view = view as? any View, let body = win32CustomBody(of: view) {
+        return win32ExtractTitleAny(from: body, depth: depth + 1)
+    }
     return ""
+}
+
+/// The body of a custom view; nil for a primitive view (Body == Never).
+private func win32CustomBody<V: View>(of view: V) -> Any? {
+    V.Body.self == Never.self ? nil : view.body
 }
 
 // MARK: - Window classes
@@ -517,12 +539,15 @@ extension NavigationLink: WinRenderable {
         let hInst = context.hInstance
 
         if let value = pushValue {
-            // Value-based NavigationLink — resolve via destination registry
+            // Value-based NavigationLink — resolve via destination registry,
+            // titled with the destination's .navigationTitle. It doesn't go
+            // through pushValue: syncing a path binding re-renders the
+            // parent, and the stack isn't rebuilt from the path, so the
+            // pushed page would be lost.
             let action = bindActionToCurrentEnvironment { [weak navCtx] in
-                guard let navCtx = navCtx else { return }
-                if let factory = navCtx.destinationRegistry.resolve(value) {
-                    navCtx.push(title: destTitle) { factory() }
-                }
+                guard let navCtx = navCtx,
+                      let resolved = navCtx.destinationRegistry.resolve(value) else { return }
+                navCtx.push(title: navCtx.pageTitle(for: resolved)) { resolved.makeWidget() }
             }
             if label.isEmpty {
                 return createCustomLabelButton(label: labelView, action: action, context: context)
@@ -552,10 +577,13 @@ extension NavigationDestinationModifier: WinRenderable {
         if let navCtx = getCurrentNavigationContext() {
             let destinationBuilder = destination
             let hInst = context.hInstance
-            navCtx.destinationRegistry.register(for: dataType) { [weak navCtx] value -> HWND? in
-                guard let navCtx = navCtx else { return nil }
-                let destContext = RenderContext(parent: navCtx.contentArea, hInstance: hInst)
-                return winRenderView(destinationBuilder(value), in: destContext)
+            navCtx.destinationRegistry.register(for: dataType) { [weak navCtx] value in
+                let destView = destinationBuilder(value)
+                return Win32ResolvedDestination(title: win32ExtractTitle(from: destView)) {
+                    guard let navCtx = navCtx else { return nil }
+                    let destContext = RenderContext(parent: navCtx.contentArea, hInstance: hInst)
+                    return winRenderView(destView, in: destContext)
+                }
             }
         }
         return winRenderView(content, in: context)

@@ -2977,6 +2977,124 @@ final class Win32RenderTests: XCTestCase {
                       "Delayed NavigationLink push should preserve the injected environment for the destination")
     }
 
+    // MARK: - Pages pushed by value (#155)
+
+    /// The navigation context a rendered NavigationStack keeps on its container.
+    private func navigationContext(of stack: HWND) -> Win32NavigationContext? {
+        let raw = win32_GetWindowLongPtrW(stack, GWLP_USERDATA)
+        guard raw != 0, let ptr = UnsafeRawPointer(bitPattern: Int(raw)) else { return nil }
+        return Unmanaged<Win32NavigationContext>.fromOpaque(ptr).takeUnretainedValue()
+    }
+
+    private func click(_ button: HWND?) {
+        SendMessageW(button, UINT(WM_LBUTTONDOWN), 0, 0)
+        SendMessageW(button, UINT(WM_LBUTTONUP), 0, 0)
+    }
+
+    /// A value link pushes its value: the page is the registered destination,
+    /// titled with the destination's .navigationTitle, not the link's label.
+    func testValueLinkUsesDestinationTitle() {
+        let ctx = testContext()
+        let view = NavigationStack {
+            NavigationLink("Go to 42", value: 42)
+                .navigationDestination(for: Int.self) { value in
+                    Text("Detail \(value)").navigationTitle("Number")
+                }
+        }
+        let hwnd = winRenderView(view, in: ctx)!
+        click(findFlatButton(in: hwnd, titled: "Go to 42"))
+
+        let nav = navigationContext(of: hwnd)
+        XCTAssertEqual(nav?.entries.count, 2)
+        XCTAssertEqual(nav?.entries.last?.title, "Number")
+        XCTAssertEqual(windowText(of: nav?.titleLabel), "Number")
+        XCTAssertTrue(collectStaticLabels(in: hwnd).map { windowText(of: $0) }.contains("Detail 42"))
+    }
+
+    /// A custom destination view that sets its title inside its body
+    /// (ParityNavigation's DetailView) titles the page with it.
+    func testValueLinkUsesTitleInsideCustomDestinationBody() {
+        let ctx = testContext()
+        let view = NavigationStack {
+            NavigationLink("Go to Alpha", value: "Alpha")
+                .navigationDestination(for: String.self) { value in
+                    TitledDetailView(item: value)
+                }
+        }
+        let hwnd = winRenderView(view, in: ctx)!
+        click(findFlatButton(in: hwnd, titled: "Go to Alpha"))
+
+        let nav = navigationContext(of: hwnd)
+        XCTAssertEqual(nav?.entries.count, 2)
+        XCTAssertEqual(nav?.entries.last?.title, "Alpha")
+        XCTAssertEqual(windowText(of: nav?.titleLabel), "Alpha")
+    }
+
+    /// A destination without .navigationTitle under an untitled root gives
+    /// the page no title: neither the value ("42") nor the link's label.
+    func testValueLinkWithoutDestinationTitleHasNoTitle() {
+        let ctx = testContext()
+        let view = NavigationStack {
+            NavigationLink("Go to 42", value: 42)
+                .navigationDestination(for: Int.self) { value in
+                    Text("Detail \(value)")
+                }
+        }
+        let hwnd = winRenderView(view, in: ctx)!
+        click(findFlatButton(in: hwnd, titled: "Go to 42"))
+
+        let nav = navigationContext(of: hwnd)
+        XCTAssertEqual(nav?.entries.count, 2)
+        XCTAssertEqual(nav?.entries.last?.title, "")
+        XCTAssertEqual(windowText(of: nav?.titleLabel), "")
+    }
+
+    /// A destination without .navigationTitle shows the root page's title,
+    /// as SwiftUI does on macOS: root "Navigation", then "Alpha", then an
+    /// untitled page reads "Navigation" again, never the value.
+    func testUntitledPushedPageShowsRootTitle() {
+        let ctx = testContext()
+        let view = NavigationStack {
+            Text("Root")
+                .navigationDestination(for: String.self) { value in
+                    TitledDetailView(item: value)
+                }
+                .navigationDestination(for: Int.self) { value in
+                    Text("Number \(value)")
+                }
+                .navigationTitle("Navigation")
+        }
+        let hwnd = winRenderView(view, in: ctx)!
+        let nav = navigationContext(of: hwnd)!
+        XCTAssertEqual(nav.entries.first?.title, "Navigation")
+
+        nav.pushValue(AnyHashable("Alpha"))
+        nav.pushValue(AnyHashable(42))
+        XCTAssertEqual(nav.entries.map(\.title), ["Navigation", "Alpha", "Navigation"])
+        XCTAssertEqual(windowText(of: nav.titleLabel), "Navigation")
+    }
+
+    /// NavigateAction and path pushes go through pushValue too; an
+    /// unregistered value pushes nothing.
+    func testPushValueTitleAndUnregisteredValue() {
+        let ctx = testContext()
+        let view = NavigationStack {
+            Text("Root")
+                .navigationDestination(for: String.self) { value in
+                    Text(value).navigationTitle("Word")
+                }
+        }
+        let hwnd = winRenderView(view, in: ctx)!
+        let nav = navigationContext(of: hwnd)!
+
+        nav.pushValue(AnyHashable(7))
+        XCTAssertEqual(nav.entries.count, 1, "Int has no destination; nothing is pushed")
+
+        nav.pushValue(AnyHashable("Alpha"))
+        XCTAssertEqual(nav.entries.count, 2)
+        XCTAssertEqual(nav.entries.last?.title, "Word")
+    }
+
     func testMenuItemCommandDispatchUsesCapturedEnvironment() {
         let previousEnv = getCurrentEnvironment()
         defer { setCurrentEnvironment(previousEnv) }
@@ -5025,4 +5143,15 @@ private func findFlatButton(in parent: HWND, titled title: String) -> HWND? {
         child = GetWindow(c, UINT(GW_HWNDNEXT))
     }
     return nil
+}
+
+/// A custom view that sets its navigation title inside its body (#155).
+private struct TitledDetailView: View {
+    let item: String
+    var body: some View {
+        VStack {
+            Text("Detail: \(item)")
+        }
+        .navigationTitle(item)
+    }
 }
