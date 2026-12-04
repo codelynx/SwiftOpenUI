@@ -72,6 +72,64 @@ func gtkConfigureRootContentToFillWindow(_ contentWidget: UnsafeMutablePointer<G
     gtk_widget_set_valign(contentWidget, GTK_ALIGN_FILL)
 }
 
+/// The window's child: fills the window, and places the root view in it as
+/// SwiftUI does. On an axis where the root view expands (a Color, a
+/// `.frame(maxWidth: .infinity)`, a stack with a Spacer, a ScrollView) it
+/// gets the window's whole length; on any other axis it keeps its natural
+/// length and is centered. `Text("Hello").padding()` sits in the middle of
+/// the window rather than its top-left corner. Decided at every allocation,
+/// so a rebuild that changes whether the root expands is followed.
+func gtkRootContentContainer(_ contentWidget: UnsafeMutablePointer<GtkWidget>) -> UnsafeMutablePointer<GtkWidget> {
+    let container = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0)!
+    gtk_box_append(UnsafeMutableRawPointer(container).assumingMemoryBound(to: GtkBox.self), contentWidget)
+    let manager = gtk_swift_custom_layout_new(
+        rootContentRequestModeCallback, rootContentMeasureCallback, rootContentAllocateCallback)!
+    gtk_swift_widget_set_layout_manager(container, manager)
+    gtkConfigureRootContentToFillWindow(container)
+    return container
+}
+
+private let rootContentRequestModeCallback: @convention(c) (
+    UnsafeMutablePointer<GtkWidget>?
+) -> GtkSizeRequestMode = { widget in
+    guard let child = widget.flatMap({ gtk_widget_get_first_child($0) }) else {
+        return GTK_SIZE_REQUEST_CONSTANT_SIZE
+    }
+    return gtk_widget_get_request_mode(child)
+}
+
+private let rootContentMeasureCallback: @convention(c) (
+    UnsafeMutablePointer<GtkWidget>?, GtkOrientation, gint,
+    UnsafeMutablePointer<gint>?, UnsafeMutablePointer<gint>?,
+    UnsafeMutablePointer<gint>?, UnsafeMutablePointer<gint>?
+) -> Void = { widget, orientation, forSize, minOut, natOut, minBase, natBase in
+    minBase?.pointee = -1
+    natBase?.pointee = -1
+    guard let child = widget.flatMap({ gtk_widget_get_first_child($0) }) else { return }
+    gtk_widget_measure(child, orientation, forSize, minOut, natOut, nil, nil)
+}
+
+private let rootContentAllocateCallback: @convention(c) (
+    UnsafeMutablePointer<GtkWidget>?, gint, gint, gint
+) -> Void = { widget, width, height, _ in
+    guard let child = widget.flatMap({ gtk_widget_get_first_child($0) }) else { return }
+    let fillsWidth = gtk_widget_compute_expand(child, GTK_ORIENTATION_HORIZONTAL) != 0
+    let fillsHeight = gtk_widget_compute_expand(child, GTK_ORIENTATION_VERTICAL) != 0
+    var w = width
+    if !fillsWidth {
+        var mn: gint = 0, nt: gint = 0
+        gtk_widget_measure(child, GTK_ORIENTATION_HORIZONTAL, -1, &mn, &nt, nil, nil)
+        w = max(mn, min(nt, width))
+    }
+    var h = height
+    if !fillsHeight {
+        var mn: gint = 0, nt: gint = 0
+        gtk_widget_measure(child, GTK_ORIENTATION_VERTICAL, w, &mn, &nt, nil, nil)
+        h = max(mn, min(nt, height))
+    }
+    gtk_swift_allocate_child(child, (width - w) / 2, (height - h) / 2, w, h, -1)
+}
+
 extension WindowGroup: GTKWindowRenderable {
     func gtkResolvedDefaultWindowSize() -> (width: Double, height: Double)? {
         switch windowSizing ?? .automatic {
@@ -155,11 +213,11 @@ extension WindowGroup: GTKWindowRenderable {
             break
         }
 
-        gtkConfigureRootContentToFillWindow(contentWidget)
+        let rootWidget = gtkRootContentContainer(contentWidget)
 
-        gtk_window_set_child(winPtr, contentWidget)
+        gtk_window_set_child(winPtr, rootWidget)
         let winWidget = widgetPointer(winPtr)
-        gtkSetupMenuBarIfNeeded(winPtr: winWidget, contentWidget: contentWidget, windowID: Int(bitPattern: winPtr))
+        gtkSetupMenuBarIfNeeded(winPtr: winWidget, contentWidget: rootWidget, windowID: Int(bitPattern: winPtr))
         gtkAttachKeyboardShortcutController(to: winWidget)
         gtkAttachWindowActivationHandler(to: winWidget)
         gtk_window_present(winPtr)
@@ -671,11 +729,11 @@ extension Window: GTKWindowRenderable {
             gtk_widget_set_size_request(contentWidget, minReqW, minReqH)
         }
 
-        gtkConfigureRootContentToFillWindow(contentWidget)
+        let rootWidget = gtkRootContentContainer(contentWidget)
 
-        gtk_window_set_child(winPtr, contentWidget)
+        gtk_window_set_child(winPtr, rootWidget)
         let winWidget = widgetPointer(winPtr)
-        gtkSetupMenuBarIfNeeded(winPtr: winWidget, contentWidget: contentWidget, windowID: Int(bitPattern: winPtr))
+        gtkSetupMenuBarIfNeeded(winPtr: winWidget, contentWidget: rootWidget, windowID: Int(bitPattern: winPtr))
         gtkAttachKeyboardShortcutController(to: winWidget)
         gtkAttachWindowActivationHandler(to: winWidget)
         gtk_window_present(winPtr)
