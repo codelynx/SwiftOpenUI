@@ -92,6 +92,7 @@ let allLayoutScenarios: [(name: String, view: AnyView)] = [
     ("flex-capped-color-spacer", AnyView(scenario_flexCappedColorSpacer)),
     ("flex-spacer-default-spacing", AnyView(scenario_flexSpacerDefaultSpacing)),
     ("flex-two-colors-spacer-vstack", AnyView(scenario_flexTwoColorsSpacerVStack)),
+    ("flex-layout-priority", AnyView(scenario_flexLayoutPriority)),
 
     // === Edge Cases (new) ===
     ("zero-spacing-vstack", AnyView(scenario_zeroSpacingVstack)),
@@ -580,6 +581,20 @@ var scenario_flexTwoColorsSpacerVStack: some View {
         Spacer()
         Text("E")
             .frame(height: 40)
+    }
+}
+
+/// #138: the higher layoutPriority takes what it can first (red 250, blue 102).
+/// Without priority they'd split evenly (176 each).
+var scenario_flexLayoutPriority: some View {
+    HStack(spacing: 0) {
+        Color.red
+            .frame(maxWidth: 250)
+            .layoutPriority(1)
+        Color.blue
+        Spacer()
+        Text("E")
+            .frame(width: 40)
     }
 }
 
