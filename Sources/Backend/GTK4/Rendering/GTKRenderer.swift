@@ -1224,6 +1224,7 @@ extension PaddedView: GTKRenderable, GTKDescribable {
         if gtk_widget_get_hexpand(child) != 0 { gtk_widget_set_hexpand(wrapper, 1) }
         if gtk_widget_get_vexpand(child) != 0 { gtk_widget_set_vexpand(wrapper, 1) }
         gtkMarkHostedNodeKind(wrapper, kind: .padding)
+        gtkMarkLayoutTraitsPassthrough(wrapper)
         gtk_box_append(boxPointer(wrapper), child)
         return opaqueFromWidget(wrapper)
     }
@@ -1307,6 +1308,16 @@ extension FrameView: GTKRenderable, GTKDescribable {
 
     public func gtkCreateWidget() -> OpaquePointer {
         let child = widgetFromOpaque(gtkRenderView(content))
+        let widget = gtkFrameWidget(around: child)
+        // A frame sets its own size, so only the content's priority passes
+        // through it to a stack (#142).
+        if widgetFromOpaque(widget) != child {
+            gtkMarkLayoutTraitsPassthrough(widgetFromOpaque(widget), .priority)
+        }
+        return widget
+    }
+
+    private func gtkFrameWidget(around child: UnsafeMutablePointer<GtkWidget>) -> OpaquePointer {
         let childExpH = gtk_widget_get_hexpand(child) != 0
         let childExpV = gtk_widget_get_vexpand(child) != 0
 
@@ -2029,6 +2040,7 @@ private func gtkRenderFilledShapeBackground(
         )
     }
     applyCSSToWidget(wrapper, properties: css)
+    gtkMarkLayoutTraitsPassthrough(wrapper)
     gtk_box_append(boxPointer(wrapper), contentWidget)
     return opaqueFromWidget(wrapper)
 }
@@ -4268,6 +4280,7 @@ extension OverlayView: GTKRenderable {
         gtk_widget_set_halign(overlayWidget, overlayWantsHExpand ? GTK_ALIGN_FILL : hAlign)
         gtk_widget_set_valign(overlayWidget, overlayWantsVExpand ? GTK_ALIGN_FILL : vAlign)
         gtk_overlay_add_overlay(OpaquePointer(container), overlayWidget)
+        gtkMarkLayoutTraitsPassthrough(container)
 
         return opaqueFromWidget(container)
     }

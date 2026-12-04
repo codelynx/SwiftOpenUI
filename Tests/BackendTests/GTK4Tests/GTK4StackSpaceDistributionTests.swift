@@ -70,6 +70,58 @@ final class GTK4StackSpaceDistributionTests: XCTestCase {
         XCTAssertEqual(widths, [250, 150])
     }
 
+    /// #142: a modifier outside `.layoutPriority` doesn't hide it, or the
+    /// cap of the frame inside it, from the stack.
+    func testLayoutPrioritySurvivesOuterPadding() throws {
+        let widths = try lengths(HStack(spacing: 0) {
+            Color.red.frame(maxWidth: 250).layoutPriority(1).padding(0)
+            Color.blue
+            Spacer()
+            Text("E").frame(width: 40)
+        })
+        XCTAssertEqual(widths, [250, 102, 8, 40])
+    }
+
+    /// Padding adds to the cap it passes through.
+    func testCapThroughPaddingAddsInsets() throws {
+        let widths = try lengths(HStack(spacing: 0) {
+            Color.red.frame(maxWidth: 100).padding(10)
+            Spacer()
+        })
+        XCTAssertEqual(widths, [120, 280])
+    }
+
+    /// A custom view's priority reaches the stack through its host.
+    func testLayoutPriorityThroughCustomView() throws {
+        let widths = try lengths(HStack(spacing: 0) {
+            PrioritizedColor()
+            Color.blue
+            Spacer()
+        })
+        XCTAssertEqual(widths, [392, 0, 8])
+    }
+
+    /// A priority on a view that isn't flexible leaves the split unchanged.
+    func testLayoutPriorityOnFixedChildChangesNothing() throws {
+        let with = try lengths(HStack(spacing: 0) {
+            Text("A").layoutPriority(1).padding(0); Color.red; Color.blue; Spacer()
+        })
+        let without = try lengths(HStack(spacing: 0) {
+            Text("A").padding(0); Color.red; Color.blue; Spacer()
+        })
+        XCTAssertEqual(with, without)
+    }
+
+    /// A stack is not a wrapper: a priority inside a nested stack stays there.
+    func testLayoutPriorityDoesNotLeakOutOfNestedStack() throws {
+        let widths = try lengths(HStack(spacing: 0) {
+            HStack { Color.red.layoutPriority(1) }.padding(0)
+            Color.blue
+            Spacer()
+        })
+        XCTAssertEqual(widths, [196, 196, 8])
+    }
+
     /// 11: case 2 as a VStack, 600 tall.
     func testTwoColorsAndSpacerVertical() throws {
         let heights = try lengths(VStack(spacing: 0) { Color.red; Color.blue; Spacer() },
@@ -119,6 +171,13 @@ final class GTK4StackSpaceDistributionTests: XCTestCase {
         XCTAssertTrue(gtkCanApplyTextColorHostMutation(plan: plan(
             HStack { Text("a").layoutPriority(1); Spacer() },
             HStack { Text("b").layoutPriority(1); Spacer() })))
+        // The same with the priority behind padding (#142).
+        XCTAssertFalse(gtkCanApplyTextColorHostMutation(plan: plan(
+            HStack { Text("a").layoutPriority(1).padding(4); Spacer() },
+            HStack { Text("a").layoutPriority(2).padding(4); Spacer() })))
+        XCTAssertTrue(gtkCanApplyTextColorHostMutation(plan: plan(
+            HStack { Text("a").layoutPriority(1).padding(4); Spacer() },
+            HStack { Text("b").layoutPriority(1).padding(4); Spacer() })))
     }
 
     // MARK: - Helpers
@@ -165,4 +224,8 @@ final class GTK4StackSpaceDistributionTests: XCTestCase {
         }
         return frames
     }
+}
+
+private struct PrioritizedColor: View {
+    var body: some View { Color.red.layoutPriority(1) }
 }

@@ -44,11 +44,80 @@ func gtkSetLayoutPriority(_ widget: UnsafeMutablePointer<GtkWidget>, _ priority:
                       UnsafeMutableRawPointer(bitPattern: UInt(priority.bitPattern)))
 }
 
-/// A widget's `.layoutPriority`, 0 when it has none.
+/// A widget's `.layoutPriority`, 0 when it has none. A wrapper without one
+/// of its own takes its content's (#142), as SwiftUI's modifiers do.
 func gtkLayoutPriority(_ widget: UnsafeMutablePointer<GtkWidget>) -> Double {
     let gobject = UnsafeMutableRawPointer(widget).assumingMemoryBound(to: GObject.self)
-    guard let raw = g_object_get_data(gobject, gtkSwiftLayoutPriorityKey) else { return 0 }
-    return Double(bitPattern: UInt64(UInt(bitPattern: raw)))
+    if let raw = g_object_get_data(gobject, gtkSwiftLayoutPriorityKey) {
+        return Double(bitPattern: UInt64(UInt(bitPattern: raw)))
+    }
+    guard gtkLayoutTraitsPassthrough(widget) != nil,
+          let content = gtkLayoutTraitsContent(widget) else { return 0 }
+    return gtkLayoutPriority(content)
+}
+
+// MARK: - Layout traits through wrappers (#142)
+//
+// A modifier that wraps its content in a widget of its own (padding, a
+// frame, a shape background, an overlay, a custom view's host) hides the
+// content's `.layoutPriority` and frame cap from the stack, which reads its
+// own children. Such a wrapper is flagged, and the stack reads through it
+// when it has no value of its own. Read at layout time rather than copied
+// at creation, so a padding changed in place or a host that rebuilt its
+// content is followed.
+
+private let gtkSwiftLayoutTraitsPassthroughKey = "gtk-swift-layout-traits-passthrough"
+
+/// What a wrapper passes through from its content.
+enum GTKLayoutTraitsPassthrough: Int {
+    /// The priority only: the wrapper sets its own size along both axes
+    /// (a frame).
+    case priority = 1
+    /// The priority and the cap, plus whatever the wrapper adds around its
+    /// content (padding).
+    case priorityAndCap = 2
+}
+
+/// Flag `wrapper` as passing its content's layout traits through.
+func gtkMarkLayoutTraitsPassthrough(_ wrapper: UnsafeMutablePointer<GtkWidget>,
+                                    _ kind: GTKLayoutTraitsPassthrough = .priorityAndCap) {
+    let gobject = UnsafeMutableRawPointer(wrapper).assumingMemoryBound(to: GObject.self)
+    g_object_set_data(gobject, gtkSwiftLayoutTraitsPassthroughKey,
+                      UnsafeMutableRawPointer(bitPattern: kind.rawValue))
+}
+
+private func gtkLayoutTraitsPassthrough(_ widget: UnsafeMutablePointer<GtkWidget>) -> GTKLayoutTraitsPassthrough? {
+    let gobject = UnsafeMutableRawPointer(widget).assumingMemoryBound(to: GObject.self)
+    guard let raw = g_object_get_data(gobject, gtkSwiftLayoutTraitsPassthroughKey) else { return nil }
+    return GTKLayoutTraitsPassthrough(rawValue: Int(bitPattern: raw))
+}
+
+/// The wrapped content: a GtkOverlay's main child, otherwise the first child.
+private func gtkLayoutTraitsContent(_ widget: UnsafeMutablePointer<GtkWidget>) -> UnsafeMutablePointer<GtkWidget>? {
+    if String(cString: g_type_name(gtk_swift_get_widget_type(widget))) == "GtkOverlay" {
+        return gtk_overlay_get_child(OpaquePointer(widget))
+    }
+    return gtk_widget_get_first_child(widget)
+}
+
+/// The cap along the axis a flexible child grows to, if it has one: a capped
+/// frame's own, or, through a wrapper, its content's plus what the wrapper
+/// adds around it (its minimum less the content's, and the content's margins).
+func gtkStackChildCap(_ widget: UnsafeMutablePointer<GtkWidget>, horizontal: Bool) -> Int? {
+    if let cap = gtkFrameCap(widget, horizontal: horizontal) { return cap }
+    guard gtkLayoutTraitsPassthrough(widget) == .priorityAndCap,
+          let content = gtkLayoutTraitsContent(widget),
+          let inner = gtkStackChildCap(content, horizontal: horizontal) else { return nil }
+    let orientation = horizontal ? GTK_ORIENTATION_HORIZONTAL : GTK_ORIENTATION_VERTICAL
+    var outerMin: gint = 0, innerMin: gint = 0
+    gtk_widget_measure(widget, orientation, -1, &outerMin, nil, nil, nil)
+    gtk_widget_measure(content, orientation, -1, &innerMin, nil, nil, nil)
+    // A measure includes the content's own margins (how padding is applied),
+    // which the content's cap doesn't.
+    let margins = horizontal
+        ? gtk_widget_get_margin_start(content) + gtk_widget_get_margin_end(content)
+        : gtk_widget_get_margin_top(content) + gtk_widget_get_margin_bottom(content)
+    return inner + max(0, Int(outerMin - innerMin + margins))
 }
 
 private final class StackSpaceContext {
@@ -81,7 +150,7 @@ func gtkStackNeedsSpaceDistribution(
         if gtkSpacerMinLength(widget) != nil { return true }
         if gtkStackChildExpands(widget, horizontal: horizontal) {
             // A capped child would be given more than its cap by a GtkBox.
-            if gtkFrameCap(widget, horizontal: horizontal) != nil { return true }
+            if gtkStackChildCap(widget, horizontal: horizontal) != nil { return true }
             flexible += 1
         }
     }
@@ -175,7 +244,7 @@ private func gtkStackMeasureChildren(
         // flexible child's own minimum here.
         let kind: StackFlexChild = gtkStackChildExpands(child, horizontal: horizontal)
             ? .flexible(min: Double(mn),
-                        max: gtkFrameCap(child, horizontal: horizontal).map(Double.init),
+                        max: gtkStackChildCap(child, horizontal: horizontal).map(Double.init),
                         priority: gtkLayoutPriority(child))
             : .fixed(Double(nt))
         return StackChildMeasure(child: child, kind: kind, min: Int(mn), natural: Int(nt))
