@@ -24,15 +24,24 @@ final class WebFlexTests: XCTestCase {
         XCTAssertEqual(css.map(\.value), ["1 1 0", "0"])
     }
 
+    /// A cross size such as a Color's 100% is reset so the stretch applies.
     func testCrossAxisStretches() {
         let css = webFlexChildCSS(.horizontal, mainAxis: .vertical)
-        XCTAssertEqual(css.map(\.property), ["align-self", "min-width"])
-        XCTAssertEqual(css.map(\.value), ["stretch", "0"])
+        XCTAssertEqual(css.map(\.property), ["align-self", "width", "min-width"])
+        XCTAssertEqual(css.map(\.value), ["stretch", "auto", "0"])
     }
 
     /// SimplePaint's 2-axis ScrollView in an HStack: grows in width, stretches in height.
     func testBothAxesInARow() {
         let css = webFlexChildCSS([.horizontal, .vertical], mainAxis: .horizontal)
-        XCTAssertEqual(css.map(\.property), ["flex", "min-width", "align-self", "min-height"])
+        XCTAssertEqual(css.map(\.property), ["flex", "min-width", "align-self", "height", "min-height"])
+    }
+
+    /// A child keeps its own minimum (a frame's minWidth) on both axes.
+    func testOwnMinimumIsKept() {
+        let css = webFlexChildCSS([.horizontal, .vertical], mainAxis: .horizontal,
+                                  minWidth: 40, minHeight: 20.5)
+        XCTAssertEqual(css.first { $0.property == "min-width" }?.value, "40px")
+        XCTAssertEqual(css.first { $0.property == "min-height" }?.value, "20.5px")
     }
 }
