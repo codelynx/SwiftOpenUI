@@ -214,7 +214,13 @@ final class GTK4LayoutRecomputeTests: XCTestCase {
         var bounds = graphene_rect_t()
         let wide = try XCTUnwrap(label(in: content, text: word(1)))
         XCTAssertNotEqual(gtk_widget_compute_bounds(wide, content, &bounds), 0)
-        XCTAssertEqual(bounds.size.width, 165, accuracy: 1, "the content has its new width")
+        // The new width is the label's natural width, measured with whatever
+        // font this machine resolves (165 on one desktop, 156 on CI), not a
+        // fixed number (#99).
+        var natural: gint = 0
+        gtk_widget_measure(wide, GTK_ORIENTATION_HORIZONTAL, -1, nil, &natural, nil, nil)
+        XCTAssertGreaterThan(natural, 100, "the wide word is wider than the narrow one")
+        XCTAssertEqual(bounds.size.width, Float(natural), accuracy: 1, "the content has its new width")
     }
 
     /// A context menu's popover is attached to the widget it is on, here the
