@@ -50,10 +50,11 @@ public func winRenderChildren<V: View>(_ view: V, in context: RenderContext) -> 
     if let multi = view as? WinMultiChildRenderable {
         return multi.winRenderChildren(in: context)
     }
-    if let multi = view as? MultiChildView {
-        return multi.children.compactMap { child in
-            func render<C: View>(_ c: C) -> HWND? { winRenderView(c, in: context) }
-            return render(child)
+    if view is MultiChildView {
+        // Each child inside its path, so its identity survives an `if`
+        // above it showing or hiding (#173).
+        return identifiedChildren(of: view).compactMap { child in
+            withViewPath(child.path) { winRenderAnyView(child.view, in: context) }
         }
     }
     if let hwnd = winRenderView(view, in: context) {
@@ -71,6 +72,10 @@ public func winRenderAnyView(_ view: any View, in context: RenderContext) -> HWN
 // MARK: - Stateful view rendering
 
 private func winRenderStatefulView<V: View>(_ view: V, in context: RenderContext) -> HWND? {
+    // Inside a parent's pass, take over this view's lifecycle from the
+    // host the parent's last pass built, so a parent rebuild doesn't make
+    // this view's contents appear again (#173).
+    let lifecycle = Win32ViewHost.current?.lifecycle.child(V.self)
     let host = Win32ViewHost(
         context: context,
         buildBody: { ctx in
@@ -78,7 +83,8 @@ private func winRenderStatefulView<V: View>(_ view: V, in context: RenderContext
         },
         describeBody: {
             winDescribeAnyView(view.body)
-        }
+        },
+        lifecycle: lifecycle
     )
 
     host.captureEnvironment()
@@ -2195,7 +2201,9 @@ extension Group: WinRenderable {
 extension ForEach: WinRenderable, WinMultiChildRenderable {
     public func winRenderChildren(in context: RenderContext) -> [HWND] {
         data.compactMap { item in
-            winRenderView(content(item), in: context)
+            withViewPathComponent(.element(AnyHashable(item[keyPath: id]))) {
+                winRenderView(content(item), in: context)
+            }
         }
     }
 
@@ -2243,8 +2251,10 @@ extension AnyView: WinDescribable {
 extension _ConditionalView: WinRenderable {
     public func winCreateWidget(in context: RenderContext) -> HWND? {
         switch self {
-        case .trueContent(let view): return winRenderView(view, in: context)
-        case .falseContent(let view): return winRenderView(view, in: context)
+        case .trueContent(let view):
+            return withViewPathComponent(.branch(0)) { winRenderView(view, in: context) }
+        case .falseContent(let view):
+            return withViewPathComponent(.branch(1)) { winRenderView(view, in: context) }
         }
     }
 }
@@ -2252,7 +2262,8 @@ extension _ConditionalView: WinRenderable {
 extension Optional: WinRenderable where Wrapped: View {
     public func winCreateWidget(in context: RenderContext) -> HWND? {
         switch self {
-        case .some(let view): return winRenderView(view, in: context)
+        case .some(let view):
+            return withViewPathComponent(.branch(0)) { winRenderView(view, in: context) }
         case .none: return nil
         }
     }
@@ -4908,8 +4919,15 @@ extension Link: WinRenderable {
 extension OnAppearView: WinRenderable {
     public func winCreateWidget(in context: RenderContext) -> HWND? {
         guard let hwnd = winRenderView(content, in: context) else { return nil }
-        // Fire onAppear after the view is rendered (deferred to next message loop cycle)
         let appearAction = bindActionToCurrentEnvironment(action)
+        // Inside a host's pass, fire only when this view's identity is new
+        // (#173); the host runs it once the pass's tree is in place.
+        if let lifecycle = Win32ViewHost.current?.lifecycle,
+           lifecycle.appearance.registerAppear(appearAction, for: lifecycle.recorder.record(Self.self)) {
+            return hwnd
+        }
+        // Outside a pass: fire after the view is rendered (deferred to
+        // the next message loop cycle).
         let root = findRootWindow(from: context.parent)
         runOnMainThread(hwnd: root) { appearAction() }
         return hwnd
@@ -4919,12 +4937,14 @@ extension OnAppearView: WinRenderable {
 extension OnDisappearView: WinRenderable {
     public func winCreateWidget(in context: RenderContext) -> HWND? {
         guard let hwnd = winRenderView(content, in: context) else { return nil }
-        // Fires onDisappear when the root HWND is destroyed.
-        // Known limitation: for stateful content, this fires when the
-        // ViewHost container is destroyed, not on individual rebuilds.
-        // Full SwiftUI disappearance semantics would require tracking
-        // view identity across rebuilds, which our architecture doesn't support yet.
         let disappearAction = bindActionToCurrentEnvironment(action)
+        // Inside a host's pass, fire when this view's identity goes away
+        // or its host does (#173), not when a rebuild destroys the HWND.
+        if let lifecycle = Win32ViewHost.current?.lifecycle,
+           lifecycle.appearance.registerDisappear(disappearAction, for: lifecycle.recorder.record(Self.self)) {
+            return hwnd
+        }
+        // Outside a pass: fire when the HWND is destroyed.
         let box = Unmanaged.passRetained(ClosureBox(disappearAction)).toOpaque()
         SetWindowSubclass(hwnd, onDisappearProc, 90, DWORD_PTR(UInt(bitPattern: box)))
         return hwnd
@@ -8861,7 +8881,9 @@ extension TextCaseView: WinRenderable {
 
 extension IdView: WinRenderable {
     public func winCreateWidget(in context: RenderContext) -> HWND? {
-        guard let hwnd = winRenderView(content, in: context) else { return nil }
+        guard let hwnd = withViewPathComponent(.explicit(AnyHashable(id)), {
+            winRenderView(content, in: context)
+        }) else { return nil }
         registerViewID(id, element: hwnd)
         return hwnd
     }
@@ -10537,8 +10559,8 @@ extension ViewList: WinRenderable {
         var y: Int32 = 0
         var maxW: Int32 = 0
 
-        for child in children {
-            if let hwnd = winRenderAnyView(child, in: childContext) {
+        for (path, child) in identifiedChildren(of: self) {
+            if let hwnd = withViewPath(path, { winRenderAnyView(child, in: childContext) }) {
                 var r = RECT()
                 GetWindowRect(hwnd, &r)
                 let w = r.right - r.left
