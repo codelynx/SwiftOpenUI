@@ -365,3 +365,20 @@ final class AppBundleTests: XCTestCase {
         #endif
     }
 }
+
+/// On Wasm there is no app bundle; Image(resource:) resolves to the page's
+/// Resources/ folder, folders in the name included.
+final class WasmResourcePathTests: XCTestCase {
+    func testNameWithExtension() {
+        XCTAssertEqual(Image.wasmResourcePath("Sample1.jpg", withExtension: nil), "Resources/Sample1.jpg")
+    }
+
+    func testSeparateExtension() {
+        XCTAssertEqual(Image.wasmResourcePath("logo", withExtension: "png"), "Resources/logo.png")
+    }
+
+    func testNameWithFolder() {
+        XCTAssertEqual(Image.wasmResourcePath("SimplePaint/Tools/pencil.png", withExtension: nil),
+                       "Resources/SimplePaint/Tools/pencil.png")
+    }
+}
