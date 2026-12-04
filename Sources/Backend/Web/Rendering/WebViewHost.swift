@@ -197,8 +197,9 @@ public class WebViewHost: AnyViewHost, DependencyTrackingHost {
             }
         }
 
-        // --- Focus: save input state before DOM teardown ---
+        // --- Focus and scroll: save before DOM teardown ---
         let focusSnapshot = webSaveFocusState(in: container)
+        let scrollSnapshot = webSaveScrollOffsets(in: container)
 
         // Release old state before new render pass to free memory
         clear()
@@ -233,6 +234,14 @@ public class WebViewHost: AnyViewHost, DependencyTrackingHost {
 
             _ = container.appendChild(element)
             webAdoptFlexRoot(container, child: element)
+        }
+
+        // --- Scroll: restore offsets once the new DOM is in place, before
+        // focus (which keeps them, as the focused input was in view). A
+        // ScrollViewReader scrollTo made while building runs a frame later,
+        // so it wins over these offsets (see ScrollViewReader).
+        if let snapshot = scrollSnapshot {
+            webRestoreScrollOffsets(snapshot, in: container)
         }
 
         // --- Focus: restore input state after new DOM is in place ---
@@ -422,6 +431,68 @@ private func webCollectAnimatableWrappersRecursive(
     let count = Int(childrenVal.length.number ?? 0)
     for i in 0..<count {
         webCollectAnimatableWrappersRecursive(childrenVal[i], depth: depth + 1, into: &result)
+    }
+}
+
+// MARK: - Scroll offset preservation
+
+/// Marks a ScrollView's scrolling element, so a rebuild can carry its offset
+/// over to the element that replaces it.
+let webScrollViewAttribute = "data-scroll-view"
+
+/// One ScrollView's offset, by its position among the host's ScrollViews.
+struct WebScrollOffset: Equatable {
+    let index: Int
+    let x: Double
+    let y: Double
+}
+
+/// The scroll offsets of a host's ScrollViews before a rebuild.
+struct WebScrollSnapshot: Equatable {
+    /// How many ScrollViews there were (the restore's bail guard).
+    let count: Int
+    /// The ones not at the start; a ScrollView at (0, 0) needs no restore.
+    let offsets: [WebScrollOffset]
+}
+
+/// A snapshot of the offsets of a host's ScrollViews, in document order, or
+/// nil when all are at the start.
+func webMakeScrollSnapshot(_ offsets: [(x: Double, y: Double)]) -> WebScrollSnapshot? {
+    let moved = offsets.enumerated()
+        .filter { $0.element.x != 0 || $0.element.y != 0 }
+        .map { WebScrollOffset(index: $0.offset, x: $0.element.x, y: $0.element.y) }
+    return moved.isEmpty ? nil : WebScrollSnapshot(count: offsets.count, offsets: moved)
+}
+
+/// The offsets to write back after a rebuild that produced `newCount`
+/// ScrollViews. Matching is by position, so if the count changed the
+/// structure shifted and nothing is restored, as for focus.
+func webScrollOffsetsToRestore(_ snapshot: WebScrollSnapshot, newCount: Int) -> [WebScrollOffset] {
+    newCount == snapshot.count ? snapshot.offsets : []
+}
+
+private func webScrollViews(in container: JSValue) -> [JSValue] {
+    let nodeList = container.querySelectorAll("[\(webScrollViewAttribute)]")
+    let count = Int(nodeList.length.number ?? 0)
+    return (0..<count).map { nodeList[$0] }
+}
+
+/// Save the offsets of the ScrollViews in a host's container before its DOM
+/// is torn down. Nested hosts' ScrollViews are inside it and are rebuilt
+/// with it, so they are included.
+func webSaveScrollOffsets(in container: JSValue) -> WebScrollSnapshot? {
+    webMakeScrollSnapshot(webScrollViews(in: container).map {
+        (x: $0.scrollLeft.number ?? 0, y: $0.scrollTop.number ?? 0)
+    })
+}
+
+/// Write saved offsets to the new ScrollViews. The browser clamps an offset
+/// that no longer fits shorter content.
+func webRestoreScrollOffsets(_ snapshot: WebScrollSnapshot, in container: JSValue) {
+    let views = webScrollViews(in: container)
+    for offset in webScrollOffsetsToRestore(snapshot, newCount: views.count) {
+        views[offset.index].scrollLeft = .number(offset.x)
+        views[offset.index].scrollTop = .number(offset.y)
     }
 }
 

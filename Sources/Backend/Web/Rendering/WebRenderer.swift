@@ -934,10 +934,25 @@ extension ScrollViewReader: WebRenderable {
     public func webCreateElement() -> JSValue {
         var proxy = ScrollViewProxy()
         proxy.scrollToAction = { anyID, anchor in
-            guard let element = lookupViewID(anyID) as? JSValue else { return }
-            // scrollIntoView is the simplest and most reliable Web API
-            if element.scrollIntoView.function != nil {
+            // scrollIntoView is the simplest and most reliable Web API.
+            func scroll() -> Bool {
+                guard let element = lookupViewID(anyID) as? JSValue,
+                      element.isConnected.boolean == true,
+                      element.scrollIntoView.function != nil else { return false }
                 _ = element.scrollIntoView()
+                return true
+            }
+            // A scrollTo made while a body is built (from onAppear or
+            // onChange) finds its target not yet in the page: the new
+            // element isn't attached yet, or not yet built, so the ID still
+            // names the removed one. Look it up again on the next frame,
+            // after the rebuild has restored the old offsets, so it wins.
+            if !scroll() {
+                let deferred = webMakeClosure { _ in
+                    _ = scroll()
+                    return .undefined
+                }
+                _ = JSObject.global.requestAnimationFrame!(deferred)
             }
         }
         return webRenderView(content(proxy))
@@ -2721,6 +2736,8 @@ extension ScrollView: WebRenderable {
         let overflowX = axes.contains(.horizontal) ? "auto" : "hidden"
         let overflowY = axes.contains(.vertical) ? "auto" : "hidden"
         div.style = .string("overflow-x: \(overflowX); overflow-y: \(overflowY); max-height: 100%;")
+        // Lets a rebuild keep the scroll offset (webSaveScrollOffsets).
+        _ = div.setAttribute(webScrollViewAttribute, "")
 
         // One content element. Several views (a ForEach, a list of views)
         // sit in an implicit stack, as in SwiftUI: a VStack, or an HStack in
