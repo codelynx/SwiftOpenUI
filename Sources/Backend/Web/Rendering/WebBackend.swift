@@ -57,8 +57,9 @@ extension WindowGroup: WebWindowRenderable {
         if let h = containerHeight {
             containerStyles += " height: \(Int(h))px;"
         }
+        containerStyles += " " + webRootContainerCSS
         if !hasExplicitSize {
-            containerStyles += " min-height: 100vh; display: flex; flex-direction: column;"
+            containerStyles += " min-height: 100vh;"
         } else {
             // A sized window sits on the dark backdrop above; give it the
             // light window background the content is drawn for.
@@ -95,3 +96,11 @@ private func webRenderScene<S: Scene>(_ scene: S) {
         webRenderScene(scene.body)
     }
 }
+
+/// The window (`#app`) lays out its top-level view as SwiftUI does, with or
+/// without a window size: on each axis where the view expands (a Color, a
+/// stack with a Spacer, `.frame(maxWidth: .infinity)`) it fills the window
+/// (webAdoptFlexRoot stretches it); elsewhere it keeps its own size and is
+/// centered. `safe` keeps content larger than the window at the top-left
+/// instead of pushing it off-screen where the page can't scroll to it.
+let webRootContainerCSS = "display: flex; flex-direction: column; align-items: safe center; justify-content: safe center;"

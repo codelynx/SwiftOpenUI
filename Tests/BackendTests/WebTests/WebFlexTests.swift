@@ -92,3 +92,24 @@ final class WebSpacerFlexTests: XCTestCase {
         XCTAssertTrue(webSpacerGapMargins(isSpacer: [false, true, false], gap: 0).allSatisfy { $0 == (0, 0) })
     }
 }
+
+/// The window (#app) centers a top-level view that doesn't expand, and lets
+/// one that does fill it (as on Win32 and GTK).
+final class WebRootContainerTests: XCTestCase {
+
+    /// HelloWorld's padded Text sits in the middle of the window.
+    func testCentersOnBothAxes() {
+        XCTAssertTrue(webRootContainerCSS.contains("display: flex"))
+        XCTAssertTrue(webRootContainerCSS.contains("flex-direction: column"))
+        XCTAssertTrue(webRootContainerCSS.contains("align-items: safe center"))
+        XCTAssertTrue(webRootContainerCSS.contains("justify-content: safe center"))
+    }
+
+    /// An expanding view still fills: in the column, its main-axis flex and
+    /// its cross-axis stretch override the centering.
+    func testExpandingRootStillFills() {
+        let css = webFlexChildCSS([.horizontal, .vertical], mainAxis: .vertical)
+        XCTAssertTrue(css.contains { $0 == ("flex", "1 1 0") })
+        XCTAssertTrue(css.contains { $0 == ("align-self", "stretch") })
+    }
+}

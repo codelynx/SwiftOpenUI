@@ -1369,6 +1369,8 @@ extension NavigationStack: WebRenderable {
 
         setCurrentEnvironment(prevEnv)
         _webCurrentNavContext = previousCtx
+        // Fills its window or stack, as in SwiftUI.
+        webSetFlexAxes(ctx.container, [.horizontal, .vertical])
         return ctx.container
     }
 }
@@ -3761,6 +3763,8 @@ extension TabView: WebRenderable {
 
         _ = container.appendChild(tabBar)
         _ = container.appendChild(contentArea)
+        // Fills its window or stack, as in SwiftUI.
+        webSetFlexAxes(container, [.horizontal, .vertical])
         return container
     }
 }
@@ -4024,6 +4028,8 @@ extension NavigationSplitView: WebRenderable {
         _ = detailEl.appendChild(detailContent)
         _ = container.appendChild(detailEl)
 
+        // Fills its window or stack, as in SwiftUI.
+        webSetFlexAxes(container, [.horizontal, .vertical])
         return container
     }
 }
