@@ -33,9 +33,6 @@ mkdir -p "$WEB_EXAMPLES"
 if [[ -d Resources ]]; then
     rm -rf "$WEB_EXAMPLES/Resources"
     cp -R Resources "$WEB_EXAMPLES/Resources"
-    # Image(resource: "name") has no app bundle on Wasm and loads "name"
-    # relative to the page, so the top-level resource files go beside it too.
-    find Resources -maxdepth 1 -type f ! -name '.*' -exec cp {} "$WEB_EXAMPLES/" \;
 fi
 
 # The bundled Material Symbols font (and its license), loaded by the Web
