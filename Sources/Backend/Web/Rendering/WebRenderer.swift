@@ -3974,6 +3974,98 @@ extension DrawingContext {
     public func save() { _ = jsCtx.object!.save!() }
     public func restore() { _ = jsCtx.object!.restore!() }
     public func scale(x: Double, y: Double) { _ = jsCtx.object!.scale!(x, y) }
+
+    // MARK: - Path drawing (unified Canvas API, matches GTK4/Win32)
+
+    /// Stroke a Path with the given shading and style.
+    public func stroke(_ path: Path, with shading: Shading, style: StrokeStyle = StrokeStyle()) {
+        let (r, g, b, a) = shading.colorComponents
+        setColor(r: r, g: g, b: b, a: a)
+        setLineWidth(Double(style.lineWidth))
+        setLineCap(style.lineCap)
+        setLineJoin(style.lineJoin)
+        let c = jsCtx.object!
+        _ = c.setLineDash!(style.dash.map { Double($0) })
+        c.lineDashOffset = .number(Double(style.dashPhase))
+        applyPathOps(webCanvasPathOps(path))
+        _ = c.stroke!()
+        // Reset the dash so a later low-level stroke() is solid.
+        _ = c.setLineDash!([Double]())
+        c.lineDashOffset = .number(0)
+    }
+
+    /// Fill a Path with the given shading.
+    public func fill(_ path: Path, with shading: Shading) {
+        let (r, g, b, a) = shading.colorComponents
+        setColor(r: r, g: g, b: b, a: a)
+        applyPathOps(webCanvasPathOps(path))
+        _ = jsCtx.object!.fill!()
+    }
+
+    /// Start a new Canvas2D path and replay `ops` on it.
+    private func applyPathOps(_ ops: [WebCanvasPathOp]) {
+        let c = jsCtx.object!
+        _ = c.beginPath!()
+        for op in ops {
+            switch op {
+            case .moveTo(let x, let y):
+                _ = c.moveTo!(x, y)
+            case .lineTo(let x, let y):
+                _ = c.lineTo!(x, y)
+            case .bezierCurveTo(let c1x, let c1y, let c2x, let c2y, let x, let y):
+                _ = c.bezierCurveTo!(c1x, c1y, c2x, c2y, x, y)
+            case .arc(let cx, let cy, let r, let start, let end, let anticlockwise):
+                _ = c.arc!(cx, cy, r, start, end, anticlockwise)
+            case .ellipse(let cx, let cy, let rx, let ry):
+                _ = c.ellipse!(cx, cy, rx, ry, 0, 0, 2 * Double.pi)
+            case .closePath:
+                _ = c.closePath!()
+            }
+        }
+    }
+}
+
+/// One Canvas2D path call. `webCanvasPathOps` maps a Path to these, so the
+/// mapping can be tested without a DOM.
+enum WebCanvasPathOp: Equatable {
+    case moveTo(Double, Double)
+    case lineTo(Double, Double)
+    case bezierCurveTo(Double, Double, Double, Double, Double, Double)
+    case arc(Double, Double, Double, Double, Double, anticlockwise: Bool)
+    case ellipse(Double, Double, Double, Double)
+    case closePath
+}
+
+/// Map Path elements to Canvas2D path calls.
+///
+/// - `arc`: SwiftUI's `clockwise: true` sweeps toward decreasing angles (GTK
+///   uses `cairo_arc_negative`, Win32 a negative sweep). Canvas2D's
+///   `anticlockwise: true` does the same, so `anticlockwise = clockwise`.
+/// - `ellipse`: a full ellipse, preceded by a `moveTo` to its rightmost point
+///   so it doesn't join the previous point with a line.
+func webCanvasPathOps(_ path: Path) -> [WebCanvasPathOp] {
+    var ops: [WebCanvasPathOp] = []
+    for element in path.elements {
+        switch element {
+        case .moveTo(let p):
+            ops.append(.moveTo(Double(p.x), Double(p.y)))
+        case .lineTo(let p):
+            ops.append(.lineTo(Double(p.x), Double(p.y)))
+        case .curve(let end, let c1, let c2):
+            ops.append(.bezierCurveTo(Double(c1.x), Double(c1.y), Double(c2.x), Double(c2.y),
+                                      Double(end.x), Double(end.y)))
+        case .arc(let center, let radius, let start, let end, let clockwise):
+            ops.append(.arc(Double(center.x), Double(center.y), Double(radius),
+                            Double(start), Double(end), anticlockwise: clockwise))
+        case .ellipse(let center, let rx, let ry):
+            guard rx > 0 && ry > 0 else { continue }
+            ops.append(.moveTo(Double(center.x + rx), Double(center.y)))
+            ops.append(.ellipse(Double(center.x), Double(center.y), Double(rx), Double(ry)))
+        case .closeSubpath:
+            ops.append(.closePath)
+        }
+    }
+    return ops
 }
 
 extension Canvas: WebRenderable {
