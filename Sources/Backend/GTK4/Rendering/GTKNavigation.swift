@@ -83,9 +83,11 @@ class GTKNavigationContext {
     func pushValue(_ value: AnyHashable) {
         guard let resolved = destinationRegistry.resolve(value) else { return }
 
-        // SwiftUI titles the page with the destination's .navigationTitle,
-        // or shows no title; the pushed value is never used as the title.
-        push(title: resolved.title, toolbarItems: resolved.toolbarItems) {
+        // SwiftUI titles the page with the destination's .navigationTitle;
+        // a destination without one shows the root page's title. The pushed
+        // value is never used as the title (#155).
+        let title = resolved.title.isEmpty ? (entries.first?.title ?? "") : resolved.title
+        push(title: title, toolbarItems: resolved.toolbarItems) {
             resolved.widget
         }
         syncPathAfterPush(value)
@@ -269,7 +271,16 @@ private func gtkExtractTitleAny(from view: Any, depth: Int = 0) -> String {
             if !result.isEmpty { return result }
         }
     }
+    // A custom view sets its title inside its body.
+    if let view = view as? any View, let body = gtkCustomBody(of: view) {
+        return gtkExtractTitleAny(from: body, depth: depth + 1)
+    }
     return ""
+}
+
+/// The body of a custom (composite) view; nil for a primitive view.
+private func gtkCustomBody<V: View>(of view: V) -> Any? {
+    V.Body.self == Never.self ? nil : view.body
 }
 
 // MARK: - Toolbar extraction

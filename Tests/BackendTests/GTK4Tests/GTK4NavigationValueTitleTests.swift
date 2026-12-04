@@ -5,35 +5,73 @@ import CGTK
 import CGTKBridge
 
 /// A page pushed by value is titled with its destination's `.navigationTitle`,
-/// or has no title; never with the value itself (#155).
+/// found through custom views' bodies; a destination without one shows the
+/// root page's title. The value is never the title (#155).
 final class GTK4NavigationValueTitleTests: XCTestCase {
     override class func setUp() {
         super.setUp()
         if gtk_is_initialized() == 0 { _ = gtk_init_check() }
     }
 
-    private func makeContext() throws -> GTKNavigationContext {
+    private struct TitledDetail: View {
+        let item: String
+        var body: some View {
+            VStack { Text("Detail: \(item)") }
+                .navigationTitle(item)
+                .padding()
+        }
+    }
+
+    private struct UntitledDetail: View {
+        let number: Int
+        var body: some View { Text("Number \(number)") }
+    }
+
+    private struct Root: View {
+        var body: some View {
+            NavigationStack {
+                Text("Root")
+                    .navigationTitle("Navigation")
+                    .navigationDestination(for: String.self) { TitledDetail(item: $0) }
+                    .navigationDestination(for: Int.self) { UntitledDetail(number: $0) }
+            }
+        }
+    }
+
+    private var retained: [OpaquePointer] = []
+
+    override func tearDown() {
+        for widget in retained { g_object_unref(gpointer(widget)) }
+        retained = []
+        super.tearDown()
+    }
+
+    /// Render the stack and return its navigation context.
+    private func renderContext() throws -> GTKNavigationContext {
         guard gtk_is_initialized() != 0 else {
             throw XCTSkip("GTK could not initialize in this environment.")
         }
-        let headerBar = gtk_header_bar_new()!
-        let backButton = gtk_button_new_with_label("Back")!
-        gtk_header_bar_pack_start(OpaquePointer(headerBar), backButton)
-        let stack = gtk_stack_new()!
-        g_object_ref_sink(gpointer(headerBar))
-        g_object_ref_sink(gpointer(stack))
-        let context = GTKNavigationContext(
-            stack: OpaquePointer(stack), headerBar: OpaquePointer(headerBar), backButton: backButton)
-        context.push(title: "Root") { OpaquePointer(gtk_label_new("root")!) }
+        let root = gtkRenderView(Root())
+        g_object_ref_sink(gpointer(root))
+        retained.append(root)
+        guard let context = findContext(widgetFromOpaque(root)) else {
+            XCTFail("No navigation context in the rendered stack")
+            throw XCTSkip("no context")
+        }
         return context
     }
 
-    private func register(_ context: GTKNavigationContext, title: String) {
-        context.destinationRegistry.register(for: Int.self) { value in
-            GTKResolvedDestination(
-                widget: OpaquePointer(gtk_label_new("Detail \(value)")!),
-                title: title, toolbarItems: [])
+    private func findContext(_ widget: UnsafeMutablePointer<GtkWidget>) -> GTKNavigationContext? {
+        let object = UnsafeMutableRawPointer(widget).assumingMemoryBound(to: GObject.self)
+        if let data = g_object_get_data(object, "nav-context") {
+            return Unmanaged<GTKNavigationContext>.fromOpaque(data).takeUnretainedValue()
         }
+        var child = gtk_widget_get_first_child(widget)
+        while let c = child {
+            if let found = findContext(c) { return found }
+            child = gtk_widget_get_next_sibling(c)
+        }
+        return nil
     }
 
     private func headerTitle(_ context: GTKNavigationContext) -> String? {
@@ -42,28 +80,38 @@ final class GTK4NavigationValueTitleTests: XCTestCase {
         return String(cString: text)
     }
 
-    func testDestinationTitleIsUsed() throws {
-        let context = try makeContext()
-        register(context, title: "Number")
-        context.pushValue(AnyHashable(42))
-        XCTAssertEqual(context.entries.count, 2)
-        XCTAssertEqual(context.entries.last?.title, "Number")
-        XCTAssertEqual(headerTitle(context), "Number")
+    func testRootTitle() throws {
+        let context = try renderContext()
+        XCTAssertEqual(context.entries.map(\.title), ["Navigation"])
     }
 
-    func testNoDestinationTitleMeansNoTitle() throws {
-        let context = try makeContext()
-        register(context, title: "")
+    func testTitleSetInsideCustomBodyIsFound() throws {
+        let context = try renderContext()
+        context.pushValue(AnyHashable("Alpha"))
+        XCTAssertEqual(context.entries.last?.title, "Alpha")
+        XCTAssertEqual(headerTitle(context), "Alpha")
+    }
+
+    func testUntitledDestinationShowsRootTitle() throws {
+        let context = try renderContext()
         context.pushValue(AnyHashable(42))
         XCTAssertEqual(context.entries.count, 2)
-        XCTAssertEqual(context.entries.last?.title, "")
-        XCTAssertEqual(headerTitle(context), "")
+        XCTAssertEqual(context.entries.last?.title, "Navigation")
+        XCTAssertEqual(headerTitle(context), "Navigation")
         XCTAssertNotEqual(gtk_widget_get_visible(context.backButton), 0)
     }
 
+    func testUntitledAfterTitledShowsRootTitle() throws {
+        let context = try renderContext()
+        context.pushValue(AnyHashable("Alpha"))
+        context.pushValue(AnyHashable(42))
+        XCTAssertEqual(context.entries.map(\.title), ["Navigation", "Alpha", "Navigation"])
+        XCTAssertEqual(headerTitle(context), "Navigation")
+    }
+
     func testUnregisteredValuePushesNothing() throws {
-        let context = try makeContext()
-        context.pushValue(AnyHashable("unregistered"))
+        let context = try renderContext()
+        context.pushValue(AnyHashable(3.5))
         XCTAssertEqual(context.entries.count, 1)
     }
 }
