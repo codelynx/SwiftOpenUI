@@ -524,6 +524,22 @@ extension NavigationStack: WinRenderable {
             SetWindowTextW(titleLabel, wstr)
         }
 
+        // Push a page for each value already in the path, as GTK does. A
+        // change to the path (path.append(42) from a Button) re-renders the
+        // view that owns it, which recreates this stack; without this the
+        // stack would show only its root page. Sync is suppressed: these
+        // values are already in the binding.
+        if let pb = pathBinding, !navCtx.entries.isEmpty {
+            let path = pb.wrappedValue
+            if !path.isEmpty {
+                navCtx.beginSync()
+                for element in path.elements {
+                    navCtx.pushValue(element)
+                }
+                navCtx.endSync()
+            }
+        }
+
         return container
     }
 }
