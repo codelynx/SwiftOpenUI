@@ -419,9 +419,20 @@ extension LineLimitView: WebRenderable {
             || !child.querySelector("[\(webMultilineTextAttribute)]").isNull
         wrapper.style = .string(webLineLimitCSS(lineLimit, multiline: multiline))
         _ = wrapper.appendChild(child)
-        return wrapper
+        guard lineLimit == 1 && !multiline else { return wrapper }
+        // One line that doesn't fit is cut with "…" instead of overflowing:
+        // this grid can shrink below the line's width, so a frame or a stack
+        // around it isn't widened to the whole line.
+        let shrinkable = document.createElement("div")
+        shrinkable.style = .string(webShrinkableLineCSS)
+        _ = shrinkable.appendChild(wrapper)
+        return shrinkable
     }
 }
+
+/// A container as wide as its one line of content, or narrower when that
+/// doesn't fit: its column is at least 0 and at most the line's width.
+let webShrinkableLineCSS = "display: grid; grid-template-columns: minmax(0, max-content);"
 
 /// CSS for `.lineLimit(limit)`. A multiline Text (with "\n") limited to one
 /// line shows its first line with an ellipsis, as in SwiftUI.
@@ -431,7 +442,8 @@ func webLineLimitCSS(_ limit: Int?, multiline: Bool = false) -> String {
         return "display: inline-block; white-space: normal;"
     }
     if limit == 1 && !multiline {
-        return "display: inline-block; white-space: nowrap; overflow: hidden;"
+        // Inside webShrinkableLineCSS, which sets its width.
+        return "white-space: nowrap; overflow: hidden; text-overflow: ellipsis;"
     }
     // Multi-line clamp
     return "display: -webkit-box; -webkit-line-clamp: \(limit); -webkit-box-orient: vertical; overflow: hidden;"
