@@ -4099,7 +4099,8 @@ extension ScrollView: WinRenderable {
         SetWindowPos(container, nil, 0, 0, contentW, displayH, UINT(SWP_NOZORDER | SWP_NOMOVE))
 
         // Store scroll state
-        let scrollState = ScrollViewState(child: child, contentHeight: contentH)
+        let scrollState = ScrollViewState(child: child, contentWidth: contentW, contentHeight: contentH,
+                                          scrollsHorizontally: axes.contains(.horizontal))
         let statePtr = Unmanaged.passRetained(scrollState).toOpaque()
         win32_SetWindowLongPtrW(container, GWLP_USERDATA, LONG_PTR(Int(bitPattern: statePtr)))
 
@@ -4121,12 +4122,18 @@ extension ScrollView: WinRenderable {
 
 private class ScrollViewState {
     let child: HWND
+    let contentWidth: Int32
     let contentHeight: Int32
+    /// Along a scrolling axis the content keeps its own size, at the leading
+    /// edge; otherwise it fills the visible width.
+    let scrollsHorizontally: Bool
     var scrollY: Int32 = 0
 
-    init(child: HWND, contentHeight: Int32) {
+    init(child: HWND, contentWidth: Int32, contentHeight: Int32, scrollsHorizontally: Bool) {
         self.child = child
+        self.contentWidth = contentWidth
         self.contentHeight = contentHeight
+        self.scrollsHorizontally = scrollsHorizontally
     }
 }
 
@@ -4180,8 +4187,11 @@ private let scrollViewWndProc: WNDPROC = { (hwnd, uMsg, wParam, lParam) in
             var rect = RECT()
             GetClientRect(hwnd, &rect)
             let visibleW = rect.right - rect.left
-            // Child fills width, keeps its natural height
-            SetWindowPos(state.child, nil, 0, -state.scrollY, visibleW, state.contentHeight, UINT(SWP_NOZORDER))
+            // The child keeps its natural height. It fills the visible width
+            // unless the view also scrolls horizontally, where it keeps its
+            // natural width at the leading edge, as in SwiftUI.
+            let childW = state.scrollsHorizontally ? state.contentWidth : visibleW
+            SetWindowPos(state.child, nil, 0, -state.scrollY, childW, state.contentHeight, UINT(SWP_NOZORDER))
             updateScrollRange(hwnd!, state: state)
         }
         return 0

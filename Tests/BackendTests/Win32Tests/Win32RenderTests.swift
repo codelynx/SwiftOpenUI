@@ -2612,6 +2612,30 @@ final class Win32RenderTests: XCTestCase {
         XCTAssertTrue(shouldExpandWidth(wideContent), "content that expands makes it expand")
     }
 
+    /// Content of a horizontally scrolling ScrollView keeps its natural width
+    /// at the leading edge; a vertical-only one stretches it to the width.
+    func testHorizontalScrollViewContentKeepsItsWidth() {
+        let ctx = testContext()
+        /// Content x and width, the client width, and 100pt, all in pixels,
+        /// for a ScrollView made 300pt wide.
+        func measure(_ axes: Axis) -> (x: Int32, width: Int32, clientWidth: Int32, natural: Int32) {
+            let sv = winRenderView(ScrollView(axes) { Color.blue.frame(width: 100, height: 50) }, in: ctx)!
+            SetWindowPos(sv, nil, 0, 0, px(300, for: sv), px(80, for: sv), UINT(SWP_NOZORDER))
+            let child = GetWindow(sv, UINT(GW_CHILD))!
+            var r = RECT(), client = RECT()
+            GetWindowRect(child, &r)
+            GetClientRect(sv, &client)
+            var origin = POINT(x: 0, y: 0)
+            ClientToScreen(sv, &origin)
+            return (r.left - origin.x, r.right - r.left, client.right, px(100, for: sv))
+        }
+        let both = measure([.horizontal, .vertical])
+        XCTAssertEqual(both.x, 0, "at the leading edge")
+        XCTAssertEqual(both.width, both.natural, "keeps its natural width")
+        let vertical = measure(.vertical)
+        XCTAssertEqual(vertical.width, vertical.clientWidth, "fills the visible width")
+    }
+
     func testListCreatesScrollView() {
         let ctx = testContext()
         let hwnd = winRenderView(List {
