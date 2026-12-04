@@ -4780,11 +4780,18 @@ extension ScrollView: GTKRenderable, GTKDescribable {
         // scroll axes below: they decide the cross-axis sizing.
         let childHExpand = gtk_widget_get_hexpand(child) != 0
         let childVExpand = gtk_widget_get_vexpand(child) != 0
+        // Along a scroll axis, content shorter than the viewport sits at
+        // the start (top / leading), as in SwiftUI. GTK's default FILL
+        // would let GtkViewport stretch it over the whole viewport, and a
+        // stretched GtkLabel then centers its text (#107). The cross axis
+        // keeps its alignment.
         if axes.contains(.vertical) {
             gtk_widget_set_vexpand(child, 0)
+            gtk_widget_set_valign(child, GTK_ALIGN_START)
         }
         if axes.contains(.horizontal) {
             gtk_widget_set_hexpand(child, 0)
+            gtk_widget_set_halign(child, GTK_ALIGN_START)
         }
         gtk_scrolled_window_set_child(scrolledOp, child)
 
