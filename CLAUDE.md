@@ -70,7 +70,7 @@ directory.
 ```bash
 # macOS (uses real SwiftUI for examples)
 swift build
-swift test                   # ~628 macOS / ~782 Linux
+swift test                   # ~705 macOS / ~842 Linux
 
 # WebAssembly (requires open-source Swift 6.2.4 via swiftly, not Xcode's)
 # Build per product: a blanket Wasm build fails linking the BackendAndroid dynamic library.
