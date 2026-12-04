@@ -178,6 +178,60 @@ final class GTK4ButtonRefreshTests: XCTestCase {
             Button(action: {}) { HStack { Image(systemName: "star"); Text(t); Canvas(width: 4, height: 4) { _, _, _ in } } } }
     }
 
+    // MARK: - Decoded image in a button label (#90)
+
+    /// The pixels are compared by value, so a button labelled with a decoded
+    /// image is kept across updates that don't change them, and a press held
+    /// on it survives.
+    func testDecodedImageLabelButtonIsKeptAcrossTicks() throws {
+        let root = try render(ChangingAction(label:
+            Image(decoded: decodedPixels(lastByte: 0xFF), width: 16, height: 16).padding(8)))
+        defer { g_object_unref(gpointer(root)) }
+        let button = try XCTUnwrap(buttons(in: root).first)
+        g_object_ref(gpointer(button))
+        defer { g_object_unref(gpointer(button)) }
+        var kept = 0, taps = 0
+        for n in 1...3 {
+            set(n)
+            if buttons(in: root) == [button] { kept += 1 }
+            click(try XCTUnwrap(buttons(in: root).first))
+            if Probe.tapped == n { taps += 1 }
+        }
+        print("#90 | decoded-image label across ticks: button kept \(kept) of 3; current action \(taps) of 3")
+        XCTAssertEqual(kept, 3, "the pixels don't change, so the button should be kept")
+        XCTAssertEqual(taps, 3)
+    }
+
+    /// A change in the last pixel byte alone, past what `Data`'s own hash
+    /// covers, rebuilds the button so it shows the new pixels. Before #90 a
+    /// bare decoded image as the whole label kept its old pixels.
+    func testChangedDecodedPixelsRebuildButton() throws {
+        func check<V: View>(_ name: String, _ make: @escaping (String) -> V) throws {
+            Probe.reset()
+            let root = try render(LayoutHost(make))
+            defer { g_object_unref(gpointer(root)) }
+            let button = try XCTUnwrap(buttons(in: root).first)
+            g_object_ref(gpointer(button))
+            defer { g_object_unref(gpointer(button)) }
+            set(1)
+            let rebuilt = buttons(in: root) != [button]
+            let fresh = try render(LayoutHost(initial: 1, make))
+            defer { g_object_unref(gpointer(fresh)) }
+            click(try XCTUnwrap(buttons(in: root).first))
+            print("#90 | \(name), last byte changed: rebuilt=\(rebuilt) shown=\(lastPixelBytes(in: root)) fresh=\(lastPixelBytes(in: fresh)) tapped=\(Probe.tapped)")
+            XCTAssertTrue(rebuilt, "different pixels must be shown, so the button is rebuilt: \(name)")
+            XCTAssertEqual(lastPixelBytes(in: root), lastPixelBytes(in: fresh), name)
+            XCTAssertEqual(Probe.tapped, 8, name)
+        }
+        func pixels(_ t: String) -> Data { decodedPixels(lastByte: t.count == 1 ? 0xFF : 0x00) }
+        try check("lone button") { t in
+            Button(action: { Probe.tapped = t.count }) { Image(decoded: pixels(t), width: 16, height: 16) } }
+        try check("beside text") { t in
+            VStack { Text(t); Button(action: { Probe.tapped = t.count }) { Image(decoded: pixels(t), width: 16, height: 16) } } }
+        try check("padded") { t in
+            Button(action: { Probe.tapped = t.count }) { Image(decoded: pixels(t), width: 16, height: 16).padding(8) } }
+    }
+
     /// A label change that has no in-place update falls back to a rebuild.
     func testLabelBackgroundChangeFallsBack() throws {
         let root = try render(BackgroundLabelButton())
@@ -434,6 +488,14 @@ final class GTK4ButtonRefreshTests: XCTestCase {
 }
 
 // MARK: - Fixtures
+
+/// 16 × 16 RGBA, so a change in the last byte is past the 80 bytes that
+/// `Data`'s own hash covers on Linux Foundation.
+private func decodedPixels(lastByte: UInt8) -> Data {
+    var pixels = Data(repeating: 0x80, count: 16 * 16 * 4)
+    pixels[pixels.count - 1] = lastByte
+    return pixels
+}
 
 private enum Probe {
     nonisolated(unsafe) static var binding: Binding<Int>?
@@ -848,4 +910,18 @@ private func click(_ button: Widget) {
     g_value_set_object(&value, gpointer(button))
     g_signal_emitv(&value, g_signal_lookup("clicked", type), 0, nil)
     g_value_unset(&value)
+}
+
+/// The last byte of each picture's texture, as drawn.
+private func lastPixelBytes(in root: Widget) -> [UInt8] {
+    var out: [UInt8] = []
+    walk(root) {
+        guard String(cString: g_type_name(gtk_swift_get_widget_type($0))) == "GtkPicture",
+              let tex = gtk_picture_get_paintable(OpaquePointer($0)) else { return }
+        let w = Int(gdk_texture_get_width(tex)), h = Int(gdk_texture_get_height(tex))
+        var buf = [UInt8](repeating: 0, count: w * h * 4)
+        buf.withUnsafeMutableBufferPointer { gdk_texture_download(tex, $0.baseAddress, gsize(w * 4)) }
+        out.append(buf.last!)
+    }
+    return out
 }

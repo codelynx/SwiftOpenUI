@@ -662,9 +662,14 @@ private func gtkLeafValue(_ view: some View) -> String? {
     switch image.source {
     case .systemName, .materialSymbol, .filePath:
         return String(reflecting: (image.source, image.scale, image.isResizable))
-    case .decoded:
-        // The pixels aren't recorded.
-        return nil
+    case let .decoded(pixels, width, height, format):
+        // Every pixel byte is hashed: `Data`'s own hash covers only its first
+        // 80 bytes on Linux Foundation, so a change past them would be missed
+        // (#90). About 1.2 ms per 4 MB with `-O`, on every describe.
+        var hasher = Hasher()
+        pixels.withUnsafeBytes { hasher.combine(bytes: $0) }
+        return String(reflecting: ("decoded", width, height, format, pixels.count,
+                                   hasher.finalize(), image.scale, image.isResizable))
     }
 }
 
