@@ -48,3 +48,33 @@ window grows to fit its content (ParityModifiers, ParityViewsBasic, …), and
 the explicit sizes of Calculator, ColorMixer and SimplePaint. The expected
 client size at a scale is that size times the scale, give or take a pixel of
 rounding.
+
+## Win32 at 200% (D5, issue #19)
+
+`win32-200/` was captured on `develop` @ 8cd96bc, on a 3008×1622 display
+(work area 1526 px tall).
+
+**Client rects.** Every width is exactly 2× its `win32-100/` value. So is
+every height except four: ParityModifiers, ParityViewsBasic,
+ParityViewsContainers and ParityViewsLayout all stop at 1216 px, against
+the 2× values 1906, 1448, 1336 and 1468. Those windows grow to fit their
+content, and that growth has a default cap of three quarters of the screen
+height (`Win32Backend.swift`, `screenH * 3 / 4`). With 1622 px of screen,
+the cap is 1216. At 100% their content (953 px at most) fit under the same
+cap; at 200% it doesn't, so the cap applies. That is the cap working as
+designed, not unscaled geometry.
+
+**Rendering.** Text, padding, borders, sliders, icons and fixed frames all
+scale with the window, and the screenshots match `win32-100/` at double
+size. Two defects that were already visible at 100% are unchanged: the
+low-contrast "Custom label" button in ParityViewsBasic, and the faint slider
+thumb in SimplePaint.
+
+**One defect.** In ParityViewsContainers the Toggle's "Enabled" label is
+regular weight and about 1× size, where 100% shows it bold. Toggle creates a
+native BUTTON and never sends it `WM_SETFONT`, so the control falls back to
+its class default font. That font doesn't follow the window's DPI and
+doesn't match the body font its size was measured with. Stepper's −/+
+buttons, TabView's tab buttons, DisclosureGroup's arrow and `.searchable`'s
+scope buttons are built the same way. None of those appears in a captured
+example.
