@@ -1,10 +1,15 @@
 #!/usr/bin/env zsh
-# Build all Wasm examples and create per-example HTML pages for Vite.
+# Build Wasm examples and create per-example HTML pages for Vite.
 #
 # Usage:
-#   cd web && ./build-wasm.sh
+#   ./web/build-wasm.sh                 every example (or: cd web && npm run build:wasm)
+#   ./web/build-wasm.sh HelloWorld ...  only these (web/run.sh uses this)
+#
+# An example that fails to build gets no page; the others still build, and
+# the script lists the failures and exits non-zero.
 
 set -e
+set -o pipefail
 cd "$(dirname "$0")/.."
 
 # Prefer the swiftly-managed (open-source) toolchain over Xcode's, which has
@@ -25,6 +30,7 @@ PRODUCTS=(
     ParityFocus ParityAppStructure ParityKeyboardShortcut
     ParityCommands ParityDropDestination ParityMaterialSymbols
 )
+(( $# )) && PRODUCTS=("$@")
 WEB_EXAMPLES="web/examples"
 mkdir -p "$WEB_EXAMPLES"
 
@@ -41,13 +47,26 @@ SYMBOLS="Sources/SwiftOpenUISymbols/Resources"
 mkdir -p "$WEB_EXAMPLES/fonts"
 cp "$SYMBOLS/MaterialSymbolsRounded-Regular.ttf" "$SYMBOLS/LICENSES/Material-Symbols-Apache-2.0.txt" "$WEB_EXAMPLES/fonts/"
 
+FAILED=()
+SDK_HINT=""
+LOG=$(mktemp -t swiftopenui-build-wasm)
 for product in $PRODUCTS; do
     echo "Building $product for Wasm..."
-    swift package --swift-sdk swift-6.2.4-RELEASE_wasm js --product "$product" 2>&1 | tail -1
-
-    # Copy the PackageToJS output to web/examples/<product>/
     PKG_OUT=".build/plugins/PackageToJS/outputs/Package"
     DEST="$WEB_EXAMPLES/$product"
+    if swift package --swift-sdk swift-6.2.4-RELEASE_wasm js --product "$product" > "$LOG" 2>&1; then
+        tail -1 "$LOG"
+    else
+        # Show the whole build log, and leave no page (not even a stale one).
+        cat "$LOG" >&2
+        echo "  FAILED: $product" >&2
+        FAILED+=("$product")
+        grep -q -- "-target-arch-variant" "$LOG" && SDK_HINT=1
+        rm -rf "$DEST" "$WEB_EXAMPLES/${product}.html"
+        continue
+    fi
+
+    # Copy the PackageToJS output to web/examples/<product>/
     rm -rf "$DEST"
     cp -r "$PKG_OUT" "$DEST"
 
@@ -89,5 +108,15 @@ HTMLEOF
     echo "  Done: $WEB_EXAMPLES/${product}.html"
 done
 
+rm -f "$LOG"
+
 echo ""
-echo "All examples built. Run: cd web && npx vite"
+if (( ${#FAILED} )); then
+    echo "error: ${#FAILED} of ${#PRODUCTS} examples failed to build: ${FAILED[*]}" >&2
+    if [[ -n "$SDK_HINT" ]]; then
+        echo "hint: Swift 6.2.4 can't use Xcode 27's SDK. Point DEVELOPER_DIR at an Xcode 26.x," >&2
+        echo "      e.g. DEVELOPER_DIR=/Applications/Xcode-26.x.app/Contents/Developer (docs/guides/web-setup.md)" >&2
+    fi
+    exit 1
+fi
+echo "Built ${#PRODUCTS} example(s). Serve them with: cd web && npx vite"
