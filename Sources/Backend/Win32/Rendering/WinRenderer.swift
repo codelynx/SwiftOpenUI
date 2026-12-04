@@ -3577,6 +3577,9 @@ extension Toggle: WinRenderable {
         }
 
         guard let hwnd = hwnd else { return nil }
+        // Draw with the font the size was measured with; a BUTTON without
+        // WM_SETFONT uses its class default font, which ignores the DPI.
+        assignOwnedFont(createHFont(for: .body, hwnd: hwnd), to: hwnd)
 
         // Set initial check state from binding
         if isOn.wrappedValue {
@@ -4741,8 +4744,14 @@ extension Stepper: WinRenderable {
             let newVal = min(binding.wrappedValue + stepVal, hi)
             if newVal != binding.wrappedValue { binding.wrappedValue = newVal }
         }
-        if let m = minusHwnd { SetWindowSubclass(m, buttonCleanupProc, 0, DWORD_PTR(minusID)) }
-        if let p = plusHwnd { SetWindowSubclass(p, buttonCleanupProc, 0, DWORD_PTR(plusID)) }
+        if let m = minusHwnd {
+            SetWindowSubclass(m, buttonCleanupProc, 0, DWORD_PTR(minusID))
+            assignOwnedFont(createHFont(for: .body, hwnd: m), to: m)
+        }
+        if let p = plusHwnd {
+            SetWindowSubclass(p, buttonCleanupProc, 0, DWORD_PTR(plusID))
+            assignOwnedFont(createHFont(for: .body, hwnd: p), to: p)
+        }
 
         let totalW = labelMeasured.width + px(106, for: context.parent)
         SetWindowPos(container, nil, 0, 0, totalW, px(24, for: context.parent), UINT(SWP_NOZORDER | SWP_NOMOVE))
@@ -5434,6 +5443,7 @@ extension TabView: WinRenderable {
             // Cleanup handler on WM_NCDESTROY to prevent command handler leak
             if let btn = btn {
                 SetWindowSubclass(btn, buttonCleanupProc, 0, DWORD_PTR(controlID))
+                assignOwnedFont(createHFont(for: .body, hwnd: btn), to: btn)
             }
             tabButtonIDs.append((id: controlID, index: i))
             buttonX += btnW + 2
@@ -6420,6 +6430,7 @@ extension DisclosureGroup: WinRenderable {
             // (badge + icon + text is normally taller than the bare arrow).
             let rowH = max(arrowH, labelH)
             if let arrowHwnd {
+                assignOwnedFont(createHFont(for: .body, hwnd: arrowHwnd), to: arrowHwnd)
                 SetWindowPos(arrowHwnd, nil, 0, max(0, (rowH - arrowH) / 2),
                              arrowW, arrowH, UINT(SWP_NOZORDER))
             }
@@ -6432,12 +6443,15 @@ extension DisclosureGroup: WinRenderable {
         } else {
             let btnText = "\(arrow) \(title)"
             let measured = measureText(btnText, hwnd: context.parent)
-            _ = btnText.withCString(encodedAs: UTF16.self) { wstr in
+            let headerHwnd = btnText.withCString(encodedAs: UTF16.self) { wstr in
                 win32_CreateChildWindow(
                     win32_WC_BUTTON(), wstr, DWORD(BS_PUSHBUTTON),
                     0, 0, measured.width + px(16, for: context.parent), measured.height + px(8, for: context.parent),
                     container, HMENU(bitPattern: UInt(controlID)), context.hInstance
                 )
+            }
+            if let headerHwnd {
+                assignOwnedFont(createHFont(for: .body, hwnd: headerHwnd), to: headerHwnd)
             }
             headerH = measured.height + px(8, for: context.parent)
             headerW = measured.width + px(20, for: context.parent)
@@ -7441,6 +7455,7 @@ extension SearchableView: WinRenderable {
                 }
                 if let btn {
                     SetWindowSubclass(btn, buttonCleanupProc, 0, DWORD_PTR(controlID))
+                    assignOwnedFont(createHFont(for: .body, hwnd: btn), to: btn)
                     let scopeID = scope.id
                     let view = self
                     registerCommandHandler(controlID: controlID, action: {
@@ -7488,6 +7503,7 @@ extension SearchableView: WinRenderable {
                 }
                 if let btn {
                     SetWindowSubclass(btn, buttonCleanupProc, 0, DWORD_PTR(controlID))
+                    assignOwnedFont(createHFont(for: .body, hwnd: btn), to: btn)
                     registerCommandHandler(controlID: controlID, action: {
                         searchBinding.wrappedValue = completionText
                     })
