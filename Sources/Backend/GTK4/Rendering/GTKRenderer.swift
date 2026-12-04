@@ -11,6 +11,10 @@ let gtkSwiftDividerMarker = "gtk-swift-divider"
 /// Marker string for backend-only layout helpers that should not be
 /// considered rendered SwiftOpenUI content by snapshot capture.
 let gtkSwiftLayoutHelperMarker = "gtk-swift-layout-helper"
+/// Marker for a widget painting a solid `.background(Color)` as its own CSS
+/// `background-color`. The fill has no widget of its own, so snapshot capture
+/// uses this to record it as a color leaf covering the widget.
+let gtkSwiftSolidBackgroundMarker = "gtk-swift-solid-background"
 
 private func gtkMarkLayoutHelper(_ widget: UnsafeMutablePointer<GtkWidget>) {
     let gobject = UnsafeMutableRawPointer(widget).assumingMemoryBound(to: GObject.self)
@@ -2191,6 +2195,12 @@ extension BackgroundView: GTKRenderable, GTKDescribable {
         if let color = background as? Color {
             let widget = widgetFromOpaque(gtkRenderView(content))
             applyCSSToWidget(widget, properties: "background-color: \(color.hex);")
+            // A color change takes the full rebuild (`.backgroundColor` isn't
+            // a narrow intent), so this marker is never left stale.
+            if color.alpha > 0 {
+                let gobject = UnsafeMutableRawPointer(widget).assumingMemoryBound(to: GObject.self)
+                g_object_set_data(gobject, gtkSwiftSolidBackgroundMarker, UnsafeMutableRawPointer(bitPattern: 1))
+            }
             return opaqueFromWidget(widget)
         }
 
