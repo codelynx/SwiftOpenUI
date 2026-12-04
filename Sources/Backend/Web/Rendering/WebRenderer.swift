@@ -419,9 +419,20 @@ extension LineLimitView: WebRenderable {
             || !child.querySelector("[\(webMultilineTextAttribute)]").isNull
         wrapper.style = .string(webLineLimitCSS(lineLimit, multiline: multiline))
         _ = wrapper.appendChild(child)
-        return wrapper
+        guard lineLimit == 1 && !multiline else { return wrapper }
+        // One line that doesn't fit is cut with "…" instead of overflowing:
+        // this grid can shrink below the line's width, so a frame or a stack
+        // around it isn't widened to the whole line.
+        let shrinkable = document.createElement("div")
+        shrinkable.style = .string(webShrinkableLineCSS)
+        _ = shrinkable.appendChild(wrapper)
+        return shrinkable
     }
 }
+
+/// A container as wide as its one line of content, or narrower when that
+/// doesn't fit: its column is at least 0 and at most the line's width.
+let webShrinkableLineCSS = "display: grid; grid-template-columns: minmax(0, max-content);"
 
 /// CSS for `.lineLimit(limit)`. A multiline Text (with "\n") limited to one
 /// line shows its first line with an ellipsis, as in SwiftUI.
@@ -431,7 +442,8 @@ func webLineLimitCSS(_ limit: Int?, multiline: Bool = false) -> String {
         return "display: inline-block; white-space: normal;"
     }
     if limit == 1 && !multiline {
-        return "display: inline-block; white-space: nowrap; overflow: hidden;"
+        // Inside webShrinkableLineCSS, which sets its width.
+        return "white-space: nowrap; overflow: hidden; text-overflow: ellipsis;"
     }
     // Multi-line clamp
     return "display: -webkit-box; -webkit-line-clamp: \(limit); -webkit-box-orient: vertical; overflow: hidden;"
@@ -1906,7 +1918,10 @@ extension HStack: WebRenderable, WebDescribable {
 extension ZStack: WebRenderable, WebDescribable {
     public func webCreateElement() -> JSValue {
         let div = document.createElement("div")
-        div.style = "display: grid; place-items: center;"
+        // Every child is in the one grid cell, so the stack is as big as its
+        // largest child; the alignment places the smaller ones.
+        let placement = webZStackPlacement(alignment)
+        div.style = .string("display: grid; justify-items: \(placement.justify); align-items: \(placement.align);")
 
         var flex: Axis = []
         webRenderChildren(content) { child in
@@ -1942,6 +1957,20 @@ extension ZStack: WebRenderable, WebDescribable {
                 alignment: webAlignmentDescriptor(alignment))),
             children: childDescs)
     }
+}
+
+/// Where a ZStack places a child smaller than the stack, as the grid's
+/// justify-items (horizontal) and align-items (vertical).
+func webZStackPlacement(_ alignment: Alignment) -> (justify: String, align: String) {
+    func grid(_ flex: String) -> String {
+        switch flex {
+        case "flex-start": return "start"
+        case "flex-end": return "end"
+        default: return "center"
+        }
+    }
+    let placement = webFramePlacement(alignment)
+    return (grid(placement.horizontal), grid(placement.vertical))
 }
 
 extension Group: WebRenderable, WebMultiChildRenderable {
