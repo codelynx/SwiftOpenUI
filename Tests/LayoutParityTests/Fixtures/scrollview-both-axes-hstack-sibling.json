@@ -1,0 +1,89 @@
+{
+  "capturedAt" : "2026-12-04T05:56:10Z",
+  "platform" : "macOS-SwiftUI",
+  "root" : {
+    "children" : [
+      {
+        "children" : [
+          {
+            "children" : [
+              {
+                "children" : [
+                  {
+                    "children" : [
+                      {
+                        "children" : [
+                          {
+                            "children" : [
+
+                            ],
+                            "height" : 50,
+                            "tag" : "CALayer",
+                            "viewType" : "CALayer",
+                            "width" : 100,
+                            "x" : 0,
+                            "y" : 0
+                          }
+                        ],
+                        "height" : 50,
+                        "tag" : "_TtCC7SwiftUI17HostingScrollView22PlatformGroupContainer",
+                        "viewType" : "NSViewBackingLayer",
+                        "width" : 100,
+                        "x" : 0,
+                        "y" : 0
+                      }
+                    ],
+                    "height" : 50,
+                    "tag" : "_TtC7SwiftUIP33_6B9589E2B2301F373BAB5CF17408C38412DocumentView",
+                    "viewType" : "NSViewBackingLayer",
+                    "width" : 100,
+                    "x" : 0,
+                    "y" : 0
+                  }
+                ],
+                "height" : 80,
+                "tag" : "SwiftUI.HostingClipView",
+                "viewType" : "NSViewBackingLayer",
+                "width" : 200,
+                "x" : 0,
+                "y" : 0
+              }
+            ],
+            "height" : 80,
+            "tag" : "SwiftUI.HostingScrollView",
+            "viewType" : "NSViewBackingLayer",
+            "width" : 200,
+            "x" : 0,
+            "y" : 0
+          }
+        ],
+        "height" : 80,
+        "tag" : "_TtCC7SwiftUI17HostingScrollView17PlatformContainer",
+        "viewType" : "NSViewBackingLayer",
+        "width" : 200,
+        "x" : 0,
+        "y" : 0
+      },
+      {
+        "children" : [
+
+        ],
+        "height" : 20,
+        "tag" : "CALayer",
+        "viewType" : "CALayer",
+        "width" : 200,
+        "x" : 200,
+        "y" : 30
+      }
+    ],
+    "height" : 80,
+    "tag" : "_TtGC7SwiftUI13NSHostingViewVS_7AnyView_",
+    "viewType" : "NSViewBackingLayer",
+    "width" : 400,
+    "x" : 0,
+    "y" : 0
+  },
+  "rootHeight" : 600,
+  "rootWidth" : 400,
+  "scenario" : "scrollview-both-axes-hstack-sibling"
+}
