@@ -139,6 +139,11 @@ extension Text: WebRenderable, WebDescribable {
         let span = document.createElement("span")
         span.textContent = .string(content)
         webMarkHostedNodeKind(span, kind: .text)
+        if let whiteSpace = webTextWhiteSpace(content) {
+            // Each "\n" starts a new line; other whitespace still collapses.
+            _ = span.style.setProperty("white-space", whiteSpace)
+            _ = span.setAttribute(webMultilineTextAttribute, "")
+        }
         return span
     }
 
@@ -146,6 +151,15 @@ extension Text: WebRenderable, WebDescribable {
         WebDescriptorNode(kind: .text, typeName: "Text",
                           props: .text(WebTextDescriptor(content: content)))
     }
+}
+
+/// Marks a Text whose string has line breaks.
+let webMultilineTextAttribute = "data-multiline"
+
+/// The white-space a Text needs: "pre-line" when its string has a line
+/// break, so it renders as one; nil to inherit (and wrap) as usual.
+func webTextWhiteSpace(_ content: String) -> String? {
+    content.contains(where: \.isNewline) ? "pre-line" : nil
 }
 
 extension EmptyView: WebRenderable {
@@ -399,18 +413,24 @@ extension LineLimitView: WebRenderable {
     public func webCreateElement() -> JSValue {
         let child = webRenderView(content)
         let wrapper = document.createElement("div")
-        wrapper.style = .string(webLineLimitCSS(lineLimit))
+        // A Text with line breaks keeps them (pre-line), so one line is a
+        // clamp rather than nowrap.
+        let multiline = child.matches("[\(webMultilineTextAttribute)]").boolean == true
+            || !child.querySelector("[\(webMultilineTextAttribute)]").isNull
+        wrapper.style = .string(webLineLimitCSS(lineLimit, multiline: multiline))
         _ = wrapper.appendChild(child)
         return wrapper
     }
 }
 
-func webLineLimitCSS(_ limit: Int?) -> String {
+/// CSS for `.lineLimit(limit)`. A multiline Text (with "\n") limited to one
+/// line shows its first line with an ellipsis, as in SwiftUI.
+func webLineLimitCSS(_ limit: Int?, multiline: Bool = false) -> String {
     guard let limit else {
         // nil = unlimited wrapping
         return "display: inline-block; white-space: normal;"
     }
-    if limit == 1 {
+    if limit == 1 && !multiline {
         return "display: inline-block; white-space: nowrap; overflow: hidden;"
     }
     // Multi-line clamp
