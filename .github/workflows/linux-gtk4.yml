@@ -25,7 +25,11 @@ jobs:
           tar zxf "swiftly-$(uname -m).tar.gz"
           ./swiftly init --quiet-shell-followup --assume-yes --skip-install
           . "${SWIFTLY_HOME_DIR:-$HOME/.local/share/swiftly}/env.sh"
-          swiftly install --use 6.2.4
+          # swiftly exits non-zero when the toolchain needs system packages
+          # the runner lacks (e.g. libcurl4-openssl-dev); have it write them
+          # to a script instead, and run that as root.
+          swiftly install --use 6.2.4 --post-install-file "$RUNNER_TEMP/swift-deps.sh"
+          if [ -s "$RUNNER_TEMP/swift-deps.sh" ]; then sudo bash "$RUNNER_TEMP/swift-deps.sh"; fi
           echo "${SWIFTLY_BIN_DIR:-$HOME/.local/share/swiftly/bin}" >> "$GITHUB_PATH"
           swift --version
 
