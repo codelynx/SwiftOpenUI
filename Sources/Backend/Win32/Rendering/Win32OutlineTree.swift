@@ -115,6 +115,12 @@ final class Win32OutlineModel {
     var content: HWND?
     var hInstance: HINSTANCE?
     var capturedEnv: EnvironmentValues?
+    /// The enclosing NavigationStack at build time. Rows re-rendered on
+    /// expand/collapse run outside the body pass, where the current
+    /// navigation context is unset, so a NavigationLink row would render as
+    /// plain text. Weak: the stack owns the tree's window, and the context
+    /// TLS slot is unretained too.
+    weak var capturedNavigationContext: Win32NavigationContext?
     var scrollY: Int32 = 0
     /// DPI scale the rows were last laid out at. Read when saving state:
     /// during WM_DPICHANGED the window already reports the new DPI, but
@@ -311,9 +317,15 @@ private func outlineRelayout(_ model: Win32OutlineModel) {
     // Row bodies render through winRenderView, which reads the current
     // environment (fonts/colors). Restore the environment captured at
     // build time so rows re-rendered during a toggle match the originals.
+    // Likewise the enclosing NavigationStack, so link rows stay links.
     let prevEnv = getCurrentEnvironment()
+    let prevNav = getCurrentNavigationContext()
     if let env = model.capturedEnv { setCurrentEnvironment(env) }
-    defer { setCurrentEnvironment(prevEnv) }
+    if let nav = model.capturedNavigationContext { setCurrentNavigationContext(nav) }
+    defer {
+        setCurrentEnvironment(prevEnv)
+        setCurrentNavigationContext(prevNav)
+    }
 
     var y: Int32 = 0
     var widest: Int32 = 0
@@ -633,6 +645,7 @@ private func winMakeOutlineTree(_ model: Win32OutlineModel, in context: RenderCo
     model.content = content
     model.hInstance = context.hInstance
     model.capturedEnv = getCurrentEnvironment()
+    model.capturedNavigationContext = getCurrentNavigationContext()
 
     let ptr = Unmanaged.passRetained(model).toOpaque()
     win32_SetWindowLongPtrW(container, GWLP_USERDATA, LONG_PTR(Int(bitPattern: ptr)))
