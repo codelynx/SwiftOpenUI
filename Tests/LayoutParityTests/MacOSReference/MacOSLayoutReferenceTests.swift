@@ -4,11 +4,13 @@
 /// forces layout at the standard root size, walks the NSView tree,
 /// and exports LayoutSnapshot JSON fixtures.
 ///
-/// Run on macOS:
-///   swift test --filter MacOSLayoutReferenceTests
+/// Skipped unless DUMP_PARITY_SNAPSHOTS=1 is set, so a plain `swift test`
+/// leaves the committed fixtures alone. To regenerate them on macOS:
+///   DUMP_PARITY_SNAPSHOTS=1 swift test --filter MacOSLayoutReferenceTests
 ///
-/// After running, copy the generated JSON from the Fixtures directory
-/// into the repo so GTK/Win32 tests can compare against them.
+/// A fixture is rewritten only when its layout changed; a new `capturedAt`
+/// alone doesn't count. Commit the changed and new JSON in Fixtures/ so the
+/// GTK/Win32 tests compare against them.
 
 #if os(macOS)
 import XCTest
@@ -41,6 +43,7 @@ final class MacOSLayoutReferenceTests: XCTestCase {
     // MARK: - Generate All References
 
     func testGenerateAllReferenceSnapshots() throws {
+        try skipUnlessDumping()
         var generated: [String] = []
         var failed: [String] = []
 
@@ -53,7 +56,7 @@ final class MacOSLayoutReferenceTests: XCTestCase {
                     height: parityRootHeight
                 )
                 let url = fixturesDir.appendingPathComponent("\(name).json")
-                try writeSnapshot(snapshot, to: url)
+                try writeSnapshotIfChanged(snapshot, to: url)
                 generated.append(name)
 
                 // Print tree for debugging
@@ -108,7 +111,25 @@ final class MacOSLayoutReferenceTests: XCTestCase {
 
     // MARK: - Capture Helpers
 
+    private func skipUnlessDumping() throws {
+        try XCTSkipUnless(
+            ProcessInfo.processInfo.environment["DUMP_PARITY_SNAPSHOTS"] == "1",
+            "Set DUMP_PARITY_SNAPSHOTS=1 to regenerate the macOS reference fixtures"
+        )
+    }
+
+    /// Writes `snapshot` unless the fixture at `url` already holds the same
+    /// layout, so unchanged fixtures stay byte-identical across regenerations.
+    private func writeSnapshotIfChanged(_ snapshot: LayoutSnapshot, to url: URL) throws {
+        if var existing = try? readSnapshot(from: url) {
+            existing.capturedAt = snapshot.capturedAt
+            if existing == snapshot { return }
+        }
+        try writeSnapshot(snapshot, to: url)
+    }
+
     private func captureAndSave(_ name: String, _ view: AnyView) throws -> LayoutSnapshot {
+        try skipUnlessDumping()
         let snapshot = try captureSwiftUILayout(
             scenario: name,
             view: view,
@@ -116,7 +137,7 @@ final class MacOSLayoutReferenceTests: XCTestCase {
             height: parityRootHeight
         )
         let url = fixturesDir.appendingPathComponent("\(name).json")
-        try writeSnapshot(snapshot, to: url)
+        try writeSnapshotIfChanged(snapshot, to: url)
         return snapshot
     }
 }
