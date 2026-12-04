@@ -91,7 +91,7 @@ _Last reviewed: 2026-11-30 against `develop` @ `4afcacd`._
 
 ### Backends
 - Web: release build optimization (reduce from 59MB debug)
-- Web: `./web/run.sh <Example>` builds and serves one example (resources copied beside the JS); hot reload of a Wasm rebuild is still manual
+- Web: `./web/run.sh <Example>` builds one example into `web/examples/` (via `build-wasm.sh`, resources in `Resources/` beside the page) and serves it with Vite; hot reload of a Wasm rebuild is still manual
 - Android: core library cross-compiles; Phase 1 core views (`Text`, `Button`, `TextField`, `Toggle`, `Slider`, `List`, `ScrollView`, `VStack`, `HStack`, `ZStack`), **Shapes**, and **Presentations** (`.sheet`, `.alert`) implemented and verified.
   - **Alignment Backlog:**
     - **Precision Layout:** Infrastructure complete (absolute child positioning). Pending a real Kotlin → Swift measurement bridge to replace current intrinsic estimations.

@@ -86,8 +86,9 @@ swift run LayoutStress
 swift run ParityViewsBasic
 
 # Run in browser (Wasm) — builds all examples into web/examples, then serves them
-./web/build-wasm.sh
-cd web && npx vite           # http://localhost:3000
+./web/build-wasm.sh          # or: ./web/build-wasm.sh HelloWorld ...
+cd web && npx vite           # http://localhost:3000 (npm install once)
+./web/run.sh HelloWorld      # build + serve one example at /examples/HelloWorld.html
 
 # Package an app as a .app bundle
 swift package create-bundle HelloWorld --allow-writing-to-package-directory

@@ -220,11 +220,15 @@ SwiftOpenUI compiles to WebAssembly and renders into the browser DOM via [JavaSc
 
 ### Build and Run (Quick)
 
-The `run.sh` script builds a single example and serves it:
+The `run.sh` script builds a single example (through `build-wasm.sh`, into
+`web/examples/`) and serves it with Vite. It needs `cd web && npm install`
+once, and stops with the build's error if the example doesn't build. On
+Xcode 27, set `DEVELOPER_DIR` to an Xcode 26.x first (see
+[web-setup.md](web-setup.md)).
 
 ```bash
 ./web/run.sh HelloWorld
-# Open http://localhost:3000
+# Open http://localhost:3000/examples/HelloWorld.html (the script prints it)
 ```
 
 ```bash

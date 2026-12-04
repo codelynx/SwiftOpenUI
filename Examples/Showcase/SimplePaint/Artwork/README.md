@@ -43,8 +43,9 @@ Files require `.resizable()` followed by an explicit frame; their natural
   through `AppBundle.main`. Development runs find the package-root `Resources/`;
   packaged apps use their own `Resources/` directory.
 - **Web:** `ToolIcon` uses a relative `Resources/SimplePaint/Tools/*.png` URL.
-  `./web/run.sh SimplePaint` copies the package resources beside its generated
-  `index.html`. Custom web deployments must copy that directory too.
+  `./web/run.sh SimplePaint` (or `./web/build-wasm.sh`) copies the package's
+  `Resources/` to `web/examples/Resources/`, beside the page. Custom web
+  deployments must copy that directory too.
 
 Run locally with `swift run SimplePaint`. The existing packaging command
 `swift package create-bundle SimplePaint --allow-writing-to-package-directory`

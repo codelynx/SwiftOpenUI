@@ -32,6 +32,11 @@ npx vite
 # Open http://localhost:3000
 ```
 
+To build and serve just one example, use `./web/run.sh <Example>` (after
+step 3); it prints the page's URL. `./web/build-wasm.sh` also takes product
+names to build only those, and exits non-zero listing any example that
+failed.
+
 ## How It Works
 
 ### Build Pipeline
@@ -230,5 +235,5 @@ Requires Google Chrome installed at `/Applications/Google Chrome.app`.
 - **Debug builds are large** — ~59MB per example (includes full Swift runtime). Release builds with `wasm-opt` would be much smaller.
 - **Spacer doesn't expand** — CSS `flex:1` doesn't work the same as native flex layout without a constrained parent height
 - **Full re-render on state change** — no DOM diffing yet; entire view tree is rebuilt. Fine for small examples, would need optimization for larger apps.
-- **Import maps for standalone serving** — when serving without Vite/Node (e.g. `npx serve`), each HTML page needs an import map for `@bjorn3/browser_wasi_shim`. The `build-wasm.sh` script generates these automatically.
+- **Import maps for standalone serving** — when serving the pages as static files without Vite (e.g. from any static host), each HTML page needs an import map for `@bjorn3/browser_wasi_shim`. The `build-wasm.sh` script generates these automatically.
 - **macOS-only toolchain** — Wasm cross-compilation requires the open-source Swift toolchain, which `./configure` installs on macOS. Linux hosts can also cross-compile but are not covered by the setup script.
