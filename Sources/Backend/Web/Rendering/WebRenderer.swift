@@ -2173,6 +2173,14 @@ extension AnyView: WebRenderable {
     }
 }
 
+/// The view a custom `ViewModifier` receives as `content`; renders the
+/// modified view.
+extension _ViewModifierContent: WebRenderable {
+    public func webCreateElement() -> JSValue {
+        webRenderAnyView(wrapped.wrapped)
+    }
+}
+
 extension _ConditionalView: WebRenderable {
     public func webCreateElement() -> JSValue {
         switch self {
