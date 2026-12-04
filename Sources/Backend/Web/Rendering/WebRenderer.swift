@@ -1726,6 +1726,36 @@ func webSpacerChildCSS(minLength: Int, mainAxis: Axis) -> [(property: String, va
      (mainAxis == .horizontal ? "min-width" : "min-height", webCSSLength(Double(minLength)))]
 }
 
+/// SwiftUI adds no stack spacing next to a Spacer; CSS `gap` always does.
+/// For each gap that has a Spacer on either side, the Spacer gets a negative
+/// margin of `gap` on that side, once per gap. Returns the start and end
+/// margins for each child (0 for none). The space between a Spacer's
+/// neighbors is then the Spacer's own length, which keeps its minLength.
+func webSpacerGapMargins(isSpacer: [Bool], gap: Int) -> [(start: Int, end: Int)] {
+    var margins = Array(repeating: (start: 0, end: 0), count: isSpacer.count)
+    guard gap != 0 else { return margins }
+    for i in isSpacer.indices.dropLast() {
+        if isSpacer[i + 1] {
+            margins[i + 1].start = -gap
+        } else if isSpacer[i] {
+            margins[i].end = -gap
+        }
+    }
+    return margins
+}
+
+/// Applies `webSpacerGapMargins` to a stack's children.
+func webCancelGapsAroundSpacers(_ children: [JSValue], gap: Int, mainAxis: Axis) {
+    let isSpacer = children.map { $0.hasAttribute(webSpacerAttribute).boolean == true }
+    guard isSpacer.contains(true) else { return }
+    let (startSide, endSide) = mainAxis == .horizontal
+        ? ("margin-left", "margin-right") : ("margin-top", "margin-bottom")
+    for (child, margin) in zip(children, webSpacerGapMargins(isSpacer: isSpacer, gap: gap)) {
+        if margin.start != 0 { _ = child.style.setProperty(startSide, "\(margin.start)px") }
+        if margin.end != 0 { _ = child.style.setProperty(endSide, "\(margin.end)px") }
+    }
+}
+
 /// A length in CSS pixels; "0" for zero.
 func webCSSLength(_ value: Double) -> String {
     if value == 0 { return "0" }
@@ -1795,10 +1825,13 @@ extension VStack: WebRenderable, WebDescribable {
         div.style = .string("display: flex; flex-direction: column; gap: \(spacing)px; align-items: \(cssAlignment);")
 
         var flex: Axis = []
+        var children: [JSValue] = []
         webRenderChildren(content) { child in
             flex.formUnion(webAdoptFlexChild(child, mainAxis: .vertical))
             _ = div.appendChild(child)
+            children.append(child)
         }
+        webCancelGapsAroundSpacers(children, gap: spacing, mainAxis: .vertical)
         webSetFlexAxes(div, flex)
         return div
     }
@@ -1834,11 +1867,14 @@ extension HStack: WebRenderable, WebDescribable {
         div.style = .string("display: flex; flex-direction: row; gap: \(spacing)px; align-items: \(cssAlignment);")
 
         var flex: Axis = []
+        var children: [JSValue] = []
         webRenderChildren(content) { child in
             webMakeDividerVertical(child)
             flex.formUnion(webAdoptFlexChild(child, mainAxis: .horizontal))
             _ = div.appendChild(child)
+            children.append(child)
         }
+        webCancelGapsAroundSpacers(children, gap: spacing, mainAxis: .horizontal)
         webSetFlexAxes(div, flex)
         return div
     }
