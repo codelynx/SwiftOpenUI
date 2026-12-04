@@ -49,8 +49,15 @@ final class GTKLayoutParityTests: XCTestCase {
     ///   cumulative-snapshot allowance was rejected in review as too easy to
     ///   abuse. Left as a known residual to either fix via font matching or
     ///   re-score under a future column-scoped rule.
+    ///
+    /// - `scrollview-vertical-hstack-sibling`: the vertical ScrollView hugs
+    ///   its `Text("Row")`, as on macOS, so the Color sibling starts where the
+    ///   text ends. "Row" is 26pt wide in SF but ~30pt in common Linux fonts
+    ///   (Ubuntu Sans), so the sibling's x and width are off by that text
+    ///   width alone (26/374 vs 30/370). A real split bug shows as 200/200.
     static let knownStructuralResiduals: Set<String> = [
         "sidebar-detail-split",
+        "scrollview-vertical-hstack-sibling",
     ]
 
     func testCompareAllScenariosAgainstReference() throws {
