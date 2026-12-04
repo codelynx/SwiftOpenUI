@@ -117,17 +117,15 @@ Launches a native Win32 window.
 Cross-compiles from macOS using the Swift Wasm SDK.
 
 ```bash
-# One-time setup
-source ~/.swiftly/env.sh
+# One-time setup (see docs/guides/web-setup.md; on Xcode 27 also set DEVELOPER_DIR)
+cd web && npm install && cd ..
 
-# Build a single example
-swift package --swift-sdk swift-6.2.4-RELEASE_wasm js --product HelloWorld
+# Build and serve one example
+./web/run.sh HelloWorld   # http://localhost:3000/examples/HelloWorld.html
 
-# Serve in browser
-npx serve .build/plugins/PackageToJS/outputs/Package
-
-# Or build all examples
-cd web && ./build-wasm.sh
+# Or build all examples, then serve the index
+./web/build-wasm.sh
+cd web && npx vite        # http://localhost:3000
 ```
 
 Opens in any modern browser.

@@ -71,7 +71,7 @@ Phase 2 renderers implemented for navigation, gestures, and animation modifiers.
 | macOS | `swift run StateDemo` or Xcode (`xcodegen generate`) |
 | Linux | `swift run StateDemo` |
 | Windows | `swift run StateDemo` |
-| Web | `./web/run.sh StateDemo` |
+| Web | `./web/run.sh ParityStateData` |
 | Android | `./android/renderer/build-so.sh` + `gradle assembleDebug` + `adb install` |
 
 See [running-examples.md](../guides/running-examples.md) for full instructions.
