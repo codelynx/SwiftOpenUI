@@ -91,12 +91,17 @@ class Win32NavigationContext {
     /// Push a hashable value, resolving destination via the registry.
     func pushValue(_ value: AnyHashable) {
         guard let resolved = destinationRegistry.resolve(value) else { return }
-        // SwiftUI titles the page with the destination's .navigationTitle,
-        // or shows no title; the pushed value is never used as the title.
-        push(title: resolved.title) {
+        push(title: pageTitle(for: resolved)) {
             resolved.makeWidget()
         }
         syncPathAfterPush(value)
+    }
+
+    /// The title of a page pushed by value. SwiftUI (macOS) shows the
+    /// destination's .navigationTitle; a destination without one shows the
+    /// root page's title. The pushed value is never used (#155).
+    func pageTitle(for resolved: Win32ResolvedDestination) -> String {
+        resolved.title.isEmpty ? (entries.first?.title ?? "") : resolved.title
     }
 
     /// Pop the top view from the navigation stack.
@@ -542,7 +547,7 @@ extension NavigationLink: WinRenderable {
             let action = bindActionToCurrentEnvironment { [weak navCtx] in
                 guard let navCtx = navCtx,
                       let resolved = navCtx.destinationRegistry.resolve(value) else { return }
-                navCtx.push(title: resolved.title) { resolved.makeWidget() }
+                navCtx.push(title: navCtx.pageTitle(for: resolved)) { resolved.makeWidget() }
             }
             if label.isEmpty {
                 return createCustomLabelButton(label: labelView, action: action, context: context)

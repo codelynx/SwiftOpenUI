@@ -3030,8 +3030,8 @@ final class Win32RenderTests: XCTestCase {
         XCTAssertEqual(windowText(of: nav?.titleLabel), "Alpha")
     }
 
-    /// A destination without .navigationTitle gives the page no title: neither
-    /// the value ("42") nor the link's label.
+    /// A destination without .navigationTitle under an untitled root gives
+    /// the page no title: neither the value ("42") nor the link's label.
     func testValueLinkWithoutDestinationTitleHasNoTitle() {
         let ctx = testContext()
         let view = NavigationStack {
@@ -3047,6 +3047,31 @@ final class Win32RenderTests: XCTestCase {
         XCTAssertEqual(nav?.entries.count, 2)
         XCTAssertEqual(nav?.entries.last?.title, "")
         XCTAssertEqual(windowText(of: nav?.titleLabel), "")
+    }
+
+    /// A destination without .navigationTitle shows the root page's title,
+    /// as SwiftUI does on macOS: root "Navigation", then "Alpha", then an
+    /// untitled page reads "Navigation" again, never the value.
+    func testUntitledPushedPageShowsRootTitle() {
+        let ctx = testContext()
+        let view = NavigationStack {
+            Text("Root")
+                .navigationDestination(for: String.self) { value in
+                    TitledDetailView(item: value)
+                }
+                .navigationDestination(for: Int.self) { value in
+                    Text("Number \(value)")
+                }
+                .navigationTitle("Navigation")
+        }
+        let hwnd = winRenderView(view, in: ctx)!
+        let nav = navigationContext(of: hwnd)!
+        XCTAssertEqual(nav.entries.first?.title, "Navigation")
+
+        nav.pushValue(AnyHashable("Alpha"))
+        nav.pushValue(AnyHashable(42))
+        XCTAssertEqual(nav.entries.map(\.title), ["Navigation", "Alpha", "Navigation"])
+        XCTAssertEqual(windowText(of: nav.titleLabel), "Navigation")
     }
 
     /// NavigateAction and path pushes go through pushValue too; an
