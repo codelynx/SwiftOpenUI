@@ -3128,6 +3128,30 @@ final class Win32RenderTests: XCTestCase {
         XCTAssertEqual(stored.count, 1)
     }
 
+    /// A value link inside NavigationStack(path:) appends its value to the
+    /// path, as in SwiftUI; Back removes it.
+    func testValueLinkAppendsToBoundPath() {
+        let ctx = testContext()
+        var stored = NavigationPath()
+        let binding = Binding<NavigationPath>(get: { stored }, set: { stored = $0 })
+        let view = NavigationStack(path: binding) {
+            NavigationLink("Go to Alpha", value: "Alpha")
+                .navigationDestination(for: String.self) { value in
+                    TitledDetailView(item: value)
+                }
+        }
+        let hwnd = winRenderView(view, in: ctx)!
+        click(findFlatButton(in: hwnd, titled: "Go to Alpha"))
+
+        let nav = navigationContext(of: hwnd)
+        XCTAssertEqual(nav?.entries.count, 2)
+        XCTAssertEqual(nav?.entries.last?.title, "Alpha")
+        XCTAssertEqual(stored.count, 1)
+
+        nav?.pop()
+        XCTAssertEqual(stored.count, 0)
+    }
+
     /// An empty path shows only the root page.
     func testNavigationStackWithEmptyPathShowsRoot() {
         let ctx = testContext()

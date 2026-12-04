@@ -555,15 +555,13 @@ extension NavigationLink: WinRenderable {
         let hInst = context.hInstance
 
         if let value = pushValue {
-            // Value-based NavigationLink — resolve via destination registry,
-            // titled with the destination's .navigationTitle. It doesn't go
-            // through pushValue: syncing a path binding re-renders the
-            // parent, and the stack isn't rebuilt from the path, so the
-            // pushed page would be lost.
+            // Value-based NavigationLink — push the value, as GTK, a path
+            // binding and NavigateAction do: the registry resolves the
+            // destination and its title, and a bound path stays in sync.
+            // (Syncing re-renders the view that owns the path; the new stack
+            // pushes the path's values again.)
             let action = bindActionToCurrentEnvironment { [weak navCtx] in
-                guard let navCtx = navCtx,
-                      let resolved = navCtx.destinationRegistry.resolve(value) else { return }
-                navCtx.push(title: navCtx.pageTitle(for: resolved)) { resolved.makeWidget() }
+                navCtx?.pushValue(value)
             }
             if label.isEmpty {
                 return createCustomLabelButton(label: labelView, action: action, context: context)
