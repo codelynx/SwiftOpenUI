@@ -11,6 +11,11 @@ private var _webFallbackRetainedClosures: [JSClosure] = []
 /// late-bound closures (e.g. from timers) are correctly retained by the host.
 public func webMakeClosure(_ handler: @escaping ([JSValue]) -> JSValue) -> JSClosure {
     let host = WebViewHost.currentRebuilding
+    // The DOM calls this later, after rendering has restored the ambient
+    // environment: run it under the environment it was rendered in, so an
+    // action reading @Environment (navigate, dismiss, an injected object)
+    // sees its view's values. See deferred-callback-environment-binding.md.
+    let handler = webBindingRenderEnvironment(handler)
     let closure = JSClosure { args in
         if let host = host {
             return WebViewHost.withHost(host) { handler(args) }
@@ -20,6 +25,20 @@ public func webMakeClosure(_ handler: @escaping ([JSValue]) -> JSValue) -> JSClo
     }
     webRetainClosure(closure)
     return closure
+}
+
+/// Wraps a callback so it runs under the current (render-time) environment
+/// and restores the ambient one afterwards.
+func webBindingRenderEnvironment<Argument, Result>(
+    _ body: @escaping (Argument) -> Result
+) -> (Argument) -> Result {
+    let renderEnvironment = getCurrentEnvironment()
+    return { argument in
+        let ambient = getCurrentEnvironment()
+        setCurrentEnvironment(renderEnvironment)
+        defer { setCurrentEnvironment(ambient) }
+        return body(argument)
+    }
 }
 
 /// Retain a JSClosure so it lives as long as its DOM element.
