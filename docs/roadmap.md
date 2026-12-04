@@ -71,8 +71,8 @@ _Last reviewed: 2026-11-30 against `develop` @ `4afcacd`._
 
 ### Logical coordinates & DPI — in progress
 - D4: merged (PR #39, issue #18 closed). Still to check: a real drag between monitors at different scales. Known limits: nested child `@State`, focus, and scroll position (other than `OutlineGroup`'s) are not preserved, and an open D2D dropdown keeps the old scale until reopened
-- D5: Win32 150%/200% empirical capture verification — issue #19
-- D6: DPI capture tooling and reference captures under version control — issue #20; `screenshots/capture-windows.ps1` and `docs/evidence/dpi/` have landed, so this may be closeable
+- D5: Win32 150%/200% empirical capture verification — issue #19; 150% done (`150-d3a/`, `150-d3b/`), 200% still to capture with `Scripts/capture-dpi-baseline.ps1`
+- D6: done — `Scripts/capture-dpi-baseline.ps1` captures every example at the current scale into `docs/evidence/dpi/win32-<scale>/` with a `dimensions.csv`; 100% reference set in `win32-100/` (issue #20)
 - D8: done (PR #44, issue #21 closed). Not tested: GNOME's "Large Text" setting and X11 sessions
 - RFC #16 itself (`docs/proposals/dpi-scaling.md`, `docs/plans/dpi-scaling-breakdown.md`) is still unmerged, so the links to it from `logical-coordinates.md` do not resolve on `develop` (PR #16)
 
