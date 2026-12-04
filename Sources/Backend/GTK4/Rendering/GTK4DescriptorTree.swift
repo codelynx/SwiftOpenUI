@@ -931,14 +931,22 @@ public func gtkHookMutationSucceeded(_ result: GTK4HookResult) -> Bool {
 /// Check if a plan tree contains only reuse + supported in-place updates.
 /// Opaque composites (Body = Never, no describable conformance) with no
 /// described children are rejected — their child content is not captured
-/// in the descriptor, so we can't prove nothing changed inside.
+/// in the descriptor, so we can't prove nothing changed inside — unless the
+/// leaf records everything it shows as a `leafValue` (`Image`, `Label`) and
+/// that value is unchanged. Without that exception, one icon anywhere in a
+/// host disabled the narrow path for the whole host, and a Canvas next to
+/// it never redrew during a drag (#109).
 public func gtkCanApplyTextColorHostMutation(plan: GTK4DescriptorPlan) -> Bool {
     switch plan.kind {
     case .create, .replace:
         return false
     case .reuse:
         if plan.newDescriptor.kind == .composite && plan.children.isEmpty {
-            return false
+            guard let newValue = plan.newDescriptor.leafValue,
+                  newValue == plan.oldDescriptor?.leafValue else {
+                return false
+            }
+            return true
         }
         return plan.children.allSatisfy(gtkCanApplyTextColorHostMutation)
     case .update:
