@@ -632,6 +632,8 @@ extension ClipShapeView: WebRenderable {
         }
         wrapper.style = .string(css)
         _ = wrapper.appendChild(child)
+        // The clip takes its content's size, so it expands with it.
+        webAdoptFlexRoot(wrapper, child: child)
         return wrapper
     }
 }
@@ -642,6 +644,7 @@ extension ClippedView: WebRenderable {
         let wrapper = document.createElement("div")
         wrapper.style = .string("display: inline-block; overflow: hidden;")
         _ = wrapper.appendChild(child)
+        webAdoptFlexRoot(wrapper, child: child)
         return wrapper
     }
 }
@@ -2751,6 +2754,7 @@ extension CornerRadiusView: WebRenderable {
         let wrapper = document.createElement("div")
         wrapper.style = .string("display: inline-block; border-radius: \(radius)px; overflow: hidden;")
         _ = wrapper.appendChild(child)
+        webAdoptFlexRoot(wrapper, child: child)
         return wrapper
     }
 }
