@@ -1202,6 +1202,63 @@ private class WebDestinationRegistry {
     }
 }
 
+/// Collects the `.navigationTitle` of a page while it renders. Only the
+/// outermost title counts: the first one met, since a modifier renders
+/// before its content. Titles rendered outside a capture (a closure-based
+/// link's destination) are ignored.
+struct WebNavigationTitleCapture {
+    private var active = false
+    private var title: String?
+    private var saved: [(active: Bool, title: String?)] = []
+
+    mutating func begin() {
+        saved.append((active, title))
+        active = true
+        title = nil
+    }
+
+    mutating func record(_ navigationTitle: String) {
+        if active && title == nil { title = navigationTitle }
+    }
+
+    /// Ends the capture and returns the title found, if any.
+    mutating func end() -> String? {
+        let found = title
+        if let previous = saved.popLast() {
+            active = previous.active
+            title = previous.title
+        } else {
+            active = false
+            title = nil
+        }
+        return found
+    }
+}
+
+/// The title of a page pushed by value. SwiftUI (macOS 27.2.1) shows the
+/// destination's `.navigationTitle`; a destination without one shows the
+/// root's title, even above a titled page (root "Navigation", then
+/// "Alpha", then an untitled page: "Navigation"), never the value.
+func webPushedPageTitle(destinationTitle: String?, rootTitle: String) -> String {
+    destinationTitle ?? rootTitle
+}
+
+/// The root page's title: its `.navigationTitle`, or "Home" without one.
+func webRootPageTitle(_ captured: String?) -> String {
+    captured ?? "Home"
+}
+
+enum WebNavigationLinkAction: Equatable {
+    case pushValue(AnyHashable)
+    case pushDestination
+}
+
+/// What clicking a NavigationLink does: a link made with a value pushes
+/// the value; a link made with a destination pushes that view.
+func webNavigationLinkAction(pushValue: AnyHashable?) -> WebNavigationLinkAction {
+    pushValue.map(WebNavigationLinkAction.pushValue) ?? .pushDestination
+}
+
 /// Thread-local navigation context for the Web backend.
 /// Manages a stack of DOM elements with push/pop transitions and path binding sync.
 private class WebNavigationContext {
@@ -1217,6 +1274,8 @@ private class WebNavigationContext {
     /// Per-render toolbar configuration — set by ToolbarConfigurationView,
     /// consumed by ToolbarView, regardless of modifier order.
     var pendingToolbarConfig: ToolbarConfiguration?
+    /// Collects the `.navigationTitle` of the page being rendered.
+    var titleCapture = WebNavigationTitleCapture()
 
     init() {
         let doc = JSObject.global.document
@@ -1276,10 +1335,20 @@ private class WebNavigationContext {
         backButton.style = "display: inline-block; padding: 4px 8px; cursor: pointer;"
     }
 
-    /// Push a value from NavigationPath — resolves via destination registry.
+    /// Push a value (a value-based NavigationLink, NavigateAction or the
+    /// path), resolved through `.navigationDestination(for:)`. The page is
+    /// titled with the destination's `.navigationTitle`, never the value.
     func pushValue(_ value: AnyHashable) {
-        guard let element = destinationRegistry.resolve(value) else { return }
-        let title = "\(value)"
+        titleCapture.begin()
+        let resolved = destinationRegistry.resolve(value)
+        let destinationTitle = titleCapture.end()
+        guard let element = resolved else {
+            _ = JSObject.global.console.object?.warn?(
+                "SwiftOpenUI Web: no .navigationDestination for \(type(of: value.base)); nothing pushed.")
+            return
+        }
+        let title = webPushedPageTitle(destinationTitle: destinationTitle,
+                                       rootTitle: stack.first?.title ?? "")
         push(element: element, title: title)
         syncPathAfterPush(value)
     }
@@ -1350,11 +1419,6 @@ extension NavigationStack: WebRenderable {
         let previousCtx = _webCurrentNavContext
         _webCurrentNavContext = ctx
 
-        // Extract title from content if it has .navigationTitle
-        var title = "Home"
-        if let titled = content as? NavigationTitled {
-            title = titled.navigationTitle
-        }
 
         // Wire NavigateAction into the environment
         let prevEnv = getCurrentEnvironment()
@@ -1366,8 +1430,11 @@ extension NavigationStack: WebRenderable {
         )
         setCurrentEnvironment(env)
 
-        // Render root content
+        // Render root content, collecting its .navigationTitle wherever it
+        // is among the modifiers.
+        ctx.titleCapture.begin()
         let rootElement = webRenderView(content)
+        let title = webRootPageTitle(ctx.titleCapture.end())
         ctx.setRoot(element: rootElement, title: title)
 
         // Consume initial path if present
@@ -1396,6 +1463,17 @@ extension NavigationLink: WebRenderable {
         // Capture the nav context NOW (during render), not at click time
         let capturedCtx = _webCurrentNavContext
 
+        // A value-based link pushes its value, resolved through
+        // .navigationDestination(for:), as GTK does.
+        if case let .pushValue(value) = webNavigationLinkAction(pushValue: pushValue) {
+            let handler = webMakeClosure { _ in
+                capturedCtx?.pushValue(value)
+                return .undefined
+            }
+            button.onclick = .object(handler)
+            return button
+        }
+
         let handler = webMakeClosure { _ in
             guard let ctx = capturedCtx else { return .undefined }
             let prevCtx = _webCurrentNavContext
@@ -1423,7 +1501,8 @@ extension NavigationLink: WebRenderable {
 
 extension TitledView: WebRenderable {
     public func webCreateElement() -> JSValue {
-        webRenderView(content)
+        _webCurrentNavContext?.titleCapture.record(navigationTitle)
+        return webRenderView(content)
     }
 }
 
