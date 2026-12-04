@@ -3182,6 +3182,17 @@ extension SwiftOpenUI.Label: WebRenderable {
     }
 }
 
+/// What a DisclosureGroup's <summary> shows: its label view when it has one
+/// (the content:label: form, and OutlineGroup's parent rows), else its title.
+enum WebDisclosureSummary: Equatable {
+    case title(String)
+    case labelView
+}
+
+func webDisclosureSummary(title: String, hasLabelView: Bool) -> WebDisclosureSummary {
+    hasLabelView ? .labelView : .title(title)
+}
+
 extension DisclosureGroup: WebRenderable {
     public func webCreateElement() -> JSValue {
         let details = document.createElement("details")
@@ -3190,8 +3201,20 @@ extension DisclosureGroup: WebRenderable {
         }
 
         let summary = document.createElement("summary")
-        summary.textContent = .string(title)
-        summary.style = "cursor: pointer; font-weight: 600; padding: 4px 0;"
+        switch webDisclosureSummary(title: title, hasLabelView: labelView != nil) {
+        case .title(let text):
+            summary.textContent = .string(text)
+            summary.style = "cursor: pointer; font-weight: 600; padding: 4px 0;"
+        case .labelView:
+            // DisclosureGroup(content:label:), and every OutlineGroup parent
+            // row: the label view, beside the disclosure marker, as GTK4 and
+            // Win32 draw it.
+            summary.style = "cursor: pointer; padding: 4px 0;"
+            let label = document.createElement("span")
+            label.style = "display: inline-flex; vertical-align: middle;"
+            _ = label.appendChild(webRenderView(labelView!))
+            _ = summary.appendChild(label)
+        }
         _ = details.appendChild(summary)
 
         let contentDiv = document.createElement("div")
