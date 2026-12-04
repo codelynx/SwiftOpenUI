@@ -23,6 +23,13 @@ PRODUCTS=(
 WEB_EXAMPLES="web/examples"
 mkdir -p "$WEB_EXAMPLES"
 
+# File-backed images are loaded by URL relative to the page, so serve the
+# package Resources/ beside the example pages, as web/run.sh does.
+if [[ -d Resources ]]; then
+    rm -rf "$WEB_EXAMPLES/Resources"
+    cp -R Resources "$WEB_EXAMPLES/Resources"
+fi
+
 for product in $PRODUCTS; do
     echo "Building $product for Wasm..."
     swift package --swift-sdk swift-6.2.4-RELEASE_wasm js --product "$product" 2>&1 | tail -1
