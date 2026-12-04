@@ -201,6 +201,13 @@ public class Win32ViewHost: AnyViewHost, DependencyTrackingHost {
     }
 
     /// Schedule a coalesced rebuild via PostMessage.
+    /// True between `scheduleRebuild()` and the rebuild running.
+    var isRebuildScheduled: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return scheduled
+    }
+
     public func scheduleRebuild() {
         lock.lock()
         let currentAnim = getCurrentAnimation()
