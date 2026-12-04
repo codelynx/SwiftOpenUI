@@ -1,32 +1,34 @@
-# RFC: Stepper shows its label and −/+, not its value
+# RFC: What should Stepper show?
 
-> **Status: request for comment (revision 1, 2026-12-03).** Measured on
+> **Status: request for comment (revision 2, 2026-12-03).** Measured on
 > `develop` @ `8cd96bc`, Windows 11 (aarch64), Swift 6.2.4. Tracks #96.
+> No option is chosen; this RFC collects the options and their costs.
+>
+> **Revision 1** argued for one option (dropping the value readout).
+> Revision 2 sets out all the options side by side, without choosing.
 
 ## Summary
 
-SwiftUI's `Stepper(_:value:in:step:)` shows a label and a −/+ control. It
-shows no value. An app that wants the value on screen puts it in the label,
-for example `Stepper("Count: \(count)", value: $count)`.
-
-All three SwiftOpenUI backends that render `Stepper` add a value readout.
-Each one formats it differently, and two of them get it wrong (#96):
+The three SwiftOpenUI backends that render `Stepper` disagree about what it
+shows and how. Each adds a value readout next to the −/+ control, and each
+formats it its own way. Two of them get it wrong (#96):
 
 - Win32 shows an `Int` stepper's 3 as "3.0".
 - Web shows a fractional stepper's 2.5 as "2".
 
-With a label like `"Count: \(count)"`, every backend shows the value twice.
+SwiftUI's default `Stepper` shows no value at all, only a label and the −/+
+control. An app that wants the value on screen puts it in the label, as in
+`Stepper("Count: \(count)", value: $count)`. On SwiftOpenUI that label shows
+the value twice.
 
-This RFC proposes that the default `Stepper` render only its label and
-−/+ on every backend, as SwiftUI does. That removes the readout, the
-formatting question and the duplication together. A visible value
-belongs to SwiftUI's `format:` initializers, which are out of scope here.
+The question for reviewers: what should `Stepper` show, and who decides how
+its value is formatted?
 
 ## What each backend does today
 
-Core keeps every stepper's value as `Binding<Double>`. The `Int`
-initializer wraps its binding (`Sources/SwiftOpenUI/Views/Stepper.swift`),
-so no backend can tell an integer stepper from a fractional one.
+Core keeps every stepper's value as `Binding<Double>`. The `Int` initializer
+wraps its binding (`Sources/SwiftOpenUI/Views/Stepper.swift`), so no backend
+can tell an integer stepper from a fractional one.
 
 | Backend | Renders | Value formatting | `Int`, value 3 | `Double`, step 0.5, value 2.5 | Source |
 | --- | --- | --- | --- | --- | --- |
@@ -36,13 +38,13 @@ so no backend can tell an integer stepper from a fractional one.
 | Android | not rendered | — | — | — | — |
 
 The Win32 `Int` row was captured at 200% in PR #95
-(`docs/evidence/dpi/win32-200/button-fonts/controls-after.png`, Stepper
-row). The GTK4 and Web rows come from reading the code and the GTK
-documentation; they were not run.
+(`docs/evidence/dpi/win32-200/button-fonts/controls-after.png`, Stepper row).
+The GTK4 and Web rows come from reading the code and the GTK documentation;
+they were not run.
 
 No example uses `Stepper`. The only backend test is
-`Win32RenderTests.testStepperCreatesContainer`, which counts at least
-three child windows ("label + value + buttons").
+`Win32RenderTests.testStepperCreatesContainer`, which counts at least three
+child windows ("label + value + buttons").
 
 ## What SwiftUI does
 
@@ -52,75 +54,102 @@ three child windows ("label + value + buttons").
 | `Stepper(_:onIncrement:onDecrement:onEditingChanged:)` | the same, without a binding |
 | `Stepper(_:value:in:step:format:)` and `Stepper(value:step:format:label:)` (iOS 16, macOS 13) | adds the value, formatted by a `FormatStyle` |
 
-SwiftOpenUI implements only the first. Its renders match none of these:
-each adds a value that the first initializer doesn't show.
+SwiftOpenUI implements only the first. All three of its renders add a value
+that this initializer doesn't show.
 
-## Proposal
+## Options
 
-### 1. Render label and −/+ only
+### A. Match SwiftUI: label and −/+ only
 
-| Backend | Change |
-| --- | --- |
-| Win32 | Remove the value STATIC. The row becomes label, −, +. Move the buttons left by the readout's 44 pt and shrink the container width to match. |
-| Web | Remove the value `span`. |
-| GTK4 | Replace `GtkSpinButton` with two buttons in a box with the `linked` style class, GNOME's usual −/+ pair. The spin button's entry is a value readout that can also be typed into; it belongs to the `format:` variant (section 3). |
+Every backend drops its readout. Win32 removes the value STATIC, Web the value
+span. GTK4 replaces `GtkSpinButton` with two buttons in a `linked` box.
 
-Behaviour stays the same: − and + still clamp to the range and step by
-`step`.
+- **For:** looks the same as SwiftUI and as an app's macOS build. The
+  formatting question goes away, and so does the doubled value.
+- **Against:** an app that relied on the readout must move the value into
+  its label. GTK4 gives up its native number widget. A user can no longer
+  type a value on GTK4.
+- **Cost:** smallest. Three render changes and their tests.
 
-### 2. Disable − and + at the range ends
+### B. Keep the readout, format it the same way everywhere
 
-SwiftUI disables the decrement half of the control at the lower bound
-and the increment half at the upper bound. Today Win32 and Web keep both
-buttons enabled and clamp silently; GTK4's spin button already greys them.
-With no readout, a button that does nothing gives no feedback, so this
-belongs in the same change. When the value changes, the next render sets
-each button's enabled state from the value and the range.
+Core records whether a stepper is integral, or its step's precision. Every
+backend formats the value from that, the way GTK4 does now.
 
-### 3. Out of scope: `format:`
+- **For:** fixes #96 directly, and the value stays visible without any change
+  to apps.
+- **Against:** the readout still isn't in SwiftUI, so the doubled value stays
+  and apps look different from their macOS build. Adds state to core that
+  SwiftUI's API doesn't have.
+- **Cost:** a small core change plus the Win32 and Web formatting.
 
-The `format:` initializers are where a visible value belongs. They need a
-`FormatStyle`-like type in core, and that is a larger design. When they
-come, core should carry the format, so each backend shows one formatted
-string instead of choosing its own formatting. That fixes the cause of
-#96, not just its symptoms. GTK4's spin button is the natural render for
+### C. A now, and a readout later through `format:`
+
+Option A for the existing initializer. Later, add the `format:` initializers,
+which carry a `FormatStyle`-like value in core so that every backend shows
+one formatted string. GTK4's spin button would be the natural render for
 that variant.
 
-### 4. Tests and docs
+- **For:** matches SwiftUI for both kinds of stepper, and when a readout
+  exists, core owns its formatting, so #96 can't come back.
+- **Against:** needs a format type in core, which is a bigger design. Core
+  has no `FormatStyle` yet, and `TextField(value:format:)` would want the
+  same type. Until then there's no way to get
+  a readout.
+- **Cost:** A now, plus a separate RFC for formats.
 
-- Win32: change `testStepperCreatesContainer` to expect exactly three
-  children: label, −, +. Add tests that − is disabled at the lower bound
-  and + at the upper bound, and that a click clamps.
-- GTK4 and Web: add the same structure and bounds tests, which neither
-  backend has today.
-- Update the `Stepper` row in `docs/architecture/swiftui-parity-matrix.md`
-  and `docs/api/implementation-tracker/views.md`. Its note becomes "label
-  + −/+ (no value readout, as in SwiftUI)".
-- Add a `Stepper` to a parity example, with its value in the label, so
-  the captures cover it.
+### D. Use an editable value field everywhere
 
-## Alternatives
+Follow GTK4: every backend shows an editable number field with −/+ (a Win32
+EDIT with an up-down control, a Web `<input type="number">`).
 
-**Keep the readout and fix its formatting.** Core would record whether a
-stepper is integral (or record its step's precision), and Win32 and Web
-would format the way GTK4 does. That fixes #96. But it keeps an extra
-readout that SwiftUI doesn't have, so a typical label still shows the
-value twice, and apps written against SwiftUI look different here.
+- **For:** one model everywhere, and a native widget on each platform.
+- **Against:** goes furthest from SwiftUI's default stepper, which can't be
+  typed into. Typed input brings parsing, validation and focus questions.
+- **Cost:** largest.
 
-**Keep GTK4's spin button.** It's the native GTK widget for a number. But
-it is a typed-in field, which SwiftUI's default stepper isn't, and it
-keeps the duplicate value. Under this RFC it moves to the `format:`
-variant.
+### Comparison
 
-## Open questions
+| | Matches SwiftUI | Fixes #96 | Doubled value with `"Count: \(n)"` | Core change | Backend changes |
+| --- | --- | --- | --- | --- | --- |
+| A | yes | removes the readout | no | none | GTK4, Win32, Web |
+| B | no | yes | yes | integral flag or precision | Win32, Web |
+| C | yes, both initializers | removes it now; core-owned later | no | format type, later | as A, then per format |
+| D | no | yes, if parsing is shared | yes | precision, parsing | all three |
 
-1. Should Win32 draw the −/+ pair as one segmented D2D control, like the
-   segmented Picker and closer to iOS, rather than two native BUTTONs?
-   This RFC keeps the BUTTONs, which PR #95 just fixed for DPI, and leaves
-   the restyle to a later change.
-2. Should `Stepper(_:onIncrement:onDecrement:)` be added in the same
-   change? It needs no binding and no range, so the bounds rule in
-   section 2 wouldn't apply. It's independent, so this RFC leaves it out.
-3. Does macOS SwiftUI disable the arrows at the range ends the way iOS
-   disables the segments? This needs checking on a Mac before section 2
-   is final.
+## A related question: disable − and + at the range ends?
+
+UIKit's stepper (iOS) disables its decrement half at the lower bound and its
+increment half at the upper bound. GTK4's spin button greys its buttons the
+same way. Win32 and Web keep both buttons enabled and clamp silently. This
+fits any option. Without a readout (A, C) a dead button gives no feedback at
+all, so it matters most there. Whether macOS does the same for its arrows has
+not been checked.
+
+## Tests and docs, whichever option
+
+- Win32: `testStepperCreatesContainer` asserts the child count, which
+  changes under A and C.
+- GTK4 and Web have no Stepper test. Each needs structure and clamping tests,
+  and bounds tests if the buttons are disabled.
+- The `Stepper` row in `docs/architecture/swiftui-parity-matrix.md` and
+  `docs/api/implementation-tracker/views.md` describes the current renders
+  and needs updating.
+- No example uses `Stepper`. Adding one to a parity example would put it in
+  the captures.
+
+## Questions for reviewers
+
+1. Which option: A, B, C or D? Or another?
+2. Is matching SwiftUI's default look worth GTK4 losing its spin button, or
+   should native widgets win on each platform?
+3. Should − and + be disabled at the range ends? What does macOS SwiftUI do?
+4. If a readout is kept (B, D), who owns its formatting, core or each backend?
+5. Should `Stepper(_:onIncrement:onDecrement:)` be part of this work, or
+   separate?
+
+## Author's lean (not a decision)
+
+C, with the range-end rule, because it keeps SwiftOpenUI's behaviour
+predictable from SwiftUI's. That leans on SwiftUI parity being the priority;
+if native look on each platform matters more, D or B is the better fit.
