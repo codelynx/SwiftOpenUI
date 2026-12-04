@@ -34,7 +34,7 @@ Summary: 89 total, 54 implemented, 0 partial, 35 missing.
 | `RenameButton` | Both | iOS, macOS 13, tvOS 16, visionOS 1 | Current | Missing | `-` | - |
 | `ShareLink` | Both | iOS, macOS 13, watchOS 9, visionOS 1 | Current | Missing | `-` | - |
 | `Slider` | Both | iOS, macOS 10.15, watchOS 6, visionOS 1 | Current | Implemented | `Sources/SwiftOpenUI/Views/Slider.swift` | Debounced on GTK4; container subclass on Win32; Web range input |
-| `Stepper` | Both | iOS, macOS 10.15, watchOS 9, visionOS 1 | Current | Implemented | `Sources/SwiftOpenUI/Views/Stepper.swift` | GTK: SpinButton; Win32: label+buttons; Web: -/+ buttons |
+| `Stepper` | Both | iOS, macOS 10.15, watchOS 9, visionOS 1 | Current | Implemented | `Sources/SwiftOpenUI/Views/Stepper.swift` | Label and −/+ only, no value readout (as in SwiftUI); the button that can't move the value is disabled at a range end. GTK: linked buttons; Win32: native BUTTONs; Web: buttons. `format:` initializers not yet (RFC `docs/proposals/stepper-value-display.md`) |
 | `Toggle` | Both | iOS, macOS 10.15, watchOS 6, tvOS 13, visionOS 1 | Current | Implemented | `Sources/SwiftOpenUI/Views/Toggle.swift` | GtkCheckButton / Win32 checkbox / Web checkbox |
 
 ## Indicators

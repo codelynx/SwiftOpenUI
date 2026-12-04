@@ -42,7 +42,7 @@ Last updated: 2026-04-28
 | SecureField | Y | Y | Y | Y | Y | Y | GTK: PasswordEntry; Win32: EDIT+ES_PASSWORD; Web: password input |
 | TextEditor | Y | Y | Y | Y | Y | Y | GTK: TextView+ScrolledWindow; Win32: EDIT+ES_MULTILINE; Web: textarea |
 | ProgressView | Y | Y | Y | Y | Y | Y | GTK: GtkProgressBar; Win32: msctls_progress32; Web: progress element |
-| Stepper | Y | Y | Y | Y | Y | - | GTK: SpinButton; Win32: label+buttons; Web: -/+ buttons |
+| Stepper | Y | Y | Y | Y | Y | - | Label and −/+ only, no value readout (as in SwiftUI); the button that can't move the value is disabled at a range end. GTK: linked buttons; Win32: native BUTTONs; Web: buttons. `format:` initializers not yet (RFC `docs/proposals/stepper-value-display.md`) |
 | Label | Y | Y | Y | Y | Y | - | GTK: icon+text; Win32/Web: text with icon placeholder |
 | Link | Y | Y | Y | Y | Y | - | GTK: LinkButton; Win32: ShellExecuteW; Web: anchor tag |
 | TabView | Y | Y | Y | Y | Y | - | GTK: Stack+Switcher; Win32: button bar; Web: tab bar+panels |
