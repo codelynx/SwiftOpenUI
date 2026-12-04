@@ -13,7 +13,7 @@
 The Win32 backend gained a native `OutlineGroup` tree renderer
 (`Win32OutlineTree.swift`), a Direct2D dropdown `Picker`
 (`Win32DropdownPicker.swift`), and a `WinMeasurable` intrinsic-sizing
-protocol (`Win32Measure.swift`). Four follow-ups were filed; #1 and #2 are resolved.
+protocol (`Win32Measure.swift`). Four follow-ups were filed; #1–#3 are resolved.
 
 ## 1. OutlineGroup expansion state resets on an ancestor structural rebuild
 
@@ -81,6 +81,17 @@ trade-off: a `.font()` **size** is ignored for icons — they keep their
   re-size the control (then let the parent re-layout). Lifetime: update the
   control's `FontCleanupInfo` so the resized font is freed and the previous
   one isn't leaked (this runs on every ancestor rebuild).
+- **Resolved (2026-10-16).** `applyFontRecursively` now hands icon-locked
+  controls to `applyFontSizeToIcon`, which re-creates the Material Symbols
+  font at the `.font()` size, resizes the glyph box, and swaps the icon's
+  `FontCleanupInfo` (the previous HFONT is released). As in SwiftUI,
+  `.imageScale` scales relative to the font: the icon records its scale as a
+  ratio to `.medium` on the lock prop. Tests: `Win32IconFontTests`; checked
+  visually in a temporary `ParityMaterialSymbols` row (12/24/48pt glyphs,
+  `.large` at 48pt, next to 48pt text). Not verified: layout of a stack
+  whose `.font()` resizes its icons after the stack captured its children's
+  natural sizes (`StackLayoutInfo.naturalSizes`) — the same path text
+  under a container `.font()` already takes.
 
 ## 4. `WinMeasurable` adoption + missing Win32 tests
 

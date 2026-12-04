@@ -3225,19 +3225,12 @@ extension FontModifiedView: WinRenderable {
     }
 }
 
-/// Marks a control whose font must not be overwritten by an ancestor
-/// `.font()` modifier — e.g. a Material Symbols glyph, which carries the
-/// bundled icon font. Without this, `applyFontRecursively` would push a
-/// Segoe UI font onto the glyph control and its icon codepoint would
-/// render as `notdef` (a stray dot/box).
-///
-/// Trade-off: a `.font()` *size* applied to an icon is therefore NOT scaled
-/// on Win32 — the glyph keeps its `.imageScale`-derived size rather than
-/// growing/shrinking to the font. This is deliberate (correct glyph at a
-/// sensible size beats a notdef box at the requested size). Icons should be
-/// sized with `.imageScale`; honoring `.font()` size on icons (re-create the
-/// glyph font in the Material family at the requested size *and* re-size the
-/// control) is a tracked follow-up.
+/// Marks a Material Symbols glyph control, whose font must stay in the
+/// bundled icon family: pushing an ancestor `.font()`'s Segoe UI font onto
+/// it would render the icon codepoint as `notdef` (a stray dot/box).
+/// `applyFontRecursively` instead takes only the font's *size* for these
+/// controls (`applyFontSizeToIcon`). The prop's value is the icon's
+/// `.imageScale` relative to `.medium`, in permille.
 let iconFontLockedPropName: UnsafePointer<WCHAR> = {
     "SwiftUIIconFontLocked".withCString(encodedAs: UTF16.self) { ptr in
         let len = wcslen(ptr) + 1
@@ -3250,9 +3243,12 @@ let iconFontLockedPropName: UnsafePointer<WCHAR> = {
 /// Apply WM_SETFONT to an HWND and all its descendants.
 /// Re-measures text-bearing controls so layout picks up the new size.
 private func applyFontRecursively(hwnd: HWND, hfont: HFONT) {
-    // Skip icon controls: their bundled Material Symbols font must survive
-    // an enclosing `.font()` (else the glyph becomes a notdef dot).
-    if GetPropW(hwnd, iconFontLockedPropName) == nil {
+    // Icon controls keep their Material Symbols font (else the glyph
+    // becomes a notdef dot) and take only the size.
+    if let ratio = GetPropW(hwnd, iconFontLockedPropName) {
+        applyFontSizeToIcon(hwnd, hfont: hfont,
+                            scaleRatio: Double(Int(bitPattern: ratio)) / 1000)
+    } else {
         SendMessageW(hwnd, UINT(WM_SETFONT), WPARAM(UInt(bitPattern: hfont)), 1)
         remeasureControlIfNeeded(hwnd: hwnd, hfont: hfont)
     }
@@ -3262,6 +3258,59 @@ private func applyFontRecursively(hwnd: HWND, hfont: HFONT) {
         applyFontRecursively(hwnd: c, hfont: hfont)
         child = GetWindow(c, UINT(GW_HWNDNEXT))
     }
+}
+
+/// Subclass id of the icon font's `FontCleanupInfo` on a glyph control.
+private let iconFontCleanupSubclassID: UINT_PTR = 21
+
+/// Creates the bundled Material Symbols font at `pixelHeight`.
+private func createMaterialSymbolsFont(pixelHeight: Int32) -> HFONT? {
+    MaterialSymbolsResources.roundedRegularFamilyName.withCString(encodedAs: UTF16.self) { namePtr in
+        CreateFontW(
+            -pixelHeight, 0, 0, 0,
+            FW_REGULAR,
+            0, 0, 0,
+            DWORD(DEFAULT_CHARSET),
+            DWORD(OUT_DEFAULT_PRECIS),
+            DWORD(CLIP_DEFAULT_PRECIS),
+            DWORD(CLEARTYPE_QUALITY),
+            DWORD(DEFAULT_PITCH) | DWORD(FF_DONTCARE),
+            namePtr
+        )
+    }
+}
+
+/// Glyph box for a Material Symbols font of `pixelHeight`: the font height
+/// plus a little room, or the glyph is cropped.
+private func materialSymbolBoxSize(pixelHeight: Int32, for hwnd: HWND) -> Int32 {
+    pixelHeight + px(4, for: hwnd)
+}
+
+/// Sizes an icon glyph to an enclosing `.font()`: as in SwiftUI, the font
+/// sets the symbol size and `.imageScale` scales relative to it. The glyph
+/// font is re-created in the Material Symbols family at that size, the
+/// control is resized to fit, and the previous icon font is freed.
+private func applyFontSizeToIcon(_ hwnd: HWND, hfont: HFONT, scaleRatio: Double) {
+    var logFont = LOGFONTW()
+    guard GetObjectW(hfont, Int32(MemoryLayout<LOGFONTW>.size), &logFont) != 0 else { return }
+    let pixelHeight = Int32((Double(abs(logFont.lfHeight)) * scaleRatio).rounded())
+    guard pixelHeight > 0, let iconFont = createMaterialSymbolsFont(pixelHeight: pixelHeight) else { return }
+
+    SendMessageW(hwnd, UINT(WM_SETFONT), WPARAM(UInt(bitPattern: iconFont)), 1)
+
+    // Swap the cleanup refdata to the new font, then release the old one
+    // (its deinit deletes the previous HFONT, no longer selected anywhere).
+    var oldRef: DWORD_PTR = 0
+    let hadOld = GetWindowSubclass(hwnd, fontCleanupProc, iconFontCleanupSubclassID, &oldRef)
+    let info = FontCleanupInfo(hfont: iconFont)
+    SetWindowSubclass(hwnd, fontCleanupProc, iconFontCleanupSubclassID,
+                      DWORD_PTR(UInt(bitPattern: Unmanaged.passRetained(info).toOpaque())))
+    if hadOld, oldRef != 0 {
+        Unmanaged<FontCleanupInfo>.fromOpaque(UnsafeMutableRawPointer(bitPattern: UInt(oldRef))!).release()
+    }
+
+    let size = materialSymbolBoxSize(pixelHeight: pixelHeight, for: hwnd)
+    SetWindowPos(hwnd, nil, 0, 0, size, size, UINT(SWP_NOZORDER | SWP_NOMOVE))
 }
 
 /// Prevents HFONT leak — DeleteObject on WM_NCDESTROY.
@@ -4456,24 +4505,10 @@ extension Image: WinRenderable {
         // `.imageScale(.large)` produces visually comparable glyphs.
         let dpiScale = dpiScaleFactor(for: context.parent)
         let pixelHeight = Int32(Double(scale.pointSize) * dpiScale)
-
-        let family = MaterialSymbolsResources.roundedRegularFamilyName
-        let hfont = family.withCString(encodedAs: UTF16.self) { namePtr in
-            CreateFontW(
-                -pixelHeight, 0, 0, 0,
-                FW_REGULAR,
-                0, 0, 0,
-                DWORD(DEFAULT_CHARSET),
-                DWORD(OUT_DEFAULT_PRECIS),
-                DWORD(CLIP_DEFAULT_PRECIS),
-                DWORD(CLEARTYPE_QUALITY),
-                DWORD(DEFAULT_PITCH) | DWORD(FF_DONTCARE),
-                namePtr
-            )
-        }
+        let hfont = createMaterialSymbolsFont(pixelHeight: pixelHeight)
 
         // Box must track the DPI-scaled font height or the glyph is cropped.
-        let size = Int32(Double(scale.pointSize) * dpiScale) + Int32((4 * dpiScale).rounded())
+        let size = materialSymbolBoxSize(pixelHeight: pixelHeight, for: context.parent)
         // SS_CENTER | SS_CENTERIMAGE center the glyph within its box so the
         // icon sits centered rather than top-left.
         let hwnd = glyph.withCString(encodedAs: UTF16.self) { wstr in
@@ -4488,12 +4523,14 @@ extension Image: WinRenderable {
         if let hwnd = hwnd, let hfont = hfont {
             SendMessageW(hwnd, UINT(WM_SETFONT),
                          WPARAM(UInt(bitPattern: hfont)), 1)
-            // Protect this icon's Material Symbols font from an enclosing
-            // `.font()` modifier (see applyFontRecursively).
-            SetPropW(hwnd, iconFontLockedPropName, HANDLE(bitPattern: 1))
+            // Keep this icon in the Material Symbols family under an
+            // enclosing `.font()`, which then sets only its size; record the
+            // image scale relative to .medium (see applyFontRecursively).
+            let ratio = Double(scale.pointSize) / Double(ImageScale.medium.pointSize)
+            SetPropW(hwnd, iconFontLockedPropName, HANDLE(bitPattern: Int((ratio * 1000).rounded())))
             let info = FontCleanupInfo(hfont: hfont)
             let ptr = Unmanaged.passRetained(info).toOpaque()
-            SetWindowSubclass(hwnd, fontCleanupProc, 21,
+            SetWindowSubclass(hwnd, fontCleanupProc, iconFontCleanupSubclassID,
                               DWORD_PTR(UInt(bitPattern: ptr)))
         }
         return hwnd
