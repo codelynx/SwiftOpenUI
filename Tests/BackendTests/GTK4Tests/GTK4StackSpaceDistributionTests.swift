@@ -1,0 +1,132 @@
+import XCTest
+import SwiftOpenUI
+@testable import BackendGTK4
+import CGTK
+import CGTKBridge
+
+/// #131: GTK stacks split their length as SwiftUI does (core's
+/// `distributeStackSpace`). Cases are numbered as in core's
+/// StackSpaceDistributionTests; each stack is allocated on real widgets,
+/// 400 wide (600 tall for the VStack), and the children's frames are read
+/// back from GTK.
+final class GTK4StackSpaceDistributionTests: XCTestCase {
+    override class func setUp() {
+        super.setUp()
+        if gtk_is_initialized() == 0 { _ = gtk_init_check() }
+    }
+
+    /// 1: F80, Color, Spacer, F60: the Spacer keeps its 8.
+    func testFixedColorSpacerFixed() throws {
+        let widths = try lengths(HStack(spacing: 0) {
+            Text("F").frame(width: 80)
+            Color.blue
+            Spacer()
+            Text("F").frame(width: 60)
+        })
+        XCTAssertEqual(widths, [80, 252, 8, 60])
+    }
+
+    /// 2: two Colors split what the Spacer's 8 leaves.
+    func testTwoColorsAndSpacer() throws {
+        let widths = try lengths(HStack(spacing: 0) { Color.red; Color.blue; Spacer() })
+        XCTAssertEqual(widths, [196, 196, 8])
+    }
+
+    /// 4: a Spacer keeps its own minLength.
+    func testSpacerMinLength50() throws {
+        let widths = try lengths(HStack(spacing: 0) { Color.blue; Spacer(minLength: 50) })
+        XCTAssertEqual(widths, [350, 50])
+    }
+
+    /// 6: a capped Color leaves the rest to the Spacer.
+    func testCappedColorLeavesRestToSpacer() throws {
+        let widths = try lengths(HStack(spacing: 0) { Color.blue.frame(maxWidth: 100); Spacer() })
+        XCTAssertEqual(widths, [100, 300])
+    }
+
+    /// 9: default spacing adds no gap beside a Spacer.
+    func testDefaultSpacingNoGapBesideSpacer() throws {
+        let widths = try lengths(HStack { Color.blue; Spacer() })
+        XCTAssertEqual(widths, [392, 8])
+    }
+
+    /// 11: case 2 as a VStack, 600 tall.
+    func testTwoColorsAndSpacerVertical() throws {
+        let heights = try lengths(VStack(spacing: 0) { Color.red; Color.blue; Spacer() },
+                                  width: 400, height: 600, horizontal: false)
+        XCTAssertEqual(heights, [296, 296, 8])
+    }
+
+    /// The spacing still applies between two children that aren't Spacers.
+    func testSpacingKeptBetweenNonSpacers() throws {
+        let frames = try childFrames(HStack(spacing: 10) { Color.red; Color.blue; Spacer() },
+                                     width: 400, height: 100)
+        // 400 - 10 between the Colors - 8 for the Spacer = 382, split.
+        XCTAssertEqual(frames.map(\.width), [191, 191, 8])
+        XCTAssertEqual(frames.map(\.x), [0, 201, 392])
+    }
+
+    /// A Spacer's minLength counts in the stack's own natural width, with
+    /// no spacing beside it.
+    func testNaturalWidthCountsSpacerMinLength() throws {
+        let root = try render(HStack { Text("A").frame(width: 30); Spacer(minLength: 20); Text("B").frame(width: 30) })
+        defer { g_object_unref(gpointer(root)) }
+        var natural: gint = 0
+        gtk_widget_measure(root, GTK_ORIENTATION_HORIZONTAL, -1, nil, &natural, nil, nil)
+        XCTAssertEqual(natural, 80)
+    }
+
+    /// Changing minLength isn't reused in place: the planner sees new props.
+    func testMinLengthChangeIsNotReused() {
+        let old = gtkRetainDescriptorTree(gtkIdentifyDescriptorTree(
+            gtkDescribeView(HStack { Color.blue; Spacer() })))
+        let plan = gtkPlanDescriptorTree(
+            old: old, new: gtkIdentifyDescriptorTree(gtkDescribeView(HStack { Color.blue; Spacer(minLength: 50) })))
+        XCTAssertFalse(gtkCanApplyTextColorHostMutation(plan: plan))
+    }
+
+    // MARK: - Helpers
+
+    private func render<V: View>(_ view: V) throws -> UnsafeMutablePointer<GtkWidget> {
+        guard gtk_is_initialized() != 0 else {
+            throw XCTSkip("GTK could not initialize in this environment.")
+        }
+        let widget = widgetFromOpaque(gtkRenderView(view))
+        g_object_ref_sink(gpointer(widget))
+        return widget
+    }
+
+    private func lengths<V: View>(_ view: V, width: Int = 400, height: Int = 100,
+                                  horizontal: Bool = true) throws -> [Int] {
+        try childFrames(view, width: width, height: height)
+            .map { horizontal ? $0.width : $0.height }
+    }
+
+    /// Allocate the stack at `width` x `height` and read back its children's
+    /// frames, relative to the stack.
+    private func childFrames<V: View>(_ view: V, width: Int, height: Int) throws
+        -> [(x: Int, y: Int, width: Int, height: Int)] {
+        let root = try render(view)
+        defer { g_object_unref(gpointer(root)) }
+        var mw: gint = 0, mh: gint = 0
+        gtk_widget_measure(root, GTK_ORIENTATION_HORIZONTAL, -1, &mw, nil, nil, nil)
+        gtk_widget_measure(root, GTK_ORIENTATION_VERTICAL, gint(width), &mh, nil, nil, nil)
+        gtk_widget_allocate(root, gint(width), gint(height), -1, nil)
+
+        // The stack is the first widget with more than one child.
+        var stack = root
+        while let only = gtk_widget_get_first_child(stack), gtk_widget_get_next_sibling(only) == nil {
+            stack = only
+        }
+        var frames: [(x: Int, y: Int, width: Int, height: Int)] = []
+        var child = gtk_widget_get_first_child(stack)
+        while let c = child {
+            var b = graphene_rect_t()
+            XCTAssertNotEqual(gtk_widget_compute_bounds(c, stack, &b), 0)
+            frames.append((Int(b.origin.x.rounded()), Int(b.origin.y.rounded()),
+                           Int(b.size.width.rounded()), Int(b.size.height.rounded())))
+            child = gtk_widget_get_next_sibling(c)
+        }
+        return frames
+    }
+}
