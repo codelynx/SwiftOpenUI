@@ -2489,6 +2489,9 @@ extension ProgressView: WebRenderable {
 }
 
 extension Stepper: WebRenderable {
+    /// SwiftUI's `Stepper(_:value:in:step:)`: the label and a −/+ pair, with
+    /// no value readout (RFC `docs/proposals/stepper-value-display.md`,
+    /// option C). The button that can't move the value is disabled.
     public func webCreateElement() -> JSValue {
         let disabled = webIsDisabled()
         let container = document.createElement("div")
@@ -2506,33 +2509,40 @@ extension Stepper: WebRenderable {
 
         let minus = document.createElement("button")
         minus.textContent = "-"
-        minus.style = .string("width: 28px; height: 28px; cursor: \(disabled ? "default" : "pointer");")
-        if disabled { minus.disabled = .boolean(true) }
+        minus.style = "width: 28px; height: 28px;"
+        let plus = document.createElement("button")
+        plus.textContent = "+"
+        plus.style = "width: 28px; height: 28px;"
+
+        // Disable the direction that can't change the value; `.disabled`
+        // disables both.
+        let updateEnabled = {
+            let v = binding.wrappedValue
+            minus.disabled = .boolean(disabled || v <= rng.lowerBound)
+            plus.disabled = .boolean(disabled || v >= rng.upperBound)
+        }
+        updateEnabled()
+
         let minusHandler = webMakeClosure { _ in
             let newVal = max(rng.lowerBound, binding.wrappedValue - stp)
-            binding.wrappedValue = newVal
+            if newVal != binding.wrappedValue { binding.wrappedValue = newVal }
+            updateEnabled()
             return .undefined
         }
         minus.onclick = .object(minusHandler)
-
-        let display = document.createElement("span")
-        display.textContent = .string("\(Int(value.wrappedValue))")
-        display.style = "min-width: 24px; text-align: center;"
-
-        let plus = document.createElement("button")
-        plus.textContent = "+"
-        plus.style = .string("width: 28px; height: 28px; cursor: \(disabled ? "default" : "pointer");")
-        if disabled { plus.disabled = .boolean(true) }
         let plusHandler = webMakeClosure { _ in
             let newVal = min(rng.upperBound, binding.wrappedValue + stp)
-            binding.wrappedValue = newVal
+            if newVal != binding.wrappedValue { binding.wrappedValue = newVal }
+            updateEnabled()
             return .undefined
         }
         plus.onclick = .object(plusHandler)
 
-        _ = container.appendChild(minus)
-        _ = container.appendChild(display)
-        _ = container.appendChild(plus)
+        let pair = document.createElement("div")
+        pair.style = "display: flex; gap: 2px;"
+        _ = pair.appendChild(minus)
+        _ = pair.appendChild(plus)
+        _ = container.appendChild(pair)
         return container
     }
 }
