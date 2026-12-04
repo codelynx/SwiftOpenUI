@@ -33,6 +33,24 @@ func gtkSpacerMinLength(_ widget: UnsafeMutablePointer<GtkWidget>) -> Int? {
     return Int(bitPattern: raw) - 1
 }
 
+/// Data key for a child's `.layoutPriority`, stored as the Double's bit
+/// pattern (absent is 0, as 0.0's pattern is).
+let gtkSwiftLayoutPriorityKey = "gtk-swift-layout-priority"
+
+/// Record a view's `.layoutPriority` on its widget.
+func gtkSetLayoutPriority(_ widget: UnsafeMutablePointer<GtkWidget>, _ priority: Double) {
+    let gobject = UnsafeMutableRawPointer(widget).assumingMemoryBound(to: GObject.self)
+    g_object_set_data(gobject, gtkSwiftLayoutPriorityKey,
+                      UnsafeMutableRawPointer(bitPattern: UInt(priority.bitPattern)))
+}
+
+/// A widget's `.layoutPriority`, 0 when it has none.
+func gtkLayoutPriority(_ widget: UnsafeMutablePointer<GtkWidget>) -> Double {
+    let gobject = UnsafeMutableRawPointer(widget).assumingMemoryBound(to: GObject.self)
+    guard let raw = g_object_get_data(gobject, gtkSwiftLayoutPriorityKey) else { return 0 }
+    return Double(bitPattern: UInt64(UInt(bitPattern: raw)))
+}
+
 private final class StackSpaceContext {
     let horizontal: Bool
     let spacing: Int
@@ -157,7 +175,8 @@ private func gtkStackMeasureChildren(
         // flexible child's own minimum here.
         let kind: StackFlexChild = gtkStackChildExpands(child, horizontal: horizontal)
             ? .flexible(min: Double(mn),
-                        max: gtkFrameCap(child, horizontal: horizontal).map(Double.init))
+                        max: gtkFrameCap(child, horizontal: horizontal).map(Double.init),
+                        priority: gtkLayoutPriority(child))
             : .fixed(Double(nt))
         return StackChildMeasure(child: child, kind: kind, min: Int(mn), natural: Int(nt))
     }

@@ -2640,11 +2640,22 @@ extension PositionView: GTKRenderable {
     }
 }
 
-extension LayoutPriorityView: GTKRenderable {
+extension LayoutPriorityView: GTKRenderable, GTKDescribable {
+    public func gtkDescribeNode() -> GTK4DescriptorNode {
+        // Described, so the content's own updates can still take the narrow
+        // path; a changed priority plans an .update, which the narrow-path
+        // gate refuses, so the full rebuild records the new value.
+        GTK4DescriptorNode(
+            kind: .widgetProperty, typeName: "LayoutPriorityView",
+            props: .widgetProperty(GTK4WidgetPropertyDescriptor(value: .layoutPriority(priority))),
+            children: [gtkDescribeView(content)])
+    }
+
     public func gtkCreateWidget() -> OpaquePointer {
-        // Priority value stored on the modifier — backends can read it
-        // during stack layout. For now, pass through content unchanged.
-        gtkRenderView(content)
+        // Recorded on the content's widget for the stack's split (#131).
+        let widget = widgetFromOpaque(gtkRenderView(content))
+        gtkSetLayoutPriority(widget, priority)
+        return opaqueFromWidget(widget)
     }
 }
 

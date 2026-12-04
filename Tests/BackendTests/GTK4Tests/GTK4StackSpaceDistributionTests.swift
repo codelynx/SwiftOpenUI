@@ -50,6 +50,26 @@ final class GTK4StackSpaceDistributionTests: XCTestCase {
         XCTAssertEqual(widths, [392, 8])
     }
 
+    /// 10: the higher layoutPriority takes everything first.
+    func testLayoutPriority() throws {
+        let widths = try lengths(HStack(spacing: 0) {
+            Color.red.layoutPriority(1)
+            Color.blue
+            Spacer()
+        })
+        XCTAssertEqual(widths, [392, 0, 8])
+    }
+
+    /// Two prioritized flexible children, no Spacer: the higher one is
+    /// served first, up to its cap; the rest goes to the lower one.
+    func testLayoutPriorityWithoutSpacer() throws {
+        let widths = try lengths(HStack(spacing: 0) {
+            Color.red
+            Color.blue.frame(maxWidth: 150).layoutPriority(1)
+        })
+        XCTAssertEqual(widths, [250, 150])
+    }
+
     /// 11: case 2 as a VStack, 600 tall.
     func testTwoColorsAndSpacerVertical() throws {
         let heights = try lengths(VStack(spacing: 0) { Color.red; Color.blue; Spacer() },
@@ -83,6 +103,22 @@ final class GTK4StackSpaceDistributionTests: XCTestCase {
         let plan = gtkPlanDescriptorTree(
             old: old, new: gtkIdentifyDescriptorTree(gtkDescribeView(HStack { Color.blue; Spacer(minLength: 50) })))
         XCTAssertFalse(gtkCanApplyTextColorHostMutation(plan: plan))
+    }
+
+    /// A changed priority isn't reused in place; an unchanged one doesn't
+    /// stop the content's own narrow update.
+    func testLayoutPriorityPlanning() {
+        func plan<A: View, B: View>(_ a: A, _ b: B) -> GTK4DescriptorPlan {
+            gtkPlanDescriptorTree(
+                old: gtkRetainDescriptorTree(gtkIdentifyDescriptorTree(gtkDescribeView(a))),
+                new: gtkIdentifyDescriptorTree(gtkDescribeView(b)))
+        }
+        XCTAssertFalse(gtkCanApplyTextColorHostMutation(plan: plan(
+            HStack { Text("a").layoutPriority(1); Spacer() },
+            HStack { Text("a").layoutPriority(2); Spacer() })))
+        XCTAssertTrue(gtkCanApplyTextColorHostMutation(plan: plan(
+            HStack { Text("a").layoutPriority(1); Spacer() },
+            HStack { Text("b").layoutPriority(1); Spacer() })))
     }
 
     // MARK: - Helpers
