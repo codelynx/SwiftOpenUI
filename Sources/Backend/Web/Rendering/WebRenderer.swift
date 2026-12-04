@@ -4382,11 +4382,18 @@ extension DrawingContext {
     }
 
     // MARK: - Drawing
+    // stroke() and fill() consume the path, as cairo_stroke/cairo_fill do on
+    // GTK and the Win32 context does; Canvas2D keeps it, so without the
+    // beginPath the next stroke() or fill() would draw these shapes again.
     public func stroke() {
-        _ = jsCtx.object!.stroke!()
+        let c = jsCtx.object!
+        _ = c.stroke!()
+        _ = c.beginPath!()
     }
     public func fill() {
-        _ = jsCtx.object!.fill!()
+        let c = jsCtx.object!
+        _ = c.fill!()
+        _ = c.beginPath!()
     }
     public func paint() {
         let c = jsCtx.object!
@@ -4414,6 +4421,9 @@ extension DrawingContext {
         c.lineDashOffset = .number(Double(style.dashPhase))
         applyPathOps(webCanvasPathOps(path))
         _ = c.stroke!()
+        // Consume the path, like the low-level stroke(), so a later fill()
+        // or stroke() doesn't draw this Path again.
+        _ = c.beginPath!()
         // Reset the dash so a later low-level stroke() is solid.
         _ = c.setLineDash!([Double]())
         c.lineDashOffset = .number(0)
@@ -4424,7 +4434,10 @@ extension DrawingContext {
         let (r, g, b, a) = shading.colorComponents
         setColor(r: r, g: g, b: b, a: a)
         applyPathOps(webCanvasPathOps(path))
-        _ = jsCtx.object!.fill!()
+        let c = jsCtx.object!
+        _ = c.fill!()
+        // Consume the path, like the low-level fill().
+        _ = c.beginPath!()
     }
 
     /// Start a new Canvas2D path and replay `ops` on it.
