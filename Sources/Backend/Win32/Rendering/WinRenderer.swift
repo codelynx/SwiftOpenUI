@@ -3335,6 +3335,13 @@ private func assignOwnedFont(_ hfont: HFONT?, to hwnd: HWND) {
     SetWindowSubclass(hwnd, fontCleanupProc, 99, DWORD_PTR(UInt(bitPattern: ptr)))
 }
 
+/// Give a freshly created text control the DPI-scaled body font that
+/// `measureText` sized it with, and return it.
+private func withBodyFont(_ hwnd: HWND?) -> HWND? {
+    if let hwnd { assignOwnedFont(createHFont(for: .body, hwnd: hwnd), to: hwnd) }
+    return hwnd
+}
+
 /// Create an HFONT using Segoe UI Emoji at the default body size.
 private func createEmojiHFont(hwnd: HWND) -> HFONT? {
     let scale = dpiScaleFactor(for: hwnd)
@@ -4479,14 +4486,14 @@ extension Image: WinRenderable {
             // Fallback to text label showing the requested symbol name
             let fallback = "[\(name)]"
             let measured = measureText(fallback, hwnd: context.parent)
-            return fallback.withCString(encodedAs: UTF16.self) { wstr in
+            return withBodyFont(fallback.withCString(encodedAs: UTF16.self) { wstr in
                 win32_CreateChildWindow(
                     win32_WC_STATIC(), wstr,
                     DWORD(SS_LEFTNOWORDWRAP | SS_NOTIFY | SS_NOPREFIX),
                     0, 0, measured.width + px(4, for: context.parent), measured.height + px(2, for: context.parent),
                     context.parent, nil, context.hInstance
                 )
-            }
+            })
         }
 
         // Wrap in fixed-size container to prevent layout stretch
@@ -4541,14 +4548,14 @@ extension Image: WinRenderable {
         // Final fallback: text label
         let fallback = "[img: \(path)]"
         let measured = measureText(fallback, hwnd: context.parent)
-        return fallback.withCString(encodedAs: UTF16.self) { wstr in
+        return withBodyFont(fallback.withCString(encodedAs: UTF16.self) { wstr in
             win32_CreateChildWindow(
                 win32_WC_STATIC(), wstr,
                 DWORD(SS_LEFTNOWORDWRAP | SS_NOTIFY | SS_NOPREFIX),
                 0, 0, measured.width + px(4, for: context.parent), measured.height + px(2, for: context.parent),
                 context.parent, nil, context.hInstance
             )
-        }
+        })
     }
 
     /// Create the STATIC control that hosts a loaded bitmap.  Branches on
@@ -4694,22 +4701,28 @@ extension Stepper: WinRenderable {
 
         // Label
         let labelMeasured = measureText(label, hwnd: context.parent)
-        _ = label.withCString(encodedAs: UTF16.self) { wstr in
+        let labelHwnd = label.withCString(encodedAs: UTF16.self) { wstr in
             win32_CreateChildWindow(
                 win32_WC_STATIC(), wstr, DWORD(SS_LEFTNOWORDWRAP | SS_NOTIFY | SS_NOPREFIX),
                 0, 0, labelMeasured.width + px(4, for: context.parent), px(24, for: context.parent),
                 container, nil, context.hInstance
             )
         }
+        if let labelHwnd {
+            assignOwnedFont(createHFont(for: .body, hwnd: labelHwnd), to: labelHwnd)
+        }
 
         // Value display
         let valText = "\(value.wrappedValue)"
-        _ = valText.withCString(encodedAs: UTF16.self) { wstr in
+        let valueHwnd = valText.withCString(encodedAs: UTF16.self) { wstr in
             win32_CreateChildWindow(
                 win32_WC_STATIC(), wstr, DWORD(SS_CENTER | SS_CENTERIMAGE),
                 labelMeasured.width + px(8, for: context.parent), 0, px(40, for: context.parent), px(24, for: context.parent),
                 container, nil, context.hInstance
             )
+        }
+        if let valueHwnd {
+            assignOwnedFont(createHFont(for: .body, hwnd: valueHwnd), to: valueHwnd)
         }
 
         // Minus button
@@ -4789,13 +4802,13 @@ extension Label: WinRenderable {
             displayText = title
         }
         let measured = measureText(displayText, hwnd: context.parent)
-        return displayText.withCString(encodedAs: UTF16.self) { wstr in
+        return withBodyFont(displayText.withCString(encodedAs: UTF16.self) { wstr in
             win32_CreateChildWindow(
                 win32_WC_STATIC(), wstr, DWORD(SS_LEFTNOWORDWRAP | SS_NOTIFY | SS_NOPREFIX),
                 0, 0, measured.width + px(4, for: context.parent), measured.height + px(2, for: context.parent),
                 context.parent, nil, context.hInstance
             )
-        }
+        })
     }
 }
 
@@ -5871,13 +5884,13 @@ extension Picker: WinRenderable {
         let displayedLabel = effectiveLabel
         if !displayedLabel.isEmpty {
             let labelW = measureText(displayedLabel, hwnd: context.parent).width
-            _ = displayedLabel.withCString(encodedAs: UTF16.self) { wstr in
+            _ = withBodyFont(displayedLabel.withCString(encodedAs: UTF16.self) { wstr in
                 win32_CreateChildWindow(
                     win32_WC_STATIC(), wstr, DWORD(SS_LEFTNOWORDWRAP | SS_NOTIFY | SS_NOPREFIX | SS_CENTERIMAGE),
                     0, 0, labelW + px(4, for: context.parent), m.rowH,
                     container, nil, context.hInstance
                 )
-            }
+            })
         }
 
         // D2D dropdown trigger — x offset collapses to 0 when the label is
@@ -5916,13 +5929,13 @@ extension Picker: WinRenderable {
         let displayedLabel = effectiveLabel
         if !displayedLabel.isEmpty {
             let labelMeasured = measureText(displayedLabel, hwnd: context.parent)
-            _ = displayedLabel.withCString(encodedAs: UTF16.self) { wstr in
+            _ = withBodyFont(displayedLabel.withCString(encodedAs: UTF16.self) { wstr in
                 win32_CreateChildWindow(
                     win32_WC_STATIC(), wstr, DWORD(SS_LEFTNOWORDWRAP | SS_NOTIFY | SS_NOPREFIX),
                     x, px(4, for: context.parent), labelMeasured.width + px(4, for: context.parent), px(20, for: context.parent),
                     container, nil, context.hInstance
                 )
-            }
+            })
             x += labelMeasured.width + px(8, for: context.parent)
         }
 
@@ -6496,23 +6509,23 @@ extension DatePicker: WinRenderable {
 
         let labelText = title
         let labelMeasured = measureText(labelText, hwnd: context.parent)
-        _ = labelText.withCString(encodedAs: UTF16.self) { wstr in
+        _ = withBodyFont(labelText.withCString(encodedAs: UTF16.self) { wstr in
             win32_CreateChildWindow(
                 win32_WC_STATIC(), wstr, DWORD(SS_LEFTNOWORDWRAP | SS_NOTIFY | SS_NOPREFIX),
                 0, px(2, for: context.parent), labelMeasured.width + px(4, for: context.parent), px(20, for: context.parent),
                 container, nil, context.hInstance
             )
-        }
+        })
 
         let dtpClass: [WCHAR] = Array("SysDateTimePick32".utf16) + [0]
-        let dtp = dtpClass.withUnsafeBufferPointer { ptr in
+        let dtp = withBodyFont(dtpClass.withUnsafeBufferPointer { ptr in
             CreateWindowExW(
                 0, ptr.baseAddress!, nil,
                 DWORD(WS_CHILD | WS_VISIBLE | WS_TABSTOP),
                 labelMeasured.width + px(8, for: context.parent), 0, px(150, for: context.parent), px(24, for: context.parent),
                 container, nil, context.hInstance, nil
             )
-        }
+        })
 
         // Initialize control from binding value
         if let dtp = dtp, let sel = selection {
@@ -7402,14 +7415,14 @@ extension SearchableView: WinRenderable {
             var chipX: Int32 = 2
             for token in tokens {
                 let chipText = "[\(token.label)]"
-                let chipHwnd = chipText.withCString(encodedAs: UTF16.self) { wstr in
+                let chipHwnd = withBodyFont(chipText.withCString(encodedAs: UTF16.self) { wstr in
                     win32_CreateChildWindow(
                         win32_WC_STATIC(), wstr,
                         DWORD(SS_CENTER | SS_CENTERIMAGE),
                         chipX, 1, 0, tokenRowHeight - 2,
                         tokenRow, nil, context.hInstance
                     )
-                }
+                })
                 if let chipHwnd {
                     let measured = measureText(chipText, hwnd: tokenRow)
                     let chipW = measured.width + px(8, for: context.parent)
