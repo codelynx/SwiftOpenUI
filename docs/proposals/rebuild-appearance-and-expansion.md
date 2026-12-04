@@ -163,6 +163,14 @@ the shared first step.
    - an `if` sibling not shifting identity;
    - explicit ids across reorder;
    - collisions.
+   **Found while building step 1:** the compiler builds every
+   multi-statement body with `ViewBuilder.buildPartialBlock`, which
+   flattened `if` branches and `ForEach` rows into one `ViewList` before
+   any backend saw them. So a flat `children` index can't be the
+   structural path: it shifts when an `if` above a view shows or hides. Step 1
+   therefore keeps each child's path in `ViewList` (statement index, branch,
+   `ForEach` element id) next to the flat `children`, which is unchanged for
+   layout. Backends get the paths from `identifiedChildren(of:)`.
 2. **Core: appearance tracker (#173).** Unit tests for the set difference
    and for "a narrow update is not a pass".
 3. **Backends adopt the tracker (#173).** Win32 first: its probe is ready.
