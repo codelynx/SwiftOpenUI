@@ -11,14 +11,19 @@ cd "$(dirname "$0")/.."
 # no Wasm backend, even when /usr/bin comes first on PATH.
 [ -d "$HOME/.swiftly/bin" ] && export PATH="$HOME/.swiftly/bin:$PATH"
 
+# Every example product in Package.swift, in its order (Win32ReviewSmoke is
+# a Win32-only smoke test, not an example).
 PRODUCTS=(
     # Showcase
-    HelloWorld Stopwatch ColorMixer SimplePaint
+    GradientDemo HelloWorld Stopwatch Calculator ColorMixer SimplePaint
+    LayoutStress
     # Parity
-    ParityViewsBasic ParityViewsLayout ParityViewsContainers
-    ParityModifiers ParityStateData ParityNavigation
-    ParityEnvironment ParityGestures ParityAnimation
-    ParityFocus ParityAppStructure
+    ParityViewsBasic ParityViewsLayout ParityModifiers
+    ParityCosmeticModifiers ParityAccessibility ParityMenu
+    ParityStateData ParityNavigation ParityGestures
+    ParityEnvironment ParityAnimation ParityViewsContainers
+    ParityFocus ParityAppStructure ParityKeyboardShortcut
+    ParityCommands ParityDropDestination ParityMaterialSymbols
 )
 WEB_EXAMPLES="web/examples"
 mkdir -p "$WEB_EXAMPLES"
