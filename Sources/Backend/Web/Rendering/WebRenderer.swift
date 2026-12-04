@@ -174,8 +174,15 @@ extension SwiftOpenUI.Divider: WebRenderable, WebDescribable {
     public func webCreateElement() -> JSValue {
         let hr = document.createElement("hr")
         hr.style = "border: none; border-top: 1px solid #ccc; margin: 4px 0; width: 100%;"
+        _ = hr.setAttribute("data-divider", "")
         return hr
     }
+}
+
+/// In an HStack, a Divider is a vertical line as tall as the stack.
+func webMakeDividerVertical(_ element: JSValue) {
+    guard element.hasAttribute("data-divider").boolean == true else { return }
+    element.style = "border: none; border-left: 1px solid #ccc; margin: 0; width: 0; align-self: stretch; flex-shrink: 0;"
 }
 
 /// Flag to suppress input handler during programmatic value updates.
@@ -1535,19 +1542,19 @@ extension DragGestureView: WebRenderable {
             return .undefined
         }
 
-        let upHandler = webMakeClosure { event in
-            guard dragging else {
-                _ = JSObject.global.document.removeEventListener("pointermove", moveHandler)
-                _ = JSObject.global.document.removeEventListener("pointerup", event[0])
-                return .undefined
-            }
+        // Declared first so the handler can remove itself.
+        var upHandler: JSClosure!
+        upHandler = webMakeClosure { event in
+            let doc = JSObject.global.document
+            _ = doc.removeEventListener("pointermove", moveHandler)
+            _ = doc.removeEventListener("pointerup", upHandler)
+            guard dragging else { return .undefined }
             dragging = false
             let e = event[0]
             self.onEnded?(webDragGestureValue(
                 startClient: (startX, startY),
                 client: (e.clientX.number!, e.clientY.number!),
                 elementOrigin: origin))
-            _ = JSObject.global.document.removeEventListener("pointermove", moveHandler)
             return .undefined
         }
 
@@ -1628,15 +1635,94 @@ extension SwiftOpenUI.Color: WebRenderable, WebDescribable {
 
 // MARK: - Container views
 
+// MARK: - Flexibility
+
+// SwiftUI views like ScrollView expand to fill what their parent offers.
+// CSS flex items don't, so an expanding element carries its axes in
+// `data-flex`, and stacks and hosts size such children and pass the axes on.
+
+/// The attribute that carries an element's expanding axes.
+let webFlexAttribute = "data-flex"
+
+/// The `data-flex` value for `axes`: "h", "v" or "hv"; nil for none.
+func webFlexAttributeValue(_ axes: Axis) -> String? {
+    var value = ""
+    if axes.contains(.horizontal) { value += "h" }
+    if axes.contains(.vertical) { value += "v" }
+    return value.isEmpty ? nil : value
+}
+
+/// The axes encoded in a `data-flex` value.
+func webFlexAxes(fromAttribute value: String?) -> Axis {
+    var axes: Axis = []
+    if let value {
+        if value.contains("h") { axes.insert(.horizontal) }
+        if value.contains("v") { axes.insert(.vertical) }
+    }
+    return axes
+}
+
+/// CSS for a child that expands along `axes`, inside a flex container whose
+/// main axis is `mainAxis`: it grows along the main axis and stretches along
+/// the cross axis. Zero minimums let it shrink below its content, which a
+/// ScrollView then scrolls.
+func webFlexChildCSS(_ axes: Axis, mainAxis: Axis) -> [(property: String, value: String)] {
+    var css: [(property: String, value: String)] = []
+    let crossAxis: Axis = mainAxis == .horizontal ? .vertical : .horizontal
+    if axes.contains(mainAxis) {
+        css.append(("flex", "1 1 0"))
+        css.append((mainAxis == .horizontal ? "min-width" : "min-height", "0"))
+    }
+    if axes.contains(crossAxis) {
+        css.append(("align-self", "stretch"))
+        css.append((crossAxis == .horizontal ? "min-width" : "min-height", "0"))
+    }
+    return css
+}
+
+func webSetFlexAxes(_ element: JSValue, _ axes: Axis) {
+    if let value = webFlexAttributeValue(axes) {
+        _ = element.setAttribute(webFlexAttribute, value)
+    } else {
+        _ = element.removeAttribute(webFlexAttribute)
+    }
+}
+
+/// Size `child` for a flex container laid out along `mainAxis`, and return
+/// the axes it expands on.
+@discardableResult
+func webAdoptFlexChild(_ child: JSValue, mainAxis: Axis) -> Axis {
+    let axes = webFlexAxes(fromAttribute: child.getAttribute(webFlexAttribute).string)
+    for (property, value) in webFlexChildCSS(axes, mainAxis: mainAxis) {
+        _ = child.style.setProperty(property, value)
+    }
+    return axes
+}
+
+/// For a host element with a single child (a view host's container, the
+/// window): if the child expands, lay the host out as a flex column so the
+/// child can fill it, and pass the axes on.
+func webAdoptFlexRoot(_ host: JSValue, child: JSValue) {
+    let axes = webAdoptFlexChild(child, mainAxis: .vertical)
+    if !axes.isEmpty {
+        _ = host.style.setProperty("display", "flex")
+        _ = host.style.setProperty("flex-direction", "column")
+    }
+    webSetFlexAxes(host, axes)
+}
+
 extension VStack: WebRenderable, WebDescribable {
     public func webCreateElement() -> JSValue {
         let spacing = resolveStackSpacing(spacing)
         let div = document.createElement("div")
         div.style = .string("display: flex; flex-direction: column; gap: \(spacing)px; align-items: \(cssAlignment);")
 
+        var flex: Axis = []
         webRenderChildren(content) { child in
+            flex.formUnion(webAdoptFlexChild(child, mainAxis: .vertical))
             _ = div.appendChild(child)
         }
+        webSetFlexAxes(div, flex)
         return div
     }
 
@@ -1670,9 +1756,13 @@ extension HStack: WebRenderable, WebDescribable {
         let div = document.createElement("div")
         div.style = .string("display: flex; flex-direction: row; gap: \(spacing)px; align-items: \(cssAlignment);")
 
+        var flex: Axis = []
         webRenderChildren(content) { child in
+            webMakeDividerVertical(child)
+            flex.formUnion(webAdoptFlexChild(child, mainAxis: .horizontal))
             _ = div.appendChild(child)
         }
+        webSetFlexAxes(div, flex)
         return div
     }
 
@@ -1935,6 +2025,12 @@ extension FrameView: WebRenderable, WebDescribable {
 
         let wrapper = document.createElement("div")
         wrapper.style = .string(styles.joined(separator: "; ") + ";")
+        // An expanding child fills the frame; the frame expands on the axes
+        // it doesn't fix.
+        var flex = webAdoptFlexChild(child, mainAxis: .vertical)
+        if width != nil { flex.remove(.horizontal) }
+        if height != nil { flex.remove(.vertical) }
+        webSetFlexAxes(wrapper, flex)
         _ = wrapper.appendChild(child)
         return wrapper
     }
@@ -1978,6 +2074,8 @@ extension BackgroundView: WebRenderable, WebDescribable {
             let wrapper = document.createElement("div")
             wrapper.style = .string(css)
             webMarkHostedNodeKind(wrapper, kind: .background)
+            // The background takes its content's size, so it expands with it.
+            webSetFlexAxes(wrapper, webAdoptFlexChild(child, mainAxis: .vertical))
             _ = wrapper.appendChild(child)
             return wrapper
         }
@@ -2237,9 +2335,32 @@ extension ScrollView: WebRenderable {
         let overflowY = axes.contains(.vertical) ? "auto" : "hidden"
         div.style = .string("overflow-x: \(overflowX); overflow-y: \(overflowY); max-height: 100%;")
 
-        webRenderChildren(content) { child in
-            _ = div.appendChild(child)
+        // One content element. Several views (a ForEach, a list of views)
+        // sit in an implicit stack, as in SwiftUI: a VStack, or an HStack in
+        // a horizontal-only ScrollView. A VStack or HStack is kept as is.
+        let child: JSValue
+        if content is any TransparentMultiChildView {
+            let stack = document.createElement("div")
+            let direction = axes == .horizontal ? "row" : "column"
+            stack.style = .string("display: flex; flex-direction: \(direction); gap: \(resolveStackSpacing(-1))px; align-items: center;")
+            webRenderChildren(content) { _ = stack.appendChild($0) }
+            child = stack
+        } else {
+            child = webRenderView(content)
         }
+        // Content sits top-leading. Along a horizontal scroll axis it keeps
+        // its own width instead of stretching to the ScrollView's: a column
+        // aligned to the start sizes it like its content and leaves an
+        // explicit width alone.
+        if axes.contains(.horizontal) {
+            _ = div.style.setProperty("display", "flex")
+            _ = div.style.setProperty("flex-direction", "column")
+            _ = div.style.setProperty("align-items", "flex-start")
+            _ = child.style.setProperty("flex-shrink", "0")
+        }
+        _ = div.appendChild(child)
+        // Flexible along its scroll axes; sized by its content on the other.
+        webSetFlexAxes(div, axes)
         return div
     }
 }

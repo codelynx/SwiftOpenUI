@@ -60,13 +60,16 @@ extension WindowGroup: WebWindowRenderable {
         if !hasExplicitSize {
             containerStyles += " min-height: 100vh; display: flex; flex-direction: column;"
         } else {
-            containerStyles += " overflow: hidden;"
+            // A sized window sits on the dark backdrop above; give it the
+            // light window background the content is drawn for.
+            containerStyles += " overflow: hidden; background: #fff;"
         }
         container.style = .string(containerStyles)
 
         // Render content into DOM
         let element = webRenderView(content)
         _ = container.appendChild(element)
+        webAdoptFlexRoot(container, child: element)
         _ = document.body.appendChild(container)
     }
 }

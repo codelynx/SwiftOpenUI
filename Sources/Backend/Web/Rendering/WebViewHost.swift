@@ -232,6 +232,7 @@ public class WebViewHost: AnyViewHost, DependencyTrackingHost {
             setCurrentEnvironment(previousEnv)
 
             _ = container.appendChild(element)
+            webAdoptFlexRoot(container, child: element)
         }
 
         // --- Focus: restore input state after new DOM is in place ---
@@ -592,6 +593,7 @@ public func webRenderStatefulView<V: View>(_ view: V) -> JSValue {
             host.lastInputSnapshot = tracking.snapshots
         }
         _ = host.container.appendChild(element)
+        webAdoptFlexRoot(host.container, child: element)
 
         // Capture initial descriptor state for narrow mutation path
         /* Temporarily disabled to isolate OOM
