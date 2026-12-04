@@ -1488,6 +1488,22 @@ extension LongPressGestureView: WebRenderable {
     }
 }
 
+/// A drag value in the dragged element's local space, as SwiftUI and the
+/// GTK4/Win32 backends report it. Pointer events give client (viewport)
+/// coordinates; `elementOrigin` is the element's top-left in the same space.
+/// `translation` doesn't depend on the origin.
+func webDragGestureValue(
+    startClient: (x: Double, y: Double),
+    client: (x: Double, y: Double),
+    elementOrigin: (x: Double, y: Double)
+) -> DragGestureValue {
+    DragGestureValue(
+        startLocation: (x: startClient.x - elementOrigin.x, y: startClient.y - elementOrigin.y),
+        location: (x: client.x - elementOrigin.x, y: client.y - elementOrigin.y),
+        translation: (width: client.x - startClient.x, height: client.y - startClient.y)
+    )
+}
+
 extension DragGestureView: WebRenderable {
     public func webCreateElement() -> JSValue {
         let element = webRenderView(content)
@@ -1495,6 +1511,10 @@ extension DragGestureView: WebRenderable {
 
         var startX: Double = 0
         var startY: Double = 0
+        // The element's top-left in client coordinates, read at pointerdown
+        // and kept for the whole drag, so a rebuild mid-drag doesn't move
+        // the local space.
+        var origin: (x: Double, y: Double) = (0, 0)
         var dragging = false
 
         let moveHandler = webMakeClosure { event in
@@ -1510,12 +1530,8 @@ extension DragGestureView: WebRenderable {
                 dragging = true
             }
 
-            let value = DragGestureValue(
-                startLocation: (x: startX, y: startY),
-                location: (x: clientX, y: clientY),
-                translation: (width: dx, height: dy)
-            )
-            self.onChanged?(value)
+            self.onChanged?(webDragGestureValue(
+                startClient: (startX, startY), client: (clientX, clientY), elementOrigin: origin))
             return .undefined
         }
 
@@ -1527,14 +1543,10 @@ extension DragGestureView: WebRenderable {
             }
             dragging = false
             let e = event[0]
-            let clientX = e.clientX.number!
-            let clientY = e.clientY.number!
-            let value = DragGestureValue(
-                startLocation: (x: startX, y: startY),
-                location: (x: clientX, y: clientY),
-                translation: (width: clientX - startX, height: clientY - startY)
-            )
-            self.onEnded?(value)
+            self.onEnded?(webDragGestureValue(
+                startClient: (startX, startY),
+                client: (e.clientX.number!, e.clientY.number!),
+                elementOrigin: origin))
             _ = JSObject.global.document.removeEventListener("pointermove", moveHandler)
             return .undefined
         }
@@ -1543,6 +1555,8 @@ extension DragGestureView: WebRenderable {
             let e = event[0]
             startX = e.clientX.number!
             startY = e.clientY.number!
+            let rect = element.getBoundingClientRect()
+            origin = (rect.left.number ?? 0, rect.top.number ?? 0)
             dragging = false
             _ = JSObject.global.document.addEventListener("pointermove", moveHandler)
             _ = JSObject.global.document.addEventListener("pointerup", upHandler)
