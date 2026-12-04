@@ -1,6 +1,6 @@
 # Design note: `onAppear` and expansion across rebuilds (#173, #175)
 
-> **Status: coordinator design note (draft, 2026-12-04).** Docs only. It
+> **Status: accepted (2026-12-04).** Coordinator design note, docs only. It
 > maps two cross-backend bugs onto designs that already exist, and sets the
 > order of work. It does not add a new API.
 
@@ -163,7 +163,6 @@ the shared first step.
    - an `if` sibling not shifting identity;
    - explicit ids across reorder;
    - collisions.
-   This needs RFC #37 (PR #37) accepted first, at least those two sections.
 2. **Core: appearance tracker (#173).** Unit tests for the set difference
    and for "a narrow update is not a pass".
 3. **Backends adopt the tracker (#173).** Win32 first: its probe is ready.
@@ -182,15 +181,11 @@ The probe branches are the acceptance tests:
 They stay off develop until the step that makes them pass, so the suite
 stays green.
 
-## Open questions
+## Decisions (2026-12-04, project owner)
 
-1. **Accept RFC #37 now?** At least its identity and pass sections. It has
-   been open since 2026-10-16, and this note makes it a blocker for two
-   user-visible bugs.
-2. **Ship the interim per-host flag for Web and Win32 (#173) while step 1 is
-   built?** It removes the more common symptom (firing again on every
-   update) at the cost of GTK4's late-appearance bug. Recommendation: no,
-   unless step 1 is more than a few weeks out.
-3. **Web's #172 scroll restore matches by position.** Does it move to
-   identity keys in step 5, or stay as is? Moving it fixes the "two
-   ScrollViews swap places" case.
+1. **RFC #37 is accepted in full** (PR #37), including the child-state
+   store. Step 1 starts from its sections 1 and 3.
+2. **No interim per-host flag for #173.** Web and Win32 keep their
+   current behavior until the core tracker lands (steps 1 to 3).
+3. **Web's #172 scroll restore moves to identity keys in step 5**, when it
+   folds into the restorable-widget-state contract.
