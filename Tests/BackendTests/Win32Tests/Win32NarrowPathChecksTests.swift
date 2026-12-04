@@ -1459,3 +1459,44 @@ extension Win32FocusAcrossRebuildTests {
         XCTAssertEqual(after, "B")
     }
 }
+
+// MARK: - Stepper through the runtime rebuild path
+
+private struct StepperView: View {
+    let probe: Probe
+    @State var n = 0
+    var body: some View {
+        let _ = probe.capture($n)
+        Stepper("Count: \(n)", value: $n, in: 0...2)
+    }
+}
+
+final class Win32StepperRebuildTests: XCTestCase {
+    override func tearDown() {
+        super.tearDown()
+        cleanupChildren()
+    }
+
+    /// With no readout the label is the only place the value shows, so a
+    /// click must reach the label through the real rebuild, and the new
+    /// controls must carry the range-end state.
+    func testStepperClickUpdatesLabelAndRangeEndState() {
+        let p = Probe()
+        let root = renderInWindow(StepperView(probe: p))
+        func buttons() -> [HWND] {
+            descendants(of: root).filter { className(of: $0) == "Button" }
+        }
+        XCTAssertNotNil(staticLabel("Count: 0", in: root))
+        XCTAssertEqual(buttons().map { IsWindowEnabled($0) }, [false, true])
+
+        for expected in 1...3 {
+            let plus = buttons()[1]
+            _ = dispatchCommand(wParam: WPARAM(GetDlgCtrlID(plus)))
+            pump()
+            let shown = min(expected, 2)
+            XCTAssertNotNil(staticLabel("Count: \(shown)", in: root), "after \(expected) presses")
+        }
+        XCTAssertEqual(p.n.wrappedValue, 2)
+        XCTAssertEqual(buttons().map { IsWindowEnabled($0) }, [true, false])
+    }
+}

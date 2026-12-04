@@ -2666,19 +2666,75 @@ final class Win32RenderTests: XCTestCase {
         XCTAssertNotEqual(style & LONG_PTR(ES_MULTILINE), 0, "TextEditor should have ES_MULTILINE")
     }
 
-    func testStepperCreatesContainer() {
+    private func stepperChildren(_ hwnd: HWND) -> [HWND] {
+        var result: [HWND] = []
+        var child = GetWindow(hwnd, UINT(GW_CHILD))
+        while let c = child {
+            result.append(c)
+            child = GetWindow(c, UINT(GW_HWNDNEXT))
+        }
+        return result
+    }
+
+    /// Label and −/+ only, no value readout (RFC stepper-value-display, option C).
+    func testStepperShowsLabelAndButtonsWithoutReadout() {
         let ctx = testContext()
         let binding = Binding<Double>(get: { 5 }, set: { _ in })
-        let hwnd = winRenderView(Stepper("Count", value: binding), in: ctx)
-        XCTAssertNotNil(hwnd)
-        // Should have children: label, value, -, +
-        var count = 0
-        var child = GetWindow(hwnd!, UINT(GW_CHILD))
-        while child != nil {
-            count += 1
-            child = GetWindow(child!, UINT(GW_HWNDNEXT))
+        let hwnd = winRenderView(Stepper("Count", value: binding), in: ctx)!
+        let children = stepperChildren(hwnd)
+        XCTAssertEqual(children.map { className(of: $0) }, ["Static", "Button", "Button"])
+        XCTAssertEqual(children.map { windowText(of: $0) }, ["Count", "-", "+"])
+    }
+
+    func testStepperWithEmptyLabelShowsOnlyButtons() {
+        let ctx = testContext()
+        let binding = Binding<Double>(get: { 5 }, set: { _ in })
+        let hwnd = winRenderView(Stepper(value: binding), in: ctx)!
+        XCTAssertEqual(stepperChildren(hwnd).map { windowText(of: $0) }, ["-", "+"])
+    }
+
+    func testStepperDisablesTheButtonThatCannotMoveAtEachEnd() {
+        let ctx = testContext()
+        func enabled(at v: Double) -> [Bool] {
+            let binding = Binding<Double>(get: { v }, set: { _ in })
+            let hwnd = winRenderView(Stepper("S", value: binding, in: 0...2), in: ctx)!
+            defer { DestroyWindow(hwnd) }
+            return stepperChildren(hwnd).dropFirst().map { IsWindowEnabled($0) }
         }
-        XCTAssertGreaterThanOrEqual(count, 3, "Stepper should have label + value + buttons")
+        XCTAssertEqual(enabled(at: 0), [false, true], "at the lower bound only + works")
+        XCTAssertEqual(enabled(at: 1), [true, true])
+        XCTAssertEqual(enabled(at: 2), [true, false], "at the upper bound only - works")
+    }
+
+    func testStepperClickClampsAndUpdatesEnabledState() {
+        let ctx = testContext()
+        var value = 1
+        let binding = Binding<Int>(get: { value }, set: { value = $0 })
+        let hwnd = winRenderView(Stepper("S", value: binding, in: 0...2), in: ctx)!
+        let buttons = Array(stepperChildren(hwnd).dropFirst())
+        func press(_ b: HWND) { _ = dispatchCommand(wParam: WPARAM(GetDlgCtrlID(b))) }
+
+        press(buttons[1])
+        XCTAssertEqual(value, 2)
+        XCTAssertEqual(buttons.map { IsWindowEnabled($0) }, [true, false])
+        press(buttons[1])
+        XCTAssertEqual(value, 2, "clamped at the upper bound")
+        press(buttons[0]); press(buttons[0]); press(buttons[0])
+        XCTAssertEqual(value, 0, "clamped at the lower bound")
+        XCTAssertEqual(buttons.map { IsWindowEnabled($0) }, [false, true])
+    }
+
+    func testStepperInsideDisabledStaysDisabled() {
+        let ctx = testContext()
+        let binding = Binding<Double>(get: { 1 }, set: { _ in })
+        let hwnd = winRenderView(Stepper("S", value: binding, in: 0...2).disabled(true), in: ctx)!
+        let buttons = descendantsOf(hwnd).filter { className(of: $0) == "Button" }
+        XCTAssertEqual(buttons.count, 2)
+        XCTAssertTrue(buttons.allSatisfy { !IsWindowEnabled($0) })
+    }
+
+    private func descendantsOf(_ parent: HWND) -> [HWND] {
+        stepperChildren(parent).flatMap { [$0] + descendantsOf($0) }
     }
 
     func testProgressViewCreatesBar() {

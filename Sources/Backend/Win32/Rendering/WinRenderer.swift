@@ -4688,86 +4688,81 @@ extension TextEditor: WinRenderable {
 }
 
 extension Stepper: WinRenderable {
+    /// SwiftUI's `Stepper(_:value:in:step:)`: the label and a −/+ pair, with
+    /// no value readout (RFC `docs/proposals/stepper-value-display.md`,
+    /// option C). The button that can't move the value is disabled.
     public func winCreateWidget(in context: RenderContext) -> HWND? {
         registerStackClassIfNeeded(hInstance: context.hInstance)
 
-        // Container: [label] [value] [▲▼]
+        let rowH = px(24, for: context.parent)
+        let buttonW = px(24, for: context.parent)
         let container = CreateWindowExW(
             0, stackContainerClassName, nil,
             DWORD(WS_CHILD | WS_VISIBLE | WS_CLIPCHILDREN),
-            0, 0, px(200, for: context.parent), px(24, for: context.parent),
+            0, 0, px(200, for: context.parent), rowH,
             context.parent, nil, context.hInstance, nil
         )!
 
-        // Label
-        let labelMeasured = measureText(label, hwnd: context.parent)
-        let labelHwnd = label.withCString(encodedAs: UTF16.self) { wstr in
-            win32_CreateChildWindow(
-                win32_WC_STATIC(), wstr, DWORD(SS_LEFTNOWORDWRAP | SS_NOTIFY | SS_NOPREFIX),
-                0, 0, labelMeasured.width + px(4, for: context.parent), px(24, for: context.parent),
-                container, nil, context.hInstance
-            )
-        }
-        if let labelHwnd {
-            assignOwnedFont(createHFont(for: .body, hwnd: labelHwnd), to: labelHwnd)
-        }
-
-        // Value display
-        let valText = "\(value.wrappedValue)"
-        let valueHwnd = valText.withCString(encodedAs: UTF16.self) { wstr in
-            win32_CreateChildWindow(
-                win32_WC_STATIC(), wstr, DWORD(SS_CENTER | SS_CENTERIMAGE),
-                labelMeasured.width + px(8, for: context.parent), 0, px(40, for: context.parent), px(24, for: context.parent),
-                container, nil, context.hInstance
-            )
-        }
-        if let valueHwnd {
-            assignOwnedFont(createHFont(for: .body, hwnd: valueHwnd), to: valueHwnd)
+        // Label (omitted when empty, so the row is just the −/+ pair)
+        var buttonsX: Int32 = 0
+        if !label.isEmpty {
+            let labelMeasured = measureText(label, hwnd: context.parent)
+            _ = withBodyFont(label.withCString(encodedAs: UTF16.self) { wstr in
+                win32_CreateChildWindow(
+                    win32_WC_STATIC(), wstr, DWORD(SS_LEFTNOWORDWRAP | SS_NOTIFY | SS_NOPREFIX | SS_CENTERIMAGE),
+                    0, 0, labelMeasured.width + px(4, for: context.parent), rowH,
+                    container, nil, context.hInstance
+                )
+            })
+            buttonsX = labelMeasured.width + px(8, for: context.parent)
         }
 
-        // Minus button
+        func makeButton(_ title: String, x: Int32, id: WORD) -> HWND? {
+            let hwnd = title.withCString(encodedAs: UTF16.self) { wstr in
+                win32_CreateChildWindow(
+                    win32_WC_BUTTON(), wstr, DWORD(BS_PUSHBUTTON),
+                    x, 0, buttonW, rowH,
+                    container, HMENU(bitPattern: UInt(id)), context.hInstance
+                )
+            }
+            if let hwnd {
+                SetWindowSubclass(hwnd, buttonCleanupProc, 0, DWORD_PTR(id))
+                assignOwnedFont(createHFont(for: .body, hwnd: hwnd), to: hwnd)
+            }
+            return hwnd
+        }
         let minusID = nextControlID()
-        let minusHwnd = "-".withCString(encodedAs: UTF16.self) { wstr in
-            win32_CreateChildWindow(
-                win32_WC_BUTTON(), wstr, DWORD(BS_PUSHBUTTON),
-                labelMeasured.width + px(52, for: context.parent), 0, px(24, for: context.parent), px(24, for: context.parent),
-                container, HMENU(bitPattern: UInt(minusID)), context.hInstance
-            )
-        }
-
-        // Plus button
+        let minusHwnd = makeButton("-", x: buttonsX, id: minusID)
         let plusID = nextControlID()
-        let plusHwnd = "+".withCString(encodedAs: UTF16.self) { wstr in
-            win32_CreateChildWindow(
-                win32_WC_BUTTON(), wstr, DWORD(BS_PUSHBUTTON),
-                labelMeasured.width + px(78, for: context.parent), 0, px(24, for: context.parent), px(24, for: context.parent),
-                container, HMENU(bitPattern: UInt(plusID)), context.hInstance
-            )
-        }
+        let plusHwnd = makeButton("+", x: buttonsX + buttonW + px(2, for: context.parent), id: plusID)
 
         let binding = value
         let stepVal = step
         let lo = range.lowerBound
         let hi = range.upperBound
+        // Disable the direction that can't change the value. Only ever
+        // disables here; a disabled ancestor (`.disabled`) is applied to the
+        // whole tree after creation and can't be undone by a click, since a
+        // disabled button can't be clicked.
+        let updateEnabled = {
+            let v = binding.wrappedValue
+            if let minusHwnd { EnableWindow(minusHwnd, v > lo) }
+            if let plusHwnd { EnableWindow(plusHwnd, v < hi) }
+        }
+        updateEnabled()
         registerCommandHandler(controlID: minusID) {
             let newVal = max(binding.wrappedValue - stepVal, lo)
             if newVal != binding.wrappedValue { binding.wrappedValue = newVal }
+            updateEnabled()
         }
         registerCommandHandler(controlID: plusID) {
             let newVal = min(binding.wrappedValue + stepVal, hi)
             if newVal != binding.wrappedValue { binding.wrappedValue = newVal }
-        }
-        if let m = minusHwnd {
-            SetWindowSubclass(m, buttonCleanupProc, 0, DWORD_PTR(minusID))
-            assignOwnedFont(createHFont(for: .body, hwnd: m), to: m)
-        }
-        if let p = plusHwnd {
-            SetWindowSubclass(p, buttonCleanupProc, 0, DWORD_PTR(plusID))
-            assignOwnedFont(createHFont(for: .body, hwnd: p), to: p)
+            updateEnabled()
         }
 
-        let totalW = labelMeasured.width + px(106, for: context.parent)
-        SetWindowPos(container, nil, 0, 0, totalW, px(24, for: context.parent), UINT(SWP_NOZORDER | SWP_NOMOVE))
+        let totalW = buttonsX + 2 * buttonW + px(2, for: context.parent)
+        SetWindowPos(container, nil, 0, 0, totalW, rowH, UINT(SWP_NOZORDER | SWP_NOMOVE))
 
         return container
     }
