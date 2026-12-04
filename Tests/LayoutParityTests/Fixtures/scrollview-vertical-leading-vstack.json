@@ -1,0 +1,121 @@
+{
+  "capturedAt" : "2026-12-04T05:52:33Z",
+  "platform" : "macOS-SwiftUI",
+  "root" : {
+    "children" : [
+      {
+        "children" : [
+          {
+            "children" : [
+              {
+                "children" : [
+                  {
+                    "children" : [
+                      {
+                        "children" : [
+                          {
+                            "children" : [
+
+                            ],
+                            "height" : 16,
+                            "tag" : "CGDrawingLayer",
+                            "viewType" : "CGDrawingLayer",
+                            "width" : 76,
+                            "x" : 0,
+                            "y" : 0
+                          },
+                          {
+                            "children" : [
+
+                            ],
+                            "height" : 16,
+                            "tag" : "CGDrawingLayer",
+                            "viewType" : "CGDrawingLayer",
+                            "width" : 74,
+                            "x" : 0,
+                            "y" : 18
+                          }
+                        ],
+                        "height" : 34,
+                        "tag" : "_TtCC7SwiftUI17HostingScrollView22PlatformGroupContainer",
+                        "viewType" : "NSViewBackingLayer",
+                        "width" : 76,
+                        "x" : 0,
+                        "y" : 0
+                      }
+                    ],
+                    "height" : 34,
+                    "tag" : "_TtC7SwiftUIP33_6B9589E2B2301F373BAB5CF17408C38412DocumentView",
+                    "viewType" : "NSViewBackingLayer",
+                    "width" : 76,
+                    "x" : 0,
+                    "y" : 0
+                  }
+                ],
+                "height" : 80,
+                "tag" : "SwiftUI.HostingClipView",
+                "viewType" : "NSViewBackingLayer",
+                "width" : 76,
+                "x" : 0,
+                "y" : 0
+              },
+              {
+                "children" : [
+                  {
+                    "children" : [
+
+                    ],
+                    "height" : 94,
+                    "tag" : "CALayer",
+                    "viewType" : "CALayer",
+                    "width" : 6,
+                    "x" : -9,
+                    "y" : 3
+                  },
+                  {
+                    "children" : [
+
+                    ],
+                    "height" : 26,
+                    "tag" : "CALayer",
+                    "viewType" : "CALayer",
+                    "width" : 6,
+                    "x" : -9,
+                    "y" : 3
+                  }
+                ],
+                "height" : 100,
+                "tag" : "NSScroller",
+                "viewType" : "NSViewBackingLayer",
+                "width" : 0,
+                "x" : 0,
+                "y" : 0
+              }
+            ],
+            "height" : 80,
+            "tag" : "SwiftUI.HostingScrollView",
+            "viewType" : "NSViewBackingLayer",
+            "width" : 76,
+            "x" : 0,
+            "y" : 0
+          }
+        ],
+        "height" : 80,
+        "tag" : "_TtCC7SwiftUI17HostingScrollView17PlatformContainer",
+        "viewType" : "NSViewBackingLayer",
+        "width" : 76,
+        "x" : 0,
+        "y" : 0
+      }
+    ],
+    "height" : 80,
+    "tag" : "_TtGC7SwiftUI13NSHostingViewVS_7AnyView_",
+    "viewType" : "NSViewBackingLayer",
+    "width" : 76,
+    "x" : 0,
+    "y" : 0
+  },
+  "rootHeight" : 600,
+  "rootWidth" : 400,
+  "scenario" : "scrollview-vertical-leading-vstack"
+}
