@@ -162,6 +162,8 @@ extension Spacer: WebRenderable, WebDescribable {
     public func webCreateElement() -> JSValue {
         let div = document.createElement("div")
         div.style = "flex: 1;"
+        // The stack sizes it along its axis (webAdoptFlexChild).
+        _ = div.setAttribute(webSpacerAttribute, String(minLength ?? resolveStackSpacing(-1)))
         return div
     }
 }
@@ -175,6 +177,8 @@ extension SwiftOpenUI.Divider: WebRenderable, WebDescribable {
         let hr = document.createElement("hr")
         hr.style = "border: none; border-top: 1px solid #ccc; margin: 4px 0; width: 100%;"
         _ = hr.setAttribute("data-divider", "")
+        // A Divider spans its stack's cross axis: the width of a VStack.
+        webSetFlexAxes(hr, .horizontal)
         return hr
     }
 }
@@ -183,6 +187,7 @@ extension SwiftOpenUI.Divider: WebRenderable, WebDescribable {
 func webMakeDividerVertical(_ element: JSValue) {
     guard element.hasAttribute("data-divider").boolean == true else { return }
     element.style = "border: none; border-left: 1px solid #ccc; margin: 0; width: 0; align-self: stretch; flex-shrink: 0;"
+    webSetFlexAxes(element, .vertical)
 }
 
 /// Flag to suppress input handler during programmatic value updates.
@@ -1618,8 +1623,11 @@ extension SwiftOpenUI.Button: WebRenderable {
 extension SwiftOpenUI.Color: WebRenderable, WebDescribable {
     public func webCreateElement() -> JSValue {
         let div = document.createElement("div")
-        div.style = .string("background-color: \(cssColor); width: 100%; height: 100%; min-height: 20px;")
+        // A Color takes all the space it's offered: a stack or frame sizes
+        // it through data-flex. The percentages fill other containers.
+        div.style = .string("background-color: \(cssColor); width: 100%; height: 100%;")
         webMarkHostedNodeKind(div, kind: .color)
+        webSetFlexAxes(div, [.horizontal, .vertical])
         return div
     }
 
@@ -1639,7 +1647,8 @@ extension SwiftOpenUI.Color: WebRenderable, WebDescribable {
 
 // SwiftUI views like ScrollView expand to fill what their parent offers.
 // CSS flex items don't, so an expanding element carries its axes in
-// `data-flex`, and stacks and hosts size such children and pass the axes on.
+// `data-flex`, and stacks, single-child wrappers and hosts size such
+// children and pass the axes on.
 
 /// The attribute that carries an element's expanding axes.
 let webFlexAttribute = "data-flex"
@@ -1664,20 +1673,48 @@ func webFlexAxes(fromAttribute value: String?) -> Axis {
 
 /// CSS for a child that expands along `axes`, inside a flex container whose
 /// main axis is `mainAxis`: it grows along the main axis and stretches along
-/// the cross axis. Zero minimums let it shrink below its content, which a
-/// ScrollView then scrolls.
-func webFlexChildCSS(_ axes: Axis, mainAxis: Axis) -> [(property: String, value: String)] {
+/// the cross axis. It may shrink to its own minimum (a frame's `minWidth`),
+/// else to zero, below its content, which a ScrollView then scrolls.
+func webFlexChildCSS(_ axes: Axis, mainAxis: Axis,
+                     minWidth: Double = 0, minHeight: Double = 0) -> [(property: String, value: String)] {
     var css: [(property: String, value: String)] = []
     let crossAxis: Axis = mainAxis == .horizontal ? .vertical : .horizontal
+    func minimum(_ axis: Axis) -> (property: String, value: String) {
+        axis == .horizontal ? ("min-width", webCSSLength(minWidth)) : ("min-height", webCSSLength(minHeight))
+    }
     if axes.contains(mainAxis) {
         css.append(("flex", "1 1 0"))
-        css.append((mainAxis == .horizontal ? "min-width" : "min-height", "0"))
+        css.append(minimum(mainAxis))
     }
     if axes.contains(crossAxis) {
+        // A cross size (a Color's 100%) would stop the stretch.
         css.append(("align-self", "stretch"))
-        css.append((crossAxis == .horizontal ? "min-width" : "min-height", "0"))
+        css.append((crossAxis == .horizontal ? "width" : "height", "auto"))
+        css.append(minimum(crossAxis))
     }
     return css
+}
+
+/// Marks a Spacer; the value is its minimum length along its stack.
+let webSpacerAttribute = "data-spacer"
+
+/// CSS for a Spacer in a stack laid out along `mainAxis`: it grows along the
+/// stack, no shorter than `minLength`, and takes nothing across it.
+func webSpacerChildCSS(minLength: Int, mainAxis: Axis) -> [(property: String, value: String)] {
+    [("flex", "1 1 0"),
+     (mainAxis == .horizontal ? "min-width" : "min-height", webCSSLength(Double(minLength)))]
+}
+
+/// A length in CSS pixels; "0" for zero.
+func webCSSLength(_ value: Double) -> String {
+    if value == 0 { return "0" }
+    return value == value.rounded() ? "\(Int(value))px" : "\(value)px"
+}
+
+/// A pixel length from an inline style value ("40px"); 0 when unset.
+private func webPixels(_ value: String?) -> Double {
+    guard let value, value.hasSuffix("px") else { return 0 }
+    return Double(value.dropLast(2)) ?? 0
 }
 
 func webSetFlexAxes(_ element: JSValue, _ axes: Axis) {
@@ -1692,21 +1729,40 @@ func webSetFlexAxes(_ element: JSValue, _ axes: Axis) {
 /// the axes it expands on.
 @discardableResult
 func webAdoptFlexChild(_ child: JSValue, mainAxis: Axis) -> Axis {
+    // A Spacer expands along whichever stack it's in.
+    if let minLength = child.getAttribute(webSpacerAttribute).string.flatMap({ Int($0) }) {
+        for (property, value) in webSpacerChildCSS(minLength: minLength, mainAxis: mainAxis) {
+            _ = child.style.setProperty(property, value)
+        }
+        return mainAxis
+    }
     let axes = webFlexAxes(fromAttribute: child.getAttribute(webFlexAttribute).string)
-    for (property, value) in webFlexChildCSS(axes, mainAxis: mainAxis) {
+    guard !axes.isEmpty else { return [] }
+    let css = webFlexChildCSS(axes, mainAxis: mainAxis,
+                              minWidth: webPixels(child.style.minWidth.string),
+                              minHeight: webPixels(child.style.minHeight.string))
+    for (property, value) in css {
         _ = child.style.setProperty(property, value)
     }
     return axes
 }
 
-/// For a host element with a single child (a view host's container, the
-/// window): if the child expands, lay the host out as a flex column so the
-/// child can fill it, and pass the axes on.
+/// For an element with a single child (a modifier's wrapper, a view host's
+/// container, the window): if the child expands, lay the element out as a
+/// flex column so the child can fill it, and pass the axes on.
 func webAdoptFlexRoot(_ host: JSValue, child: JSValue) {
     let axes = webAdoptFlexChild(child, mainAxis: .vertical)
     if !axes.isEmpty {
         _ = host.style.setProperty("display", "flex")
         _ = host.style.setProperty("flex-direction", "column")
+    }
+    // A capped child (.frame(maxWidth: 100)) caps the element too, so a
+    // .background around it stops where the frame does. Padding and
+    // borders add to it (content-box).
+    for (axis, property) in [(Axis.horizontal, "max-width"), (Axis.vertical, "max-height")] {
+        guard axes.contains(axis), let max = child.style.getPropertyValue(property).string,
+              !max.isEmpty, host.style.getPropertyValue(property).string?.isEmpty ?? true else { continue }
+        _ = host.style.setProperty(property, max)
     }
     webSetFlexAxes(host, axes)
 }
@@ -1795,11 +1851,24 @@ extension ZStack: WebRenderable, WebDescribable {
         let div = document.createElement("div")
         div.style = "display: grid; place-items: center;"
 
+        var flex: Axis = []
         webRenderChildren(content) { child in
             // All children stack in the same grid cell
             child.style.object?.gridArea = "1 / 1"
+            // An expanding child (a Color) fills the stack.
+            let axes = webFlexAxes(fromAttribute: child.getAttribute(webFlexAttribute).string)
+            if axes.contains(.horizontal) {
+                _ = child.style.setProperty("justify-self", "stretch")
+                _ = child.style.setProperty("width", "auto")
+            }
+            if axes.contains(.vertical) {
+                _ = child.style.setProperty("align-self", "stretch")
+                _ = child.style.setProperty("height", "auto")
+            }
+            flex.formUnion(axes)
             _ = div.appendChild(child)
         }
+        webSetFlexAxes(div, flex)
         return div
     }
 
@@ -1994,6 +2063,7 @@ extension PaddedView: WebRenderable, WebDescribable {
         wrapper.style = .string(padding)
         webMarkHostedNodeKind(wrapper, kind: .padding)
         _ = wrapper.appendChild(child)
+        webAdoptFlexRoot(wrapper, child: child)
         return wrapper
     }
 
@@ -2006,6 +2076,37 @@ extension PaddedView: WebRenderable, WebDescribable {
     }
 }
 
+/// The axes on which a frame is flexible: those without a fixed size whose
+/// max is larger than its min. `.frame(maxWidth: .infinity)` fills;
+/// `.frame(minWidth: 40, maxWidth: 100)` takes what it's offered, clamped
+/// by its min-width and max-width.
+func webFrameFlexAxes(width: Double?, height: Double?,
+                      minWidth: Double?, maxWidth: Double?,
+                      minHeight: Double?, maxHeight: Double?) -> Axis {
+    var axes: Axis = []
+    if width == nil, let maxWidth, maxWidth > (minWidth ?? 0) { axes.insert(.horizontal) }
+    if height == nil, let maxHeight, maxHeight > (minHeight ?? 0) { axes.insert(.vertical) }
+    return axes
+}
+
+/// Where a frame places its content, as a flex column's align-items
+/// (horizontal) and justify-content (vertical).
+func webFramePlacement(_ alignment: Alignment) -> (horizontal: String, vertical: String) {
+    let horizontal: String
+    switch alignment {
+    case .topLeading, .leading, .bottomLeading: horizontal = "flex-start"
+    case .topTrailing, .trailing, .bottomTrailing: horizontal = "flex-end"
+    default: horizontal = "center"
+    }
+    let vertical: String
+    switch alignment {
+    case .topLeading, .top, .topTrailing: vertical = "flex-start"
+    case .bottomLeading, .bottom, .bottomTrailing: vertical = "flex-end"
+    default: vertical = "center"
+    }
+    return (horizontal, vertical)
+}
+
 extension FrameView: WebRenderable, WebDescribable {
     public func webCreateElement() -> JSValue {
         let child = webRenderView(content)
@@ -2016,20 +2117,24 @@ extension FrameView: WebRenderable, WebDescribable {
         if let maxW = maxWidth { styles.append("max-width: \(maxW == .infinity ? 99999 : maxW)px") }
         if let minH = minHeight { styles.append("min-height: \(minH)px") }
         if let maxH = maxHeight { styles.append("max-height: \(maxH == .infinity ? 99999 : maxH)px") }
-        // Propagate flex layout so children (Spacer, etc.) work inside frames.
-        // Center content by default — matches SwiftUI .frame() behavior.
+        // A flex column, so an expanding child fills the frame; the
+        // alignment places other content (center by default).
+        let placement = webFramePlacement(alignment)
         styles.append("display: flex")
         styles.append("flex-direction: column")
-        styles.append("align-items: center")
-        styles.append("justify-content: center")
+        styles.append("align-items: \(placement.horizontal)")
+        styles.append("justify-content: \(placement.vertical)")
 
         let wrapper = document.createElement("div")
         wrapper.style = .string(styles.joined(separator: "; ") + ";")
-        // An expanding child fills the frame; the frame expands on the axes
-        // it doesn't fix.
+        // The frame expands where its child does, except on an axis it fixes,
+        // and where its own max is larger than its min.
         var flex = webAdoptFlexChild(child, mainAxis: .vertical)
         if width != nil { flex.remove(.horizontal) }
         if height != nil { flex.remove(.vertical) }
+        flex.formUnion(webFrameFlexAxes(width: width, height: height,
+                                        minWidth: minWidth, maxWidth: maxWidth,
+                                        minHeight: minHeight, maxHeight: maxHeight))
         webSetFlexAxes(wrapper, flex)
         _ = wrapper.appendChild(child)
         return wrapper
@@ -2055,6 +2160,7 @@ extension ForegroundColorView: WebRenderable, WebDescribable {
         wrapper.style = .string(css)
         webMarkHostedNodeKind(wrapper, kind: .foregroundColor)
         _ = wrapper.appendChild(child)
+        webAdoptFlexRoot(wrapper, child: child)
         return wrapper
     }
 
@@ -2070,13 +2176,13 @@ extension BackgroundView: WebRenderable, WebDescribable {
     public func webCreateElement() -> JSValue {
         if let color = background as? Color {
             let child = webRenderView(content)
-            let css = "background-color: \(color.cssColor); display: flex; flex-direction: column; flex: 1;"
+            let css = "background-color: \(color.cssColor); display: flex; flex-direction: column;"
             let wrapper = document.createElement("div")
             wrapper.style = .string(css)
             webMarkHostedNodeKind(wrapper, kind: .background)
-            // The background takes its content's size, so it expands with it.
-            webSetFlexAxes(wrapper, webAdoptFlexChild(child, mainAxis: .vertical))
             _ = wrapper.appendChild(child)
+            // The background takes its content's size, so it expands with it.
+            webAdoptFlexRoot(wrapper, child: child)
             return wrapper
         }
 
@@ -2142,6 +2248,7 @@ extension FontModifiedView: WebRenderable, WebDescribable {
         let wrapper = document.createElement("div")
         wrapper.style = .string(css)
         _ = wrapper.appendChild(child)
+        webAdoptFlexRoot(wrapper, child: child)
         return wrapper
     }
 }
@@ -2153,6 +2260,7 @@ extension BorderView: WebRenderable, WebDescribable {
         let wrapper = document.createElement("div")
         wrapper.style = .string(css)
         _ = wrapper.appendChild(child)
+        webAdoptFlexRoot(wrapper, child: child)
         return wrapper
     }
 
@@ -2872,6 +2980,8 @@ extension OverlayView: WebRenderable {
 
         let base = webRenderView(content)
         _ = wrapper.appendChild(base)
+        // The overlay takes its content's size, so it expands with it.
+        webAdoptFlexRoot(wrapper, child: base)
 
         let overlayEl = webRenderView(overlay)
         let css: String
