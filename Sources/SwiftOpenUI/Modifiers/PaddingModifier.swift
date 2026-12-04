@@ -14,7 +14,7 @@ public struct PaddedView<Content: View>: View, PrimitiveView {
 extension View {
     /// Apply uniform padding on all sides.
     /// Dimensions are logical points (1pt = 1px at 100% scale); see docs/architecture/logical-coordinates.md.
-    public func padding(_ amount: Int = 8) -> PaddedView<Self> {
+    public func padding(_ amount: Int = 16) -> PaddedView<Self> {
         PaddedView(content: self, top: amount, bottom: amount, leading: amount, trailing: amount)
     }
 
@@ -26,7 +26,7 @@ extension View {
 
     /// SwiftUI-compatible edge-set padding.
     /// Dimensions are logical points (1pt = 1px at 100% scale); see docs/architecture/logical-coordinates.md.
-    public func padding(_ edges: Edge.Set, _ amount: Int = 8) -> PaddedView<Self> {
+    public func padding(_ edges: Edge.Set, _ amount: Int = 16) -> PaddedView<Self> {
         PaddedView(
             content: self,
             top: edges.contains(.top) ? amount : 0,
