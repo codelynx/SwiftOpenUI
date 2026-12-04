@@ -177,6 +177,8 @@ extension SwiftOpenUI.Divider: WebRenderable, WebDescribable {
         let hr = document.createElement("hr")
         hr.style = "border: none; border-top: 1px solid #ccc; margin: 4px 0; width: 100%;"
         _ = hr.setAttribute("data-divider", "")
+        // A Divider spans its stack's cross axis: the width of a VStack.
+        webSetFlexAxes(hr, .horizontal)
         return hr
     }
 }
@@ -185,6 +187,7 @@ extension SwiftOpenUI.Divider: WebRenderable, WebDescribable {
 func webMakeDividerVertical(_ element: JSValue) {
     guard element.hasAttribute("data-divider").boolean == true else { return }
     element.style = "border: none; border-left: 1px solid #ccc; margin: 0; width: 0; align-self: stretch; flex-shrink: 0;"
+    webSetFlexAxes(element, .vertical)
 }
 
 /// Flag to suppress input handler during programmatic value updates.
