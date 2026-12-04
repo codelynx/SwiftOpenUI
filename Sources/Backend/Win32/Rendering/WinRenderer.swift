@@ -5426,7 +5426,7 @@ extension ConfirmationDialogView: WinRenderable {
 extension Form: WinRenderable {
     public func winCreateWidget(in context: RenderContext) -> HWND? {
         // Form renders as a VStack with padding — visual grouping for controls
-        let formView = VStack(alignment: .leading, spacing: 8) { content }.padding()
+        let formView = VStack(alignment: .leading, spacing: 8) { content }.padding(8)
         return winRenderView(formView, in: context)
     }
 }
