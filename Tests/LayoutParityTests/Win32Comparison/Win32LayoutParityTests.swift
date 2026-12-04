@@ -115,6 +115,10 @@ final class Win32LayoutParityTests: XCTestCase {
     ///   origin. Same pattern as GTK's known residual for this scenario.
     /// - `toolbar-content-layout`: HStack toolbar height differs by 7pt
     ///   (one text height delta), shifting the Divider below by 7pt.
+    /// - `scrollview-vertical-hstack-sibling`: a vertical ScrollView of
+    ///   one Text beside a flexible Color. The ScrollView hugs the text as in
+    ///   SwiftUI, so the Color starts at the text's width: DirectWrite's 35pt
+    ///   "Row" against SF's 26pt moves it 9pt right and 9pt narrower.
     ///
     /// **Spacer flex distribution affected by text height:**
     /// - `unequal-flex-spacers`: 3 texts + 3 spacers. Text height diff
@@ -140,6 +144,7 @@ final class Win32LayoutParityTests: XCTestCase {
         "complex-nested",
         "sidebar-detail-split",
         "toolbar-content-layout",
+        "scrollview-vertical-hstack-sibling",
         // Spacer flex affected by text height
         "unequal-flex-spacers",
         // Flex algorithm mismatch

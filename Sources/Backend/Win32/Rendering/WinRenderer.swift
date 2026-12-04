@@ -4109,9 +4109,11 @@ extension ScrollView: WinRenderable {
         // Set initial scroll range
         updateScrollRange(container, state: scrollState)
 
-        // ScrollView should expand to fill available space in its parent stack
-        markExpandWidth(container)
-        markExpandHeight(container)
+        // A ScrollView is flexible along the axes it scrolls on. On the other
+        // axis it sizes like its content, as in SwiftUI: a vertical ScrollView
+        // of narrow text hugs the text beside a flexible sibling.
+        if axes.contains(.horizontal) || shouldExpandWidth(child) { markExpandWidth(container) }
+        if axes.contains(.vertical) || shouldExpandHeight(child) { markExpandHeight(container) }
 
         return container
     }

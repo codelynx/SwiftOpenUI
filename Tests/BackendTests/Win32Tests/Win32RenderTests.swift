@@ -2596,6 +2596,22 @@ final class Win32RenderTests: XCTestCase {
         XCTAssertEqual(className(of: hwnd!), "SwiftUIScrollView")
     }
 
+    /// A ScrollView is flexible along the axes it scrolls on; on the other
+    /// axis it sizes like its content (SwiftUI parity).
+    func testScrollViewExpandsOnlyAlongItsScrollAxes() {
+        let ctx = testContext()
+        let vertical = winRenderView(ScrollView { Text("Row") }, in: ctx)!
+        XCTAssertFalse(shouldExpandWidth(vertical), "narrow text: hugs it horizontally")
+        XCTAssertTrue(shouldExpandHeight(vertical))
+
+        let both = winRenderView(ScrollView([.horizontal, .vertical]) { Text("Row") }, in: ctx)!
+        XCTAssertTrue(shouldExpandWidth(both))
+        XCTAssertTrue(shouldExpandHeight(both))
+
+        let wideContent = winRenderView(ScrollView { Color.red.frame(height: 10) }, in: ctx)!
+        XCTAssertTrue(shouldExpandWidth(wideContent), "content that expands makes it expand")
+    }
+
     func testListCreatesScrollView() {
         let ctx = testContext()
         let hwnd = winRenderView(List {
