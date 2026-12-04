@@ -2,7 +2,7 @@
 
 Comparison of SwiftUI features and their SwiftOpenUI implementation status across backends.
 
-Last updated: 2026-04-28
+Last updated: 2026-12-04
 
 ## Legend
 
@@ -30,11 +30,11 @@ Last updated: 2026-04-28
 | ZStack | Y | Y | Y | Y | Y | Y | |
 | Group | Y | Y | Y | Y | Y | Y | |
 | ForEach | Y | Y | Y | Y | Y | Y | Identifiable, keyPath, Range |
-| List | Y | Y | Y | Y | Y | Y | Content-based; no selection yet |
+| List | Y | Y | Y | Y | Y | Y | Content-based; no selection yet. Takes the space offered (Web: #149) |
 | ScrollView | Y | Y | Y | Y | Y | Y | Axis OptionSet; Web: CSS overflow |
 | ScrollViewReader | Y | Y | Y | Y | Y | - | ScrollViewProxy + .id() modifier; GTK: grab_focus; Win32: WM_VSCROLL; Web: scrollIntoView |
-| LinearGradient | Y | Y | Y | ~ | Y | - | GTK4: CSS linear-gradient; Web: CSS; Win32: solid first-stop (D2D deferred) |
-| RadialGradient | Y | Y | Y | ~ | Y | - | GTK4: CSS radial-gradient; Web: CSS (radii ignored); Win32: solid first-stop |
+| LinearGradient | Y | Y | Y | ~ | Y | - | GTK4: CSS linear-gradient; Web: CSS, takes the space offered (#153); Win32: solid first-stop (D2D deferred) |
+| RadialGradient | Y | Y | Y | ~ | Y | - | GTK4: CSS radial-gradient; Web: CSS (radii ignored), takes the space offered (#153); Win32: solid first-stop |
 | AnyView | Y | Y | Y | Y | Y | Y | |
 | EmptyView | Y | Y | Y | Y | Y | Y | |
 | NavigationStack | Y | Y | Y | Y | Y | Y | GtkStack / Win32 HWND stack / DOM stack |
@@ -58,11 +58,11 @@ Last updated: 2026-04-28
 | LazyHGrid | Y | Y | Y | Y | Y | - | GTK: horizontal; Win32/Web: CSS grid |
 | Picker | Y | Y | Y | Y | Y | - | GTK: dropdown/segmented; Win32: ComboBox; Web: select |
 | DatePicker | Y | Y | Y | Y | Y | - | GTK: GtkCalendar; Win32: SysDateTimePick32; Web: date input |
-| GeometryReader | Y | Y | Y | Y | Y | - | GTK: map+tick; Win32: parent rect; Web: ResizeObserver |
+| GeometryReader | Y | Y | Y | Y | Y | - | GTK: map+tick; Win32: parent rect; Web: ResizeObserver (real size since #149) |
 | ViewThatFits | Y | Y | Y | Y | ~ | - | Batch A fallback on Web: initial-mount first-fit selection with fallback-to-last, but no resize reevaluation yet. GTK: GtkStack + tick-driven remeasurement; Win32: WM_SIZE remeasurement. |
 | Menu | Y | Y | Y | Y | Y | - | GTK: GMenu+PopoverMenu; Win32: TrackPopupMenu; Web: dropdown div |
 | ConfirmationDialog | Y | Y | Y | Y | Y | - | GTK: vertical modal; Win32: MessageBoxW; Web: inline overlay |
-| Canvas | Y | Y | Y | ~ | Y | - | GTK: Cairo; Win32: D2D subset; Web: Canvas 2D API |
+| Canvas | Y | Y | Y | ~ | Y | - | GTK: Cairo; Win32: D2D subset; Web: Canvas 2D API. `Canvas { context, size in }` takes the space offered on Web (#149); fill/stroke consume the path on every backend (Web: #150) |
 | Circle | Y | Y | Y | Y | Y | Y | Shape protocol + path(in:); GTK: Cairo; Win32: D2D; Web: SVG |
 | Rectangle | Y | Y | Y | Y | Y | Y | |
 | RoundedRectangle | Y | Y | Y | Y | Y | Y | cornerRadius + RoundedCornerStyle |
@@ -173,8 +173,8 @@ Last updated: 2026-04-28
 |---------|---------|------|------|-------|-----|---------|-------|
 | NavigationStack | Y | Y | Y | Y | Y | Y | |
 | NavigationLink | Y | Y | Y | Y | Y | Y | String and custom ViewBuilder labels |
-| NavigationPath | Y | Y | Y | Y | Y | ~ | Bidirectional on GTK4/Win32/Web; Android is one-way rebuild |
-| .navigationTitle() | Y | Y | Y | Y | Y | ~ | Header bar / title bar; Android falls back to path value |
+| NavigationPath | Y | Y | Y | Y | Y | ~ | Bidirectional on GTK4/Win32/Web; a recreated stack pushes the values already in its path (Win32: #157); value links append to a bound path. Android is one-way rebuild |
+| .navigationTitle() | Y | Y | Y | Y | Y | ~ | Header bar / title bar. A page pushed by value shows its destination's title, including one set inside a custom view's `body`; without one, the root page's title, as SwiftUI on macOS (#155). Never the value. Android falls back to path value |
 | .navigationDestination() | Y | Y | Y | Y | Y | Y | Type-based |
 | NavigateAction (env) | Y | Y | Y | Y | Y | Y | push/pop/popToRoot |
 | NavigationSplitView | Y | Y | Y | Y | Y | - | GTK: GtkPaned; Win32: draggable divider; Web: flexbox columns |
@@ -188,8 +188,8 @@ Last updated: 2026-04-28
 | App protocol | Y | Y | |
 | Scene protocol | Y | Y | |
 | Window | Y | Y | Single-instance identified scene; GTK4 + Win32 support `openWindow(id:)` |
-| WindowGroup | Y | Y | Title + content |
-| @SceneBuilder | Y | Y | Two-scene overload (TupleScene) |
+| WindowGroup | Y | Y | Title + content. Centers its root view on each axis where the view doesn't expand (Win32; GTK4 #137; Web #147) |
+| @SceneBuilder | Y | Y | Two-scene overload (TupleScene). Web shows the first WindowGroup; a `Window(id:)` isn't shown at launch, a second WindowGroup is skipped with a warning (#152) |
 | @ViewBuilder | Y | Y | Up to 12 children |
 | .defaultWindowSize() | Y | ~ | GTK4 + Win32 implemented; maps to native initial size |
 | .windowSizeConstraints() | Y | ~ | Win32 min/max; GTK4 min only in first pass |
