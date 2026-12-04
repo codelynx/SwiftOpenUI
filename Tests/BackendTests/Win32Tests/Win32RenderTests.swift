@@ -1575,6 +1575,51 @@ final class Win32RenderTests: XCTestCase {
         XCTAssertEqual(frames.map(\.x), [0, 392])
     }
 
+    /// #131 case 10 (#138): the higher layoutPriority takes the space first.
+    func testLayoutPriorityTakesSpaceFirst() {
+        let stack = winRenderView(HStack(spacing: 0) {
+            Color.red.layoutPriority(1)
+            Color.blue
+            Spacer()
+        }, in: testContext())!
+        XCTAssertEqual(childFramesInWideHStack(stack).map(\.width), [392, 0, 8])
+    }
+
+    /// A wrapper outside .layoutPriority carries it to the stack's child.
+    func testLayoutPrioritySurvivesOuterPadding() {
+        let stack = winRenderView(HStack(spacing: 0) {
+            Color.red.frame(maxWidth: 250).layoutPriority(1).padding(0)
+            Color.blue
+            Spacer()
+            Text("E").frame(width: 40)
+        }, in: testContext())!
+        XCTAssertEqual(childFramesInWideHStack(stack).map(\.width), [250, 102, 8, 40])
+    }
+
+    /// #138: an expanding view keeps its own min when a sibling shares the row.
+    func testFlexibleChildKeepsItsMinWidth() {
+        let stack = winRenderView(HStack(spacing: 0) {
+            Color.red.frame(minWidth: 300)
+            Color.blue
+        }, in: testContext())!
+        XCTAssertEqual(childFramesInWideHStack(stack).map(\.width), [300, 100])
+    }
+
+    /// #138: a stack's natural size counts a Spacer's minLength and no
+    /// spacing beside it.
+    func testNaturalSizeCountsSpacerMinLength() {
+        let stack = winRenderView(HStack {
+            Text("A").frame(width: 30)
+            Spacer()
+            Text("B").frame(width: 30)
+        }, in: testContext())!
+        let info = Unmanaged<StackLayoutInfo>.fromOpaque(
+            UnsafeRawPointer(bitPattern: Int(win32_GetWindowLongPtrW(stack, GWLP_USERDATA)))!
+        ).takeUnretainedValue()
+        XCTAssertEqual(computeNaturalSize(info: info).width, 30 + 8 + 30)
+        XCTAssertEqual(stackNaturalSize(info: info, childSizes: info.naturalSizes).width, 30 + 8 + 30)
+    }
+
     func testStackGapsSkipSpacerNeighbors() {
         XCTAssertEqual(stackGaps(isSpacer: [false, true, false, false], spacing: 8), [0, 0, 8])
         XCTAssertEqual(stackGaps(isSpacer: [false], spacing: 8), [])

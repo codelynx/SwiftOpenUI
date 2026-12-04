@@ -2503,6 +2503,14 @@ extension FrameView: WinRenderable {
             markExpandHeight(container)
             if let cap = pixelCap(maxHeight) { setExpandMaxHeight(container, cap) }
         }
+        // An expanding frame keeps its own min in a stack (#138).
+        if shouldExpandWidth(container), let minWidth, let floor = pixelCap(minWidth) {
+            setExpandMinWidth(container, floor)
+        }
+        if shouldExpandHeight(container), let minHeight, let floor = pixelCap(minHeight) {
+            setExpandMinHeight(container, floor)
+        }
+        inheritLayoutPriority(from: child, to: container)
 
         // Store info for resize-time recomputation via shared layout
         // (includes original constraints so resize reapplies min/max clamping)
@@ -8986,9 +8994,11 @@ extension PositionView: WinRenderable {
 
 extension LayoutPriorityView: WinRenderable {
     public func winCreateWidget(in context: RenderContext) -> HWND? {
-        // Priority stored on modifier — layout engine can read during
-        // stack space distribution. Pass through for now.
-        winRenderView(content, in: context)
+        // A stack reads it when splitting its length (#138); wrappers
+        // around this view carry it up to the stack's own child.
+        let hwnd = winRenderView(content, in: context)
+        if let hwnd { setLayoutPriority(hwnd, priority) }
+        return hwnd
     }
 }
 

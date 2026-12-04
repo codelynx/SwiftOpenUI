@@ -65,9 +65,8 @@ private enum Win32NaturalSizer {
     func naturalSize(of container: HWND) -> WinSize {
         switch self {
         case .stack(let info):
-            let sizes = info.naturalSizes.map { WinSize(width: $0.width, height: $0.height) }
-            return winComposeSize(sizes, axis: info.direction == .horizontal ? .horizontal : .vertical,
-                                  spacing: info.spacing)
+            let size = stackNaturalSize(info: info, childSizes: info.naturalSizes)
+            return WinSize(width: size.width, height: size.height)
         case .zStack(let info):
             return WinSize(width: info.naturalSizes.map(\.width).max() ?? 0,
                            height: info.naturalSizes.map(\.height).max() ?? 0)

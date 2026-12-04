@@ -149,31 +149,32 @@ class StackLayoutInfo {
     }
 }
 
-/// Compute the natural (intrinsic) size of a stack.
+/// Compute the natural (intrinsic) size of a stack from its children's
+/// current sizes.
 func computeNaturalSize(info: StackLayoutInfo) -> (width: Int32, height: Int32) {
-    var totalMain: Int32 = 0
-    var maxCross: Int32 = 0
-
-    for child in info.children {
+    let sizes = info.children.map { child -> (width: Int32, height: Int32) in
         var childRect = RECT()
         GetWindowRect(child, &childRect)
-        let w = childRect.right - childRect.left
-        let h = childRect.bottom - childRect.top
-
-        switch info.direction {
-        case .vertical:
-            totalMain += h
-            maxCross = max(maxCross, w)
-        case .horizontal:
-            totalMain += w
-            maxCross = max(maxCross, h)
-        }
+        return (childRect.right - childRect.left, childRect.bottom - childRect.top)
     }
+    return stackNaturalSize(info: info, childSizes: sizes)
+}
 
-    if !info.children.isEmpty {
-        totalMain += info.spacing * Int32(info.children.count - 1)
+/// A stack's natural size from its children's sizes: their sum along the
+/// axis, with a Spacer counted at its minLength and no spacing beside a
+/// Spacer (#131), and the largest across it.
+func stackNaturalSize(info: StackLayoutInfo,
+                      childSizes: [(width: Int32, height: Int32)]) -> (width: Int32, height: Int32) {
+    let spacers = info.children.map(isSpacerHwnd)
+    var totalMain: Int32 = 0
+    var maxCross: Int32 = 0
+    for (i, size) in childSizes.enumerated() {
+        let along = info.direction == .horizontal ? size.width : size.height
+        let across = info.direction == .horizontal ? size.height : size.width
+        totalMain += i < spacers.count && spacers[i] ? spacerMinLength(info.children[i]) : along
+        maxCross = max(maxCross, across)
     }
-
+    totalMain += stackGaps(isSpacer: spacers, spacing: info.spacing).reduce(0, +)
     switch info.direction {
     case .vertical:
         return (width: maxCross, height: totalMain)
@@ -290,7 +291,9 @@ func stackMainAxisLayout(info: StackLayoutInfo, available: Int32,
         let expands = axis == .horizontal ? shouldExpandWidth(child) : shouldExpandHeight(child)
         if expands || info.flexibleIndices.contains(i) {
             let cap = axis == .horizontal ? expandMaxWidth(child) : expandMaxHeight(child)
-            return .flexible(max: cap.map(Double.init))
+            let floor = axis == .horizontal ? expandMinWidth(child) : expandMinHeight(child)
+            return .flexible(min: Double(floor ?? 0), max: cap.map(Double.init),
+                             priority: layoutPriority(child))
         }
         let natural = axis == .horizontal ? info.naturalSizes[i].width : info.naturalSizes[i].height
         return .fixed(Double(natural))
@@ -516,6 +519,8 @@ func clearExpandFlags(_ hwnd: HWND) {
     RemovePropW(hwnd, expandHeightPropName)
     RemovePropW(hwnd, expandMaxWidthPropName)
     RemovePropW(hwnd, expandMaxHeightPropName)
+    RemovePropW(hwnd, expandMinWidthPropName)
+    RemovePropW(hwnd, expandMinHeightPropName)
 }
 
 /// The max width an expanding view may take, or nil when it's unbounded.
@@ -527,6 +532,55 @@ func expandMaxWidth(_ hwnd: HWND) -> Int32? {
 func expandMaxHeight(_ hwnd: HWND) -> Int32? {
     guard let raw = GetPropW(hwnd, expandMaxHeightPropName) else { return nil }
     return Int32(Int(bitPattern: raw) - 1)
+}
+
+// An expanding view's own minimum (`.frame(minWidth:maxWidth: .infinity)`),
+// carried up like the cap; a stack won't squeeze it below this (#138).
+private let expandMinWidthPropName: UnsafePointer<WCHAR> = makePropName("SwiftUI_ExpandMinW")
+private let expandMinHeightPropName: UnsafePointer<WCHAR> = makePropName("SwiftUI_ExpandMinH")
+
+func setExpandMinWidth(_ hwnd: HWND, _ value: Int32) {
+    SetPropW(hwnd, expandMinWidthPropName, HANDLE(bitPattern: Int(max(0, value)) + 1))
+}
+
+func setExpandMinHeight(_ hwnd: HWND, _ value: Int32) {
+    SetPropW(hwnd, expandMinHeightPropName, HANDLE(bitPattern: Int(max(0, value)) + 1))
+}
+
+func expandMinWidth(_ hwnd: HWND) -> Int32? {
+    guard let raw = GetPropW(hwnd, expandMinWidthPropName) else { return nil }
+    return Int32(Int(bitPattern: raw) - 1)
+}
+
+func expandMinHeight(_ hwnd: HWND) -> Int32? {
+    guard let raw = GetPropW(hwnd, expandMinHeightPropName) else { return nil }
+    return Int32(Int(bitPattern: raw) - 1)
+}
+
+// `.layoutPriority`, carried up through single-child wrappers so a stack
+// sees it on its own child (#138). Stored as the Double's bit pattern; 0.0's
+// pattern is 0, so "no prop" reads as priority 0.
+private let layoutPriorityPropName: UnsafePointer<WCHAR> = makePropName("SwiftUI_LayoutPriority")
+
+func setLayoutPriority(_ hwnd: HWND, _ priority: Double) {
+    if priority == 0 {
+        RemovePropW(hwnd, layoutPriorityPropName)
+    } else {
+        SetPropW(hwnd, layoutPriorityPropName, HANDLE(bitPattern: Int(Int64(bitPattern: priority.bitPattern))))
+    }
+}
+
+func layoutPriority(_ hwnd: HWND) -> Double {
+    guard let raw = GetPropW(hwnd, layoutPriorityPropName) else { return 0 }
+    return Double(bitPattern: UInt64(bitPattern: Int64(Int(bitPattern: raw))))
+}
+
+/// Give `container` its child's layoutPriority, unless it has its own.
+func inheritLayoutPriority(from child: HWND, to container: HWND) {
+    let priority = layoutPriority(child)
+    if priority != 0 && GetPropW(container, layoutPriorityPropName) == nil {
+        setLayoutPriority(container, priority)
+    }
 }
 
 /// Copy a single child's expand flags (and caps) onto its wrapper. By
@@ -556,6 +610,17 @@ func propagateExpandFlags(from child: HWND, to container: HWND,
             setExpandMaxHeight(container, cap + max(0, extra))
         }
     }
+    if shouldExpandWidth(child), let floor = expandMinWidth(child) {
+        let extra = extraWidth
+            ?? (containerRect.right - containerRect.left) - (childRect.right - childRect.left)
+        setExpandMinWidth(container, floor + max(0, extra))
+    }
+    if shouldExpandHeight(child), let floor = expandMinHeight(child) {
+        let extra = extraHeight
+            ?? (containerRect.bottom - containerRect.top) - (childRect.bottom - childRect.top)
+        setExpandMinHeight(container, floor + max(0, extra))
+    }
+    inheritLayoutPriority(from: child, to: container)
 }
 
 func shouldExpandWidth(_ hwnd: HWND) -> Bool {
