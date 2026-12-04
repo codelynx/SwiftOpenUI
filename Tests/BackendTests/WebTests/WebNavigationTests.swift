@@ -28,6 +28,36 @@ final class WebNavigationTests: XCTestCase {
         XCTAssertEqual(webPushedPageTitle(destinationTitle: nil, rootTitle: "Navigation"), "Navigation")
     }
 
+    /// SwiftUI (macOS 27.2.1): a page pushed by a destination closure shows
+    /// the destination's .navigationTitle, not the link's label.
+    func testClosureLinkPageTakesTheDestinationTitle() {
+        let link = NavigationLink("Closure link") { Text("Closure destination") }
+        XCTAssertEqual(webClosureLinkPageTitle(destinationTitle: "Closure title", linkTitle: link.title,
+                                               linkLabel: link.label, rootTitle: "Probe root"),
+                       "Closure title")
+    }
+
+    /// SwiftUI: without a .navigationTitle the page shows the root's title.
+    func testClosureLinkPageWithoutTitleShowsTheRootTitle() {
+        let link = NavigationLink("Closure link") { Text("Closure destination") }
+        XCTAssertEqual(webClosureLinkPageTitle(destinationTitle: nil, linkTitle: link.title,
+                                               linkLabel: link.label, rootTitle: "Probe root"),
+                       "Probe root")
+    }
+
+    /// SwiftOpenUI's own title: argument comes after the destination's
+    /// .navigationTitle and before the root's title.
+    func testClosureLinkExplicitTitle() {
+        let link = NavigationLink("Go", title: "Detail") { Text("Detail view") }
+        XCTAssertEqual(webClosureLinkPageTitle(destinationTitle: nil, linkTitle: link.title,
+                                               linkLabel: link.label, rootTitle: "Root"), "Detail")
+        XCTAssertEqual(webClosureLinkPageTitle(destinationTitle: "Own", linkTitle: link.title,
+                                               linkLabel: link.label, rootTitle: "Root"), "Own")
+        let labelled = NavigationLink(title: "Detail") { Text("Detail view") } label: { Text("Go") }
+        XCTAssertEqual(webClosureLinkPageTitle(destinationTitle: nil, linkTitle: labelled.title,
+                                               linkLabel: labelled.label, rootTitle: "Root"), "Detail")
+    }
+
     func testRootTitle() {
         XCTAssertEqual(webRootPageTitle("Navigation"), "Navigation")
         XCTAssertEqual(webRootPageTitle(nil), "Home")
