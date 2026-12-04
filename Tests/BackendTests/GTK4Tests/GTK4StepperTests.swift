@@ -60,6 +60,19 @@ final class GTK4StepperTests: XCTestCase {
         XCTAssertEqual(sensitive(at: 2), [true, false])
     }
 
+    /// Emits "clicked" directly, as GTK4ButtonRefreshTests does.
+    /// `gtk_widget_activate` doesn't work here: on a button that isn't in a
+    /// realized window it never emits "clicked". Emitting directly also
+    /// bypasses sensitivity, so the clamping is tested on its own.
+    private func click(_ button: UnsafeMutablePointer<GtkWidget>) {
+        let type = gtk_button_get_type()
+        var value = GValue()
+        g_value_init(&value, type)
+        g_value_set_object(&value, gpointer(button))
+        g_signal_emitv(&value, g_signal_lookup("clicked", type), 0, nil)
+        g_value_unset(&value)
+    }
+
     func testClickClampsAndUpdatesSensitivity() throws {
         try XCTSkipUnless(gtk_is_initialized() != 0, "GTK not available (headless)")
         var value = 1
@@ -67,11 +80,13 @@ final class GTK4StepperTests: XCTestCase {
         let row = widgetFromOpaque(Stepper("S", value: binding, in: 0...2).gtkCreateWidget())
         let b = buttons(of: row)
 
-        _ = gtk_widget_activate(b[1])
+        click(b[1])
         XCTAssertEqual(value, 2)
         XCTAssertEqual(b.map { gtk_widget_get_sensitive($0) != 0 }, [true, false])
-        _ = gtk_widget_activate(b[0]); _ = gtk_widget_activate(b[0])
-        XCTAssertEqual(value, 0)
+        click(b[1])
+        XCTAssertEqual(value, 2, "clamped at the upper bound")
+        click(b[0]); click(b[0]); click(b[0])
+        XCTAssertEqual(value, 0, "clamped at the lower bound")
         XCTAssertEqual(b.map { gtk_widget_get_sensitive($0) != 0 }, [false, true])
     }
 }
