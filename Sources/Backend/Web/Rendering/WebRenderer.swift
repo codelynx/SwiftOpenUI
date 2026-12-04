@@ -4421,6 +4421,9 @@ extension DrawingContext {
         c.lineDashOffset = .number(Double(style.dashPhase))
         applyPathOps(webCanvasPathOps(path))
         _ = c.stroke!()
+        // Consume the path, like the low-level stroke(), so a later fill()
+        // or stroke() doesn't draw this Path again.
+        _ = c.beginPath!()
         // Reset the dash so a later low-level stroke() is solid.
         _ = c.setLineDash!([Double]())
         c.lineDashOffset = .number(0)
@@ -4431,7 +4434,10 @@ extension DrawingContext {
         let (r, g, b, a) = shading.colorComponents
         setColor(r: r, g: g, b: b, a: a)
         applyPathOps(webCanvasPathOps(path))
-        _ = jsCtx.object!.fill!()
+        let c = jsCtx.object!
+        _ = c.fill!()
+        // Consume the path, like the low-level fill().
+        _ = c.beginPath!()
     }
 
     /// Start a new Canvas2D path and replay `ops` on it.
