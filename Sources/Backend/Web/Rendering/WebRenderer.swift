@@ -175,7 +175,8 @@ extension SwiftOpenUI.Divider: WebRenderable, WebDescribable {
 
     public func webCreateElement() -> JSValue {
         let hr = document.createElement("hr")
-        hr.style = "border: none; border-top: 1px solid #ccc; margin: 4px 0; width: 100%;"
+        // Only the 1pt line: the stack's spacing separates it from its neighbors.
+        hr.style = "border: none; border-top: 1px solid #ccc; margin: 0; width: 100%;"
         _ = hr.setAttribute("data-divider", "")
         // A Divider spans its stack's cross axis: the width of a VStack.
         webSetFlexAxes(hr, .horizontal)
