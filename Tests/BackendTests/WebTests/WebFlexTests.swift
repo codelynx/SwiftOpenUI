@@ -45,3 +45,19 @@ final class WebFlexTests: XCTestCase {
         XCTAssertEqual(css.first { $0.property == "min-height" }?.value, "20.5px")
     }
 }
+
+/// A Spacer grows along its stack, no shorter than its minimum length.
+final class WebSpacerFlexTests: XCTestCase {
+
+    func testSpacerInARow() {
+        let css = webSpacerChildCSS(minLength: 8, mainAxis: .horizontal)
+        XCTAssertEqual(css.map(\.property), ["flex", "min-width"])
+        XCTAssertEqual(css.map(\.value), ["1 1 0", "8px"])
+    }
+
+    func testSpacerInAColumnWithZeroMinimum() {
+        let css = webSpacerChildCSS(minLength: 0, mainAxis: .vertical)
+        XCTAssertEqual(css.map(\.property), ["flex", "min-height"])
+        XCTAssertEqual(css.map(\.value), ["1 1 0", "0"])
+    }
+}

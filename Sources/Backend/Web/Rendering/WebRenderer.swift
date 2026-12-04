@@ -162,6 +162,8 @@ extension Spacer: WebRenderable, WebDescribable {
     public func webCreateElement() -> JSValue {
         let div = document.createElement("div")
         div.style = "flex: 1;"
+        // The stack sizes it along its axis (webAdoptFlexChild).
+        _ = div.setAttribute(webSpacerAttribute, String(minLength ?? resolveStackSpacing(-1)))
         return div
     }
 }
@@ -1690,6 +1692,16 @@ func webFlexChildCSS(_ axes: Axis, mainAxis: Axis,
     return css
 }
 
+/// Marks a Spacer; the value is its minimum length along its stack.
+let webSpacerAttribute = "data-spacer"
+
+/// CSS for a Spacer in a stack laid out along `mainAxis`: it grows along the
+/// stack, no shorter than `minLength`, and takes nothing across it.
+func webSpacerChildCSS(minLength: Int, mainAxis: Axis) -> [(property: String, value: String)] {
+    [("flex", "1 1 0"),
+     (mainAxis == .horizontal ? "min-width" : "min-height", webCSSLength(Double(minLength)))]
+}
+
 /// A length in CSS pixels; "0" for zero.
 func webCSSLength(_ value: Double) -> String {
     if value == 0 { return "0" }
@@ -1714,6 +1726,13 @@ func webSetFlexAxes(_ element: JSValue, _ axes: Axis) {
 /// the axes it expands on.
 @discardableResult
 func webAdoptFlexChild(_ child: JSValue, mainAxis: Axis) -> Axis {
+    // A Spacer expands along whichever stack it's in.
+    if let minLength = child.getAttribute(webSpacerAttribute).string.flatMap({ Int($0) }) {
+        for (property, value) in webSpacerChildCSS(minLength: minLength, mainAxis: mainAxis) {
+            _ = child.style.setProperty(property, value)
+        }
+        return mainAxis
+    }
     let axes = webFlexAxes(fromAttribute: child.getAttribute(webFlexAttribute).string)
     guard !axes.isEmpty else { return [] }
     let css = webFlexChildCSS(axes, mainAxis: mainAxis,
