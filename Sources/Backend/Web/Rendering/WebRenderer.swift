@@ -1756,6 +1756,14 @@ func webAdoptFlexRoot(_ host: JSValue, child: JSValue) {
         _ = host.style.setProperty("display", "flex")
         _ = host.style.setProperty("flex-direction", "column")
     }
+    // A capped child (.frame(maxWidth: 100)) caps the element too, so a
+    // .background around it stops where the frame does. Padding and
+    // borders add to it (content-box).
+    for (axis, property) in [(Axis.horizontal, "max-width"), (Axis.vertical, "max-height")] {
+        guard axes.contains(axis), let max = child.style.getPropertyValue(property).string,
+              !max.isEmpty, host.style.getPropertyValue(property).string?.isEmpty ?? true else { continue }
+        _ = host.style.setProperty(property, max)
+    }
     webSetFlexAxes(host, axes)
 }
 
@@ -2068,6 +2076,37 @@ extension PaddedView: WebRenderable, WebDescribable {
     }
 }
 
+/// The axes on which a frame is flexible: those without a fixed size whose
+/// max is larger than its min. `.frame(maxWidth: .infinity)` fills;
+/// `.frame(minWidth: 40, maxWidth: 100)` takes what it's offered, clamped
+/// by its min-width and max-width.
+func webFrameFlexAxes(width: Double?, height: Double?,
+                      minWidth: Double?, maxWidth: Double?,
+                      minHeight: Double?, maxHeight: Double?) -> Axis {
+    var axes: Axis = []
+    if width == nil, let maxWidth, maxWidth > (minWidth ?? 0) { axes.insert(.horizontal) }
+    if height == nil, let maxHeight, maxHeight > (minHeight ?? 0) { axes.insert(.vertical) }
+    return axes
+}
+
+/// Where a frame places its content, as a flex column's align-items
+/// (horizontal) and justify-content (vertical).
+func webFramePlacement(_ alignment: Alignment) -> (horizontal: String, vertical: String) {
+    let horizontal: String
+    switch alignment {
+    case .topLeading, .leading, .bottomLeading: horizontal = "flex-start"
+    case .topTrailing, .trailing, .bottomTrailing: horizontal = "flex-end"
+    default: horizontal = "center"
+    }
+    let vertical: String
+    switch alignment {
+    case .topLeading, .top, .topTrailing: vertical = "flex-start"
+    case .bottomLeading, .bottom, .bottomTrailing: vertical = "flex-end"
+    default: vertical = "center"
+    }
+    return (horizontal, vertical)
+}
+
 extension FrameView: WebRenderable, WebDescribable {
     public func webCreateElement() -> JSValue {
         let child = webRenderView(content)
@@ -2078,20 +2117,24 @@ extension FrameView: WebRenderable, WebDescribable {
         if let maxW = maxWidth { styles.append("max-width: \(maxW == .infinity ? 99999 : maxW)px") }
         if let minH = minHeight { styles.append("min-height: \(minH)px") }
         if let maxH = maxHeight { styles.append("max-height: \(maxH == .infinity ? 99999 : maxH)px") }
-        // Propagate flex layout so children (Spacer, etc.) work inside frames.
-        // Center content by default — matches SwiftUI .frame() behavior.
+        // A flex column, so an expanding child fills the frame; the
+        // alignment places other content (center by default).
+        let placement = webFramePlacement(alignment)
         styles.append("display: flex")
         styles.append("flex-direction: column")
-        styles.append("align-items: center")
-        styles.append("justify-content: center")
+        styles.append("align-items: \(placement.horizontal)")
+        styles.append("justify-content: \(placement.vertical)")
 
         let wrapper = document.createElement("div")
         wrapper.style = .string(styles.joined(separator: "; ") + ";")
-        // An expanding child fills the frame; the frame expands on the axes
-        // it doesn't fix.
+        // The frame expands where its child does, except on an axis it fixes,
+        // and where its own max is larger than its min.
         var flex = webAdoptFlexChild(child, mainAxis: .vertical)
         if width != nil { flex.remove(.horizontal) }
         if height != nil { flex.remove(.vertical) }
+        flex.formUnion(webFrameFlexAxes(width: width, height: height,
+                                        minWidth: minWidth, maxWidth: maxWidth,
+                                        minHeight: minHeight, maxHeight: maxHeight))
         webSetFlexAxes(wrapper, flex)
         _ = wrapper.appendChild(child)
         return wrapper
@@ -2137,9 +2180,9 @@ extension BackgroundView: WebRenderable, WebDescribable {
             let wrapper = document.createElement("div")
             wrapper.style = .string(css)
             webMarkHostedNodeKind(wrapper, kind: .background)
-            // The background takes its content's size, so it expands with it.
-            webSetFlexAxes(wrapper, webAdoptFlexChild(child, mainAxis: .vertical))
             _ = wrapper.appendChild(child)
+            // The background takes its content's size, so it expands with it.
+            webAdoptFlexRoot(wrapper, child: child)
             return wrapper
         }
 
