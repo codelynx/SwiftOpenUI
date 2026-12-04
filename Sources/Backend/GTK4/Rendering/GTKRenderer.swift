@@ -4776,6 +4776,10 @@ extension ScrollView: GTKRenderable, GTKDescribable {
         }
 
         let child = widgetFromOpaque(gtkRenderView(content))
+        // Read the content's expand flags before clearing them on the
+        // scroll axes below: they decide the cross-axis sizing.
+        let childHExpand = gtk_widget_get_hexpand(child) != 0
+        let childVExpand = gtk_widget_get_vexpand(child) != 0
         if axes.contains(.vertical) {
             gtk_widget_set_vexpand(child, 0)
         }
@@ -4784,8 +4788,14 @@ extension ScrollView: GTKRenderable, GTKDescribable {
         }
         gtk_scrolled_window_set_child(scrolledOp, child)
 
-        gtk_widget_set_vexpand(scrolled, 1)
-        gtk_widget_set_hexpand(scrolled, 1)
+        // SwiftUI: a ScrollView is flexible only along its scroll axes. On
+        // the other axis it sizes like its content, so it expands there
+        // only if the content does. E.g. a vertical ScrollView of a short
+        // Text in an HStack hugs the text instead of splitting the row.
+        let expandsH = axes.contains(.horizontal) || childHExpand
+        let expandsV = axes.contains(.vertical) || childVExpand
+        gtk_widget_set_hexpand(scrolled, expandsH ? 1 : 0)
+        gtk_widget_set_vexpand(scrolled, expandsV ? 1 : 0)
 
         return opaqueFromWidget(scrolled)
     }
