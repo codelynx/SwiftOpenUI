@@ -13,7 +13,7 @@ cd "$(dirname "$0")/.."
 
 PRODUCTS=(
     # Showcase
-    HelloWorld Stopwatch ColorMixer
+    HelloWorld Stopwatch ColorMixer SimplePaint
     # Parity
     ParityViewsBasic ParityViewsLayout ParityViewsContainers
     ParityModifiers ParityStateData ParityNavigation
