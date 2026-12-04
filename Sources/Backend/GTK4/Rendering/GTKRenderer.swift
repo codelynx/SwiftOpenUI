@@ -1602,6 +1602,22 @@ extension FrameView: GTKRenderable, GTKDescribable {
                 || (maxHeight == nil && childExpV)
             )
 
+        // A finite maxWidth/maxHeight around expanding content, with nothing
+        // else set: flexible up to the cap, as in SwiftUI (#131).
+        let capsWidth = width == nil && minWidth == nil && childExpH
+            && maxWidth.map { $0.isFinite } == true
+        let capsHeight = height == nil && minHeight == nil && childExpV
+            && maxHeight.map { $0.isFinite } == true
+        let widthUnset = width == nil && minWidth == nil && maxWidth == nil
+        let heightUnset = height == nil && minHeight == nil && maxHeight == nil
+        if (capsWidth || capsHeight) && (capsWidth || widthUnset) && (capsHeight || heightUnset) {
+            return opaqueFromWidget(gtkCappedFlexibleFrame(
+                child: child,
+                maxWidth: capsWidth ? maxWidth.map { Int(gtkPixelSize($0)) } : nil,
+                maxHeight: capsHeight ? maxHeight.map { Int(gtkPixelSize($0)) } : nil,
+                alignment: alignment))
+        }
+
         if widthMayGrowWithParent || heightMayGrowWithParent {
             return gtkFrameParentFlexibleAxes(
                 child: child,
