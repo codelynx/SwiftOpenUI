@@ -50,6 +50,7 @@ public struct GTK4DisabledDescriptor: Equatable {
 public enum GTK4WidgetPropertyValue: Equatable {
     case textSelectable(Bool)
     case accessibilityLabel(String)
+    case layoutPriority(Double)
 }
 
 public struct GTK4WidgetPropertyDescriptor: Equatable {
