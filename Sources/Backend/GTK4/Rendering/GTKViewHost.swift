@@ -99,6 +99,9 @@ public class GTKViewHost: AnyViewHost, DependencyTrackingHost {
         gtk_widget_set_vexpand(box, 0)
         // Transparent so content backgrounds fill edge-to-edge
         applyCSSToWidget(box, properties: "background: transparent;")
+        // A custom view's .layoutPriority and frame cap belong to the view
+        // itself, so a stack reads them through its host (#142).
+        gtkMarkLayoutTraitsPassthrough(box)
 
         // Attach self to the GTK widget for lifetime management.
         let retained = Unmanaged.passRetained(self).toOpaque()
