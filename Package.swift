@@ -175,6 +175,7 @@ targets += [
         dependencies: [
             "SwiftOpenUI",
             .product(name: "JavaScriptKit", package: "JavaScriptKit"),
+            "SwiftOpenUISymbols",
         ],
         path: "Sources/Backend/Web/Rendering"
     ),

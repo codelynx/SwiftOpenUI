@@ -80,6 +80,7 @@ public struct WebBackend: RenderBackend {
     public init() {}
 
     public func run<A: App>(_ appType: A.Type) {
+        webRegisterSymbolFont()
         let instance = A()
         let scenes = webLeafScenes(instance.body)
         let actions = webStartupActions(scenes.map(webStartupKind))
