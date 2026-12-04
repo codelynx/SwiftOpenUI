@@ -15,8 +15,25 @@ public struct ViewList: View, TransparentMultiChildView {
 
     public let children: [any View]
 
+    /// Each child's path below this list, parallel to `children`. The
+    /// builder records which statement, branch and `ForEach` element each
+    /// spliced child came from (see `identifiedChildren(of:)`).
+    public let childPaths: [ViewPath]
+
+    /// How many builder statements produced this list, when the builder
+    /// made it; nil for a list built from an array.
+    let statementCount: Int?
+
     public init(_ children: [any View]) {
         self.children = children
+        self.childPaths = children.indices.map { ViewPath([.child($0)]) }
+        self.statementCount = nil
+    }
+
+    init(identified: [(path: ViewPath, view: any View)], statementCount: Int) {
+        self.children = identified.map(\.view)
+        self.childPaths = identified.map(\.path)
+        self.statementCount = statementCount
     }
 
     public var body: Never { fatalError("ViewList is a primitive view") }
