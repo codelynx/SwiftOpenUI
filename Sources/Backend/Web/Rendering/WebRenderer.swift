@@ -1262,6 +1262,18 @@ func webPushedPageTitle(destinationTitle: String?, rootTitle: String) -> String 
     destinationTitle ?? rootTitle
 }
 
+/// The title of a page pushed by a destination-closure NavigationLink.
+/// SwiftUI (macOS 27.2.1) shows the destination's `.navigationTitle`, else
+/// the root's title, as for value pushes. SwiftUI has no `title:` argument;
+/// SwiftOpenUI's, when given, comes between the two. Core defaults `title`
+/// to the label, so a title equal to the label was not given.
+func webClosureLinkPageTitle(destinationTitle: String?, linkTitle: String,
+                             linkLabel: String, rootTitle: String) -> String {
+    let explicitTitle = linkTitle != linkLabel && !linkTitle.isEmpty ? linkTitle : nil
+    return webPushedPageTitle(destinationTitle: destinationTitle ?? explicitTitle,
+                              rootTitle: rootTitle)
+}
+
 /// The root page's title: its `.navigationTitle`, or "Home" without one.
 func webRootPageTitle(_ captured: String?) -> String {
     captured ?? "Home"
@@ -1347,6 +1359,8 @@ private class WebNavigationContext {
         _ = contentArea.appendChild(element)
     }
 
+    var rootTitle: String { stack.first?.title ?? "" }
+
     func push(element: JSValue, title: String) {
         stack.append((element: element, title: title))
         show(element)
@@ -1367,7 +1381,7 @@ private class WebNavigationContext {
             return
         }
         let title = webPushedPageTitle(destinationTitle: destinationTitle,
-                                       rootTitle: stack.first?.title ?? "")
+                                       rootTitle: rootTitle)
         push(element: element, title: title)
         syncPathAfterPush(value)
     }
@@ -1506,10 +1520,14 @@ extension NavigationLink: WebRenderable {
                 popToRoot: { [weak ctx] in ctx?.popToRoot() }
             )
             setCurrentEnvironment(env)
+            ctx.titleCapture.begin()
             let destElement = webRenderView(self.destination())
+            let destinationTitle = ctx.titleCapture.end()
             setCurrentEnvironment(prevEnv)
             _webCurrentNavContext = prevCtx
-            ctx.push(element: destElement, title: self.title)
+            ctx.push(element: destElement, title: webClosureLinkPageTitle(
+                destinationTitle: destinationTitle, linkTitle: self.title,
+                linkLabel: self.label, rootTitle: ctx.rootTitle))
             return .undefined
         }
         button.onclick = .object(handler)
