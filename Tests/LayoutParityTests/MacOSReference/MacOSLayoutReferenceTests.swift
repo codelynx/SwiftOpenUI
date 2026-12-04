@@ -218,9 +218,11 @@ func captureLayerTree(
         frameInRoot = layer.convert(layer.bounds, to: rootLayer)
     }
 
-    let children = (layer.sublayers ?? []).map { child in
-        captureLayerTree(layer: child, rootLayer: rootLayer)
-    }
+    // Skip scrollbars: an NSScroller's backing layer and its knob/track
+    // sublayers are chrome, not content, and would count as content leaves.
+    let children = (layer.sublayers ?? [])
+        .filter { !($0.delegate is NSScroller) }
+        .map { child in captureLayerTree(layer: child, rootLayer: rootLayer) }
 
     return LayoutNode(
         tag: identifyLayer(layer),

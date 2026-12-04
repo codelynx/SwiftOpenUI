@@ -1,5 +1,5 @@
 {
-  "capturedAt" : "2026-12-04T05:52:33Z",
+  "capturedAt" : "2026-12-04T05:56:10Z",
   "platform" : "macOS-SwiftUI",
   "root" : {
     "children" : [
@@ -45,38 +45,6 @@
                 "tag" : "SwiftUI.HostingClipView",
                 "viewType" : "NSViewBackingLayer",
                 "width" : 26,
-                "x" : 0,
-                "y" : 0
-              },
-              {
-                "children" : [
-                  {
-                    "children" : [
-
-                    ],
-                    "height" : 94,
-                    "tag" : "CALayer",
-                    "viewType" : "CALayer",
-                    "width" : 6,
-                    "x" : -9,
-                    "y" : 3
-                  },
-                  {
-                    "children" : [
-
-                    ],
-                    "height" : 26,
-                    "tag" : "CALayer",
-                    "viewType" : "CALayer",
-                    "width" : 6,
-                    "x" : -9,
-                    "y" : 3
-                  }
-                ],
-                "height" : 100,
-                "tag" : "NSScroller",
-                "viewType" : "NSViewBackingLayer",
-                "width" : 0,
                 "x" : 0,
                 "y" : 0
               }
