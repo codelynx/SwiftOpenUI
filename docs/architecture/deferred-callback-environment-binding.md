@@ -185,6 +185,12 @@ Audit:
 
 GTK also uses thread-local environment, so the same failure class can exist there.
 
+Status (2026-12): audited. `GTKButtonBox` captures the environment when the button is created and
+`perform()` installs it around the action, for both clicks and keyboard shortcuts; an in-place
+refresh replaces only the closure, so the button keeps its own environment. Gestures, lifecycle
+handlers, `DisclosureGroup`, `Menu`, `onExitCommand` and the navigation link and destination
+factory use `bindActionToCurrentEnvironment`. Guarded by `GTK4ButtonActionEnvironmentTests` (#160).
+
 ### Web
 
 Audit:
@@ -197,6 +203,13 @@ Audit:
 
 Web does not use TLS, but it still has an ambient current environment. If callback execution later
 depends on that ambient state, the same bug class exists.
+
+Status (2026-12): fixed in one place (#159). Every DOM callback is created through
+`webMakeClosure`, which now captures the render-time environment and installs it around the
+callback (`webBindingRenderEnvironment`), then restores the ambient one. Before this, an action
+reading `@Environment` got the default value, and `@Environment(Model.self)` crashed the page with
+"lookup failed". Rebuilds scheduled with `requestAnimationFrame` are unaffected: `WebViewHost`
+installs its own captured environment for them. Guarded by `WebCallbackEnvironmentTests`.
 
 ### Android
 
