@@ -118,9 +118,13 @@ Evidence and the probe view used: `docs/evidence/dpi/gtk4-150/`.
   sees 96 DPI and every helper is the identity. Tests prove 100% behaviour,
   not scaling.
 - Above 100%, verify with screenshots: change the display scale and run
-  `screenshots/capture-windows.ps1` (DPI-aware since #35). Keep the display
-  awake; a sleeping display drops Direct2D-drawn controls from captures.
-- Reference captures: `docs/evidence/dpi/150-d3a/` and `150-d3b/` (after).
+  `Scripts/capture-dpi-baseline.ps1`. It writes every example to
+  `docs/evidence/dpi/win32-<scale>/` with a `dimensions.csv` of client
+  sizes to compare across scales (see `docs/evidence/dpi/README.md`).
+  Keep the display awake; a sleeping display drops Direct2D-drawn controls
+  from captures.
+- Reference captures: `docs/evidence/dpi/win32-100/` (all examples), and
+  `150-d3a/` and `150-d3b/` (after).
   The "before" set, `docs/evidence/dpi/150/`, is not on `develop`: it is part
   of PR #16.
 - GTK4: `screenshots/capture-linux-scaled.sh 1.5 [target…]` runs the

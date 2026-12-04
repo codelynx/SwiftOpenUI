@@ -1,0 +1,50 @@
+# DPI evidence
+
+Screenshots and measurements behind the logical-coordinate contract
+([`docs/architecture/logical-coordinates.md`](../../architecture/logical-coordinates.md)).
+
+| Folder | What it holds |
+| --- | --- |
+| `win32-<scale>/` | Every mapped example at one Windows display scale, with `dimensions.csv` (from `Scripts/capture-dpi-baseline.ps1`) |
+| `150-d3a/`, `150-d3b/` | Win32 at 150% after D3a and D3b, the examples those steps fixed |
+| `gtk4-150/` | GTK4 at 100%, 150% and 200% (D8); see its README |
+
+The Win32 "before" set at 150%, `150/`, is part of the RFC in PR #16 and
+not on `develop`.
+
+## Capturing a Win32 scale
+
+```powershell
+.\Scripts\capture-dpi-baseline.ps1                # every example
+.\Scripts\capture-dpi-baseline.ps1 ColorMixer     # one example
+.\Scripts\capture-dpi-baseline.ps1 -Label after   # win32-<scale>/after/, to compare two code states
+.\Scripts\capture-dpi-baseline.ps1 -OutDir C:\tmp # write somewhere other than this folder
+```
+
+The script reads the scale from the active display DPI, builds and launches
+each example, and saves its window to `win32-<scale>/`. A single-example run
+updates only that example's row in `dimensions.csv`.
+
+- **Set the scale first.** The Win32 backend takes its scale from the OS
+  (`GetDpiForWindow`); there is no per-app override. Change it in
+  Settings → System → Display → Scale. On the test machine the change only
+  reached new processes after signing out and back in.
+- **Keep the display awake.** A sleeping display drops Direct2D-drawn
+  controls from the captures.
+- **Run it from a checkout nothing else is building in.** It runs
+  `swift build` in the repo root the script lives in.
+
+## Reading `dimensions.csv`
+
+Each row has the client rect (`ClientW`, `ClientH`) and the outer window
+bounds (`OuterW`, `OuterH`), in physical pixels. **Compare scales on the
+client rect**: that is the content area the contract governs, and it should
+grow about linearly with the scale. The outer bounds add the title bar and
+borders, which scale in steps, so they are recorded for reference only.
+
+At 100% a pixel is a logical point, so `win32-100/dimensions.csv` gives each
+window's size in points: 800×600 for the automatic default, taller where the
+window grows to fit its content (ParityModifiers, ParityViewsBasic, …), and
+the explicit sizes of Calculator, ColorMixer and SimplePaint. The expected
+client size at a scale is that size times the scale, give or take a pixel of
+rounding.
