@@ -1,5 +1,13 @@
 # Proposal: GTK4 flexible HStack equal-division layout
 
+> **Superseded (2026-12):** the split rule below, and the 2+-flexible
+> gate, were replaced when every backend moved to core's
+> `distributeStackSpace` (#131, GTK in #134; `layoutPriority` in #139).
+> See [What GTK does now](#what-gtk-does-now) at the end. The GTK
+> implementation notes (custom layout manager, request mode,
+> transfer-full transforms, allocating every child, RTL mirroring,
+> height-for-width measuring) still describe the code.
+
 **Status:** ✅ landed (SwiftOpenUI `a684384`; Synca workaround removed
 `280b2ed`). GTK4 backend. **Owner:** Linux-side agent. **Reviewers:**
 core/mac agent (foundational layout path) — signed off, with the
@@ -207,3 +215,40 @@ flexible-HStack distribution matches.
 4. **Wholesale GtkBox-fallback replacement:** **defer** — revisit only
    after the 2+ gate has soaked; answering it requires the
    over-constrained fixed-shrink policy (§algorithm step 4) anyway.
+
+## What GTK does now
+
+From #131 the split is no longer GTK's own: HStack and VStack take each
+child's length along the axis from core's `distributeStackSpace`
+(`Sources/SwiftOpenUI/Layout/StackSpaceDistribution.swift`), the rule
+measured in real SwiftUI and shared with Win32 and Web. The code is in
+`Sources/Backend/GTK4/Rendering/GTK4StackSpaceLayout.swift`.
+
+- **The rule:** fixed children get their size; a Spacer keeps its
+  `minLength` (8 when nil, whatever the stack's spacing); other flexible
+  children share the rest, highest `layoutPriority` first, equal
+  priorities getting equal sizes within their own min and max; Spacers
+  take whatever is still left. There's no stack spacing beside a Spacer.
+- **What changed from this proposal:**
+  - Spacers are no longer flexible in the equal split. They used to get
+    an equal share in the waterfall, or a hardcoded 8pt request beside a
+    single expanding sibling; now they keep their `minLength`.
+  - The gate is no longer "2+ flexible children": the custom layout is
+    installed when a stack has a Spacer, a capped flexible frame, or two
+    or more flexible children. One flexible child and no Spacer still
+    stays on GtkBox, which gives it the whole remainder.
+  - It covers VStack as well as HStack.
+  - `layoutPriority` is in scope (#139): `LayoutPriorityView` records its
+    priority on its content's widget.
+  - A capped `.frame(maxWidth:)` around expanding content is a flexible
+    child up to its cap (#134); it used to be 0 wide.
+- **Kept from this proposal:** a flexible child's minimum is its
+  GTK-measured minimum (GTK can't allocate below it), and when even the
+  minimums don't fit, fixed children shrink toward their minimum in
+  proportion, as GtkBox does, instead of overflowing.
+- **Known limit:** a modifier outside `.layoutPriority`
+  (`.layoutPriority(1).padding()`) hides the priority from the stack,
+  since it sits on the inner widget. Web and Win32 carry it outward.
+- **Checks:** `GTK4StackSpaceDistributionTests` (the measured SwiftUI
+  cases on real widgets) and the `flex-*` layout parity scenarios with
+  their macOS fixtures (#136, #140).
