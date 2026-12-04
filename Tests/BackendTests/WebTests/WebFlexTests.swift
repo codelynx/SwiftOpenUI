@@ -109,7 +109,7 @@ final class WebRootContainerTests: XCTestCase {
     /// its cross-axis stretch override the centering.
     func testExpandingRootStillFills() {
         let css = webFlexChildCSS([.horizontal, .vertical], mainAxis: .vertical)
-        XCTAssertTrue(css.contains { $0 == ("flex", "1 1 0") })
+        XCTAssertTrue(css.contains { $0 == ("flex", "\(webFlexGrow(priorityRank: 0)) 1 0") })
         XCTAssertTrue(css.contains { $0 == ("align-self", "stretch") })
     }
 }
