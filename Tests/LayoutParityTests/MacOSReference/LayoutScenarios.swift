@@ -100,6 +100,7 @@ let allLayoutScenarios: [(name: String, view: AnyView)] = [
     ("scrollview-vertical-leading-vstack", AnyView(scenario_scrollViewVerticalLeadingVStack)),
     ("scrollview-vertical-hstack-sibling", AnyView(scenario_scrollViewVerticalHStackSibling)),
     ("scrollview-both-axes-hstack-sibling", AnyView(scenario_scrollViewBothAxesHStackSibling)),
+    ("scrollview-vertical-fixed-frame", AnyView(scenario_scrollViewVerticalFixedFrame)),
 ]
 
 // MARK: - Basic Views
@@ -634,4 +635,15 @@ var scenario_scrollViewBothAxesHStackSibling: some View {
         Color.red
             .frame(height: 20)
     }
+}
+
+/// A vertical ScrollView inside a fixed-width frame hugs its content's
+/// width and is centered in the frame (macOS 27.2.1: 26pt, ~47pt in).
+/// The yellow background makes the ScrollView's own frame a leaf.
+var scenario_scrollViewVerticalFixedFrame: some View {
+    ScrollView {
+        Text("Row")
+    }
+    .background(Color.yellow)
+    .frame(width: 120, height: 60)
 }
