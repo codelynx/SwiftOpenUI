@@ -4382,11 +4382,18 @@ extension DrawingContext {
     }
 
     // MARK: - Drawing
+    // stroke() and fill() consume the path, as cairo_stroke/cairo_fill do on
+    // GTK and the Win32 context does; Canvas2D keeps it, so without the
+    // beginPath the next stroke() or fill() would draw these shapes again.
     public func stroke() {
-        _ = jsCtx.object!.stroke!()
+        let c = jsCtx.object!
+        _ = c.stroke!()
+        _ = c.beginPath!()
     }
     public func fill() {
-        _ = jsCtx.object!.fill!()
+        let c = jsCtx.object!
+        _ = c.fill!()
+        _ = c.beginPath!()
     }
     public func paint() {
         let c = jsCtx.object!
