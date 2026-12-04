@@ -12,7 +12,63 @@ import Observation
 ///
 /// Uses PostMessage(WM_SWIFTUI_REBUILD) for coalesced scheduling
 /// instead of GTK's g_idle_add.
+/// A host's view identities and lifecycle actions across its passes
+/// (#173). It outlives the host when the host belongs to a parent's pass:
+/// a parent's full rebuild destroys and recreates its stateful children's
+/// hosts, and the new host takes over the old one's lifecycle, so its views
+/// don't appear again.
+final class Win32Lifecycle {
+    let recorder = ViewPassRecorder()
+    let appearance = ViewAppearanceTracker()
+    /// Lifecycles of the stateful children rendered in this host's passes.
+    var children: [ViewIdentity: Win32Lifecycle] = [:]
+
+    /// The lifecycle for a stateful child of `type` at the current path, or
+    /// nil outside this host's pass.
+    func child(_ type: Any.Type) -> Win32Lifecycle? {
+        guard let identity = recorder.record(type) else { return nil }
+        if let existing = children[identity] { return existing }
+        let created = Win32Lifecycle()
+        children[identity] = created
+        return created
+    }
+
+    /// Finish a pass: this host's actions, plus every view of a stateful
+    /// child that went away.
+    func commit(_ result: ViewPassResult) -> ViewAppearanceActions {
+        var actions = appearance.commit(result)
+        for identity in result.disappeared {
+            if let gone = children.removeValue(forKey: identity) {
+                actions.disappear += gone.teardown().disappear
+            }
+        }
+        return actions
+    }
+
+    /// Everything in this host and its stateful children disappears.
+    func teardown() -> ViewAppearanceActions {
+        var actions = appearance.teardown()
+        for child in children.values {
+            actions.disappear += child.teardown().disappear
+        }
+        children = [:]
+        return actions
+    }
+}
+
 public class Win32ViewHost: AnyViewHost, DependencyTrackingHost {
+    /// Hosts whose body is being built, innermost last.
+    private(set) static var rendering: [Win32ViewHost] = []
+
+    /// The host whose body is being built, if any.
+    static var current: Win32ViewHost? { rendering.last }
+
+    let lifecycle: Win32Lifecycle
+
+    /// True when the lifecycle belongs to the parent host's pass, which
+    /// then decides when its views disappear.
+    private let lifecycleOwnedByParent: Bool
+
     /// Phase 6: storages read during last body evaluation.
     public var lastReadSet: Set<ObjectIdentifier>?
     /// Phase 7: generation snapshots for input-equality short-circuiting.
@@ -83,9 +139,20 @@ public class Win32ViewHost: AnyViewHost, DependencyTrackingHost {
     /// The root window to post rebuild messages to.
     private var rootWindow: HWND?
 
-    public init(context: RenderContext,
-                buildBody: @escaping (RenderContext) -> HWND?,
-                describeBody: @escaping () -> Win32DescriptorNode) {
+    public convenience init(context: RenderContext,
+                            buildBody: @escaping (RenderContext) -> HWND?,
+                            describeBody: @escaping () -> Win32DescriptorNode) {
+        self.init(context: context, buildBody: buildBody, describeBody: describeBody, lifecycle: nil)
+    }
+
+    /// `lifecycle` is the parent pass's lifecycle for this view, so it
+    /// survives the parent rebuilding this host; nil for a host of its own.
+    init(context: RenderContext,
+         buildBody: @escaping (RenderContext) -> HWND?,
+         describeBody: @escaping () -> Win32DescriptorNode,
+         lifecycle: Win32Lifecycle?) {
+        self.lifecycle = lifecycle ?? Win32Lifecycle()
+        self.lifecycleOwnedByParent = lifecycle != nil
         self.context = context
         self.buildBody = buildBody
         self.describeBody = describeBody
@@ -203,8 +270,24 @@ public class Win32ViewHost: AnyViewHost, DependencyTrackingHost {
         lock.unlock()
     }
 
-    /// Build the body with observation tracking for @Observable support.
+    /// Build the body with observation tracking for @Observable support,
+    /// as one pass (#173): views rendered in it register their lifecycle
+    /// actions, which run once the new tree is in place. Every full build
+    /// (initial and rebuild) comes through here; the narrow update doesn't.
     public func buildBodyWithTracking(_ context: RenderContext) -> HWND? {
+        Win32ViewHost.rendering.append(self)
+        lifecycle.recorder.beginPass()
+        let result = buildBodyObserved(context)
+        let passResult = lifecycle.recorder.endPass()
+        Win32ViewHost.rendering.removeLast()
+        let actions = lifecycle.commit(passResult)
+        if !actions.isEmpty {
+            runOnMainThread(hwnd: rootWindow ?? container) { actions.run() }
+        }
+        return result
+    }
+
+    private func buildBodyObserved(_ context: RenderContext) -> HWND? {
         // Track `@Environment(Type.self)` reads so we can re-push the
         // same objects into env on rebuild even if the pushing
         // modifier lives below us in the render tree. Pairs with
@@ -482,6 +565,12 @@ public class Win32ViewHost: AnyViewHost, DependencyTrackingHost {
 
     /// Called when the container is about to be destroyed.
     public func markDestroyed() {
+        // A parent's pass decides when a parent-owned lifecycle's views
+        // disappear (usually: a rebuild recreates this host and reuses it).
+        // A host of its own is gone for good.
+        if !lifecycleOwnedByParent {
+            lifecycle.teardown().run()
+        }
         lock.lock()
         isContainerAlive = false
         scheduled = false
