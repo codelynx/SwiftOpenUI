@@ -1535,19 +1535,19 @@ extension DragGestureView: WebRenderable {
             return .undefined
         }
 
-        let upHandler = webMakeClosure { event in
-            guard dragging else {
-                _ = JSObject.global.document.removeEventListener("pointermove", moveHandler)
-                _ = JSObject.global.document.removeEventListener("pointerup", event[0])
-                return .undefined
-            }
+        // Declared first so the handler can remove itself.
+        var upHandler: JSClosure!
+        upHandler = webMakeClosure { event in
+            let doc = JSObject.global.document
+            _ = doc.removeEventListener("pointermove", moveHandler)
+            _ = doc.removeEventListener("pointerup", upHandler)
+            guard dragging else { return .undefined }
             dragging = false
             let e = event[0]
             self.onEnded?(webDragGestureValue(
                 startClient: (startX, startY),
                 client: (e.clientX.number!, e.clientY.number!),
                 elementOrigin: origin))
-            _ = JSObject.global.document.removeEventListener("pointermove", moveHandler)
             return .undefined
         }
 
