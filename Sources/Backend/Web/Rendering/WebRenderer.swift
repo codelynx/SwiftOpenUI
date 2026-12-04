@@ -1906,7 +1906,10 @@ extension HStack: WebRenderable, WebDescribable {
 extension ZStack: WebRenderable, WebDescribable {
     public func webCreateElement() -> JSValue {
         let div = document.createElement("div")
-        div.style = "display: grid; place-items: center;"
+        // Every child is in the one grid cell, so the stack is as big as its
+        // largest child; the alignment places the smaller ones.
+        let placement = webZStackPlacement(alignment)
+        div.style = .string("display: grid; justify-items: \(placement.justify); align-items: \(placement.align);")
 
         var flex: Axis = []
         webRenderChildren(content) { child in
@@ -1942,6 +1945,20 @@ extension ZStack: WebRenderable, WebDescribable {
                 alignment: webAlignmentDescriptor(alignment))),
             children: childDescs)
     }
+}
+
+/// Where a ZStack places a child smaller than the stack, as the grid's
+/// justify-items (horizontal) and align-items (vertical).
+func webZStackPlacement(_ alignment: Alignment) -> (justify: String, align: String) {
+    func grid(_ flex: String) -> String {
+        switch flex {
+        case "flex-start": return "start"
+        case "flex-end": return "end"
+        default: return "center"
+        }
+    }
+    let placement = webFramePlacement(alignment)
+    return (grid(placement.horizontal), grid(placement.vertical))
 }
 
 extension Group: WebRenderable, WebMultiChildRenderable {
