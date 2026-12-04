@@ -36,7 +36,9 @@ final class GTKLayoutParityTests: XCTestCase {
     /// Scenarios with a known residual that the per-pair text-metric rule in
     /// `compareLeaves` cannot absorb, where the drift is nevertheless a pure
     /// font-metric cascade rather than a layout bug. Tracked so failures on
-    /// genuinely new scenarios still fail the suite loudly.
+    /// genuinely new scenarios still fail the suite loudly. An entry may
+    /// also pass, depending on the machine's fonts; that is reported, not
+    /// failed (#99).
     ///
     /// - `sidebar-detail-split`: a 5-item VStack is vertically centered next
     ///   to a detail pane. GTK's 18pt Pango line height (vs macOS 16pt)
@@ -141,13 +143,16 @@ final class GTKLayoutParityTests: XCTestCase {
             print("\nERROR: \(name): \(err)")
         }
 
-        // A residual that unexpectedly passed should also fail the suite so
-        // the exemption gets removed instead of silently rotting.
+        // A residual that passes is reported, not failed. Whether it passes
+        // depends on the machine's fonts: with GTK's 18pt line height it
+        // drifts, with a font closer to macOS's 16pt it doesn't (#99). The set
+        // lists scenarios that MAY drift; remove an entry once it passes on
+        // every machine the suite runs on.
         let unexpectedlyPassing = passed
             .map { $0.0 }
             .filter { Self.knownStructuralResiduals.contains($0) }
         for name in unexpectedlyPassing {
-            XCTFail("\(name): listed as knownStructuralResiduals but now passes — remove it from the set.")
+            print("NOTE: \(name) is listed as knownStructuralResiduals but passes on this machine's fonts.")
         }
 
         // Hard-fail the test on structural failures or errors
