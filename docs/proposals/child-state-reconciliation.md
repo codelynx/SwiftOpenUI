@@ -1,8 +1,13 @@
 # RFC: Preserve child `@State` across parent rebuilds
 
-> **Status: Request for Comment (draft, revised 2026-10-16).** Comments
-> wanted from the Win32, GTK4, Web and Android owners before any backend
-> work starts. The remaining open questions are at the end.
+> **Status: Accepted (2026-12-04).** Accepted in full by the project owner
+> on PR #37. The work order is set by
+> `docs/proposals/rebuild-appearance-and-expansion.md` (#176): this RFC's
+> identity (section 1) and pass boundary (section 3) come first, because
+> `.onAppear` (#173) needs them too. The open questions at the end are
+> answered during implementation.
+>
+> Revised 2026-10-16, after the first review.
 >
 > **Revision 2** (after the first review on #37): corrects the `@StateObject`
 > claim, defines structural identity as a view-tree path rather than a
