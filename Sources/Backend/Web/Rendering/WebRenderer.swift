@@ -139,6 +139,11 @@ extension Text: WebRenderable, WebDescribable {
         let span = document.createElement("span")
         span.textContent = .string(content)
         webMarkHostedNodeKind(span, kind: .text)
+        if let whiteSpace = webTextWhiteSpace(content) {
+            // Each "\n" starts a new line; other whitespace still collapses.
+            _ = span.style.setProperty("white-space", whiteSpace)
+            _ = span.setAttribute(webMultilineTextAttribute, "")
+        }
         return span
     }
 
@@ -146,6 +151,15 @@ extension Text: WebRenderable, WebDescribable {
         WebDescriptorNode(kind: .text, typeName: "Text",
                           props: .text(WebTextDescriptor(content: content)))
     }
+}
+
+/// Marks a Text whose string has line breaks.
+let webMultilineTextAttribute = "data-multiline"
+
+/// The white-space a Text needs: "pre-line" when its string has a line
+/// break, so it renders as one; nil to inherit (and wrap) as usual.
+func webTextWhiteSpace(_ content: String) -> String? {
+    content.contains(where: \.isNewline) ? "pre-line" : nil
 }
 
 extension EmptyView: WebRenderable {
@@ -175,7 +189,8 @@ extension SwiftOpenUI.Divider: WebRenderable, WebDescribable {
 
     public func webCreateElement() -> JSValue {
         let hr = document.createElement("hr")
-        hr.style = "border: none; border-top: 1px solid #ccc; margin: 4px 0; width: 100%;"
+        // Only the 1pt line: the stack's spacing separates it from its neighbors.
+        hr.style = "border: none; border-top: 1px solid #ccc; margin: 0; width: 100%;"
         _ = hr.setAttribute("data-divider", "")
         // A Divider spans its stack's cross axis: the width of a VStack.
         webSetFlexAxes(hr, .horizontal)
@@ -398,18 +413,24 @@ extension LineLimitView: WebRenderable {
     public func webCreateElement() -> JSValue {
         let child = webRenderView(content)
         let wrapper = document.createElement("div")
-        wrapper.style = .string(webLineLimitCSS(lineLimit))
+        // A Text with line breaks keeps them (pre-line), so one line is a
+        // clamp rather than nowrap.
+        let multiline = child.matches("[\(webMultilineTextAttribute)]").boolean == true
+            || !child.querySelector("[\(webMultilineTextAttribute)]").isNull
+        wrapper.style = .string(webLineLimitCSS(lineLimit, multiline: multiline))
         _ = wrapper.appendChild(child)
         return wrapper
     }
 }
 
-func webLineLimitCSS(_ limit: Int?) -> String {
+/// CSS for `.lineLimit(limit)`. A multiline Text (with "\n") limited to one
+/// line shows its first line with an ellipsis, as in SwiftUI.
+func webLineLimitCSS(_ limit: Int?, multiline: Bool = false) -> String {
     guard let limit else {
         // nil = unlimited wrapping
         return "display: inline-block; white-space: normal;"
     }
-    if limit == 1 {
+    if limit == 1 && !multiline {
         return "display: inline-block; white-space: nowrap; overflow: hidden;"
     }
     // Multi-line clamp
@@ -1705,6 +1726,36 @@ func webSpacerChildCSS(minLength: Int, mainAxis: Axis) -> [(property: String, va
      (mainAxis == .horizontal ? "min-width" : "min-height", webCSSLength(Double(minLength)))]
 }
 
+/// SwiftUI adds no stack spacing next to a Spacer; CSS `gap` always does.
+/// For each gap that has a Spacer on either side, the Spacer gets a negative
+/// margin of `gap` on that side, once per gap. Returns the start and end
+/// margins for each child (0 for none). The space between a Spacer's
+/// neighbors is then the Spacer's own length, which keeps its minLength.
+func webSpacerGapMargins(isSpacer: [Bool], gap: Int) -> [(start: Int, end: Int)] {
+    var margins = Array(repeating: (start: 0, end: 0), count: isSpacer.count)
+    guard gap != 0 else { return margins }
+    for i in isSpacer.indices.dropLast() {
+        if isSpacer[i + 1] {
+            margins[i + 1].start = -gap
+        } else if isSpacer[i] {
+            margins[i].end = -gap
+        }
+    }
+    return margins
+}
+
+/// Applies `webSpacerGapMargins` to a stack's children.
+func webCancelGapsAroundSpacers(_ children: [JSValue], gap: Int, mainAxis: Axis) {
+    let isSpacer = children.map { $0.hasAttribute(webSpacerAttribute).boolean == true }
+    guard isSpacer.contains(true) else { return }
+    let (startSide, endSide) = mainAxis == .horizontal
+        ? ("margin-left", "margin-right") : ("margin-top", "margin-bottom")
+    for (child, margin) in zip(children, webSpacerGapMargins(isSpacer: isSpacer, gap: gap)) {
+        if margin.start != 0 { _ = child.style.setProperty(startSide, "\(margin.start)px") }
+        if margin.end != 0 { _ = child.style.setProperty(endSide, "\(margin.end)px") }
+    }
+}
+
 /// A length in CSS pixels; "0" for zero.
 func webCSSLength(_ value: Double) -> String {
     if value == 0 { return "0" }
@@ -1774,10 +1825,13 @@ extension VStack: WebRenderable, WebDescribable {
         div.style = .string("display: flex; flex-direction: column; gap: \(spacing)px; align-items: \(cssAlignment);")
 
         var flex: Axis = []
+        var children: [JSValue] = []
         webRenderChildren(content) { child in
             flex.formUnion(webAdoptFlexChild(child, mainAxis: .vertical))
             _ = div.appendChild(child)
+            children.append(child)
         }
+        webCancelGapsAroundSpacers(children, gap: spacing, mainAxis: .vertical)
         webSetFlexAxes(div, flex)
         return div
     }
@@ -1813,11 +1867,14 @@ extension HStack: WebRenderable, WebDescribable {
         div.style = .string("display: flex; flex-direction: row; gap: \(spacing)px; align-items: \(cssAlignment);")
 
         var flex: Axis = []
+        var children: [JSValue] = []
         webRenderChildren(content) { child in
             webMakeDividerVertical(child)
             flex.formUnion(webAdoptFlexChild(child, mainAxis: .horizontal))
             _ = div.appendChild(child)
+            children.append(child)
         }
+        webCancelGapsAroundSpacers(children, gap: spacing, mainAxis: .horizontal)
         webSetFlexAxes(div, flex)
         return div
     }

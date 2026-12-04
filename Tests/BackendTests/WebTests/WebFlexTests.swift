@@ -60,4 +60,17 @@ final class WebSpacerFlexTests: XCTestCase {
         XCTAssertEqual(css.map(\.property), ["flex", "min-height"])
         XCTAssertEqual(css.map(\.value), ["1 1 0", "0"])
     }
+
+    /// VStack { Text; Spacer; Text; Spacer; Spacer; Text } (unequal-flex-spacers):
+    /// each gap beside a Spacer is cancelled once, on the Spacer's side.
+    func testGapsBesideSpacersAreCancelledOnce() {
+        let margins = webSpacerGapMargins(isSpacer: [false, true, false, true, true, false], gap: 8)
+        XCTAssertEqual(margins.map(\.start), [0, -8, 0, -8, -8, 0])
+        XCTAssertEqual(margins.map(\.end), [0, -8, 0, 0, -8, 0])
+    }
+
+    func testNoSpacersOrNoGapLeavesMarginsAlone() {
+        XCTAssertTrue(webSpacerGapMargins(isSpacer: [false, false], gap: 8).allSatisfy { $0 == (0, 0) })
+        XCTAssertTrue(webSpacerGapMargins(isSpacer: [false, true, false], gap: 0).allSatisfy { $0 == (0, 0) })
+    }
 }
