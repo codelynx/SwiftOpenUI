@@ -1364,6 +1364,36 @@ final class Win32RenderTests: XCTestCase {
         XCTAssertEqual(className(of: hwnd!), "SwiftUID2DSurface")
     }
 
+    /// #145: content inside .border() sees the background behind the border,
+    /// not the grey button-face brush DefWindowProcW hands out.
+    func testBorderPassesBackgroundToItsContent() {
+        let root = winRenderView(VStack { Text("x").border(Color.red) }.background(Color.green),
+                                 in: testContext())!
+        func find(_ h: HWND, _ kind: Win32HostedNodeKind) -> HWND? {
+            var c = GetWindow(h, UINT(GW_CHILD))
+            while let child = c {
+                if hostedNodeKind(of: child) == kind { return child }
+                if let hit = find(child, kind) { return hit }
+                c = GetWindow(child, UINT(GW_HWNDNEXT))
+            }
+            return nil
+        }
+        func brushColor(from container: HWND) -> COLORREF? {
+            let hdc = GetDC(container)
+            defer { ReleaseDC(container, hdc) }
+            let r = SendMessageW(container, UINT(WM_CTLCOLORSTATIC), WPARAM(UInt(bitPattern: hdc)), 0)
+            guard let brush = HBRUSH(bitPattern: Int(r)) else { return nil }
+            var lb = LOGBRUSH()
+            GetObjectW(brush, Int32(MemoryLayout<LOGBRUSH>.size), &lb)
+            return lb.lbColor
+        }
+        let border = try! XCTUnwrap(find(root, .border))
+        let parentColor = brushColor(from: GetParent(border)!)
+        XCTAssertNotNil(parentColor)
+        XCTAssertNotEqual(parentColor, GetSysColor(COLOR_3DFACE), "the test needs a non-grey background")
+        XCTAssertEqual(brushColor(from: border), parentColor)
+    }
+
     func testSpacerIsMarkedAsSpacer() {
         let ctx = testContext()
         let hwnd = winRenderView(Spacer(), in: ctx)

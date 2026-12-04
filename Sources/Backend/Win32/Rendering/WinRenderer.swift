@@ -3539,6 +3539,20 @@ private let flatBorderProc: SUBCLASSPROC = { (hwnd, uMsg, wParam, lParam, uIdSub
         EndPaint(hwnd, &ps)
         return 0
 
+    case UINT(WM_ERASEBKGND):
+        return eraseWithInheritedBackground(hwnd: hwnd!, wParam: wParam)
+
+    case UINT(WM_CTLCOLORSTATIC), UINT(WM_CTLCOLORBTN):
+        // Pass the request up so the content inside the border sees the
+        // background behind it; the window class's DefWindowProcW would hand
+        // back the grey button-face brush (#145).
+        if let parent = GetParent(hwnd!) {
+            return SendMessageW(parent, uMsg, wParam, lParam)
+        }
+        let hdc = HDC(bitPattern: Int(bitPattern: UInt(wParam)))
+        SetBkMode(hdc, TRANSPARENT)
+        return LRESULT(Int(bitPattern: GetSysColorBrush(COLOR_WINDOW)))
+
     case UINT(WM_NCDESTROY):
         Unmanaged<FlatBorderInfo>.fromOpaque(
             UnsafeMutableRawPointer(bitPattern: UInt(dwRefData))!
