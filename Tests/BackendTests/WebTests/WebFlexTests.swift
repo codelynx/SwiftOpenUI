@@ -109,7 +109,47 @@ final class WebRootContainerTests: XCTestCase {
     /// its cross-axis stretch override the centering.
     func testExpandingRootStillFills() {
         let css = webFlexChildCSS([.horizontal, .vertical], mainAxis: .vertical)
-        XCTAssertTrue(css.contains { $0 == ("flex", "1 1 0") })
+        XCTAssertTrue(css.contains { $0 == ("flex", "\(webFlexGrow(priorityRank: 0)) 1 0") })
         XCTAssertTrue(css.contains { $0 == ("align-self", "stretch") })
+    }
+}
+
+/// A NavigationStack's page, a TabView's tab and a NavigationSplitView's
+/// detail center their view on each axis where it doesn't expand, as
+/// SwiftUI does (macOS 27.2.1, 400x600 window: a VStack of two Texts sits
+/// in the middle of each).
+final class WebContentAreaTests: XCTestCase {
+
+    private func assertCenters(_ css: String, file: StaticString = #filePath, line: UInt = #line) {
+        XCTAssertTrue(css.contains(webRootContainerCSS), css, file: file, line: line)
+    }
+
+    func testNavigationStackContentCenters() {
+        assertCenters(webNavigationContentCSS)
+        // It takes the height left below the bar.
+        XCTAssertTrue(webNavigationContentCSS.hasPrefix("flex: 1;"))
+    }
+
+    func testTabPanelCenters() {
+        assertCenters(webTabPanelCSS(active: true))
+        XCTAssertTrue(webTabPanelCSS(active: true).hasPrefix("flex: 1 0 auto;"))
+        XCTAssertEqual(webTabPanelCSS(active: false), "display: none;")
+    }
+
+    func testSplitDetailCenters() {
+        assertCenters(webSplitDetailCSS)
+        XCTAssertTrue(webSplitDetailCSS.contains("overflow: auto"))
+    }
+
+    /// Content that expands still fills the area: a VStack ending in a
+    /// Spacer takes the full height (and stays centered across), a Color
+    /// takes both axes.
+    func testExpandingContentStillFills() {
+        let vertical = webFlexChildCSS(.vertical, mainAxis: .vertical)
+        XCTAssertTrue(vertical.contains { $0.property == "flex" && !$0.value.hasPrefix("0") })
+        XCTAssertFalse(vertical.contains { $0.property == "align-self" })
+        let both = webFlexChildCSS([.horizontal, .vertical], mainAxis: .vertical)
+        XCTAssertTrue(both.contains { $0.property == "flex" && !$0.value.hasPrefix("0") })
+        XCTAssertTrue(both.contains { $0 == ("align-self", "stretch") })
     }
 }

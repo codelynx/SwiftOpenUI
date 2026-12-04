@@ -1242,7 +1242,7 @@ private class WebNavigationContext {
 
         // Content area
         contentArea = doc.createElement("div")
-        contentArea.style = "flex: 1;"
+        contentArea.style = .string(webNavigationContentCSS)
         _ = container.appendChild(contentArea)
 
         // Wire back button
@@ -1253,10 +1253,17 @@ private class WebNavigationContext {
         backButton.onclick = .object(backHandler)
     }
 
+    /// Shows a page in the content area, which lays it out as a window
+    /// does: centered on each axis where it doesn't expand.
+    private func show(_ element: JSValue) {
+        contentArea.innerHTML = ""
+        _ = webAdoptFlexChild(element, mainAxis: .vertical)
+        _ = contentArea.appendChild(element)
+    }
+
     func push(element: JSValue, title: String) {
         stack.append((element: element, title: title))
-        contentArea.innerHTML = ""
-        _ = contentArea.appendChild(element)
+        show(element)
         headerTitle.textContent = .string(title)
         backButton.style = "display: inline-block; padding: 4px 8px; cursor: pointer;"
     }
@@ -1273,8 +1280,7 @@ private class WebNavigationContext {
         guard stack.count > 1 else { return }
         stack.removeLast()
         let current = stack.last!
-        contentArea.innerHTML = ""
-        _ = contentArea.appendChild(current.element)
+        show(current.element)
         headerTitle.textContent = .string(current.title)
         if stack.count <= 1 {
             backButton.style = "display: none; padding: 4px 8px; cursor: pointer;"
@@ -1286,8 +1292,7 @@ private class WebNavigationContext {
         guard stack.count > 1 else { return }
         let root = stack[0]
         stack = [root]
-        contentArea.innerHTML = ""
-        _ = contentArea.appendChild(root.element)
+        show(root.element)
         headerTitle.textContent = .string(root.title)
         backButton.style = "display: none; padding: 4px 8px; cursor: pointer;"
         // Clear the entire path, not just one element
@@ -1300,8 +1305,7 @@ private class WebNavigationContext {
 
     func setRoot(element: JSValue, title: String) {
         stack = [(element: element, title: title)]
-        contentArea.innerHTML = ""
-        _ = contentArea.appendChild(element)
+        show(element)
         headerTitle.textContent = .string(title)
         backButton.style = "display: none; padding: 4px 8px; cursor: pointer;"
     }
@@ -3723,7 +3727,7 @@ extension TabView: WebRenderable {
 
         // Content panels — pre-render all, show active only
         let contentArea = document.createElement("div")
-        contentArea.style = "flex: 1; overflow: auto;"
+        contentArea.style = "flex: 1; overflow: auto; display: flex; flex-direction: column;"
 
         let activeIndex = initialTab ?? 0
         var panels: [JSValue] = []
@@ -3738,8 +3742,9 @@ extension TabView: WebRenderable {
 
             // Panel
             let panel = document.createElement("div")
-            panel.style = .string("display: \(isActive ? "block" : "none");")
+            panel.style = .string(webTabPanelCSS(active: isActive))
             let rendered = webRenderAnyView(tab.wrapped)
+            _ = webAdoptFlexChild(rendered, mainAxis: .vertical)
             _ = panel.appendChild(rendered)
             panels.append(panel)
             _ = contentArea.appendChild(panel)
@@ -3748,7 +3753,7 @@ extension TabView: WebRenderable {
             let handler = webMakeClosure { _ in
                 // Hide all panels, show this one
                 for (j, p) in panels.enumerated() {
-                    p.style = .string("display: \(j == i ? "block" : "none");")
+                    p.style = .string(webTabPanelCSS(active: j == i))
                     // Update tab button styles
                     if let tabBtn = tabBarRef.children[j].object {
                         tabBtn.style = .string("padding: 8px 16px; cursor: pointer; border: none; border-bottom: 2px solid \(j == i ? "#0a84ff" : "transparent"); background: \(j == i ? "#2a2a2a" : "#1a1a1a"); color: \(j == i ? "white" : "#888"); font-size: 14px;")
@@ -3768,6 +3773,22 @@ extension TabView: WebRenderable {
         return container
     }
 }
+
+// A NavigationStack's page, a TabView's tab and a NavigationSplitView's
+// detail are laid out as a window lays out its view (webRootContainerCSS):
+// centered on each axis where the view doesn't expand. An expanding view
+// still fills, through webAdoptFlexChild.
+
+/// The area below a NavigationStack's bar.
+let webNavigationContentCSS = "flex: 1; " + webRootContainerCSS
+
+/// A TabView's panel; it fills the area below the tab bar.
+func webTabPanelCSS(active: Bool) -> String {
+    active ? "flex: 1 0 auto; " + webRootContainerCSS : "display: none;"
+}
+
+/// A NavigationSplitView's detail column.
+let webSplitDetailCSS = "flex: 1; overflow: auto; " + webRootContainerCSS
 
 extension Grid: WebRenderable {
     public func webCreateElement() -> JSValue {
@@ -4023,8 +4044,9 @@ extension NavigationSplitView: WebRenderable {
 
         // Detail
         let detailEl = document.createElement("div")
-        detailEl.style = "flex: 1; overflow: auto;"
+        detailEl.style = .string(webSplitDetailCSS)
         let detailContent = webRenderView(detail)
+        _ = webAdoptFlexChild(detailContent, mainAxis: .vertical)
         _ = detailEl.appendChild(detailContent)
         _ = container.appendChild(detailEl)
 
