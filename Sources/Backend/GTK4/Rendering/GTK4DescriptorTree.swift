@@ -57,6 +57,11 @@ public struct GTK4WidgetPropertyDescriptor: Equatable {
     public init(value: GTK4WidgetPropertyValue) { self.value = value }
 }
 
+/// A Spacer's own `minLength`, when set.
+public struct GTK4SpacerDescriptor: Equatable {
+    public let minLength: Int
+}
+
 public struct GTK4OpacityDescriptor: Equatable {
     public let opacity: Double
 }
@@ -292,6 +297,7 @@ public enum GTK4DescriptorProps: Equatable {
     case hStack(GTK4HStackDescriptor)
     case padding(GTK4PaddingDescriptor)
     case slider(GTK4SliderDescriptor)
+    case spacer(GTK4SpacerDescriptor)
     case vStack(GTK4VStackDescriptor)
     case safeAreaInset(GTK4SafeAreaInsetDescriptor)
     case safeAreaPadding(GTK4SafeAreaPaddingDescriptor)
