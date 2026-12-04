@@ -1618,8 +1618,11 @@ extension SwiftOpenUI.Button: WebRenderable {
 extension SwiftOpenUI.Color: WebRenderable, WebDescribable {
     public func webCreateElement() -> JSValue {
         let div = document.createElement("div")
-        div.style = .string("background-color: \(cssColor); width: 100%; height: 100%; min-height: 20px;")
+        // A Color takes all the space it's offered: a stack or frame sizes
+        // it through data-flex. The percentages fill other containers.
+        div.style = .string("background-color: \(cssColor); width: 100%; height: 100%;")
         webMarkHostedNodeKind(div, kind: .color)
+        webSetFlexAxes(div, [.horizontal, .vertical])
         return div
     }
 
