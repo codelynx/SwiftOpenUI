@@ -13,6 +13,66 @@ private var rebuildingViewHostKey: pthread_key_t = {
     return key
 }()
 
+/// A host's view identities and lifecycle actions across its passes
+/// (#173). It outlives the host when the host belongs to a parent's pass:
+/// a parent's full rebuild destroys and recreates its stateful children's
+/// hosts, and the new host takes over the old one's lifecycle, so its views
+/// don't appear again.
+final class GTKLifecycle {
+    let recorder = ViewPassRecorder()
+    let appearance = ViewAppearanceTracker()
+    /// Lifecycles of the stateful children rendered in this host's passes.
+    var children: [ViewIdentity: GTKLifecycle] = [:]
+
+    /// The lifecycle for a stateful child of `type` at the current path, or
+    /// nil outside this host's pass.
+    func child(_ type: Any.Type) -> GTKLifecycle? {
+        guard let identity = recorder.record(type) else { return nil }
+        if let existing = children[identity] { return existing }
+        let created = GTKLifecycle()
+        children[identity] = created
+        return created
+    }
+
+    /// Finish a pass: this host's actions, plus every view of a stateful
+    /// child that went away.
+    func commit(_ result: ViewPassResult) -> ViewAppearanceActions {
+        var actions = appearance.commit(result)
+        for identity in result.disappeared {
+            if let gone = children.removeValue(forKey: identity) {
+                actions.disappear += gone.teardown().disappear
+            }
+        }
+        return actions
+    }
+
+    /// Everything in this host and its stateful children disappears.
+    func teardown() -> ViewAppearanceActions {
+        var actions = appearance.teardown()
+        for child in children.values {
+            actions.disappear += child.teardown().disappear
+        }
+        children = [:]
+        return actions
+    }
+}
+
+/// Run `actions` from the main loop, after the current build has finished
+/// and its widgets are in place.
+func gtkRunAppearanceActionsOnIdle(_ actions: ViewAppearanceActions) {
+    guard !actions.isEmpty else { return }
+    let retained = Unmanaged.passRetained(AppearanceActionsBox(actions)).toOpaque()
+    g_idle_add({ userData -> gboolean in
+        Unmanaged<AppearanceActionsBox>.fromOpaque(userData!).takeRetainedValue().actions.run()
+        return 0 // G_SOURCE_REMOVE
+    }, retained)
+}
+
+private final class AppearanceActionsBox {
+    let actions: ViewAppearanceActions
+    init(_ actions: ViewAppearanceActions) { self.actions = actions }
+}
+
 /// GTK4-specific ViewHost that manages a stable GtkBox container.
 /// On state change, rebuilds the body and swaps children.
 /// Preserves focus and cursor position across rebuilds.
@@ -20,6 +80,10 @@ public class GTKViewHost: AnyViewHost, DependencyTrackingHost {
     public var lastReadSet: Set<ObjectIdentifier>?
     public var lastInputSnapshot: [StorageSnapshot]?
     public let container: UnsafeMutablePointer<GtkWidget>
+    let lifecycle: GTKLifecycle
+    /// True when the lifecycle belongs to the parent host's pass, which
+    /// then decides when its views disappear.
+    private let lifecycleOwnedByParent: Bool
     let buildBody: () -> OpaquePointer
     /// Describes the body as a descriptor tree without creating widgets.
     var describeBody: (() -> GTK4DescriptorNode)?
@@ -90,7 +154,15 @@ public class GTKViewHost: AnyViewHost, DependencyTrackingHost {
         setCurrentEnvironment(env)
     }
 
-    public init(buildBody: @escaping () -> OpaquePointer) {
+    public convenience init(buildBody: @escaping () -> OpaquePointer) {
+        self.init(buildBody: buildBody, lifecycle: nil)
+    }
+
+    /// `lifecycle` is the parent pass's lifecycle for this view, so it
+    /// survives the parent rebuilding this host; nil for a host of its own.
+    init(buildBody: @escaping () -> OpaquePointer, lifecycle: GTKLifecycle?) {
+        self.lifecycle = lifecycle ?? GTKLifecycle()
+        self.lifecycleOwnedByParent = lifecycle != nil
         self.buildBody = buildBody
         self.capturedEnvironment = getCurrentEnvironment()
         let box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0)!
@@ -119,6 +191,13 @@ public class GTKViewHost: AnyViewHost, DependencyTrackingHost {
     }
 
     private func markContainerDestroyed() {
+        // A parent's pass decides when a parent-owned lifecycle's views
+        // disappear (usually: a rebuild recreates this host and reuses it).
+        // A host of its own is gone for good. This runs while the container
+        // is finalized, so the actions wait for the main loop.
+        if !lifecycleOwnedByParent {
+            gtkRunAppearanceActionsOnIdle(lifecycle.teardown())
+        }
         lock.lock()
         isContainerAlive = false
         scheduled = false
@@ -187,10 +266,23 @@ public class GTKViewHost: AnyViewHost, DependencyTrackingHost {
         lock.unlock()
     }
 
+    /// Build the body as one pass (#173): views rendered in it register
+    /// their lifecycle actions, which run from the main loop once the new
+    /// widgets are in place. Every full build (initial render and rebuild)
+    /// comes through here; the narrow update path doesn't, so it fires
+    /// nothing.
+    func buildBodyWithTracking() -> OpaquePointer {
+        lifecycle.recorder.beginPass()
+        let result = buildBodyObserved()
+        let actions = lifecycle.commit(lifecycle.recorder.endPass())
+        gtkRunAppearanceActionsOnIdle(actions)
+        return result
+    }
+
     /// Build the body with observation tracking.  Any @Observable properties
     /// accessed during rendering are automatically tracked; when they change,
     /// scheduleRebuild() fires and the next rebuild re-registers tracking.
-    func buildBodyWithTracking() -> OpaquePointer {
+    private func buildBodyObserved() -> OpaquePointer {
         // Positional keys for nested stateful children restart each pass.
         childStatefulCounter = 0
 

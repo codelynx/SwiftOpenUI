@@ -91,11 +91,11 @@ public func gtkRenderView<V: View>(_ view: V) -> OpaquePointer {
     // MultiChildView (TupleView4-12, Group, ForEach, etc.) — render children
     // into a vertical box.  This must come before the reactive/body checks
     // because these types have Body = Never.
-    if let multi = view as? MultiChildView {
+    if view is MultiChildView {
         let box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0)!
         gtkAppendChildrenPropagatingExpand(
             to: box,
-            widgets: multi.children.map { widgetFromOpaque(gtkRenderAnyView($0)) }
+            widgets: gtkRenderChildren(view).map(widgetFromOpaque)
         )
         return opaqueFromWidget(box)
     }
@@ -114,10 +114,11 @@ public func gtkRenderChildren<V: View>(_ view: V) -> [OpaquePointer] {
     if let multi = view as? GTKMultiChildRenderable {
         return multi.gtkRenderChildren()
     }
-    if let multi = view as? MultiChildView {
-        return multi.children.map { child in
-            func render<C: View>(_ c: C) -> OpaquePointer { gtkRenderView(c) }
-            return render(child)
+    if view is MultiChildView {
+        // Each child inside its path, so its identity survives an `if`
+        // above it showing or hiding (#173).
+        return identifiedChildren(of: view).map { child in
+            withViewPath(child.path) { gtkRenderAnyView(child.view) }
         }
     }
     return [gtkRenderView(view)]
@@ -1166,7 +1167,11 @@ extension ForEach: GTKRenderable {
         let box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0)!
         gtkAppendChildrenPropagatingExpand(
             to: box,
-            widgets: data.map { widgetFromOpaque(gtkRenderView(content($0))) }
+            widgets: data.map { item in
+                withViewPathComponent(.element(AnyHashable(item[keyPath: id]))) {
+                    widgetFromOpaque(gtkRenderView(content(item)))
+                }
+            }
         )
         return opaqueFromWidget(box)
     }
@@ -1181,8 +1186,10 @@ extension AnyView: GTKRenderable {
 extension _ConditionalView: GTKRenderable {
     public func gtkCreateWidget() -> OpaquePointer {
         switch self {
-        case .trueContent(let view): return gtkRenderView(view)
-        case .falseContent(let view): return gtkRenderView(view)
+        case .trueContent(let view):
+            return withViewPathComponent(.branch(0)) { gtkRenderView(view) }
+        case .falseContent(let view):
+            return withViewPathComponent(.branch(1)) { gtkRenderView(view) }
         }
     }
 }
@@ -1190,7 +1197,8 @@ extension _ConditionalView: GTKRenderable {
 extension Optional: GTKRenderable where Wrapped: View {
     public func gtkCreateWidget() -> OpaquePointer {
         switch self {
-        case .some(let view): return gtkRenderView(view)
+        case .some(let view):
+            return withViewPathComponent(.branch(0)) { gtkRenderView(view) }
         case .none: return opaqueFromWidget(gtk_box_new(GTK_ORIENTATION_VERTICAL, 0)!)
         }
     }
@@ -2530,7 +2538,9 @@ extension TextCaseView: GTKRenderable {
 
 extension IdView: GTKRenderable {
     public func gtkCreateWidget() -> OpaquePointer {
-        let widget = widgetFromOpaque(gtkRenderView(content))
+        let widget = widgetFromOpaque(withViewPathComponent(.explicit(AnyHashable(id))) {
+            gtkRenderView(content)
+        })
         registerViewID(id, element: widget)
         return opaqueFromWidget(widget)
     }
@@ -3242,11 +3252,67 @@ extension AnimatedView: GTKRenderable, GTKDescribable {
 
 // MARK: - OnAppear / OnDisappear GTK extensions
 
+/// An `onAppear` that a host's pass decided to run (#173): it runs once the
+/// view's widget is on screen, so a view rendered into a page that isn't
+/// shown yet (an unselected tab) waits until it is. Holds the widget until
+/// then.
+private final class GTKAppearWhenMapped {
+    let widget: UnsafeMutablePointer<GtkWidget>
+    let action: () -> Void
+    private var fired = false
+
+    init(widget: UnsafeMutablePointer<GtkWidget>, action: @escaping () -> Void) {
+        self.widget = widget
+        self.action = action
+        g_object_ref(gpointer(widget))
+    }
+
+    deinit { g_object_unref(gpointer(widget)) }
+
+    func run() {
+        if gtk_widget_get_mapped(widget) != 0 {
+            fire()
+            return
+        }
+        // Replaced before it was ever shown: nothing appears.
+        guard gtk_widget_get_parent(widget) != nil else { return }
+        let box = Unmanaged.passRetained(self).toOpaque()
+        g_signal_connect_data(
+            gpointer(widget),
+            "map",
+            unsafeBitCast({ (_: gpointer?, userData: gpointer?) in
+                Unmanaged<GTKAppearWhenMapped>.fromOpaque(userData!).takeUnretainedValue().fire()
+            } as @convention(c) (gpointer?, gpointer?) -> Void, to: GCallback.self),
+            box,
+            { (userData: gpointer?, _: UnsafeMutablePointer<GClosure>?) in
+                Unmanaged<GTKAppearWhenMapped>.fromOpaque(userData!).release()
+            },
+            GConnectFlags(rawValue: 0)
+        )
+    }
+
+    private func fire() {
+        guard !fired else { return }
+        fired = true
+        action()
+    }
+}
+
 extension OnAppearView: GTKRenderable {
     public func gtkCreateWidget() -> OpaquePointer {
         let widget = widgetFromOpaque(gtkRenderView(content))
 
-        // During a rebuild, the ViewHost container is already mapped.
+        // Inside a host's pass, fire only when this view's identity is new
+        // (#173); the host runs it once the pass's widgets are in place.
+        if let lifecycle = GTKViewHost.getCurrentRebuilding()?.lifecycle {
+            let appear = GTKAppearWhenMapped(widget: widget, action: bindActionToCurrentEnvironment(action))
+            if lifecycle.appearance.registerAppear(appear.run, for: lifecycle.recorder.record(Self.self)) {
+                return opaqueFromWidget(widget)
+            }
+        }
+
+        // Outside a pass (a lazy row bound later, say): the previous
+        // behavior. During a rebuild, the ViewHost container is already mapped.
         // Skip attaching the signal since the appear already happened.
         let isRebuild: Bool
         if let host = GTKViewHost.getCurrentRebuilding() {
@@ -3291,6 +3357,17 @@ private class DisappearBox {
 extension OnDisappearView: GTKRenderable {
     public func gtkCreateWidget() -> OpaquePointer {
         let widget = widgetFromOpaque(gtkRenderView(content))
+
+        // Inside a host's pass, fire when this view's identity goes away or
+        // its host does (#173), not when a rebuild unmaps the widget.
+        if let lifecycle = GTKViewHost.getCurrentRebuilding()?.lifecycle,
+           lifecycle.appearance.registerDisappear(
+               bindActionToCurrentEnvironment(action),
+               for: lifecycle.recorder.record(Self.self)) {
+            return opaqueFromWidget(widget)
+        }
+
+        // Outside a pass: the previous behavior, on unmap.
 
         let hostContainer: UnsafeMutablePointer<GtkWidget>?
         if let host = GTKViewHost.getCurrentRebuilding() {
@@ -4960,8 +5037,8 @@ extension _ViewModifierContent: GTKRenderable {
 extension TupleView: GTKRenderable {
     public func gtkCreateWidget() -> OpaquePointer {
         let box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0)!
-        for child in children {
-            let widget = gtkRenderAnyView(child)
+        for (path, child) in identifiedChildren(of: self) {
+            let widget = withViewPath(path) { gtkRenderAnyView(child) }
             gtk_box_append(boxPointer(box), widgetFromOpaque(widget))
         }
         return opaqueFromWidget(box)
@@ -7471,9 +7548,13 @@ private func gtkRenderStatefulView<V: View>(_ view: V) -> OpaquePointer {
         parentHost.childStateCache[key] = providers.map { $0.anyStorage }
     }
 
+    // Inside a parent's pass, take over this view's lifecycle from the host
+    // the parent's last pass built, so a parent rebuild doesn't make this
+    // view's contents appear again (#173).
+    let lifecycle = GTKViewHost.getCurrentRebuilding()?.lifecycle.child(V.self)
     let host = GTKViewHost(buildBody: {
         gtkRenderView(view.body)
-    })
+    }, lifecycle: lifecycle)
     host.describeBody = {
         gtkDescribeView(view.body)
     }
