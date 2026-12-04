@@ -153,3 +153,41 @@ final class WebContentAreaTests: XCTestCase {
         XCTAssertTrue(both.contains { $0 == ("align-self", "stretch") })
     }
 }
+
+/// Views that take the space offered, as in SwiftUI (macOS 27.2.1, 400x600
+/// window): List, GeometryReader and a layout-sized Canvas fill the window,
+/// a NavigationStack page, the rest of a VStack below a 100pt Color, and the
+/// rest of an HStack beside a 100pt Color. A Form doesn't: it takes its
+/// content's size, so it isn't marked.
+final class WebExpandingViewTests: XCTestCase {
+
+    func testListExpandsOnBothAxes() {
+        XCTAssertEqual(webFlexAttributeValue(webListFlexAxes), "hv")
+    }
+
+    /// Once flex limits its height, rows beyond it scroll inside the List
+    /// (as SwiftUI's do) rather than being clipped.
+    func testListScrollsWithinItsSpace() {
+        XCTAssertTrue(webListCSS.contains("overflow: auto"))
+        XCTAssertFalse(webListCSS.contains("overflow: hidden"))
+    }
+
+    func testGeometryReaderExpandsOnBothAxes() {
+        XCTAssertEqual(webFlexAttributeValue(webGeometryReaderFlexAxes), "hv")
+    }
+
+    func testLayoutSizedCanvasExpandsOnBothAxes() {
+        XCTAssertEqual(webFlexAttributeValue(webCanvasFlexAxes(usesLayoutSize: true)), "hv")
+        // The bitmap size mustn't feed back into the layout.
+        XCTAssertTrue(webLayoutSizedCanvasCSS.contains("position: absolute"))
+        XCTAssertTrue(webLayoutSizedCanvasWrapperCSS.contains("position: relative"))
+    }
+
+    /// Canvas(width:height:) (SimplePaint) keeps its fixed size.
+    func testFixedSizeCanvasDoesNotExpand() {
+        XCTAssertNil(webFlexAttributeValue(webCanvasFlexAxes(usesLayoutSize: false)))
+        XCTAssertFalse(Canvas(width: 200, height: 100) { _, _, _ in }.usesLayoutSize)
+        XCTAssertTrue(Canvas { _, _ in }.usesLayoutSize)
+    }
+}
+

@@ -2802,10 +2802,17 @@ extension NavigationSplitViewColumnWidthView: WebRenderable {
     }
 }
 
+/// A List fills its space, so rows beyond it scroll inside the List
+/// rather than being clipped.
+/// A List takes the space offered on both axes, as in SwiftUI.
+let webListFlexAxes: Axis = [.horizontal, .vertical]
+
+let webListCSS = "display: flex; flex-direction: column; border: 1px solid #333; border-radius: 4px; overflow: auto;"
+
 extension List: WebRenderable {
     public func webCreateElement() -> JSValue {
         let div = document.createElement("div")
-        div.style = "display: flex; flex-direction: column; border: 1px solid #333; border-radius: 4px; overflow: hidden;"
+        div.style = .string(webListCSS)
 
         webRenderChildren(content) { child in
             let row = document.createElement("div")
@@ -2819,6 +2826,7 @@ extension List: WebRenderable {
         // Add a global style tag for the list row borders if not already present
         webEnsureListRowStyles()
 
+        webSetFlexAxes(div, webListFlexAxes)
         return div
     }
 }
@@ -4487,6 +4495,7 @@ func webCanvasPathOps(_ path: Path) -> [WebCanvasPathOp] {
 
 extension Canvas: WebRenderable {
     public func webCreateElement() -> JSValue {
+        if usesLayoutSize { return webCreateLayoutSizedElement() }
         let canvas = document.createElement("canvas")
         let w = width > 0 ? width : 300
         let h = height > 0 ? height : 150
@@ -4508,9 +4517,68 @@ extension Canvas: WebRenderable {
 
         return canvas
     }
+
+    /// `Canvas { context, size in ... }` takes the space offered, as in
+    /// SwiftUI (or its .frame's size), and draws at that size: the <canvas>
+    /// fills a wrapper, and its bitmap is resized and redrawn whenever the
+    /// wrapper's size changes. (Canvas(width:height:) keeps its fixed size.)
+    private func webCreateLayoutSizedElement() -> JSValue {
+        let wrapper = document.createElement("div")
+        wrapper.style = .string(webLayoutSizedCanvasWrapperCSS)
+        let canvas = document.createElement("canvas")
+        canvas.style = .string(webLayoutSizedCanvasCSS)
+        canvas.width = 0
+        canvas.height = 0
+        _ = wrapper.appendChild(canvas)
+
+        let jsCtx = canvas.object!.getContext!("2d")
+        let webCtx = WebCanvasContext(jsCtx)
+        _webCanvasContexts.append(webCtx)
+        let drawCtx = DrawingContext(cr: OpaquePointer(Unmanaged.passRetained(webCtx).toOpaque()))
+        let draw = drawHandler
+
+        var lastSize = (width: -1, height: -1)
+        let observerCallback = webMakeClosure { entries in
+            guard let observed = webObservedContentSize(entries) else { return .undefined }
+            let size = (width: Int(observed.width.rounded()), height: Int(observed.height.rounded()))
+            guard size != lastSize else { return .undefined }
+            lastSize = size
+            // Setting the bitmap size clears it.
+            canvas.width = .number(Double(size.width))
+            canvas.height = .number(Double(size.height))
+            guard size.width > 0, size.height > 0 else { return .undefined }
+            _ = jsCtx.object!.beginPath!()
+            draw(drawCtx, size.width, size.height)
+            return .undefined
+        }
+        let observer = JSObject.global.ResizeObserver.function!.new(observerCallback)
+        _ = observer.observe!(wrapper)
+
+        webSetFlexAxes(wrapper, webCanvasFlexAxes(usesLayoutSize: true))
+        return wrapper
+    }
 }
 
+/// `Canvas { context, size in }` takes the space offered on both axes, as
+/// in SwiftUI; `Canvas(width:height:)` has a fixed size, like a .frame.
+func webCanvasFlexAxes(usesLayoutSize: Bool) -> Axis {
+    usesLayoutSize ? [.horizontal, .vertical] : []
+}
+
+/// The wrapper has no size of its own; the layout gives it one.
+let webLayoutSizedCanvasWrapperCSS = "position: relative; overflow: hidden;"
+/// The <canvas> covers its wrapper without its bitmap size feeding back
+/// into the layout.
+let webLayoutSizedCanvasCSS = "position: absolute; left: 0; top: 0; width: 100%; height: 100%; display: block;"
+
 // MARK: - GeometryReader
+
+/// The content size a ResizeObserver callback reports for its first entry.
+/// The callback's first argument is the array of entries.
+func webObservedContentSize(_ args: [JSValue]) -> (width: Double, height: Double)? {
+    guard let rect = args.first?.object?[0].object?.contentRect.object else { return nil }
+    return (rect.width.number ?? 0, rect.height.number ?? 0)
+}
 
 /// Retains GeometryReader contexts so ResizeObserver callbacks survive.
 private var _webGeometryContexts: [WebGeometryContext] = []
@@ -4539,6 +4607,9 @@ private class WebGeometryContext {
     }
 }
 
+/// A GeometryReader takes the space offered on both axes, as in SwiftUI.
+let webGeometryReaderFlexAxes: Axis = [.horizontal, .vertical]
+
 extension GeometryReader: WebRenderable {
     public func webCreateElement() -> JSValue {
         let wrapper = document.createElement("div")
@@ -4560,17 +4631,15 @@ extension GeometryReader: WebRenderable {
 
         // Set up ResizeObserver to detect actual dimensions
         let observerCallback = webMakeClosure { entries in
-            guard let entry = entries.first?.object,
-                  let contentRect = entry.contentRect.object else { return .undefined }
-            let w = contentRect.width.number ?? 0
-            let h = contentRect.height.number ?? 0
-            ctx.renderWithSize(width: w, height: h)
+            guard let size = webObservedContentSize(entries) else { return .undefined }
+            ctx.renderWithSize(width: size.width, height: size.height)
             return .undefined
         }
 
         let observer = JSObject.global.ResizeObserver.function!.new(observerCallback)
         _ = observer.observe!(wrapper)
 
+        webSetFlexAxes(wrapper, webGeometryReaderFlexAxes)
         return wrapper
     }
 }
