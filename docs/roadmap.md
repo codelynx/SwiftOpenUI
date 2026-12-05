@@ -1,6 +1,6 @@
 # Roadmap
 
-_Last reviewed: 2026-12-05 against `develop` @ `f56daf1`._
+_Last reviewed: 2026-12-05 against `develop` @ `7d28060`._
 
 ## Completed
 
@@ -37,7 +37,9 @@ _Last reviewed: 2026-12-05 against `develop` @ `f56daf1`._
   - UI-only state (`DisclosureGroup` expansion, scroll offsets, `TabView` selection) is kept by identity (#186, #216/#220/#222, #223);
   - a nested view's `@State`/`@StateObject` survives a parent rebuild (#190).
 - Navigation: pages pushed by a closure `NavigationLink`, or by value without a bound path, survive the rebuild that recreates their stack (#193: Win32 #207, Web #208, GTK4 #211)
-- Lazy containers: rows keep their `@State` across parent rebuilds (GTK4 #197, Web #199); on GTK4 a row's `onAppear`/`onDisappear` and `.task` follow it scrolling out of view and back (#198)
+- Lazy containers: rows keep their `@State` across parent rebuilds (GTK4 #197, Web #199); on GTK4 a row's `onAppear`/`onDisappear` and `.task` follow it scrolling out of view and back (#198), paired once per appearance, and a row without `@State` keeps its identity across parent rebuilds (#218/#219, PR #228)
+- Presentations survive parent rebuilds, inside and outside lazy rows: the same sheet, popover, cover, or dialog stays open with `isPresented` still true, and dismisses once (GTK4 #230/PR #234, Win32 popover #231/PR #232; Web PR #233 fixed a popover closing on an inside click after a rebuild, `onDismiss` firing for a sheet that stayed open, and a cover's `onDismiss` on programmatic dismiss)
+- Web: `.border` draws over the view without moving or growing it (#118), and `.truncationMode(.middle)` cuts one line in the middle (#130) (PR #229)
 - Window sizing API — `.defaultWindowSize()`, `.windowSizeConstraints()`, `.windowSizing()`, `.windowResizability()`, `.windowResizeBehavior()`
 - `Image` sources — `Image(resource:)` for bundle-relative files and `Image(decoded:width:height:format:)` for in-memory pixel buffers; SimplePaint ships generated PNG tool icons through the former
 - Win32: re-layout on `WM_DPICHANGED` (RFC #16 D4, PR #39) — the window takes the size Windows suggests and re-renders at the new scale; checked with a synthetic message only (see D4 below)
@@ -82,7 +84,8 @@ _Last reviewed: 2026-12-05 against `develop` @ `f56daf1`._
 - RFC #16 (`docs/proposals/dpi-scaling.md`, `docs/plans/dpi-scaling-breakdown.md`) is merged as the design record
 
 ### Cross-backend parity gaps
-- GTK4 lazy rows: `onAppear`/`onDisappear` aren't always paired: a row mapped and unmapped within one main-loop turn gets `onDisappear` alone (#219), and rows without `@State` re-fire both on every parent rebuild (#218)
+- GTK4: a popover whose anchor is destroyed while it's open is held by its kept state; if the presenting view is also removed, the two are never freed (no visible effect; follow-up to PR #234)
+- Web: `.truncationMode(.middle)` reads its text once per build and cuts only single-line text; multi-line text still cuts at the end
 - Win32: a window-root re-render (the D4 DPI change) has no parent lifecycle, so it doesn't keep identity-based state the way a host rebuild does
 - Win32, Web, and Android ignore `StrokedShape.isBorder`, so `strokeBorder` may draw half its line outside the frame there
 - Win32 and Web lazy containers have not been checked for the lost-row-context bugs fixed on GTK4 in PR #51
