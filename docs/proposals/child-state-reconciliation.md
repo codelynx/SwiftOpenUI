@@ -228,6 +228,31 @@ not block it, because a host that survives needs no restore.
 5. Update `docs/issues/win32-conditional-view-rebuild.md` and the
    changelog to close the 2026-07-10 item.
 
+## Implementation notes (2026-12-04)
+
+Migration step 1 (core) and step 2 (Win32) land together.
+
+- **No separate store.** The appendix's `ChildStateStore` with its own
+  passes isn't needed: since #177–#180 each backend keeps a lifecycle per
+  stateful child identity, carried across the parent's passes and released
+  when the identity disappears. Core adds `ChildStateSlot`, one per child
+  lifecycle: `adopt(view)` restores the new struct's storages from the
+  previous ones, then keeps them. Identity, pinning and release come from
+  `ViewPassRecorder`.
+- **`@StateObject`:** `StateObjectStorage.restoreValue` now takes over the
+  previous storage's object, so the factory doesn't run, and removes the
+  old storage's `@Published` observers (`AnyPublishedStorage.removeObserver`).
+  This applies to every caller of `restoreValue` at once, including GTK4's
+  and Android's positional caches until they move to the slot.
+- **Collisions:** a second child claiming an identity in the same pass
+  restores nothing, and after the pass the slot resets, so neither restores
+  next time. The first claimant in the pass where the collision first
+  appears does restore. It can't know yet that a second one is coming.
+- **Win32 TabView** renders each tab at its own path, so same-type tabs
+  are distinct (they're all rendered, so no pinning is needed).
+- Still open: the window root (D4's re-render) has no parent lifecycle, so
+  root-level children keep today's behavior there.
+
 ## Decisions from review (revision 2)
 
 - **Structural fallback: yes**, as the view-tree path above, not a counter.
