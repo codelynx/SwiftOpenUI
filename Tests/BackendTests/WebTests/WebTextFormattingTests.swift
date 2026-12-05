@@ -109,4 +109,30 @@ final class WebTextFormattingTests: XCTestCase {
         XCTAssertEqual(view.content.content.mode, .tail)
         XCTAssertEqual(view.content.content.content.lineLimit, 2)
     }
+
+    // MARK: - Line breaks
+
+    func testNewlineKeepsLineBreaks() {
+        XCTAssertEqual(webTextWhiteSpace("A\nB"), "pre-line")
+        XCTAssertNil(webTextWhiteSpace("A long line that only wraps"))
+    }
+
+    /// One line of a multiline Text is a clamp ("First line…"), not nowrap.
+    func testLineLimitOneOfMultilineTextClamps() {
+        let css = webLineLimitCSS(1, multiline: true)
+        XCTAssertTrue(css.contains("-webkit-line-clamp: 1"))
+        XCTAssertFalse(css.contains("nowrap"))
+        XCTAssertTrue(webLineLimitCSS(1).contains("nowrap"))
+    }
+
+    /// A single line that doesn't fit ends in "…", as in SwiftUI.
+    func testLineLimitOneEndsInEllipsis() {
+        XCTAssertTrue(webLineLimitCSS(1).contains("text-overflow: ellipsis"))
+    }
+
+    /// The line's container may be narrower than the line (down to 0), so a
+    /// frame or stack around it keeps its width and the line is cut.
+    func testShrinkableLineCanShrinkBelowItsContent() {
+        XCTAssertTrue(webShrinkableLineCSS.contains("minmax(0, max-content)"))
+    }
 }

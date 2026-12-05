@@ -86,6 +86,13 @@ let allLayoutScenarios: [(name: String, view: AnyView)] = [
     // === Flex Distribution ===
     ("unequal-flex-spacers", AnyView(scenario_unequalFlexSpacers)),
     ("mixed-fixed-flexible-hstack", AnyView(scenario_mixedFixedFlexibleHstack)),
+    // #131: a Spacer keeps its minLength; "E" marks where the Spacer ends.
+    ("flex-two-colors-spacer", AnyView(scenario_flexTwoColorsSpacer)),
+    ("flex-spacer-min-length", AnyView(scenario_flexSpacerMinLength)),
+    ("flex-capped-color-spacer", AnyView(scenario_flexCappedColorSpacer)),
+    ("flex-spacer-default-spacing", AnyView(scenario_flexSpacerDefaultSpacing)),
+    ("flex-two-colors-spacer-vstack", AnyView(scenario_flexTwoColorsSpacerVStack)),
+    ("flex-layout-priority", AnyView(scenario_flexLayoutPriority)),
 
     // === Edge Cases (new) ===
     ("zero-spacing-vstack", AnyView(scenario_zeroSpacingVstack)),
@@ -100,6 +107,7 @@ let allLayoutScenarios: [(name: String, view: AnyView)] = [
     ("scrollview-vertical-leading-vstack", AnyView(scenario_scrollViewVerticalLeadingVStack)),
     ("scrollview-vertical-hstack-sibling", AnyView(scenario_scrollViewVerticalHStackSibling)),
     ("scrollview-both-axes-hstack-sibling", AnyView(scenario_scrollViewBothAxesHStackSibling)),
+    ("scrollview-vertical-fixed-frame", AnyView(scenario_scrollViewVerticalFixedFrame)),
 ]
 
 // MARK: - Basic Views
@@ -518,6 +526,78 @@ var scenario_mixedFixedFlexibleHstack: some View {
     }
 }
 
+// MARK: - Stack space distribution (#131)
+//
+// A Spacer draws nothing, so each scenario ends with a fixed-size "E": the
+// Spacer's length is the gap before it. Expected sizes are from SwiftUI.
+
+/// #131 case 2: two Colors share what the Spacer's 8pt leaves (176 each).
+var scenario_flexTwoColorsSpacer: some View {
+    HStack(spacing: 0) {
+        Color.red
+        Color.blue
+        Spacer()
+        Text("E")
+            .frame(width: 40)
+    }
+}
+
+/// #131 case 4: a Spacer keeps its own minLength (Color 310).
+var scenario_flexSpacerMinLength: some View {
+    HStack(spacing: 0) {
+        Color.blue
+        Spacer(minLength: 50)
+        Text("E")
+            .frame(width: 40)
+    }
+}
+
+/// #131 case 6: a capped Color leaves the rest to the Spacer (Color 100).
+var scenario_flexCappedColorSpacer: some View {
+    HStack(spacing: 0) {
+        Color.blue
+            .frame(maxWidth: 100)
+        Spacer()
+        Text("E")
+            .frame(width: 40)
+    }
+}
+
+/// #131 case 9: default spacing adds no gap beside the Spacer (Color 352).
+var scenario_flexSpacerDefaultSpacing: some View {
+    HStack {
+        Color.blue
+        Spacer()
+        Text("E")
+            .frame(width: 40)
+    }
+}
+
+/// #131 case 11: case 2 as a VStack (276 each).
+var scenario_flexTwoColorsSpacerVStack: some View {
+    VStack(spacing: 0) {
+        Color.red
+        Color.blue
+        Spacer()
+        Text("E")
+            .frame(height: 40)
+    }
+}
+
+/// #138: the higher layoutPriority takes what it can first (red 250, blue 102).
+/// Without priority they'd split evenly (176 each).
+var scenario_flexLayoutPriority: some View {
+    HStack(spacing: 0) {
+        Color.red
+            .frame(maxWidth: 250)
+            .layoutPriority(1)
+        Color.blue
+        Spacer()
+        Text("E")
+            .frame(width: 40)
+    }
+}
+
 // MARK: - Edge Cases (new)
 
 var scenario_zeroSpacingVstack: some View {
@@ -634,4 +714,15 @@ var scenario_scrollViewBothAxesHStackSibling: some View {
         Color.red
             .frame(height: 20)
     }
+}
+
+/// A vertical ScrollView inside a fixed-width frame hugs its content's
+/// width and is centered in the frame (macOS 27.2.1: 26pt, ~47pt in).
+/// The yellow background makes the ScrollView's own frame a leaf.
+var scenario_scrollViewVerticalFixedFrame: some View {
+    ScrollView {
+        Text("Row")
+    }
+    .background(Color.yellow)
+    .frame(width: 120, height: 60)
 }

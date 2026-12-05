@@ -6,9 +6,9 @@ This documents how to build, run, and develop SwiftOpenUI examples for the brows
 
 | Component | Version | Notes |
 |-----------|---------|-------|
-| Swift toolchain | 6.2.4 (open-source, via swiftly) | Xcode's Swift lacks the Wasm backend |
-| Wasm SDK | swift-6.2.4-RELEASE_wasm | Must match the toolchain version exactly. Install via `./configure` or manually |
-| macOS SDK | Xcode 26.x | Swift 6.2.4 cannot compile against Xcode 27's SDK — see [Toolchain notes](#toolchain-notes) |
+| Swift toolchain | 6.3.3 (open-source, via swiftly) | Xcode's Swift lacks the Wasm backend. 6.3 or later is required: JavaScriptKit 0.64 needs it, and on 6.2.x `.task`'s `Task.sleep` and `@MainActor` work never run (#200) |
+| Wasm SDK | swift-6.3.3-RELEASE_wasm | Must match the toolchain version exactly. Install via `./configure` or [manually](#installing-the-wasm-sdk-manually) |
+| macOS SDK | Xcode 26.x | Swift 6.3.3 cannot compile package manifests against Xcode 27's SDK — see [Toolchain notes](#toolchain-notes) |
 | Node.js | 18+ | For Vite dev server and screenshot tooling |
 | Google Chrome | Any | For Puppeteer screenshots (optional) |
 
@@ -31,6 +31,11 @@ cd web && npm install
 npx vite
 # Open http://localhost:3000
 ```
+
+To build and serve just one example, use `./web/run.sh <Example>` (after
+step 3); it prints the page's URL. `./web/build-wasm.sh` also takes product
+names to build only those, and exits non-zero listing any example that
+failed.
 
 ## How It Works
 
@@ -102,12 +107,12 @@ web/
 ./web/build-wasm.sh
 ```
 
-This builds each product with `swift package --swift-sdk ... js --product <name>`, copies the output to `web/examples/`, and creates HTML pages.
+This builds each product with `swiftly run swift package --swift-sdk swift-6.3.3-RELEASE_wasm js --product <name> +6.3.3`, copies the output to `web/examples/`, and creates HTML pages. The `+6.3.3` selects the Wasm toolchain for that command only: the repo's `.swift-version` (the native toolchain) and your global selection don't apply and don't change.
 
 ### Single example
 
 ```bash
-swift package --swift-sdk swift-6.2.4-RELEASE_wasm js --product HelloWorld
+swiftly run swift package --swift-sdk swift-6.3.3-RELEASE_wasm js --product HelloWorld +6.3.3
 ```
 
 Output: `.build/plugins/PackageToJS/outputs/Package/`
@@ -142,7 +147,7 @@ After changing Swift source code:
 ```bash
 ./web/build-wasm.sh        # rebuild all
 # or rebuild one:
-swift package --swift-sdk swift-6.2.4-RELEASE_wasm js --product HelloWorld
+swiftly run swift package --swift-sdk swift-6.3.3-RELEASE_wasm js --product HelloWorld +6.3.3
 cp -r .build/plugins/PackageToJS/outputs/Package web/examples/HelloWorld
 ```
 
@@ -152,27 +157,43 @@ Then refresh the browser. (No hot reload for Wasm — you must rebuild and refre
 
 Wasm builds are sensitive to which `swift` runs and which SDKs it sees:
 
-- **Use the open-source toolchain, not Xcode's.** Check with `swift --version`: it must
-  print `swift-6.2.4-RELEASE`, not `swiftlang-…`. If `/usr/bin` precedes `~/.swiftly/bin`
-  on your `PATH`, a bare `swift` is Xcode's even after `source ~/.swiftly/env.sh`.
-  `swiftly run swift <args> +6.2.4` always selects the right one, without changing your
-  default toolchain or `.swift-version`. (`web/build-wasm.sh` puts `~/.swiftly/bin` first
-  for you.)
-- **Build per product.** `swift build --swift-sdk swift-6.2.4-RELEASE_wasm` with no
+- **Use the open-source toolchain, not Xcode's.** `swiftly run swift --version +6.3.3`
+  must print `swift-6.3.3-RELEASE`, not `swiftlang-…`. A bare `swift` may be Xcode's (when
+  `/usr/bin` precedes `~/.swiftly/bin` on your `PATH`) or the repo's `.swift-version`
+  toolchain; `swiftly run swift <args> +6.3.3` always selects the right one, without
+  changing your default toolchain or `.swift-version`. `web/build-wasm.sh` does this for you.
+- **Build per product.** `swift build --swift-sdk swift-6.3.3-RELEASE_wasm` with no
   `--product` fails with `dynamic libraries are unsupported for target 'wasm32-unknown-wasip1'`,
   because `Package.swift` declares `BackendAndroid` as a dynamic library on macOS hosts.
-- **Xcode 27.** Swift 6.2.4 crashes while compiling package manifests against the
-  macOS 27 SDK (`unknown argument: '-target-arch-variant'`). Point it at an Xcode 26.x
-  install for Wasm builds:
+- **Xcode 27.** Swift 6.3.3 (like 6.2.4 before it) crashes while compiling package
+  manifests against the macOS 27 SDK (`unknown argument: '-target-arch-variant'`). Point
+  it at an Xcode 26.x install for Wasm builds:
 
   ```bash
+  DEVELOPER_DIR=/Applications/Xcode-26.6.0.app/Contents/Developer ./web/build-wasm.sh
   DEVELOPER_DIR=/Applications/Xcode-26.6.0.app/Contents/Developer \
-    swiftly run swift build --swift-sdk swift-6.2.4-RELEASE_wasm --product HelloWorld +6.2.4
+    swiftly run swift build --swift-sdk swift-6.3.3-RELEASE_wasm --product HelloWorld +6.3.3
   ```
+
+### Installing the Wasm SDK manually
+
+`./configure` does this. By hand (the checksum is the archive's SHA-256; the archive's
+`.sig` beside it verifies with swift.org's release key, https://www.swift.org/keys/all-keys.asc):
+
+```bash
+swiftly install 6.3.3        # without `swiftly use`
+swiftly run swift sdk install \
+  https://download.swift.org/swift-6.3.3-release/wasm-sdk/swift-6.3.3-RELEASE/swift-6.3.3-RELEASE_wasm.artifactbundle.tar.gz \
+  --checksum cabfa08b73bb8ac783927ecd15fa386e99d0c139c5f232445067bcf58379cae7 +6.3.3
+```
 
 ### Stale build cache
 
-If you switch between toolchains (e.g. 6.2.4 ↔ 6.3 snapshot), clean first:
+`.build` holds host tools (macros, plugins) built by whichever toolchain ran last. After
+switching between toolchains, e.g. a Wasm build (Swift 6.3.3) and `swift test` with
+another Xcode's Swift, a build can fail with `module compiled with Swift X cannot be
+imported by the Swift Y compiler`. Clean first, or give the native build its own
+directory (`swift test --scratch-path .build-native`):
 
 ```bash
 swift package clean
@@ -230,5 +251,5 @@ Requires Google Chrome installed at `/Applications/Google Chrome.app`.
 - **Debug builds are large** — ~59MB per example (includes full Swift runtime). Release builds with `wasm-opt` would be much smaller.
 - **Spacer doesn't expand** — CSS `flex:1` doesn't work the same as native flex layout without a constrained parent height
 - **Full re-render on state change** — no DOM diffing yet; entire view tree is rebuilt. Fine for small examples, would need optimization for larger apps.
-- **Import maps for standalone serving** — when serving without Vite/Node (e.g. `npx serve`), each HTML page needs an import map for `@bjorn3/browser_wasi_shim`. The `build-wasm.sh` script generates these automatically.
+- **Import maps for standalone serving** — when serving the pages as static files without Vite (e.g. from any static host), each HTML page needs an import map for `@bjorn3/browser_wasi_shim`. The `build-wasm.sh` script generates these automatically.
 - **macOS-only toolchain** — Wasm cross-compilation requires the open-source Swift toolchain, which `./configure` installs on macOS. Linux hosts can also cross-compile but are not covered by the setup script.

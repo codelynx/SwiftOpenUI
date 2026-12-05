@@ -71,8 +71,8 @@ _Last reviewed: 2026-11-30 against `develop` @ `4afcacd`._
 
 ### Logical coordinates & DPI — in progress
 - D4: merged (PR #39, issue #18 closed). Still to check: a real drag between monitors at different scales. Known limits: nested child `@State`, focus, and scroll position (other than `OutlineGroup`'s) are not preserved, and an open D2D dropdown keeps the old scale until reopened
-- D5: Win32 150%/200% empirical capture verification — issue #19
-- D6: DPI capture tooling and reference captures under version control — issue #20; `screenshots/capture-windows.ps1` and `docs/evidence/dpi/` have landed, so this may be closeable
+- D5: done — Win32 150% (`150-d3a/`, `150-d3b/`) and 200% (`win32-200/`) captured (issue #19). Client rects scale linearly; four content-sized windows hit the ¾-screen height cap at 200%. Found: native BUTTON controls (Toggle, Stepper, TabView, DisclosureGroup, searchable scopes) get no `WM_SETFONT`, so their text ignores DPI
+- D6: done — `Scripts/capture-dpi-baseline.ps1` captures every example at the current scale into `docs/evidence/dpi/win32-<scale>/` with a `dimensions.csv`; 100% reference set in `win32-100/` (issue #20)
 - D8: done (PR #44, issue #21 closed). Not tested: GNOME's "Large Text" setting and X11 sessions
 - RFC #16 itself (`docs/proposals/dpi-scaling.md`, `docs/plans/dpi-scaling-breakdown.md`) is still unmerged, so the links to it from `logical-coordinates.md` do not resolve on `develop` (PR #16)
 
@@ -91,7 +91,7 @@ _Last reviewed: 2026-11-30 against `develop` @ `4afcacd`._
 
 ### Backends
 - Web: release build optimization (reduce from 59MB debug)
-- Web: `./web/run.sh <Example>` builds and serves one example (resources copied beside the JS); hot reload of a Wasm rebuild is still manual
+- Web: `./web/run.sh <Example>` builds one example into `web/examples/` (via `build-wasm.sh`, resources in `Resources/` beside the page) and serves it with Vite; hot reload of a Wasm rebuild is still manual
 - Android: core library cross-compiles; Phase 1 core views (`Text`, `Button`, `TextField`, `Toggle`, `Slider`, `List`, `ScrollView`, `VStack`, `HStack`, `ZStack`), **Shapes**, and **Presentations** (`.sheet`, `.alert`) implemented and verified.
   - **Alignment Backlog:**
     - **Precision Layout:** Infrastructure complete (absolute child positioning). Pending a real Kotlin → Swift measurement bridge to replace current intrinsic estimations.

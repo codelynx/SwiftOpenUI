@@ -175,6 +175,8 @@ targets += [
         dependencies: [
             "SwiftOpenUI",
             .product(name: "JavaScriptKit", package: "JavaScriptKit"),
+            .product(name: "JavaScriptEventLoop", package: "JavaScriptKit", condition: .when(platforms: [.wasi])),
+            "SwiftOpenUISymbols",
         ],
         path: "Sources/Backend/Web/Rendering"
     ),
@@ -368,7 +370,10 @@ targets += [
 
 #if os(macOS)
 let deps: [Package.Dependency] = [
-    .package(url: "https://github.com/swiftwasm/JavaScriptKit.git", from: "0.20.0"),
+    // 0.64 needs Swift tools 6.3: the Wasm build uses Swift 6.3.3, and a macOS
+    // build an Xcode whose Swift is 6.3 or later (26.6: 6.3.3, 27: 6.4.2).
+    // 0.47's JavaScriptEventLoop doesn't compile on 6.3 (#200).
+    .package(url: "https://github.com/swiftwasm/JavaScriptKit.git", .upToNextMinor(from: "0.64.0")),
 ]
 #else
 let deps: [Package.Dependency] = []

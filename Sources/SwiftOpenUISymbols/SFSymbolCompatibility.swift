@@ -57,6 +57,7 @@ public enum SFSymbolCompatibility {
         "arrow.counterclockwise": "undo",
         "arrow.down":             "arrow_downward",
         "arrow.forward":          "arrow_forward",
+        "arrow.forward.circle":   "arrow_circle_right",
         "arrow.forward.circle.fill": "arrow_circle_right",
         "arrow.left":             "arrow_back",
         "arrow.left.arrow.right": "swap_horiz",
@@ -103,6 +104,8 @@ public enum SFSymbolCompatibility {
         "minus":                  "remove",
         "minus.circle":           "remove_circle",
         "pencil":                 "edit",
+        "pencil.circle":          "edit",       // no circled pencil in the font
+        "pencil.circle.fill":     "edit",
         "plus":                   "add",
         "plus.circle":            "add_circle",
         "plus.circle.fill":       "add_circle",

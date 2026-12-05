@@ -17,6 +17,12 @@ public protocol AnyPublishedStorage: AnyObject {
     /// Add an observer identified by a token. Replaces any existing observer
     /// with the same token, preventing accumulation on re-wiring.
     func setObserver(token: ObjectIdentifier, _ observer: @escaping () -> Void)
+    /// Remove the observer added with `token`, if any.
+    func removeObserver(token: ObjectIdentifier)
+}
+
+extension AnyPublishedStorage {
+    public func removeObserver(token: ObjectIdentifier) {}
 }
 
 /// A property wrapper for properties of ObservableObject that trigger re-renders.
@@ -70,6 +76,12 @@ public class PublishedStorage<Value>: AnyPublishedStorage, GenerationTracked {
     public func setObserver(token: ObjectIdentifier, _ observer: @escaping () -> Void) {
         lock.lock()
         observers[token] = observer
+        lock.unlock()
+    }
+
+    public func removeObserver(token: ObjectIdentifier) {
+        lock.lock()
+        observers[token] = nil
         lock.unlock()
     }
 }
@@ -158,8 +170,15 @@ public class StateObjectStorage<ObjectType: ObservableObject>: AnyStateStorage {
         wirePublished(object: object, token: ObjectIdentifier(self), host: host)
     }
 
+    /// Take over the object of the storage this one replaces (RFC #37):
+    /// the child keeps the same object across its parent's rebuilds, and
+    /// this storage's factory never runs. The old storage stops observing
+    /// the object.
     public func restoreValue(from other: AnyStateStorage) {
-        // StateObject owns its object — no value to restore
+        guard other !== self, let typed = other as? StateObjectStorage<ObjectType>,
+              let object = typed._object else { return }
+        unwirePublished(object: object, token: ObjectIdentifier(typed))
+        _object = object
     }
 }
 
@@ -212,6 +231,17 @@ public class EnvironmentObjectStorage<ObjectType: ObservableObject>: AnyStateSto
 /// Walk an ObservableObject's @Published properties via Mirror and wire
 /// observers to the host's scheduleRebuild. Walks the full superclass
 /// chain so inherited @Published properties are also observed.
+/// Remove the observers `wirePublished` added with `token`.
+private func unwirePublished<T: ObservableObject>(object: T, token: ObjectIdentifier) {
+    var mirror: Mirror? = Mirror(reflecting: object)
+    while let m = mirror {
+        for child in m.children {
+            (child.value as? AnyPublishedProvider)?.anyPublished.removeObserver(token: token)
+        }
+        mirror = m.superclassMirror
+    }
+}
+
 private func wirePublished<T: ObservableObject>(
     object: T, token: ObjectIdentifier, host: AnyViewHost?
 ) {

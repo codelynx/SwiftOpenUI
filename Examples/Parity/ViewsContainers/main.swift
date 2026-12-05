@@ -1,5 +1,5 @@
 // Parity: Views — Containers
-// Owner: List, ScrollView, Toggle, Slider, Image (system), Image (file)
+// Owner: List, ScrollView, Toggle, Slider, Stepper, Image (system), Image (file)
 // See: docs/architecture/swiftui-parity-matrix.md § Views
 
 #if os(macOS)
@@ -22,6 +22,7 @@ struct ParityViewsContainersView: View {
     @State private var toggleValue = true
     @State private var sliderValue: Double = 50
     @State private var itemCount = 3
+    @State private var stepperValue = 0
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -56,6 +57,19 @@ struct ParityViewsContainersView: View {
                 // Visual bar driven by slider
                 Color.blue
                     .frame(width: sliderValue * 2, height: 8)
+            }
+
+            Divider()
+
+            // MARK: - Stepper
+            // The value is in the label, as in SwiftUI; the stepper itself
+            // shows no readout. − is disabled at 0 and + at 3.
+
+            VStack(alignment: .leading, spacing: 4) {
+                Text("Stepper")
+                    .font(.subheadline)
+                    .foregroundColor(.gray)
+                Stepper("Count: \(stepperValue)", value: $stepperValue, in: 0...3)
             }
 
             Divider()

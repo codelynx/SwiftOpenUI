@@ -102,49 +102,43 @@ public func androidRenderView<V: View>(_ view: V) -> RenderNode {
         return node
     }
 
-    // Composite view — restore cached @State before recursing into body.
-    // This enables nested views with @State to persist across rebuilds.
-    // Only check views that might have reactive properties (skip known primitives).
+    // Composite view: restore its @State / @StateObject before recursing
+    // into body, so nested stateful views keep their state across rebuilds.
     if V.Body.self != Never.self {
-        androidRestoreState(view, nodeId: nodeId)
+        androidAdoptState(view)
     }
 
     return androidRenderView(view.body)
 }
 
-/// Restore cached @State values for a view and wire storages to the current host.
-private func androidRestoreState<V: View>(_ view: V, nodeId: Int64) {
-    let mirror = Mirror(reflecting: view)
-    let providers = mirror.children.compactMap { $0.value as? AnyStateStorageProvider }
-    guard !providers.isEmpty else { return }
-
-    // Restore cached values into freshly-created storages
-    if let cached = androidStateCache[nodeId], cached.count == providers.count {
-        for (provider, old) in zip(providers, cached) {
-            provider.anyStorage.restoreValue(from: old)
-        }
-    }
-
-    // Cache the current storages for next render
-    androidStateCache[nodeId] = providers.map { $0.anyStorage }
-
-    // Wire to the current host so setValue triggers rebuild
+/// Restore a stateful view's @State / @StateObject from the view it
+/// replaces, by identity (RFC #37), then wire its storages to the current
+/// host so a change rebuilds it. Adopt first: wiring a restored
+/// @StateObject observes the object it took over.
+///
+/// Outside a host's pass (a view rendered without a host) there is no
+/// identity, so nothing is restored: each render starts from the view's
+/// initial values.
+private func androidAdoptState<V: View>(_ view: V) {
+    let storages = stateStorages(of: view)
+    guard !storages.isEmpty else { return }
+    AndroidViewHost.currentBuilding?.lifecycle.adoptChild(view)
     if let host = androidCurrentHost {
-        for provider in providers {
-            provider.anyStorage.host = host
+        for storage in storages {
+            storage.host = host
         }
     }
 }
 
-/// Render children from a view.
+/// Render children from a view, each at its path (so its identity survives
+/// an `if` above it showing or hiding, #173).
 public func androidRenderChildren<V: View>(_ view: V) -> [RenderNode] {
     if let multi = view as? AndroidMultiChildRenderable {
         return multi.androidRenderChildren()
     }
-    if let multi = view as? MultiChildView {
-        return multi.children.map { child in
-            func render<C: View>(_ c: C) -> RenderNode { androidRenderView(c) }
-            return render(child)
+    if view is MultiChildView {
+        return identifiedChildren(of: view).map { child in
+            withViewPath(child.path) { androidRenderAnyView(child.view) }
         }
     }
     return [androidRenderView(view)]
@@ -407,7 +401,7 @@ extension ForEach: AndroidRenderable, AndroidMultiChildRenderable {
     public func androidRenderChildren() -> [RenderNode] {
         data.map { item in
             let view = content(item)
-            return androidRenderView(view)
+            return withViewPathComponent(.element(AnyHashable(item[keyPath: id]))) { androidRenderView(view) }
         }
     }
 }
@@ -1001,8 +995,8 @@ extension AnyView: AndroidRenderable {
 extension _ConditionalView: AndroidRenderable {
     public func androidCreateNode() -> RenderNode {
         switch self {
-        case .trueContent(let view): return androidRenderView(view)
-        case .falseContent(let view): return androidRenderView(view)
+        case .trueContent(let view): return withViewPathComponent(.branch(0)) { androidRenderView(view) }
+        case .falseContent(let view): return withViewPathComponent(.branch(1)) { androidRenderView(view) }
         }
     }
 }
@@ -1010,7 +1004,7 @@ extension _ConditionalView: AndroidRenderable {
 extension Optional: AndroidRenderable where Wrapped: View {
     public func androidCreateNode() -> RenderNode {
         switch self {
-        case .some(let view): return androidRenderView(view)
+        case .some(let view): return withViewPathComponent(.branch(0)) { androidRenderView(view) }
         case .none: return RenderNode(type: "empty")
         }
     }
@@ -1020,7 +1014,43 @@ extension Optional: AndroidRenderable where Wrapped: View {
 
 extension TupleView: AndroidMultiChildRenderable {
     public func androidRenderChildren() -> [RenderNode] {
-        children.map(androidRenderAnyView)
+        children.enumerated().map { index, child in
+            withViewPathComponent(.child(index)) { androidRenderAnyView(child) }
+        }
+    }
+}
+
+// MARK: - Explicit identity and lifecycle
+
+extension IdView: AndroidRenderable {
+    public func androidCreateNode() -> RenderNode {
+        withViewPathComponent(.explicit(AnyHashable(id))) { androidRenderView(content) }
+    }
+}
+
+extension OnAppearView: AndroidRenderable {
+    public func androidCreateNode() -> RenderNode {
+        let node = androidRenderView(content)
+        // Inside a host's pass, run only when this view's identity is new
+        // (#173), after the pass. Outside one, run once it's rendered.
+        if let lifecycle = AndroidViewHost.currentBuilding?.lifecycle,
+           lifecycle.appearance.registerAppear(action, for: lifecycle.recorder.record(Self.self)) {
+            return node
+        }
+        action()
+        return node
+    }
+}
+
+extension OnDisappearView: AndroidRenderable {
+    public func androidCreateNode() -> RenderNode {
+        let node = androidRenderView(content)
+        // Inside a host's pass, run when this view's identity goes away
+        // (#173). Outside one there's nothing to tell when it disappears.
+        if let lifecycle = AndroidViewHost.currentBuilding?.lifecycle {
+            _ = lifecycle.appearance.registerDisappear(action, for: lifecycle.recorder.record(Self.self))
+        }
+        return node
     }
 }
 

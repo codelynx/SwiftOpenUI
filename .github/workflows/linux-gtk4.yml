@@ -1,0 +1,45 @@
+# Builds and tests the GTK4 backend on Linux. Added to verify PR #98, whose
+# GTK4 changes could not be built on the Windows host they were written on.
+name: Linux (GTK4)
+
+on:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install GTK4 and a virtual display
+        # Normally under a minute; a hung mirror once held it for 15+.
+        timeout-minutes: 10
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libgtk-4-dev pkg-config xvfb
+          pkg-config --modversion gtk4
+
+      - name: Install Swift 6.2.4 with swiftly
+        run: |
+          curl -fsSL -O "https://download.swift.org/swiftly/linux/swiftly-$(uname -m).tar.gz"
+          tar zxf "swiftly-$(uname -m).tar.gz"
+          ./swiftly init --quiet-shell-followup --assume-yes --skip-install
+          . "${SWIFTLY_HOME_DIR:-$HOME/.local/share/swiftly}/env.sh"
+          # swiftly exits non-zero when the toolchain needs system packages
+          # the runner lacks (e.g. libcurl4-openssl-dev); have it write them
+          # to a script instead, and run that as root.
+          swiftly install --use 6.2.4 --post-install-file "$RUNNER_TEMP/swift-deps.sh"
+          if [ -s "$RUNNER_TEMP/swift-deps.sh" ]; then sudo bash "$RUNNER_TEMP/swift-deps.sh"; fi
+          echo "${SWIFTLY_BIN_DIR:-$HOME/.local/share/swiftly/bin}" >> "$GITHUB_PATH"
+          swift --version
+
+      - name: Build
+        run: swift build --build-tests
+
+      - name: Test (GTK4 Stepper)
+        run: xvfb-run -a swift test --skip-build --filter GTK4StepperTests
+
+      - name: Test (all)
+        run: xvfb-run -a swift test --skip-build

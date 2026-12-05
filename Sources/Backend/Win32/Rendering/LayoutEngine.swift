@@ -125,9 +125,13 @@ class StackLayoutInfo {
     let flexibleIndices: Set<Int>
     /// Cross-axis alignment: 0 = leading, 1 = center, 2 = trailing
     let crossAlignment: Int
-    /// Each child's natural (intrinsic) size, captured at creation time.
+    /// Each child's natural (intrinsic) size, captured at creation time and
+    /// updated by `winPropagateNaturalSize` when a child's size changes.
     /// Used to avoid stretching leaf controls to fill the cross-axis.
-    let naturalSizes: [(width: Int32, height: Int32)]
+    var naturalSizes: [(width: Int32, height: Int32)]
+    /// False where the natural size can't be derived from this row alone
+    /// (grid rows share column widths), so propagation stops below it.
+    var tracksNaturalSize = true
 
     init(direction: StackDirection, spacing: Int32, children: [HWND],
          flexibleIndices: Set<Int>, crossAlignment: Int = 1) {
@@ -145,31 +149,32 @@ class StackLayoutInfo {
     }
 }
 
-/// Compute the natural (intrinsic) size of a stack.
+/// Compute the natural (intrinsic) size of a stack from its children's
+/// current sizes.
 func computeNaturalSize(info: StackLayoutInfo) -> (width: Int32, height: Int32) {
-    var totalMain: Int32 = 0
-    var maxCross: Int32 = 0
-
-    for child in info.children {
+    let sizes = info.children.map { child -> (width: Int32, height: Int32) in
         var childRect = RECT()
         GetWindowRect(child, &childRect)
-        let w = childRect.right - childRect.left
-        let h = childRect.bottom - childRect.top
-
-        switch info.direction {
-        case .vertical:
-            totalMain += h
-            maxCross = max(maxCross, w)
-        case .horizontal:
-            totalMain += w
-            maxCross = max(maxCross, h)
-        }
+        return (childRect.right - childRect.left, childRect.bottom - childRect.top)
     }
+    return stackNaturalSize(info: info, childSizes: sizes)
+}
 
-    if !info.children.isEmpty {
-        totalMain += info.spacing * Int32(info.children.count - 1)
+/// A stack's natural size from its children's sizes: their sum along the
+/// axis, with a Spacer counted at its minLength and no spacing beside a
+/// Spacer (#131), and the largest across it.
+func stackNaturalSize(info: StackLayoutInfo,
+                      childSizes: [(width: Int32, height: Int32)]) -> (width: Int32, height: Int32) {
+    let spacers = info.children.map(isSpacerHwnd)
+    var totalMain: Int32 = 0
+    var maxCross: Int32 = 0
+    for (i, size) in childSizes.enumerated() {
+        let along = info.direction == .horizontal ? size.width : size.height
+        let across = info.direction == .horizontal ? size.height : size.width
+        totalMain += i < spacers.count && spacers[i] ? spacerMinLength(info.children[i]) : along
+        maxCross = max(maxCross, across)
     }
-
+    totalMain += stackGaps(isSpacer: spacers, spacing: info.spacing).reduce(0, +)
     switch info.direction {
     case .vertical:
         return (width: maxCross, height: totalMain)
@@ -186,38 +191,11 @@ func performVerticalLayout(container: HWND, info: StackLayoutInfo) {
 
     guard !info.children.isEmpty else { return }
 
-    let totalSpacing = info.spacing * Int32(info.children.count - 1)
+    let (ys, heights) = stackMainAxisLayout(info: info, available: totalHeight, axis: .vertical)
 
-    // Treat both Spacers and expandHeight children as flexible along the main axis
-    var flexIndices = info.flexibleIndices
     for (i, child) in info.children.enumerated() {
-        if shouldExpandHeight(child) {
-            flexIndices.insert(i)
-        }
-    }
-
-    // Use natural sizes for fixed height calculation
-    var fixedHeight: Int32 = 0
-    for (i, _) in info.children.enumerated() {
-        if !flexIndices.contains(i) {
-            fixedHeight += info.naturalSizes[i].height
-        }
-    }
-
-    let remainingHeight = max(0, totalHeight - fixedHeight - totalSpacing)
-    let flexOrder = flexIndices.sorted()
-    let flexHeights = distributeFlexibleSpace(
-        remainingHeight, caps: flexOrder.map { expandMaxHeight(info.children[$0]) })
-    let flexHeightByIndex = Dictionary(uniqueKeysWithValues: zip(flexOrder, flexHeights))
-
-    var y: Int32 = 0
-    for (i, child) in info.children.enumerated() {
-        let childHeight: Int32
-        if let flexHeight = flexHeightByIndex[i] {
-            childHeight = flexHeight
-        } else {
-            childHeight = info.naturalSizes[i].height
-        }
+        let y = ys[i]
+        let childHeight = heights[i]
 
         // VStack: children keep their natural width unless they're a container
         // that should expand (stacks, viewhosts, etc.)
@@ -248,7 +226,6 @@ func performVerticalLayout(container: HWND, info: StackLayoutInfo) {
         }
 
         SetWindowPos(child, nil, childX, y, childWidth, childHeight, UINT(SWP_NOZORDER))
-        y += childHeight + info.spacing
     }
 }
 
@@ -260,37 +237,11 @@ func performHorizontalLayout(container: HWND, info: StackLayoutInfo) {
 
     guard !info.children.isEmpty else { return }
 
-    let totalSpacing = info.spacing * Int32(info.children.count - 1)
+    let (xs, widths) = stackMainAxisLayout(info: info, available: totalWidth, axis: .horizontal)
 
-    // Treat both Spacers and expandWidth children as flexible along the main axis
-    var flexIndices = info.flexibleIndices
     for (i, child) in info.children.enumerated() {
-        if shouldExpandWidth(child) {
-            flexIndices.insert(i)
-        }
-    }
-
-    var fixedWidth: Int32 = 0
-    for (i, _) in info.children.enumerated() {
-        if !flexIndices.contains(i) {
-            fixedWidth += info.naturalSizes[i].width
-        }
-    }
-
-    let remainingWidth = max(0, totalWidth - fixedWidth - totalSpacing)
-    let flexOrder = flexIndices.sorted()
-    let flexWidths = distributeFlexibleSpace(
-        remainingWidth, caps: flexOrder.map { expandMaxWidth(info.children[$0]) })
-    let flexWidthByIndex = Dictionary(uniqueKeysWithValues: zip(flexOrder, flexWidths))
-
-    var x: Int32 = 0
-    for (i, child) in info.children.enumerated() {
-        let childWidth: Int32
-        if let flexWidth = flexWidthByIndex[i] {
-            childWidth = flexWidth
-        } else {
-            childWidth = info.naturalSizes[i].width
-        }
+        let x = xs[i]
+        let childWidth = widths[i]
 
         // HStack: children keep their natural height unless they're a container
         let naturalH = info.naturalSizes[i].height
@@ -318,7 +269,59 @@ func performHorizontalLayout(container: HWND, info: StackLayoutInfo) {
         }
 
         SetWindowPos(child, nil, x, childY, childWidth, childHeight, UINT(SWP_NOZORDER))
-        x += childWidth + info.spacing
+    }
+}
+
+/// Each child's position and length along a stack's main axis, in pixels.
+/// SwiftUI adds no spacing beside a Spacer; the length is split by
+/// `distributeStackSpace` (#131): fixed children keep their natural size,
+/// Spacers keep their minLength, other flexible children share the rest,
+/// and Spacers take what's still left.
+func stackMainAxisLayout(info: StackLayoutInfo, available: Int32,
+                         axis: StackDirection) -> (positions: [Int32], lengths: [Int32]) {
+    let children = info.children
+    let spacers = children.map(isSpacerHwnd)
+    let gaps = stackGaps(isSpacer: spacers, spacing: info.spacing)
+
+    let flexChildren: [StackFlexChild] = children.indices.map { i in
+        let child = children[i]
+        if spacers[i] {
+            return .spacer(minLength: Double(spacerMinLength(child)))
+        }
+        let expands = axis == .horizontal ? shouldExpandWidth(child) : shouldExpandHeight(child)
+        if expands || info.flexibleIndices.contains(i) {
+            let cap = axis == .horizontal ? expandMaxWidth(child) : expandMaxHeight(child)
+            let floor = axis == .horizontal ? expandMinWidth(child) : expandMinHeight(child)
+            return .flexible(min: Double(floor ?? 0), max: cap.map(Double.init),
+                             priority: layoutPriority(child))
+        }
+        let natural = axis == .horizontal ? info.naturalSizes[i].width : info.naturalSizes[i].height
+        return .fixed(Double(natural))
+    }
+    let sizes = distributeStackSpace(
+        Double(available - gaps.reduce(0, +)), children: flexChildren)
+
+    // Round each edge rather than each length, so the rounding doesn't add up.
+    var positions: [Int32] = []
+    var lengths: [Int32] = []
+    var edge = 0.0
+    for (i, size) in sizes.enumerated() {
+        let start = Int32(edge.rounded())
+        edge += size
+        let end = Int32(edge.rounded())
+        positions.append(start)
+        lengths.append(end - start)
+        if i < gaps.count { edge += Double(gaps[i]) }
+    }
+    return (positions, lengths)
+}
+
+/// The spacing after each child but the last: `spacing`, or 0 when either
+/// neighbor is a Spacer.
+func stackGaps(isSpacer: [Bool], spacing: Int32) -> [Int32] {
+    guard isSpacer.count > 1 else { return [] }
+    return (0..<(isSpacer.count - 1)).map { i in
+        isSpacer[i] || isSpacer[i + 1] ? 0 : spacing
     }
 }
 
@@ -327,10 +330,18 @@ func performHorizontalLayout(container: HWND, info: StackLayoutInfo) {
 class ZStackLayoutInfo {
     let alignment: SwiftOpenUI.Alignment
     let children: [HWND]
+    /// Each child's natural size, captured at creation time and updated by
+    /// `winPropagateNaturalSize`. Layout still reads the children's rects.
+    var naturalSizes: [(width: Int32, height: Int32)]
 
     init(alignment: SwiftOpenUI.Alignment, children: [HWND]) {
         self.alignment = alignment
         self.children = children
+        self.naturalSizes = children.map { child in
+            var r = RECT()
+            GetWindowRect(child, &r)
+            return (width: r.right - r.left, height: r.bottom - r.top)
+        }
     }
 }
 
@@ -433,6 +444,18 @@ func isSpacerHwnd(_ hwnd: HWND) -> Bool {
     return GetPropW(hwnd, spacerPropName) != nil
 }
 
+/// Mark `hwnd` as a Spacer that keeps at least `minLength` pixels in a stack.
+/// The property holds minLength + 1, so a minLength of 0 still marks it.
+func markSpacer(_ hwnd: HWND, minLength: Int32) {
+    SetPropW(hwnd, spacerPropName, HANDLE(bitPattern: Int(max(0, minLength)) + 1))
+}
+
+/// The minimum length, in pixels, of a Spacer marked by `markSpacer`.
+func spacerMinLength(_ hwnd: HWND) -> Int32 {
+    guard let value = GetPropW(hwnd, spacerPropName) else { return 0 }
+    return Int32(max(0, Int(bitPattern: value) - 1))
+}
+
 let dividerPropName: UnsafePointer<WCHAR> = {
     "SwiftUIDivider".withCString(encodedAs: UTF16.self) { ptr in
         let len = wcslen(ptr) + 1
@@ -496,6 +519,8 @@ func clearExpandFlags(_ hwnd: HWND) {
     RemovePropW(hwnd, expandHeightPropName)
     RemovePropW(hwnd, expandMaxWidthPropName)
     RemovePropW(hwnd, expandMaxHeightPropName)
+    RemovePropW(hwnd, expandMinWidthPropName)
+    RemovePropW(hwnd, expandMinHeightPropName)
 }
 
 /// The max width an expanding view may take, or nil when it's unbounded.
@@ -507,6 +532,55 @@ func expandMaxWidth(_ hwnd: HWND) -> Int32? {
 func expandMaxHeight(_ hwnd: HWND) -> Int32? {
     guard let raw = GetPropW(hwnd, expandMaxHeightPropName) else { return nil }
     return Int32(Int(bitPattern: raw) - 1)
+}
+
+// An expanding view's own minimum (`.frame(minWidth:maxWidth: .infinity)`),
+// carried up like the cap; a stack won't squeeze it below this (#138).
+private let expandMinWidthPropName: UnsafePointer<WCHAR> = makePropName("SwiftUI_ExpandMinW")
+private let expandMinHeightPropName: UnsafePointer<WCHAR> = makePropName("SwiftUI_ExpandMinH")
+
+func setExpandMinWidth(_ hwnd: HWND, _ value: Int32) {
+    SetPropW(hwnd, expandMinWidthPropName, HANDLE(bitPattern: Int(max(0, value)) + 1))
+}
+
+func setExpandMinHeight(_ hwnd: HWND, _ value: Int32) {
+    SetPropW(hwnd, expandMinHeightPropName, HANDLE(bitPattern: Int(max(0, value)) + 1))
+}
+
+func expandMinWidth(_ hwnd: HWND) -> Int32? {
+    guard let raw = GetPropW(hwnd, expandMinWidthPropName) else { return nil }
+    return Int32(Int(bitPattern: raw) - 1)
+}
+
+func expandMinHeight(_ hwnd: HWND) -> Int32? {
+    guard let raw = GetPropW(hwnd, expandMinHeightPropName) else { return nil }
+    return Int32(Int(bitPattern: raw) - 1)
+}
+
+// `.layoutPriority`, carried up through single-child wrappers so a stack
+// sees it on its own child (#138). Stored as the Double's bit pattern; 0.0's
+// pattern is 0, so "no prop" reads as priority 0.
+private let layoutPriorityPropName: UnsafePointer<WCHAR> = makePropName("SwiftUI_LayoutPriority")
+
+func setLayoutPriority(_ hwnd: HWND, _ priority: Double) {
+    if priority == 0 {
+        RemovePropW(hwnd, layoutPriorityPropName)
+    } else {
+        SetPropW(hwnd, layoutPriorityPropName, HANDLE(bitPattern: Int(Int64(bitPattern: priority.bitPattern))))
+    }
+}
+
+func layoutPriority(_ hwnd: HWND) -> Double {
+    guard let raw = GetPropW(hwnd, layoutPriorityPropName) else { return 0 }
+    return Double(bitPattern: UInt64(bitPattern: Int64(Int(bitPattern: raw))))
+}
+
+/// Give `container` its child's layoutPriority, unless it has its own.
+func inheritLayoutPriority(from child: HWND, to container: HWND) {
+    let priority = layoutPriority(child)
+    if priority != 0 && GetPropW(container, layoutPriorityPropName) == nil {
+        setLayoutPriority(container, priority)
+    }
 }
 
 /// Copy a single child's expand flags (and caps) onto its wrapper. By
@@ -536,28 +610,17 @@ func propagateExpandFlags(from child: HWND, to container: HWND,
             setExpandMaxHeight(container, cap + max(0, extra))
         }
     }
-}
-
-/// Split `available` among flexible children, giving capped ones at most
-/// their cap and sharing what they leave over among the rest.
-func distributeFlexibleSpace(_ available: Int32, caps: [Int32?]) -> [Int32] {
-    var sizes = [Int32](repeating: 0, count: caps.count)
-    var open = Set(caps.indices)
-    var remaining = available
-    while !open.isEmpty {
-        let share = remaining / Int32(open.count)
-        let capped = open.filter { caps[$0].map { $0 < share } ?? false }
-        if capped.isEmpty {
-            for i in open { sizes[i] = share }
-            break
-        }
-        for i in capped {
-            sizes[i] = caps[i]!
-            remaining -= caps[i]!
-            open.remove(i)
-        }
+    if shouldExpandWidth(child), let floor = expandMinWidth(child) {
+        let extra = extraWidth
+            ?? (containerRect.right - containerRect.left) - (childRect.right - childRect.left)
+        setExpandMinWidth(container, floor + max(0, extra))
     }
-    return sizes
+    if shouldExpandHeight(child), let floor = expandMinHeight(child) {
+        let extra = extraHeight
+            ?? (containerRect.bottom - containerRect.top) - (childRect.bottom - childRect.top)
+        setExpandMinHeight(container, floor + max(0, extra))
+    }
+    inheritLayoutPriority(from: child, to: container)
 }
 
 func shouldExpandWidth(_ hwnd: HWND) -> Bool {

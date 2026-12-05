@@ -1364,6 +1364,36 @@ final class Win32RenderTests: XCTestCase {
         XCTAssertEqual(className(of: hwnd!), "SwiftUID2DSurface")
     }
 
+    /// #145: content inside .border() sees the background behind the border,
+    /// not the grey button-face brush DefWindowProcW hands out.
+    func testBorderPassesBackgroundToItsContent() {
+        let root = winRenderView(VStack { Text("x").border(Color.red) }.background(Color.green),
+                                 in: testContext())!
+        func find(_ h: HWND, _ kind: Win32HostedNodeKind) -> HWND? {
+            var c = GetWindow(h, UINT(GW_CHILD))
+            while let child = c {
+                if hostedNodeKind(of: child) == kind { return child }
+                if let hit = find(child, kind) { return hit }
+                c = GetWindow(child, UINT(GW_HWNDNEXT))
+            }
+            return nil
+        }
+        func brushColor(from container: HWND) -> COLORREF? {
+            let hdc = GetDC(container)
+            defer { ReleaseDC(container, hdc) }
+            let r = SendMessageW(container, UINT(WM_CTLCOLORSTATIC), WPARAM(UInt(bitPattern: hdc)), 0)
+            guard let brush = HBRUSH(bitPattern: Int(r)) else { return nil }
+            var lb = LOGBRUSH()
+            GetObjectW(brush, Int32(MemoryLayout<LOGBRUSH>.size), &lb)
+            return lb.lbColor
+        }
+        let border = try! XCTUnwrap(find(root, .border))
+        let parentColor = brushColor(from: GetParent(border)!)
+        XCTAssertNotNil(parentColor)
+        XCTAssertNotEqual(parentColor, GetSysColor(COLOR_3DFACE), "the test needs a non-grey background")
+        XCTAssertEqual(brushColor(from: border), parentColor)
+    }
+
     func testSpacerIsMarkedAsSpacer() {
         let ctx = testContext()
         let hwnd = winRenderView(Spacer(), in: ctx)
@@ -1519,12 +1549,117 @@ final class Win32RenderTests: XCTestCase {
                        "Inner .foregroundColor() should override an outer one")
     }
 
-    func testDistributeFlexibleSpaceRespectsCaps() {
-        // Capped child stops at its max; the rest goes to the uncapped one.
-        XCTAssertEqual(distributeFlexibleSpace(300, caps: [100, nil]), [100, 200])
-        // A cap above the even share doesn't bind.
-        XCTAssertEqual(distributeFlexibleSpace(300, caps: [200, nil]), [150, 150])
-        XCTAssertEqual(distributeFlexibleSpace(90, caps: [nil, nil, nil]), [30, 30, 30])
+    /// The x and width of each child of `stack` after laying it out 400px wide.
+    private func childFramesInWideHStack(_ stack: HWND) -> [(x: Int32, width: Int32)] {
+        SetWindowPos(stack, nil, 0, 0, 400, 40, UINT(SWP_NOZORDER | SWP_NOMOVE))
+        var frames: [(x: Int32, width: Int32)] = []
+        var stackRect = RECT()
+        GetWindowRect(stack, &stackRect)
+        var child = GetWindow(stack, UINT(GW_CHILD))
+        while let c = child {
+            var r = RECT()
+            GetWindowRect(c, &r)
+            frames.append((r.left - stackRect.left, r.right - r.left))
+            child = GetWindow(c, UINT(GW_HWNDNEXT))
+        }
+        return frames
+    }
+
+    /// #131 case 1: the Spacer keeps its 8pt and the Color takes the rest.
+    func testSpacerKeepsMinLengthBesideColor() {
+        let stack = winRenderView(HStack(spacing: 0) {
+            Text("F").frame(width: 80)
+            Color.blue
+            Spacer()
+            Text("E").frame(width: 60)
+        }, in: testContext())!
+        XCTAssertEqual(childFramesInWideHStack(stack).map(\.width), [80, 252, 8, 60])
+    }
+
+    /// #131 case 4: a Spacer's own minLength.
+    func testSpacerKeepsItsOwnMinLength() {
+        let stack = winRenderView(HStack(spacing: 0) {
+            Color.blue
+            Spacer(minLength: 50)
+        }, in: testContext())!
+        XCTAssertEqual(childFramesInWideHStack(stack).map(\.width), [350, 50])
+    }
+
+    /// #131 case 6: a capped child leaves the rest to the Spacer.
+    func testSpacerTakesWhatACappedChildLeaves() {
+        let stack = winRenderView(HStack(spacing: 0) {
+            Color.blue.frame(maxWidth: 100)
+            Spacer()
+        }, in: testContext())!
+        XCTAssertEqual(childFramesInWideHStack(stack).map(\.width), [100, 300])
+    }
+
+    /// #131 case 9: default spacing adds no gap beside a Spacer.
+    func testNoSpacingBesideSpacer() {
+        let stack = winRenderView(HStack {
+            Color.blue
+            Spacer()
+        }, in: testContext())!
+        let frames = childFramesInWideHStack(stack)
+        XCTAssertEqual(frames.map(\.width), [392, 8])
+        XCTAssertEqual(frames.map(\.x), [0, 392])
+    }
+
+    /// #131 case 10 (#138): the higher layoutPriority takes the space first.
+    func testLayoutPriorityTakesSpaceFirst() {
+        let stack = winRenderView(HStack(spacing: 0) {
+            Color.red.layoutPriority(1)
+            Color.blue
+            Spacer()
+        }, in: testContext())!
+        XCTAssertEqual(childFramesInWideHStack(stack).map(\.width), [392, 0, 8])
+    }
+
+    /// A wrapper outside .layoutPriority carries it to the stack's child.
+    func testLayoutPrioritySurvivesOuterPadding() {
+        let stack = winRenderView(HStack(spacing: 0) {
+            Color.red.frame(maxWidth: 250).layoutPriority(1).padding(0)
+            Color.blue
+            Spacer()
+            Text("E").frame(width: 40)
+        }, in: testContext())!
+        XCTAssertEqual(childFramesInWideHStack(stack).map(\.width), [250, 102, 8, 40])
+    }
+
+    /// #138: an expanding view keeps its own min when a sibling shares the row.
+    func testFlexibleChildKeepsItsMinWidth() {
+        let stack = winRenderView(HStack(spacing: 0) {
+            Color.red.frame(minWidth: 300)
+            Color.blue
+        }, in: testContext())!
+        XCTAssertEqual(childFramesInWideHStack(stack).map(\.width), [300, 100])
+    }
+
+    /// #138: a stack's natural size counts a Spacer's minLength and no
+    /// spacing beside it.
+    func testNaturalSizeCountsSpacerMinLength() {
+        let stack = winRenderView(HStack {
+            Text("A").frame(width: 30)
+            Spacer()
+            Text("B").frame(width: 30)
+        }, in: testContext())!
+        let info = Unmanaged<StackLayoutInfo>.fromOpaque(
+            UnsafeRawPointer(bitPattern: Int(win32_GetWindowLongPtrW(stack, GWLP_USERDATA)))!
+        ).takeUnretainedValue()
+        XCTAssertEqual(computeNaturalSize(info: info).width, 30 + 8 + 30)
+        XCTAssertEqual(stackNaturalSize(info: info, childSizes: info.naturalSizes).width, 30 + 8 + 30)
+    }
+
+    func testStackGapsSkipSpacerNeighbors() {
+        XCTAssertEqual(stackGaps(isSpacer: [false, true, false, false], spacing: 8), [0, 0, 8])
+        XCTAssertEqual(stackGaps(isSpacer: [false], spacing: 8), [])
+    }
+
+    func testSpacerMinLengthRoundTripsThroughProperty() {
+        let hwnd = winRenderView(Spacer(minLength: 0), in: testContext())!
+        XCTAssertTrue(isSpacerHwnd(hwnd), "minLength 0 must still mark the Spacer")
+        XCTAssertEqual(spacerMinLength(hwnd), 0)
+        XCTAssertEqual(spacerMinLength(winRenderView(Spacer(), in: testContext())!), 8)
     }
 
     /// Width of the HStack's first child after laying the stack out at 400px.
@@ -2596,6 +2731,62 @@ final class Win32RenderTests: XCTestCase {
         XCTAssertEqual(className(of: hwnd!), "SwiftUIScrollView")
     }
 
+    /// A ScrollView is flexible along the axes it scrolls on; on the other
+    /// axis it sizes like its content (SwiftUI parity).
+    func testScrollViewExpandsOnlyAlongItsScrollAxes() {
+        let ctx = testContext()
+        let vertical = winRenderView(ScrollView { Text("Row") }, in: ctx)!
+        XCTAssertFalse(shouldExpandWidth(vertical), "narrow text: hugs it horizontally")
+        XCTAssertTrue(shouldExpandHeight(vertical))
+
+        let both = winRenderView(ScrollView([.horizontal, .vertical]) { Text("Row") }, in: ctx)!
+        XCTAssertTrue(shouldExpandWidth(both))
+        XCTAssertTrue(shouldExpandHeight(both))
+
+        let wideContent = winRenderView(ScrollView { Color.red.frame(height: 10) }, in: ctx)!
+        XCTAssertTrue(shouldExpandWidth(wideContent), "content that expands makes it expand")
+    }
+
+    /// A ScrollView that hugs content taller than itself is widened by its
+    /// scrollbar, so the content keeps its full natural width.
+    func testHuggingScrollViewLeavesRoomForItsScrollbar() {
+        let ctx = testContext()
+        let sv = winRenderView(ScrollView {
+            VStack(spacing: 0) { ForEach(0..<30) { i in Text("Scroll item \(i)") } }
+        }, in: ctx)!
+        XCTAssertFalse(shouldExpandWidth(sv))
+        let content = GetWindow(sv, UINT(GW_CHILD))!
+        var client = RECT(), contentRect = RECT()
+        GetClientRect(sv, &client)
+        GetWindowRect(content, &contentRect)
+        XCTAssertGreaterThanOrEqual(client.right, contentRect.right - contentRect.left,
+                                    "the client area fits the content beside the scrollbar")
+    }
+
+    /// Content of a horizontally scrolling ScrollView keeps its natural width
+    /// at the leading edge; a vertical-only one stretches it to the width.
+    func testHorizontalScrollViewContentKeepsItsWidth() {
+        let ctx = testContext()
+        /// Content x and width, the client width, and 100pt, all in pixels,
+        /// for a ScrollView made 300pt wide.
+        func measure(_ axes: Axis) -> (x: Int32, width: Int32, clientWidth: Int32, natural: Int32) {
+            let sv = winRenderView(ScrollView(axes) { Color.blue.frame(width: 100, height: 50) }, in: ctx)!
+            SetWindowPos(sv, nil, 0, 0, px(300, for: sv), px(80, for: sv), UINT(SWP_NOZORDER))
+            let child = GetWindow(sv, UINT(GW_CHILD))!
+            var r = RECT(), client = RECT()
+            GetWindowRect(child, &r)
+            GetClientRect(sv, &client)
+            var origin = POINT(x: 0, y: 0)
+            ClientToScreen(sv, &origin)
+            return (r.left - origin.x, r.right - r.left, client.right, px(100, for: sv))
+        }
+        let both = measure([.horizontal, .vertical])
+        XCTAssertEqual(both.x, 0, "at the leading edge")
+        XCTAssertEqual(both.width, both.natural, "keeps its natural width")
+        let vertical = measure(.vertical)
+        XCTAssertEqual(vertical.width, vertical.clientWidth, "fills the visible width")
+    }
+
     func testListCreatesScrollView() {
         let ctx = testContext()
         let hwnd = winRenderView(List {
@@ -2666,19 +2857,75 @@ final class Win32RenderTests: XCTestCase {
         XCTAssertNotEqual(style & LONG_PTR(ES_MULTILINE), 0, "TextEditor should have ES_MULTILINE")
     }
 
-    func testStepperCreatesContainer() {
+    private func stepperChildren(_ hwnd: HWND) -> [HWND] {
+        var result: [HWND] = []
+        var child = GetWindow(hwnd, UINT(GW_CHILD))
+        while let c = child {
+            result.append(c)
+            child = GetWindow(c, UINT(GW_HWNDNEXT))
+        }
+        return result
+    }
+
+    /// Label and −/+ only, no value readout (RFC stepper-value-display, option C).
+    func testStepperShowsLabelAndButtonsWithoutReadout() {
         let ctx = testContext()
         let binding = Binding<Double>(get: { 5 }, set: { _ in })
-        let hwnd = winRenderView(Stepper("Count", value: binding), in: ctx)
-        XCTAssertNotNil(hwnd)
-        // Should have children: label, value, -, +
-        var count = 0
-        var child = GetWindow(hwnd!, UINT(GW_CHILD))
-        while child != nil {
-            count += 1
-            child = GetWindow(child!, UINT(GW_HWNDNEXT))
+        let hwnd = winRenderView(Stepper("Count", value: binding), in: ctx)!
+        let children = stepperChildren(hwnd)
+        XCTAssertEqual(children.map { className(of: $0) }, ["Static", "Button", "Button"])
+        XCTAssertEqual(children.map { windowText(of: $0) }, ["Count", "-", "+"])
+    }
+
+    func testStepperWithEmptyLabelShowsOnlyButtons() {
+        let ctx = testContext()
+        let binding = Binding<Double>(get: { 5 }, set: { _ in })
+        let hwnd = winRenderView(Stepper(value: binding), in: ctx)!
+        XCTAssertEqual(stepperChildren(hwnd).map { windowText(of: $0) }, ["-", "+"])
+    }
+
+    func testStepperDisablesTheButtonThatCannotMoveAtEachEnd() {
+        let ctx = testContext()
+        func enabled(at v: Double) -> [Bool] {
+            let binding = Binding<Double>(get: { v }, set: { _ in })
+            let hwnd = winRenderView(Stepper("S", value: binding, in: 0...2), in: ctx)!
+            defer { DestroyWindow(hwnd) }
+            return stepperChildren(hwnd).dropFirst().map { IsWindowEnabled($0) }
         }
-        XCTAssertGreaterThanOrEqual(count, 3, "Stepper should have label + value + buttons")
+        XCTAssertEqual(enabled(at: 0), [false, true], "at the lower bound only + works")
+        XCTAssertEqual(enabled(at: 1), [true, true])
+        XCTAssertEqual(enabled(at: 2), [true, false], "at the upper bound only - works")
+    }
+
+    func testStepperClickClampsAndUpdatesEnabledState() {
+        let ctx = testContext()
+        var value = 1
+        let binding = Binding<Int>(get: { value }, set: { value = $0 })
+        let hwnd = winRenderView(Stepper("S", value: binding, in: 0...2), in: ctx)!
+        let buttons = Array(stepperChildren(hwnd).dropFirst())
+        func press(_ b: HWND) { _ = dispatchCommand(wParam: WPARAM(GetDlgCtrlID(b))) }
+
+        press(buttons[1])
+        XCTAssertEqual(value, 2)
+        XCTAssertEqual(buttons.map { IsWindowEnabled($0) }, [true, false])
+        press(buttons[1])
+        XCTAssertEqual(value, 2, "clamped at the upper bound")
+        press(buttons[0]); press(buttons[0]); press(buttons[0])
+        XCTAssertEqual(value, 0, "clamped at the lower bound")
+        XCTAssertEqual(buttons.map { IsWindowEnabled($0) }, [false, true])
+    }
+
+    func testStepperInsideDisabledStaysDisabled() {
+        let ctx = testContext()
+        let binding = Binding<Double>(get: { 1 }, set: { _ in })
+        let hwnd = winRenderView(Stepper("S", value: binding, in: 0...2).disabled(true), in: ctx)!
+        let buttons = descendantsOf(hwnd).filter { className(of: $0) == "Button" }
+        XCTAssertEqual(buttons.count, 2)
+        XCTAssertTrue(buttons.allSatisfy { !IsWindowEnabled($0) })
+    }
+
+    private func descendantsOf(_ parent: HWND) -> [HWND] {
+        stepperChildren(parent).flatMap { [$0] + descendantsOf($0) }
     }
 
     func testProgressViewCreatesBar() {
@@ -2728,6 +2975,195 @@ final class Win32RenderTests: XCTestCase {
         let texts = collectStaticLabels(in: hwnd!).map { windowText(of: $0) }
         XCTAssertTrue(texts.contains("Destination Count: 7"),
                       "Delayed NavigationLink push should preserve the injected environment for the destination")
+    }
+
+    // MARK: - Pages pushed by value (#155)
+
+    /// The navigation context a rendered NavigationStack keeps on its container.
+    private func navigationContext(of stack: HWND) -> Win32NavigationContext? {
+        let raw = win32_GetWindowLongPtrW(stack, GWLP_USERDATA)
+        guard raw != 0, let ptr = UnsafeRawPointer(bitPattern: Int(raw)) else { return nil }
+        return Unmanaged<Win32NavigationContext>.fromOpaque(ptr).takeUnretainedValue()
+    }
+
+    private func click(_ button: HWND?) {
+        SendMessageW(button, UINT(WM_LBUTTONDOWN), 0, 0)
+        SendMessageW(button, UINT(WM_LBUTTONUP), 0, 0)
+    }
+
+    /// A value link pushes its value: the page is the registered destination,
+    /// titled with the destination's .navigationTitle, not the link's label.
+    func testValueLinkUsesDestinationTitle() {
+        let ctx = testContext()
+        let view = NavigationStack {
+            NavigationLink("Go to 42", value: 42)
+                .navigationDestination(for: Int.self) { value in
+                    Text("Detail \(value)").navigationTitle("Number")
+                }
+        }
+        let hwnd = winRenderView(view, in: ctx)!
+        click(findFlatButton(in: hwnd, titled: "Go to 42"))
+
+        let nav = navigationContext(of: hwnd)
+        XCTAssertEqual(nav?.entries.count, 2)
+        XCTAssertEqual(nav?.entries.last?.title, "Number")
+        XCTAssertEqual(windowText(of: nav?.titleLabel), "Number")
+        XCTAssertTrue(collectStaticLabels(in: hwnd).map { windowText(of: $0) }.contains("Detail 42"))
+    }
+
+    /// A custom destination view that sets its title inside its body
+    /// (ParityNavigation's DetailView) titles the page with it.
+    func testValueLinkUsesTitleInsideCustomDestinationBody() {
+        let ctx = testContext()
+        let view = NavigationStack {
+            NavigationLink("Go to Alpha", value: "Alpha")
+                .navigationDestination(for: String.self) { value in
+                    TitledDetailView(item: value)
+                }
+        }
+        let hwnd = winRenderView(view, in: ctx)!
+        click(findFlatButton(in: hwnd, titled: "Go to Alpha"))
+
+        let nav = navigationContext(of: hwnd)
+        XCTAssertEqual(nav?.entries.count, 2)
+        XCTAssertEqual(nav?.entries.last?.title, "Alpha")
+        XCTAssertEqual(windowText(of: nav?.titleLabel), "Alpha")
+    }
+
+    /// A destination without .navigationTitle under an untitled root gives
+    /// the page no title: neither the value ("42") nor the link's label.
+    func testValueLinkWithoutDestinationTitleHasNoTitle() {
+        let ctx = testContext()
+        let view = NavigationStack {
+            NavigationLink("Go to 42", value: 42)
+                .navigationDestination(for: Int.self) { value in
+                    Text("Detail \(value)")
+                }
+        }
+        let hwnd = winRenderView(view, in: ctx)!
+        click(findFlatButton(in: hwnd, titled: "Go to 42"))
+
+        let nav = navigationContext(of: hwnd)
+        XCTAssertEqual(nav?.entries.count, 2)
+        XCTAssertEqual(nav?.entries.last?.title, "")
+        XCTAssertEqual(windowText(of: nav?.titleLabel), "")
+    }
+
+    /// A destination without .navigationTitle shows the root page's title,
+    /// as SwiftUI does on macOS: root "Navigation", then "Alpha", then an
+    /// untitled page reads "Navigation" again, never the value.
+    func testUntitledPushedPageShowsRootTitle() {
+        let ctx = testContext()
+        let view = NavigationStack {
+            Text("Root")
+                .navigationDestination(for: String.self) { value in
+                    TitledDetailView(item: value)
+                }
+                .navigationDestination(for: Int.self) { value in
+                    Text("Number \(value)")
+                }
+                .navigationTitle("Navigation")
+        }
+        let hwnd = winRenderView(view, in: ctx)!
+        let nav = navigationContext(of: hwnd)!
+        XCTAssertEqual(nav.entries.first?.title, "Navigation")
+
+        nav.pushValue(AnyHashable("Alpha"))
+        nav.pushValue(AnyHashable(42))
+        XCTAssertEqual(nav.entries.map(\.title), ["Navigation", "Alpha", "Navigation"])
+        XCTAssertEqual(windowText(of: nav.titleLabel), "Navigation")
+    }
+
+    /// NavigateAction and path pushes go through pushValue too; an
+    /// unregistered value pushes nothing.
+    func testPushValueTitleAndUnregisteredValue() {
+        let ctx = testContext()
+        let view = NavigationStack {
+            Text("Root")
+                .navigationDestination(for: String.self) { value in
+                    Text(value).navigationTitle("Word")
+                }
+        }
+        let hwnd = winRenderView(view, in: ctx)!
+        let nav = navigationContext(of: hwnd)!
+
+        nav.pushValue(AnyHashable(7))
+        XCTAssertEqual(nav.entries.count, 1, "Int has no destination; nothing is pushed")
+
+        nav.pushValue(AnyHashable("Alpha"))
+        XCTAssertEqual(nav.entries.count, 2)
+        XCTAssertEqual(nav.entries.last?.title, "Word")
+    }
+
+    // MARK: - NavigationStack(path:) with values already in the path (#157)
+
+    /// A stack created with values in its path (as after path.append(42) from
+    /// a Button re-renders the view that owns the path) shows a page for each,
+    /// without appending them to the path again.
+    func testNavigationStackPushesValuesAlreadyInPath() {
+        let ctx = testContext()
+        var path = NavigationPath()
+        path.append(42)
+        path.append(99)
+        var stored = path
+        let binding = Binding<NavigationPath>(get: { stored }, set: { stored = $0 })
+
+        let view = NavigationStack(path: binding) {
+            Text("Root")
+                .navigationDestination(for: Int.self) { value in
+                    Text("Number: \(value)")
+                }
+        }
+        let hwnd = winRenderView(view, in: ctx)!
+        let nav = navigationContext(of: hwnd)
+
+        XCTAssertEqual(nav?.entries.count, 3, "root + one page per path element")
+        XCTAssertEqual(stored.count, 2, "replaying the path must not append to it again")
+        let texts = collectStaticLabels(in: hwnd).map { windowText(of: $0) }
+        XCTAssertTrue(texts.contains("Number: 99"))
+
+        // Back pops the top page and removes it from the path.
+        nav?.pop()
+        XCTAssertEqual(nav?.entries.count, 2)
+        XCTAssertEqual(stored.count, 1)
+    }
+
+    /// A value link inside NavigationStack(path:) appends its value to the
+    /// path, as in SwiftUI; Back removes it.
+    func testValueLinkAppendsToBoundPath() {
+        let ctx = testContext()
+        var stored = NavigationPath()
+        let binding = Binding<NavigationPath>(get: { stored }, set: { stored = $0 })
+        let view = NavigationStack(path: binding) {
+            NavigationLink("Go to Alpha", value: "Alpha")
+                .navigationDestination(for: String.self) { value in
+                    TitledDetailView(item: value)
+                }
+        }
+        let hwnd = winRenderView(view, in: ctx)!
+        click(findFlatButton(in: hwnd, titled: "Go to Alpha"))
+
+        let nav = navigationContext(of: hwnd)
+        XCTAssertEqual(nav?.entries.count, 2)
+        XCTAssertEqual(nav?.entries.last?.title, "Alpha")
+        XCTAssertEqual(stored.count, 1)
+
+        nav?.pop()
+        XCTAssertEqual(stored.count, 0)
+    }
+
+    /// An empty path shows only the root page.
+    func testNavigationStackWithEmptyPathShowsRoot() {
+        let ctx = testContext()
+        var stored = NavigationPath()
+        let binding = Binding<NavigationPath>(get: { stored }, set: { stored = $0 })
+        let view = NavigationStack(path: binding) {
+            Text("Root")
+                .navigationDestination(for: Int.self) { value in Text("Number: \(value)") }
+        }
+        let hwnd = winRenderView(view, in: ctx)!
+        XCTAssertEqual(navigationContext(of: hwnd)?.entries.count, 1)
+        XCTAssertEqual(stored.count, 0)
     }
 
     func testMenuItemCommandDispatchUsesCapturedEnvironment() {
@@ -4778,4 +5214,15 @@ private func findFlatButton(in parent: HWND, titled title: String) -> HWND? {
         child = GetWindow(c, UINT(GW_HWNDNEXT))
     }
     return nil
+}
+
+/// A custom view that sets its navigation title inside its body (#155).
+private struct TitledDetailView: View {
+    let item: String
+    var body: some View {
+        VStack {
+            Text("Detail: \(item)")
+        }
+        .navigationTitle(item)
+    }
 }

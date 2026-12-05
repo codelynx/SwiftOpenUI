@@ -10,6 +10,7 @@ This documents how to cross-compile Swift for Android and run it on a device/emu
 | Swift Android SDK | 6.3-DEVELOPMENT-SNAPSHOT-2026-03-05-a | Must match the toolchain version exactly. |
 | Android NDK | r27 or later (tested with r29) | Install via Android Studio SDK Manager → SDK Tools → NDK. |
 | Android Studio | Any recent version | For NDK, emulator, and Kotlin host app. |
+| Xcode (macOS SDK) | 26.x | The 6.3 snapshot can't compile package manifests against Xcode 27's SDK. Keep an Xcode 26.x installed; `build-so.sh` finds it. |
 | JDK | 17+ | Android Studio bundles one, or install via Homebrew. |
 
 ## Step-by-Step Setup
@@ -19,10 +20,13 @@ This documents how to cross-compile Swift for Android and run it on a device/emu
 ```bash
 source ~/.swiftly/env.sh
 swiftly install 6.3-snapshot
-swiftly use 6.3-snapshot
-swift --version
+swiftly list                                  # e.g. 6.3-snapshot-2026-03-05
+swiftly run swift --version +6.3-snapshot-2026-03-05
 # Expected: Apple Swift version 6.3-dev (...)
 ```
+
+Don't `swiftly use` it: `swiftly run ... +<toolchain>` runs one command with the
+snapshot and leaves the global selection on the stable toolchain.
 
 ### 2. Install Android NDK
 
@@ -79,10 +83,12 @@ The `android/hello/` directory contains a minimal proof-of-concept: Swift functi
 
 ```bash
 cd android/hello/swift-lib
-swiftly use 6.3-snapshot
-swift build --swift-sdk swift-6.3-DEVELOPMENT-SNAPSHOT-2026-03-05-a_android \
-  --triple aarch64-unknown-linux-android28 -c release
+DEVELOPER_DIR=/Applications/Xcode-26.6.0.app/Contents/Developer \
+  swiftly run swift build --swift-sdk aarch64-unknown-linux-android28 -c release \
+  +6.3-snapshot-2026-03-05
 ```
+
+(`DEVELOPER_DIR` only if `xcode-select` points at Xcode 27 or later; use your Xcode 26.x path.)
 
 Output: `android/hello/swift-lib/.build/aarch64-unknown-linux-android28/release/libSwiftHello.so` (22KB)
 
@@ -130,12 +136,16 @@ swift sdk configure \
     aarch64-unknown-linux-android28
 ```
 
-The settled build command uses `--triple` to target aarch64:
+The settled build command selects the SDK by its target triple:
 ```bash
-swift build --swift-sdk swift-6.3-DEVELOPMENT-SNAPSHOT-2026-03-05-a_android \
-    --triple aarch64-unknown-linux-android28 \
+swift build --swift-sdk aarch64-unknown-linux-android28 \
     --product BackendAndroid -c release
 ```
+
+Don't use `--swift-sdk <SDK id> --triple aarch64-unknown-linux-android28`: SwiftPM then
+picks one of the bundle's triples on its own (armv7 or x86_64 on this SDK), and the build
+fails with `could not find module 'Foundation' for target 'aarch64-unknown-linux-android'`
+even though the aarch64 configuration is right.
 
 ### All Swift runtime .so files must be bundled
 
@@ -196,6 +206,22 @@ cd android/renderer
 
 This builds `libBackendAndroid.so` and copies it along with all Swift runtime `.so` files to the Kotlin project's `jniLibs/arm64-v8a/`.
 
+The script **never changes your global toolchain** (no `swiftly use`): it runs the snapshot
+with `swiftly run ... +<toolchain>` or from a bin dir. It prints what it chose before
+building, and stops with a message listing what's installed if something is missing.
+
+| What | Default | Override |
+|------|---------|----------|
+| Swift SDK | The Android SDK in `swift sdk list` (the newest, if several) | `SWIFTOPENUI_ANDROID_SDK=<SDK id>` |
+| Toolchain | The installed swiftly toolchain matching the SDK's version (`swift-6.3-DEVELOPMENT-SNAPSHOT-2026-03-05-a_android` → `6.3-snapshot-2026-03-05`) | `SWIFTOPENUI_ANDROID_TOOLCHAIN=<swiftly name or bin dir>` |
+| NDK | The newest r27+ NDK under `~/Library/Android/sdk/ndk/` | `ANDROID_NDK_HOME` or `ANDROID_NDK_ROOT` |
+| Xcode | `xcode-select -p`; if that is Xcode 27 or later, the newest `/Applications/Xcode*.app` 26.x | `DEVELOPER_DIR` (used as is; a warning if it's Xcode 27+) |
+
+The Swift runtime `.so` files come from the chosen SDK's artifact bundle
+(`swift-aarch64/android/`), and `libc++_shared.so` from the NDK's darwin prebuilt sysroot.
+The build log is in `.build/build-so.log`. With several Android SDKs installed, SwiftPM
+picks one by triple (see above), so the script warns; remove the ones you don't use.
+
 ### Run in Android Studio
 
 1. Open `android/renderer/app/` in Android Studio (not `android/hello/app/`)
@@ -219,12 +245,6 @@ Available examples: `HelloWorld`, `TextStyles`, `Buttons`, `StateDemo`, `Layout`
 
 The script auto-detects the emulator with the app installed, force-stops between captures, and scales to 50% on high-density displays. See `screenshots/README.md` for details.
 
-## Switching Back to Stable
+## Staying on Stable
 
-After Android work, switch back to the stable toolchain:
-
-```bash
-swiftly use 6.2.4
-```
-
-The repo's `.swift-version` is pinned to `6.2.4` (stable). The 6.3 snapshot is opt-in for Android development only.
+The repo's `.swift-version` is pinned to `6.2.4` (stable). The 6.3 snapshot is opt-in for Android development only: `build-so.sh` and the `swiftly run ... +<toolchain>` commands above use it without switching. If you ran `swiftly use 6.3-snapshot` yourself, switch back with `swiftly use 6.2.4`.

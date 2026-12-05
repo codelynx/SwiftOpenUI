@@ -10,6 +10,30 @@ import Foundation
 struct Win32NavigationEntry {
     let title: String
     let hwnd: HWND
+    /// Pushed for an element of the bound path, so the path owns it.
+    var fromPath = false
+    /// Kept in the stack's memory (a closure link, or a value with no bound
+    /// path), so the memory owns it (#193).
+    var fromMemory = false
+}
+
+/// The pages of a NavigationStack that the bound path doesn't own: pushed
+/// by a closure NavigationLink, or by value with no bound path (#193).
+///
+/// Kept in the host's `RestorableStateStore` under the stack's identity.
+/// A rebuild of that host recreates the stack, which shows its root and
+/// the path's pages, then these. A push writes the page here and schedules
+/// the host's full rebuild, so the page is first built inside a pass and
+/// appears once (the #181 pattern). Pop and pop-to-root work the same way.
+final class Win32NavigationMemory {
+    enum Page {
+        case destination(title: String, make: (RenderContext) -> HWND?)
+        case value(AnyHashable)
+    }
+    /// Each page, with the number of path pages below it when it was pushed.
+    var pages: [(page: Page, pathDepth: Int)] = []
+    /// The host whose pass rendered the stack.
+    weak var host: Win32ViewHost?
 }
 
 /// Manages the navigation stack state for Win32.
@@ -36,6 +60,64 @@ class Win32NavigationContext {
     /// not observed (same limitation as GTK4 backend).
     var pathBinding: Binding<NavigationPath>?
     private var isSyncing = false
+    /// Pages the path doesn't own, when the stack was rendered in a host's
+    /// pass (#193).
+    var memory: Win32NavigationMemory?
+    /// Replaying `memory` into a new stack.
+    private var isReplaying = false
+
+    /// The memory, if a host will rebuild this stack from it.
+    private var liveMemory: (memory: Win32NavigationMemory, host: Win32ViewHost)? {
+        guard !isReplaying, let memory, let host = memory.host else { return nil }
+        return (memory, host)
+    }
+
+    private var pathDepth: Int { entries.filter(\.fromPath).count }
+
+    /// Push a page the path doesn't own (#193): through the memory and a
+    /// rebuild when there is one; otherwise here, as before.
+    func pushRemembered(_ page: Win32NavigationMemory.Page) {
+        if let (memory, host) = liveMemory {
+            memory.pages.append((page, pathDepth))
+            host.scheduleFullRebuild()
+            return
+        }
+        show(page)
+    }
+
+    /// Build and show `page` here.
+    private func show(_ page: Win32NavigationMemory.Page) {
+        let index = entries.count
+        switch page {
+        case .destination(let title, let make):
+            let hInst = hInstance
+            push(title: title) { [unowned self] in
+                withViewPathComponent(.child(index)) {
+                    make(RenderContext(parent: self.contentArea, hInstance: hInst))
+                }
+            }
+        case .value(let value):
+            guard let resolved = destinationRegistry.resolve(value) else { return }
+            push(title: pageTitle(for: resolved)) {
+                withViewPathComponent(.child(index)) { resolved.makeWidget() }
+            }
+        }
+        if entries.count == index + 1, memory != nil {
+            entries[index].fromMemory = true
+        }
+    }
+
+    /// After the root and the path's pages: show the remembered pages that
+    /// were pushed on top of this many path pages. A page pushed below a
+    /// path page can't be put back in order, so it's dropped.
+    func replayMemory() {
+        guard let memory else { return }
+        let depth = pathDepth
+        memory.pages.removeAll { $0.pathDepth != depth }
+        isReplaying = true
+        for entry in memory.pages { show(entry.page) }
+        isReplaying = false
+    }
 
     init(container: HWND, headerContainer: HWND, titleLabel: HWND,
          backButton: HWND, contentArea: HWND, hInstance: HINSTANCE) {
@@ -90,19 +172,75 @@ class Win32NavigationContext {
 
     /// Push a hashable value, resolving destination via the registry.
     func pushValue(_ value: AnyHashable) {
-        guard let factory = destinationRegistry.resolve(value) else { return }
-        let title = String(describing: value.base)
-
-        push(title: title) {
-            factory()
+        guard let resolved = destinationRegistry.resolve(value) else { return }
+        if pathBinding == nil, !isReplaying, liveMemory != nil {
+            // No path owns it: the memory does (#193).
+            pushRemembered(.value(value))
+            return
         }
-        syncPathAfterPush(value)
+        let fromUI = pathBinding != nil && !isSyncing
+        if fromUI {
+            // With a bound path, append to it first. If that schedules a
+            // rebuild of a host this stack is in, the rebuild recreates the
+            // stack and replays the page inside its pass, so it appears once
+            // (#181). Building it here as well made it appear, disappear with
+            // the rebuild, and appear again.
+            syncPathAfterPush(value)
+            if rebuildPending { return }
+            // Nothing rebuilds this stack (the path isn't host state):
+            // push it here, as before.
+        }
+        // Each page has its own path, so two pages of one type are two
+        // views, not one.
+        let page = entries.count
+        push(title: pageTitle(for: resolved)) {
+            withViewPathComponent(.child(page)) { resolved.makeWidget() }
+        }
+        if isSyncing, entries.count == page + 1 {
+            entries[page].fromPath = true
+        }
+        if !fromUI {
+            syncPathAfterPush(value)
+        }
+    }
+
+    /// A host this stack is in will rebuild, recreating the stack from the
+    /// bound path.
+    private var rebuildPending: Bool {
+        winContainingViewHosts(from: container).contains { $0.isRebuildScheduled }
+    }
+
+    /// The title of a page pushed by value. SwiftUI (macOS) shows the
+    /// destination's .navigationTitle; a destination without one shows the
+    /// root page's title. The pushed value is never used (#155).
+    func pageTitle(for resolved: Win32ResolvedDestination) -> String {
+        resolved.title.isEmpty ? (entries.first?.title ?? "") : resolved.title
     }
 
     /// Pop the top view from the navigation stack.
     func pop() {
         guard entries.count > 1 else { return }
+        // A remembered page goes by removing it from the memory; the
+        // rebuild then shows one page fewer (#193).
+        if entries.last?.fromMemory == true, let (memory, host) = liveMemory, !memory.pages.isEmpty {
+            memory.pages.removeLast()
+            host.scheduleFullRebuild()
+            return
+        }
+        // A page replayed from the bound path goes away by removing it from
+        // the path; the rebuild then replays one page fewer (#181).
+        if pathBinding != nil, !isSyncing, entries.last?.fromPath == true {
+            syncPathAfterPop()
+            if rebuildPending { return }
+            removeTop()
+            return
+        }
+        removeTop()
+        syncPathAfterPop()
+    }
 
+    /// Remove the top page here, without touching the path.
+    private func removeTop() {
         let removed = entries.removeLast()
         DestroyWindow(removed.hwnd)
 
@@ -112,11 +250,36 @@ class Win32NavigationContext {
         }
 
         updateHeader()
-        syncPathAfterPop()
     }
 
     /// Pop to the root view.
     func popToRoot() {
+        // Remembered pages: forget them all; the rebuild shows none (#193).
+        if let (memory, host) = liveMemory, !memory.pages.isEmpty {
+            memory.pages = []
+            if let pathBinding, !isSyncing, !pathBinding.wrappedValue.isEmpty {
+                isSyncing = true
+                var path = pathBinding.wrappedValue
+                while !path.isEmpty { path.removeLast() }
+                pathBinding.wrappedValue = path
+                isSyncing = false
+            }
+            host.scheduleFullRebuild()
+            return
+        }
+        // Path-owned pages: empty the path in one write; the rebuild
+        // replays none of them (#181). Pages pushed by a closure live only
+        // in this stack and go with it.
+        if let pathBinding, !isSyncing, entries.dropFirst().contains(where: { $0.fromPath }) {
+            isSyncing = true
+            var path = pathBinding.wrappedValue
+            while !path.isEmpty { path.removeLast() }
+            pathBinding.wrappedValue = path
+            isSyncing = false
+            if rebuildPending { return }
+            while entries.count > 1 { removeTop() }
+            return
+        }
         while entries.count > 1 {
             pop()
         }
@@ -167,19 +330,26 @@ class Win32NavigationContext {
 
 // MARK: - Destination registry
 
-class Win32DestinationRegistry {
-    private var factories: [ObjectIdentifier: (AnyHashable) -> HWND?] = [:]
+/// A destination resolved for a pushed value: the page's title (the
+/// destination's .navigationTitle, or empty) and a factory for its widget.
+struct Win32ResolvedDestination {
+    let title: String
+    let makeWidget: () -> HWND?
+}
 
-    func register<V: Hashable>(for type: V.Type, factory: @escaping (V) -> HWND?) {
+class Win32DestinationRegistry {
+    private var factories: [ObjectIdentifier: (AnyHashable) -> Win32ResolvedDestination] = [:]
+
+    func register<V: Hashable>(for type: V.Type, factory: @escaping (V) -> Win32ResolvedDestination) {
         factories[ObjectIdentifier(type)] = { anyValue in
             factory(anyValue.base as! V)
         }
     }
 
-    func resolve(_ value: AnyHashable) -> (() -> HWND?)? {
+    func resolve(_ value: AnyHashable) -> Win32ResolvedDestination? {
         let typeId = ObjectIdentifier(type(of: value.base))
         guard let factory = factories[typeId] else { return nil }
-        return { factory(value) }
+        return factory(value)
     }
 }
 
@@ -224,7 +394,17 @@ private func win32ExtractTitleAny(from view: Any, depth: Int = 0) -> String {
             if !result.isEmpty { return result }
         }
     }
+    // A custom view (DetailView { ... .navigationTitle(item) }) sets its
+    // title inside its body.
+    if let view = view as? any View, let body = win32CustomBody(of: view) {
+        return win32ExtractTitleAny(from: body, depth: depth + 1)
+    }
     return ""
+}
+
+/// The body of a custom view; nil for a primitive view (Body == Never).
+private func win32CustomBody<V: View>(of view: V) -> Any? {
+    V.Body.self == Never.self ? nil : view.body
 }
 
 // MARK: - Window classes
@@ -437,6 +617,17 @@ extension NavigationStack: WinRenderable {
         navCtx.titleFont = titleFont
         navCtx.backControlID = backControlID
 
+        // Inside a host's pass, the stack remembers the pages the path
+        // doesn't own, across that host's rebuilds (#193).
+        if let host = Win32ViewHost.current,
+           let identity = host.lifecycle.recorder.record(Self.self) {
+            let store = host.lifecycle.restorable
+            let memory = store.value(Win32NavigationMemory.self, for: identity) ?? Win32NavigationMemory()
+            store.set(memory, for: identity)
+            memory.host = host
+            navCtx.memory = memory
+        }
+
         // Store context on container for lifetime + WndProc access
         let retained = Unmanaged.passRetained(navCtx).toOpaque()
         win32_SetWindowLongPtrW(container, GWLP_USERDATA, LONG_PTR(Int(bitPattern: retained)))
@@ -459,7 +650,8 @@ extension NavigationStack: WinRenderable {
 
         let title = win32ExtractTitle(from: content)
         let rootContext = RenderContext(parent: contentArea, hInstance: context.hInstance)
-        let rootHwnd = winRenderView(content, in: rootContext)
+        // The root page is page 0; pages pushed for the path are 1, 2, …
+        let rootHwnd = withViewPathComponent(.child(0)) { winRenderView(content, in: rootContext) }
 
         setCurrentEnvironment(prevEnv)
         setCurrentNavigationContext(nil)
@@ -502,6 +694,33 @@ extension NavigationStack: WinRenderable {
             SetWindowTextW(titleLabel, wstr)
         }
 
+        // Push a page for each value already in the path, as GTK does. A
+        // change to the path (path.append(42) from a Button) re-renders the
+        // view that owns it, which recreates this stack; without this the
+        // stack would show only its root page. Sync is suppressed: these
+        // values are already in the binding.
+        if let pb = pathBinding, !navCtx.entries.isEmpty {
+            let path = pb.wrappedValue
+            if !path.isEmpty {
+                navCtx.beginSync()
+                for element in path.elements {
+                    navCtx.pushValue(element)
+                }
+                navCtx.endSync()
+            }
+        }
+
+        // Then the pages the path doesn't own (#193). The environment and
+        // navigation context are installed for their builders, as for the
+        // root.
+        if !navCtx.entries.isEmpty {
+            setCurrentNavigationContext(navCtx)
+            setCurrentEnvironment(env)
+            navCtx.replayMemory()
+            setCurrentEnvironment(prevEnv)
+            setCurrentNavigationContext(nil)
+        }
+
         return container
     }
 }
@@ -517,12 +736,13 @@ extension NavigationLink: WinRenderable {
         let hInst = context.hInstance
 
         if let value = pushValue {
-            // Value-based NavigationLink — resolve via destination registry
+            // Value-based NavigationLink — push the value, as GTK, a path
+            // binding and NavigateAction do: the registry resolves the
+            // destination and its title, and a bound path stays in sync.
+            // (Syncing re-renders the view that owns the path; the new stack
+            // pushes the path's values again.)
             let action = bindActionToCurrentEnvironment { [weak navCtx] in
-                guard let navCtx = navCtx else { return }
-                if let factory = navCtx.destinationRegistry.resolve(value) {
-                    navCtx.push(title: destTitle) { factory() }
-                }
+                navCtx?.pushValue(value)
             }
             if label.isEmpty {
                 return createCustomLabelButton(label: labelView, action: action, context: context)
@@ -530,14 +750,14 @@ extension NavigationLink: WinRenderable {
             return createNativeButton(title: label, action: action, context: context)
         }
 
-        // Destination-based NavigationLink
+        // Destination-based NavigationLink. Remembered by the stack, so a
+        // rebuild that recreates the stack keeps the page (#193).
+        _ = hInst
         let dest = self.destination
         let action = bindActionToCurrentEnvironment { [weak navCtx] in
-            guard let navCtx = navCtx else { return }
-            navCtx.push(title: destTitle) {
-                let destContext = RenderContext(parent: navCtx.contentArea, hInstance: hInst)
-                return winRenderView(dest(), in: destContext)
-            }
+            navCtx?.pushRemembered(.destination(title: destTitle) { ctx in
+                winRenderView(dest(), in: ctx)
+            })
         }
         if label.isEmpty {
             return createCustomLabelButton(label: labelView, action: action, context: context)
@@ -552,10 +772,13 @@ extension NavigationDestinationModifier: WinRenderable {
         if let navCtx = getCurrentNavigationContext() {
             let destinationBuilder = destination
             let hInst = context.hInstance
-            navCtx.destinationRegistry.register(for: dataType) { [weak navCtx] value -> HWND? in
-                guard let navCtx = navCtx else { return nil }
-                let destContext = RenderContext(parent: navCtx.contentArea, hInstance: hInst)
-                return winRenderView(destinationBuilder(value), in: destContext)
+            navCtx.destinationRegistry.register(for: dataType) { [weak navCtx] value in
+                let destView = destinationBuilder(value)
+                return Win32ResolvedDestination(title: win32ExtractTitle(from: destView)) {
+                    guard let navCtx = navCtx else { return nil }
+                    let destContext = RenderContext(parent: navCtx.contentArea, hInstance: hInst)
+                    return winRenderView(destView, in: destContext)
+                }
             }
         }
         return winRenderView(content, in: context)

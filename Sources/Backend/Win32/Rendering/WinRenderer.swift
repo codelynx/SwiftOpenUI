@@ -50,10 +50,11 @@ public func winRenderChildren<V: View>(_ view: V, in context: RenderContext) -> 
     if let multi = view as? WinMultiChildRenderable {
         return multi.winRenderChildren(in: context)
     }
-    if let multi = view as? MultiChildView {
-        return multi.children.compactMap { child in
-            func render<C: View>(_ c: C) -> HWND? { winRenderView(c, in: context) }
-            return render(child)
+    if view is MultiChildView {
+        // Each child inside its path, so its identity survives an `if`
+        // above it showing or hiding (#173).
+        return identifiedChildren(of: view).compactMap { child in
+            withViewPath(child.path) { winRenderAnyView(child.view, in: context) }
         }
     }
     if let hwnd = winRenderView(view, in: context) {
@@ -71,6 +72,11 @@ public func winRenderAnyView(_ view: any View, in context: RenderContext) -> HWN
 // MARK: - Stateful view rendering
 
 private func winRenderStatefulView<V: View>(_ view: V, in context: RenderContext) -> HWND? {
+    // Inside a parent's pass, take over this view's lifecycle from the
+    // host the parent's last pass built, so a parent rebuild doesn't make
+    // this view's contents appear again (#173), and restore this view's
+    // @State / @StateObject from the view it replaces (RFC #37).
+    let lifecycle = Win32ViewHost.current?.lifecycle.adoptChild(view)
     let host = Win32ViewHost(
         context: context,
         buildBody: { ctx in
@@ -78,7 +84,8 @@ private func winRenderStatefulView<V: View>(_ view: V, in context: RenderContext
         },
         describeBody: {
             winDescribeAnyView(view.body)
-        }
+        },
+        lifecycle: lifecycle
     )
 
     host.captureEnvironment()
@@ -198,7 +205,8 @@ extension Spacer: WinRenderable {
         )
 
         if let hwnd = hwnd {
-            SetPropW(hwnd, spacerPropName, HANDLE(bitPattern: 1))
+            // SwiftUI keeps 8pt for a nil minLength, whatever the stack's spacing.
+            markSpacer(hwnd, minLength: px(minLength.map(Double.init) ?? defaultSpacerMinLength, for: context.parent))
         }
 
         return hwnd
@@ -736,17 +744,26 @@ extension Button: WinRenderable {
             // not D2D. Full style support for custom labels requires D2D conversion.
             hwnd = createCustomLabelButton(label: label, action: action, context: context)
         }
+        // Lets the narrow path find this button and refresh it in place (#72).
+        if let hwnd {
+            markHostedNodeKind(hwnd, .button)
+            // Matches winDescribeNode: a label described by signature has no
+            // descriptors for its HWNDs, so slot capture must skip them.
+            if !(label is Text), !winDescribeButtonLabel(label).signature.isEmpty {
+                SetPropW(hwnd, buttonLabelBySignaturePropName, HANDLE(bitPattern: 1))
+            }
+        }
 
         // Register keyboard shortcut if present in environment.
         // Guard the action with IsWindowEnabled so disabled buttons
-        // don't fire when their shortcut key is pressed.
+        // don't fire when their shortcut key is pressed. Run the button's
+        // current action, which a narrow pass may have replaced.
         if let hwnd = hwnd, let ks = getCurrentEnvironment().keyboardShortcut {
             let windowID = getCurrentEnvironment().windowID
             let buttonHwnd = hwnd
-            let actionClosure = action
             let guardedAction: () -> Void = {
                 if IsWindowEnabled(buttonHwnd) {
-                    actionClosure()
+                    winCurrentButtonAction(buttonHwnd)?()
                 }
             }
             let regID = KeyboardShortcutRegistry.shared.register(ks, windowID: windowID, action: guardedAction)
@@ -757,6 +774,32 @@ extension Button: WinRenderable {
         }
 
         return hwnd
+    }
+}
+
+extension Button: WinDescribable {
+    /// A plain `Text` label is the flat button's title. Any other label is a
+    /// child, so a change inside it is planned like any other view, unless
+    /// it isn't fully described: then it is compared by signature when it
+    /// can be (`winDescribeButtonLabel`), else an undescribed leaf in it
+    /// rejects the narrow path.
+    public func winDescribeNode() -> Win32DescriptorNode {
+        let action = bindActionToCurrentEnvironment(action)
+        if let textLabel = label as? Text {
+            return Win32DescriptorNode(
+                kind: .button,
+                typeName: String(describing: Self.self),
+                props: .button(Win32ButtonDescriptor(title: textLabel.content, action: action))
+            )
+        }
+        let described = winDescribeButtonLabel(label)
+        return Win32DescriptorNode(
+            kind: .button,
+            typeName: String(describing: Self.self),
+            props: .button(Win32ButtonDescriptor(title: nil, labelSignature: described.signature,
+                                                 action: action)),
+            children: described.children
+        )
     }
 }
 
@@ -1209,8 +1252,8 @@ func createNativeButton(title: String, action: @escaping () -> Void,
 class FlatButtonState {
     var backgroundCache = InheritedBackgroundCache()
     let hwnd: HWND
-    let title: String
-    let action: () -> Void
+    var title: String
+    var action: () -> Void
     let buttonStyle: ButtonStyleType
     var pressed: Bool = false
     var hovered: Bool = false
@@ -1551,6 +1594,82 @@ func createCustomLabelButton<Label: View>(label: Label, action: @escaping () -> 
     return container
 }
 
+private func flatButtonState(_ hwnd: HWND) -> FlatButtonState? {
+    var ref: DWORD_PTR = 0
+    guard GetWindowSubclass(hwnd, flatButtonProc, 48, &ref), ref != 0 else { return nil }
+    return Unmanaged<FlatButtonState>
+        .fromOpaque(UnsafeMutableRawPointer(bitPattern: UInt(ref))!).takeUnretainedValue()
+}
+
+/// What a button shows as text: a flat button's title, or the texts of the
+/// Statics in a custom label, in order. Nil if `hwnd` isn't a button. Used
+/// to find a focused button again after a full rebuild (#81).
+func winButtonLabelText(_ hwnd: HWND) -> String? {
+    if let state = flatButtonState(hwnd) { return state.title }
+    guard customButtonInfo(hwnd) != nil else { return nil }
+    var texts: [String] = []
+    func collect(_ parent: HWND) {
+        var child = GetWindow(parent, UINT(GW_CHILD))
+        while let c = child {
+            var className = [WCHAR](repeating: 0, count: 64)
+            if GetClassNameW(c, &className, Int32(className.count)) > 0,
+               String(decodingCString: className, as: UTF16.self) == "Static" {
+                var text = [WCHAR](repeating: 0, count: 256)
+                GetWindowTextW(c, &text, Int32(text.count))
+                texts.append(String(decodingCString: text, as: UTF16.self))
+            }
+            collect(c)
+            child = GetWindow(c, UINT(GW_HWNDNEXT))
+        }
+    }
+    collect(hwnd)
+    return texts.joined(separator: "\n")
+}
+
+private func customButtonInfo(_ hwnd: HWND) -> CustomButtonInfo? {
+    var ref: DWORD_PTR = 0
+    guard GetWindowSubclass(hwnd, customButtonProc, 30, &ref), ref != 0 else { return nil }
+    return Unmanaged<CustomButtonInfo>
+        .fromOpaque(UnsafeMutableRawPointer(bitPattern: UInt(ref))!).takeUnretainedValue()
+}
+
+/// The action a button runs now; a narrow pass may have replaced it.
+func winCurrentButtonAction(_ hwnd: HWND) -> (() -> Void)? {
+    flatButtonState(hwnd)?.action ?? customButtonInfo(hwnd)?.action
+}
+
+/// Refresh a kept button in place (#72): install the latest action, and for
+/// a flat button the latest title, resizing it and the layouts above it when
+/// the title's size changes. The HWND, its press state and capture are kept.
+/// Returns false if `hwnd` isn't a button, so the host falls back to a full
+/// rebuild rather than keep a stale action.
+func winRefreshButton(_ hwnd: HWND, title: String?, action: @escaping () -> Void) -> Bool {
+    if let state = flatButtonState(hwnd) {
+        state.action = action
+        guard let title, title != state.title else { return true }
+        let parent = GetParent(hwnd) ?? hwnd
+        let oldSize = winFlatButtonSize(state.title, against: parent)
+        state.title = title
+        InvalidateRect(hwnd, nil, false)
+        let newSize = winFlatButtonSize(title, against: parent)
+        if newSize != oldSize {
+            winPropagateNaturalSize(of: hwnd, to: newSize)
+        }
+        return true
+    }
+    if let info = customButtonInfo(hwnd), title == nil {
+        info.action = action
+        return true
+    }
+    return false
+}
+
+/// A flat button's natural size for `title`, as `createNativeButton` sizes it.
+private func winFlatButtonSize(_ title: String, against parent: HWND) -> WinSize {
+    let measured = measureText(title, hwnd: parent)
+    return WinSize(width: measured.width + px(24, for: parent), height: measured.height + px(12, for: parent))
+}
+
 /// Subclass proc that returns HTTRANSPARENT for WM_NCHITTEST,
 /// making the HWND pass mouse events through to the parent.
 /// Unlike WS_EX_TRANSPARENT, this does NOT affect painting.
@@ -1577,7 +1696,7 @@ private func makeMouseTransparent(_ hwnd: HWND) {
 }
 
 private class CustomButtonInfo {
-    let action: () -> Void
+    var action: () -> Void
     let child: HWND?
     var pressed: Bool = false
     init(action: @escaping () -> Void, child: HWND?) {
@@ -2083,7 +2202,9 @@ extension Group: WinRenderable {
 extension ForEach: WinRenderable, WinMultiChildRenderable {
     public func winRenderChildren(in context: RenderContext) -> [HWND] {
         data.compactMap { item in
-            winRenderView(content(item), in: context)
+            withViewPathComponent(.element(AnyHashable(item[keyPath: id]))) {
+                winRenderView(content(item), in: context)
+            }
         }
     }
 
@@ -2120,11 +2241,21 @@ extension AnyView: WinRenderable {
     }
 }
 
+/// Described as the wrapped view, which is rendered with no HWND of its own:
+/// a different wrapped type gives a different structure (#78).
+extension AnyView: WinDescribable {
+    public func winDescribeNode() -> Win32DescriptorNode {
+        winDescribeAnyView(wrapped)
+    }
+}
+
 extension _ConditionalView: WinRenderable {
     public func winCreateWidget(in context: RenderContext) -> HWND? {
         switch self {
-        case .trueContent(let view): return winRenderView(view, in: context)
-        case .falseContent(let view): return winRenderView(view, in: context)
+        case .trueContent(let view):
+            return withViewPathComponent(.branch(0)) { winRenderView(view, in: context) }
+        case .falseContent(let view):
+            return withViewPathComponent(.branch(1)) { winRenderView(view, in: context) }
         }
     }
 }
@@ -2132,7 +2263,8 @@ extension _ConditionalView: WinRenderable {
 extension Optional: WinRenderable where Wrapped: View {
     public func winCreateWidget(in context: RenderContext) -> HWND? {
         switch self {
-        case .some(let view): return winRenderView(view, in: context)
+        case .some(let view):
+            return withViewPathComponent(.branch(0)) { winRenderView(view, in: context) }
         case .none: return nil
         }
     }
@@ -2235,11 +2367,15 @@ extension SafeAreaPaddingView: WinRenderable {
 class PaddingLayoutInfo {
     let child: HWND
     let top: Int32, bottom: Int32, leading: Int32, trailing: Int32
+    /// The child's natural size, captured at creation time and updated by
+    /// `winPropagateNaturalSize`.
+    var childNaturalSize: WinSize
 
     init(child: HWND, top: Int32, bottom: Int32, leading: Int32, trailing: Int32) {
         self.child = child
         self.top = top; self.bottom = bottom
         self.leading = leading; self.trailing = trailing
+        self.childNaturalSize = windowSize(of: child)
     }
 }
 
@@ -2379,6 +2515,14 @@ extension FrameView: WinRenderable {
             markExpandHeight(container)
             if let cap = pixelCap(maxHeight) { setExpandMaxHeight(container, cap) }
         }
+        // An expanding frame keeps its own min in a stack (#138).
+        if shouldExpandWidth(container), let minWidth, let floor = pixelCap(minWidth) {
+            setExpandMinWidth(container, floor)
+        }
+        if shouldExpandHeight(container), let minHeight, let floor = pixelCap(minHeight) {
+            setExpandMinHeight(container, floor)
+        }
+        inheritLayoutPriority(from: child, to: container)
 
         // Store info for resize-time recomputation via shared layout
         // (includes original constraints so resize reapplies min/max clamping)
@@ -2407,7 +2551,7 @@ extension FrameView: WinRenderable {
 class FrameLayoutInfo {
     let child: HWND
     let alignment: Alignment
-    let childNaturalSize: ViewSize
+    var childNaturalSize: ViewSize
     let expandsToFillWidth: Bool
     let expandsToFillHeight: Bool
     // Original constraints for resize-time recomputation
@@ -3093,19 +3237,12 @@ extension FontModifiedView: WinRenderable {
     }
 }
 
-/// Marks a control whose font must not be overwritten by an ancestor
-/// `.font()` modifier — e.g. a Material Symbols glyph, which carries the
-/// bundled icon font. Without this, `applyFontRecursively` would push a
-/// Segoe UI font onto the glyph control and its icon codepoint would
-/// render as `notdef` (a stray dot/box).
-///
-/// Trade-off: a `.font()` *size* applied to an icon is therefore NOT scaled
-/// on Win32 — the glyph keeps its `.imageScale`-derived size rather than
-/// growing/shrinking to the font. This is deliberate (correct glyph at a
-/// sensible size beats a notdef box at the requested size). Icons should be
-/// sized with `.imageScale`; honoring `.font()` size on icons (re-create the
-/// glyph font in the Material family at the requested size *and* re-size the
-/// control) is a tracked follow-up.
+/// Marks a Material Symbols glyph control, whose font must stay in the
+/// bundled icon family: pushing an ancestor `.font()`'s Segoe UI font onto
+/// it would render the icon codepoint as `notdef` (a stray dot/box).
+/// `applyFontRecursively` instead takes only the font's *size* for these
+/// controls (`applyFontSizeToIcon`). The prop's value is the icon's
+/// `.imageScale` relative to `.medium`, in permille.
 let iconFontLockedPropName: UnsafePointer<WCHAR> = {
     "SwiftUIIconFontLocked".withCString(encodedAs: UTF16.self) { ptr in
         let len = wcslen(ptr) + 1
@@ -3118,9 +3255,12 @@ let iconFontLockedPropName: UnsafePointer<WCHAR> = {
 /// Apply WM_SETFONT to an HWND and all its descendants.
 /// Re-measures text-bearing controls so layout picks up the new size.
 private func applyFontRecursively(hwnd: HWND, hfont: HFONT) {
-    // Skip icon controls: their bundled Material Symbols font must survive
-    // an enclosing `.font()` (else the glyph becomes a notdef dot).
-    if GetPropW(hwnd, iconFontLockedPropName) == nil {
+    // Icon controls keep their Material Symbols font (else the glyph
+    // becomes a notdef dot) and take only the size.
+    if let ratio = GetPropW(hwnd, iconFontLockedPropName) {
+        applyFontSizeToIcon(hwnd, hfont: hfont,
+                            scaleRatio: Double(Int(bitPattern: ratio)) / 1000)
+    } else {
         SendMessageW(hwnd, UINT(WM_SETFONT), WPARAM(UInt(bitPattern: hfont)), 1)
         remeasureControlIfNeeded(hwnd: hwnd, hfont: hfont)
     }
@@ -3130,6 +3270,59 @@ private func applyFontRecursively(hwnd: HWND, hfont: HFONT) {
         applyFontRecursively(hwnd: c, hfont: hfont)
         child = GetWindow(c, UINT(GW_HWNDNEXT))
     }
+}
+
+/// Subclass id of the icon font's `FontCleanupInfo` on a glyph control.
+private let iconFontCleanupSubclassID: UINT_PTR = 21
+
+/// Creates the bundled Material Symbols font at `pixelHeight`.
+private func createMaterialSymbolsFont(pixelHeight: Int32) -> HFONT? {
+    MaterialSymbolsResources.roundedRegularFamilyName.withCString(encodedAs: UTF16.self) { namePtr in
+        CreateFontW(
+            -pixelHeight, 0, 0, 0,
+            FW_REGULAR,
+            0, 0, 0,
+            DWORD(DEFAULT_CHARSET),
+            DWORD(OUT_DEFAULT_PRECIS),
+            DWORD(CLIP_DEFAULT_PRECIS),
+            DWORD(CLEARTYPE_QUALITY),
+            DWORD(DEFAULT_PITCH) | DWORD(FF_DONTCARE),
+            namePtr
+        )
+    }
+}
+
+/// Glyph box for a Material Symbols font of `pixelHeight`: the font height
+/// plus a little room, or the glyph is cropped.
+private func materialSymbolBoxSize(pixelHeight: Int32, for hwnd: HWND) -> Int32 {
+    pixelHeight + px(4, for: hwnd)
+}
+
+/// Sizes an icon glyph to an enclosing `.font()`: as in SwiftUI, the font
+/// sets the symbol size and `.imageScale` scales relative to it. The glyph
+/// font is re-created in the Material Symbols family at that size, the
+/// control is resized to fit, and the previous icon font is freed.
+private func applyFontSizeToIcon(_ hwnd: HWND, hfont: HFONT, scaleRatio: Double) {
+    var logFont = LOGFONTW()
+    guard GetObjectW(hfont, Int32(MemoryLayout<LOGFONTW>.size), &logFont) != 0 else { return }
+    let pixelHeight = Int32((Double(abs(logFont.lfHeight)) * scaleRatio).rounded())
+    guard pixelHeight > 0, let iconFont = createMaterialSymbolsFont(pixelHeight: pixelHeight) else { return }
+
+    SendMessageW(hwnd, UINT(WM_SETFONT), WPARAM(UInt(bitPattern: iconFont)), 1)
+
+    // Swap the cleanup refdata to the new font, then release the old one
+    // (its deinit deletes the previous HFONT, no longer selected anywhere).
+    var oldRef: DWORD_PTR = 0
+    let hadOld = GetWindowSubclass(hwnd, fontCleanupProc, iconFontCleanupSubclassID, &oldRef)
+    let info = FontCleanupInfo(hfont: iconFont)
+    SetWindowSubclass(hwnd, fontCleanupProc, iconFontCleanupSubclassID,
+                      DWORD_PTR(UInt(bitPattern: Unmanaged.passRetained(info).toOpaque())))
+    if hadOld, oldRef != 0 {
+        Unmanaged<FontCleanupInfo>.fromOpaque(UnsafeMutableRawPointer(bitPattern: UInt(oldRef))!).release()
+    }
+
+    let size = materialSymbolBoxSize(pixelHeight: pixelHeight, for: hwnd)
+    SetWindowPos(hwnd, nil, 0, 0, size, size, UINT(SWP_NOZORDER | SWP_NOMOVE))
 }
 
 /// Prevents HFONT leak — DeleteObject on WM_NCDESTROY.
@@ -3212,6 +3405,13 @@ private func assignOwnedFont(_ hfont: HFONT?, to hwnd: HWND) {
     SetWindowSubclass(hwnd, fontCleanupProc, 99, DWORD_PTR(UInt(bitPattern: ptr)))
 }
 
+/// Give a freshly created text control the DPI-scaled body font that
+/// `measureText` sized it with, and return it.
+private func withBodyFont(_ hwnd: HWND?) -> HWND? {
+    if let hwnd { assignOwnedFont(createHFont(for: .body, hwnd: hwnd), to: hwnd) }
+    return hwnd
+}
+
 /// Create an HFONT using Segoe UI Emoji at the default body size.
 private func createEmojiHFont(hwnd: HWND) -> HFONT? {
     let scale = dpiScaleFactor(for: hwnd)
@@ -3242,19 +3442,11 @@ private func remeasureControlIfNeeded(hwnd: HWND, hfont: HFONT) {
     let length = GetWindowTextW(hwnd, buffer, 256)
     guard length > 0 else { return }
 
-    let hdc = GetDC(hwnd)
-    defer { ReleaseDC(hwnd, hdc) }
-
-    let oldFont = SelectObject(hdc, hfont)
-    defer { SelectObject(hdc, oldFont) }
-
-    var size = SIZE()
-    win32_GetTextExtentPoint32W(hdc, buffer, length, &size)
-    let widthPadding: Int32 = px(className == "Button" ? 24 : 4, for: hwnd)
-    let heightPadding: Int32 = px(className == "Button" ? 12 : 2, for: hwnd)
-    SetWindowPos(hwnd, nil, 0, 0,
-                 size.cx + widthPadding, size.cy + heightPadding,
-                 UINT(SWP_NOZORDER | SWP_NOMOVE))
+    let size = winGDITextControlSize(hwnd, text: String(decodingCString: buffer, as: UTF16.self),
+                                     hfont: hfont, className: className)
+    SetWindowPos(hwnd, nil, 0, 0, size.width, size.height, UINT(SWP_NOZORDER | SWP_NOMOVE))
+    // A later in-place text change must be measured the same way.
+    SetPropW(hwnd, gdiMeasuredTextPropName, HANDLE(bitPattern: 1))
 }
 
 extension BorderView: WinRenderable {
@@ -3359,6 +3551,20 @@ private let flatBorderProc: SUBCLASSPROC = { (hwnd, uMsg, wParam, lParam, uIdSub
         EndPaint(hwnd, &ps)
         return 0
 
+    case UINT(WM_ERASEBKGND):
+        return eraseWithInheritedBackground(hwnd: hwnd!, wParam: wParam)
+
+    case UINT(WM_CTLCOLORSTATIC), UINT(WM_CTLCOLORBTN):
+        // Pass the request up so the content inside the border sees the
+        // background behind it; the window class's DefWindowProcW would hand
+        // back the grey button-face brush (#145).
+        if let parent = GetParent(hwnd!) {
+            return SendMessageW(parent, uMsg, wParam, lParam)
+        }
+        let hdc = HDC(bitPattern: Int(bitPattern: UInt(wParam)))
+        SetBkMode(hdc, TRANSPARENT)
+        return LRESULT(Int(bitPattern: GetSysColorBrush(COLOR_WINDOW)))
+
     case UINT(WM_NCDESTROY):
         Unmanaged<FlatBorderInfo>.fromOpaque(
             UnsafeMutableRawPointer(bitPattern: UInt(dwRefData))!
@@ -3462,6 +3668,9 @@ extension Toggle: WinRenderable {
         }
 
         guard let hwnd = hwnd else { return nil }
+        // Draw with the font the size was measured with; a BUTTON without
+        // WM_SETFONT uses its class default font, which ignores the DPI.
+        assignOwnedFont(createHFont(for: .body, hwnd: hwnd), to: hwnd)
 
         // Set initial check state from binding
         if isOn.wrappedValue {
@@ -3490,12 +3699,16 @@ extension Toggle: WinRenderable {
 private class D2DSliderState {
     var backgroundCache = InheritedBackgroundCache()
     let hwnd: HWND
-    let binding: Binding<Double>
+    var binding: Binding<Double>
     let rangeMin: Double
     let rangeMax: Double
     let step: Double
     var currentValue: Double
     var dragging: Bool = false
+    /// The hosts whose full rebuild is held back while this slider is
+    /// dragged: every host from the slider up to the root (#80). A parent
+    /// host's full rebuild would destroy the slider just as its own would.
+    var interactionHosts: [Win32ViewHost] = []
 
     var renderTarget: D2DRenderTarget?
     var brush: D2DBrush?
@@ -3515,6 +3728,13 @@ private class D2DSliderState {
         self.rangeMax = range.upperBound
         self.step = step
         self.currentValue = binding.wrappedValue
+    }
+
+    /// End the interaction on exactly the hosts it was begun on.
+    func endInteraction() {
+        let hosts = interactionHosts
+        interactionHosts = []
+        hosts.forEach { $0.endInteractiveUpdate() }
     }
 
     func ensureTarget(width: UInt32, height: UInt32) {
@@ -3641,7 +3861,10 @@ private let d2dSliderProc: SUBCLASSPROC = { (hwnd, uMsg, wParam, lParam, uIdSubc
         GetClientRect(hwnd, &rect)
         let x = Float(Int16(truncatingIfNeeded: win32_LOWORD(DWORD_PTR(lParam))))
         let newValue = state.valueFromX(x, trackWidth: Float(rect.right))
-        findContainingViewHost(from: hwnd)?.beginInteractiveUpdate()
+        if !state.dragging {
+            state.interactionHosts = winContainingViewHosts(from: hwnd!)
+            state.interactionHosts.forEach { $0.beginInteractiveUpdate() }
+        }
         state.currentValue = newValue
         state.binding.wrappedValue = newValue
         state.dragging = true
@@ -3667,13 +3890,13 @@ private let d2dSliderProc: SUBCLASSPROC = { (hwnd, uMsg, wParam, lParam, uIdSubc
         if state.dragging {
             state.dragging = false
             ReleaseCapture()
-            findContainingViewHost(from: hwnd)?.endInteractiveUpdate()
+            state.endInteraction()
         }
         return 0
 
     case UINT(WM_NCDESTROY):
         if state.dragging {
-            findContainingViewHost(from: hwnd)?.endInteractiveUpdate()
+            state.endInteraction()
         }
         Unmanaged<D2DSliderState>.fromOpaque(
             UnsafeMutableRawPointer(bitPattern: UInt(dwRefData))!
@@ -3717,11 +3940,37 @@ extension Slider: WinDescribable {
                 Win32SliderDescriptor(
                     value: value.wrappedValue,
                     range: range,
-                    step: step
+                    step: step,
+                    binding: value
                 )
             )
         )
     }
+}
+
+/// Refresh a kept slider in place: install the latest binding, and show
+/// `value` unless the user is dragging it (the drag already shows its own
+/// value, and is what wrote it). Returns false if `hwnd` isn't a slider,
+/// so the host falls back to a full rebuild.
+func winRefreshSlider(_ hwnd: HWND, value: Double, binding: Binding<Double>?) -> Bool {
+    var ref: DWORD_PTR = 0
+    guard GetWindowSubclass(hwnd, d2dSliderProc, 47, &ref), ref != 0 else { return false }
+    let state = Unmanaged<D2DSliderState>
+        .fromOpaque(UnsafeMutableRawPointer(bitPattern: UInt(ref))!).takeUnretainedValue()
+    if let binding { state.binding = binding }
+    if !state.dragging, state.currentValue != value {
+        state.currentValue = value
+        InvalidateRect(hwnd, nil, false)
+    }
+    return true
+}
+
+/// The value a slider shows, or nil if `hwnd` isn't a slider.
+func winSliderValue(_ hwnd: HWND) -> Double? {
+    var ref: DWORD_PTR = 0
+    guard GetWindowSubclass(hwnd, d2dSliderProc, 47, &ref), ref != 0 else { return nil }
+    return Unmanaged<D2DSliderState>
+        .fromOpaque(UnsafeMutableRawPointer(bitPattern: UInt(ref))!).takeUnretainedValue().currentValue
 }
 
 extension VStack: WinDescribable {
@@ -3906,6 +4155,15 @@ extension ScrollView: WinRenderable {
     public func winCreateWidget(in context: RenderContext) -> HWND? {
         registerScrollViewClassIfNeeded(hInstance: context.hInstance)
 
+        // The offset the user scrolled to, kept by identity in the host's
+        // pass, so a rebuild that recreates this window keeps it (#220).
+        // A new identity is a new scroll view, starting at the top.
+        var keptOffset: (store: RestorableStateStore, identity: ViewIdentity)?
+        if let host = Win32ViewHost.current,
+           let identity = host.lifecycle.recorder.record(Self.self) {
+            keptOffset = (host.lifecycle.restorable, identity)
+        }
+
         // Vertical scrolling only — horizontal scroll is not yet implemented.
         var style = DWORD(WS_CHILD | WS_VISIBLE | WS_CLIPCHILDREN)
         if axes.contains(.vertical) { style |= DWORD(WS_VSCROLL) }
@@ -3934,7 +4192,17 @@ extension ScrollView: WinRenderable {
         SetWindowPos(container, nil, 0, 0, contentW, displayH, UINT(SWP_NOZORDER | SWP_NOMOVE))
 
         // Store scroll state
-        let scrollState = ScrollViewState(child: child, contentHeight: contentH)
+        let scrollState = ScrollViewState(child: child, contentWidth: contentW, contentHeight: contentH,
+                                          scrollsHorizontally: axes.contains(.horizontal))
+        if let (store, identity) = keptOffset {
+            if let points = store.value(Double.self, for: identity), points > 0 {
+                scrollState.requestedY = px(points, for: container)
+            }
+            // Called only from this window's own WM_VSCROLL, so it's alive.
+            scrollState.onUserScroll = { y in
+                store.set(Double(y) / dpiScaleFactor(for: container), for: identity)
+            }
+        }
         let statePtr = Unmanaged.passRetained(scrollState).toOpaque()
         win32_SetWindowLongPtrW(container, GWLP_USERDATA, LONG_PTR(Int(bitPattern: statePtr)))
 
@@ -3943,10 +4211,27 @@ extension ScrollView: WinRenderable {
 
         // Set initial scroll range
         updateScrollRange(container, state: scrollState)
+        // Apply a kept offset now, in case layout never resizes the window.
+        if scrollState.requestedY != nil {
+            SendMessageW(container, UINT(WM_SIZE), 0, 0)
+        }
 
-        // ScrollView should expand to fill available space in its parent stack
-        markExpandWidth(container)
-        markExpandHeight(container)
+        // A visible scrollbar takes its width from the client area. Add it to
+        // the natural width so content the ScrollView hugs isn't squeezed.
+        // (The bar only shows when the content is taller than the view.)
+        var windowRect = RECT(), clientRect = RECT()
+        GetWindowRect(container, &windowRect)
+        GetClientRect(container, &clientRect)
+        let scrollbarW = (windowRect.right - windowRect.left) - (clientRect.right - clientRect.left)
+        if scrollbarW > 0 {
+            SetWindowPos(container, nil, 0, 0, contentW + scrollbarW, displayH, UINT(SWP_NOZORDER | SWP_NOMOVE))
+        }
+
+        // A ScrollView is flexible along the axes it scrolls on. On the other
+        // axis it sizes like its content, as in SwiftUI: a vertical ScrollView
+        // of narrow text hugs the text beside a flexible sibling.
+        if axes.contains(.horizontal) || shouldExpandWidth(child) { markExpandWidth(container) }
+        if axes.contains(.vertical) || shouldExpandHeight(child) { markExpandHeight(container) }
 
         return container
     }
@@ -3954,12 +4239,24 @@ extension ScrollView: WinRenderable {
 
 private class ScrollViewState {
     let child: HWND
+    let contentWidth: Int32
     let contentHeight: Int32
+    /// Along a scrolling axis the content keeps its own size, at the leading
+    /// edge; otherwise it fills the visible width.
+    let scrollsHorizontally: Bool
     var scrollY: Int32 = 0
+    /// An offset to restore (#220): applied, clamped to the content, on
+    /// every resize until the user scrolls, so an early small layout
+    /// doesn't cut it short.
+    var requestedY: Int32?
+    /// Called with the new offset, in pixels, when the user scrolls.
+    var onUserScroll: ((Int32) -> Void)?
 
-    init(child: HWND, contentHeight: Int32) {
+    init(child: HWND, contentWidth: Int32, contentHeight: Int32, scrollsHorizontally: Bool) {
         self.child = child
+        self.contentWidth = contentWidth
         self.contentHeight = contentHeight
+        self.scrollsHorizontally = scrollsHorizontally
     }
 }
 
@@ -4013,9 +4310,23 @@ private let scrollViewWndProc: WNDPROC = { (hwnd, uMsg, wParam, lParam) in
             var rect = RECT()
             GetClientRect(hwnd, &rect)
             let visibleW = rect.right - rect.left
-            // Child fills width, keeps its natural height
-            SetWindowPos(state.child, nil, 0, -state.scrollY, visibleW, state.contentHeight, UINT(SWP_NOZORDER))
+            // The child keeps its natural height. It fills the visible width
+            // unless the view also scrolls horizontally, where it keeps its
+            // natural width at the leading edge, as in SwiftUI.
+            let childW = state.scrollsHorizontally ? state.contentWidth : visibleW
+            if let requested = state.requestedY {
+                let maxScroll = max(0, state.contentHeight - (rect.bottom - rect.top))
+                state.scrollY = min(max(requested, 0), maxScroll)
+            }
+            SetWindowPos(state.child, nil, 0, -state.scrollY, childW, state.contentHeight, UINT(SWP_NOZORDER))
             updateScrollRange(hwnd!, state: state)
+            if state.requestedY != nil {
+                var si = SCROLLINFO()
+                si.cbSize = UINT(MemoryLayout<SCROLLINFO>.size)
+                si.fMask = UINT(SIF_POS)
+                si.nPos = state.scrollY
+                SetScrollInfo(hwnd, INT(SB_VERT), &si, true)
+            }
         }
         return 0
 
@@ -4044,8 +4355,10 @@ private let scrollViewWndProc: WNDPROC = { (hwnd, uMsg, wParam, lParam) in
         }
 
         newPos = min(max(newPos, 0), maxScroll)
+        state.requestedY = nil
         if newPos != state.scrollY {
             state.scrollY = newPos
+            state.onUserScroll?(newPos)
             SetWindowPos(state.child, nil, 0, -newPos,
                          rect.right - rect.left, state.contentHeight, UINT(SWP_NOZORDER))
             var si = SCROLLINFO()
@@ -4259,24 +4572,10 @@ extension Image: WinRenderable {
         // `.imageScale(.large)` produces visually comparable glyphs.
         let dpiScale = dpiScaleFactor(for: context.parent)
         let pixelHeight = Int32(Double(scale.pointSize) * dpiScale)
-
-        let family = MaterialSymbolsResources.roundedRegularFamilyName
-        let hfont = family.withCString(encodedAs: UTF16.self) { namePtr in
-            CreateFontW(
-                -pixelHeight, 0, 0, 0,
-                FW_REGULAR,
-                0, 0, 0,
-                DWORD(DEFAULT_CHARSET),
-                DWORD(OUT_DEFAULT_PRECIS),
-                DWORD(CLIP_DEFAULT_PRECIS),
-                DWORD(CLEARTYPE_QUALITY),
-                DWORD(DEFAULT_PITCH) | DWORD(FF_DONTCARE),
-                namePtr
-            )
-        }
+        let hfont = createMaterialSymbolsFont(pixelHeight: pixelHeight)
 
         // Box must track the DPI-scaled font height or the glyph is cropped.
-        let size = Int32(Double(scale.pointSize) * dpiScale) + Int32((4 * dpiScale).rounded())
+        let size = materialSymbolBoxSize(pixelHeight: pixelHeight, for: context.parent)
         // SS_CENTER | SS_CENTERIMAGE center the glyph within its box so the
         // icon sits centered rather than top-left.
         let hwnd = glyph.withCString(encodedAs: UTF16.self) { wstr in
@@ -4291,12 +4590,14 @@ extension Image: WinRenderable {
         if let hwnd = hwnd, let hfont = hfont {
             SendMessageW(hwnd, UINT(WM_SETFONT),
                          WPARAM(UInt(bitPattern: hfont)), 1)
-            // Protect this icon's Material Symbols font from an enclosing
-            // `.font()` modifier (see applyFontRecursively).
-            SetPropW(hwnd, iconFontLockedPropName, HANDLE(bitPattern: 1))
+            // Keep this icon in the Material Symbols family under an
+            // enclosing `.font()`, which then sets only its size; record the
+            // image scale relative to .medium (see applyFontRecursively).
+            let ratio = Double(scale.pointSize) / Double(ImageScale.medium.pointSize)
+            SetPropW(hwnd, iconFontLockedPropName, HANDLE(bitPattern: Int((ratio * 1000).rounded())))
             let info = FontCleanupInfo(hfont: hfont)
             let ptr = Unmanaged.passRetained(info).toOpaque()
-            SetWindowSubclass(hwnd, fontCleanupProc, 21,
+            SetWindowSubclass(hwnd, fontCleanupProc, iconFontCleanupSubclassID,
                               DWORD_PTR(UInt(bitPattern: ptr)))
         }
         return hwnd
@@ -4321,14 +4622,14 @@ extension Image: WinRenderable {
             // Fallback to text label showing the requested symbol name
             let fallback = "[\(name)]"
             let measured = measureText(fallback, hwnd: context.parent)
-            return fallback.withCString(encodedAs: UTF16.self) { wstr in
+            return withBodyFont(fallback.withCString(encodedAs: UTF16.self) { wstr in
                 win32_CreateChildWindow(
                     win32_WC_STATIC(), wstr,
                     DWORD(SS_LEFTNOWORDWRAP | SS_NOTIFY | SS_NOPREFIX),
                     0, 0, measured.width + px(4, for: context.parent), measured.height + px(2, for: context.parent),
                     context.parent, nil, context.hInstance
                 )
-            }
+            })
         }
 
         // Wrap in fixed-size container to prevent layout stretch
@@ -4383,14 +4684,14 @@ extension Image: WinRenderable {
         // Final fallback: text label
         let fallback = "[img: \(path)]"
         let measured = measureText(fallback, hwnd: context.parent)
-        return fallback.withCString(encodedAs: UTF16.self) { wstr in
+        return withBodyFont(fallback.withCString(encodedAs: UTF16.self) { wstr in
             win32_CreateChildWindow(
                 win32_WC_STATIC(), wstr,
                 DWORD(SS_LEFTNOWORDWRAP | SS_NOTIFY | SS_NOPREFIX),
                 0, 0, measured.width + px(4, for: context.parent), measured.height + px(2, for: context.parent),
                 context.parent, nil, context.hInstance
             )
-        }
+        })
     }
 
     /// Create the STATIC control that hosts a loaded bitmap.  Branches on
@@ -4523,74 +4824,81 @@ extension TextEditor: WinRenderable {
 }
 
 extension Stepper: WinRenderable {
+    /// SwiftUI's `Stepper(_:value:in:step:)`: the label and a −/+ pair, with
+    /// no value readout (RFC `docs/proposals/stepper-value-display.md`,
+    /// option C). The button that can't move the value is disabled.
     public func winCreateWidget(in context: RenderContext) -> HWND? {
         registerStackClassIfNeeded(hInstance: context.hInstance)
 
-        // Container: [label] [value] [▲▼]
+        let rowH = px(24, for: context.parent)
+        let buttonW = px(24, for: context.parent)
         let container = CreateWindowExW(
             0, stackContainerClassName, nil,
             DWORD(WS_CHILD | WS_VISIBLE | WS_CLIPCHILDREN),
-            0, 0, px(200, for: context.parent), px(24, for: context.parent),
+            0, 0, px(200, for: context.parent), rowH,
             context.parent, nil, context.hInstance, nil
         )!
 
-        // Label
-        let labelMeasured = measureText(label, hwnd: context.parent)
-        _ = label.withCString(encodedAs: UTF16.self) { wstr in
-            win32_CreateChildWindow(
-                win32_WC_STATIC(), wstr, DWORD(SS_LEFTNOWORDWRAP | SS_NOTIFY | SS_NOPREFIX),
-                0, 0, labelMeasured.width + px(4, for: context.parent), px(24, for: context.parent),
-                container, nil, context.hInstance
-            )
+        // Label (omitted when empty, so the row is just the −/+ pair)
+        var buttonsX: Int32 = 0
+        if !label.isEmpty {
+            let labelMeasured = measureText(label, hwnd: context.parent)
+            _ = withBodyFont(label.withCString(encodedAs: UTF16.self) { wstr in
+                win32_CreateChildWindow(
+                    win32_WC_STATIC(), wstr, DWORD(SS_LEFTNOWORDWRAP | SS_NOTIFY | SS_NOPREFIX | SS_CENTERIMAGE),
+                    0, 0, labelMeasured.width + px(4, for: context.parent), rowH,
+                    container, nil, context.hInstance
+                )
+            })
+            buttonsX = labelMeasured.width + px(8, for: context.parent)
         }
 
-        // Value display
-        let valText = "\(value.wrappedValue)"
-        _ = valText.withCString(encodedAs: UTF16.self) { wstr in
-            win32_CreateChildWindow(
-                win32_WC_STATIC(), wstr, DWORD(SS_CENTER | SS_CENTERIMAGE),
-                labelMeasured.width + px(8, for: context.parent), 0, px(40, for: context.parent), px(24, for: context.parent),
-                container, nil, context.hInstance
-            )
+        func makeButton(_ title: String, x: Int32, id: WORD) -> HWND? {
+            let hwnd = title.withCString(encodedAs: UTF16.self) { wstr in
+                win32_CreateChildWindow(
+                    win32_WC_BUTTON(), wstr, DWORD(BS_PUSHBUTTON),
+                    x, 0, buttonW, rowH,
+                    container, HMENU(bitPattern: UInt(id)), context.hInstance
+                )
+            }
+            if let hwnd {
+                SetWindowSubclass(hwnd, buttonCleanupProc, 0, DWORD_PTR(id))
+                assignOwnedFont(createHFont(for: .body, hwnd: hwnd), to: hwnd)
+            }
+            return hwnd
         }
-
-        // Minus button
         let minusID = nextControlID()
-        let minusHwnd = "-".withCString(encodedAs: UTF16.self) { wstr in
-            win32_CreateChildWindow(
-                win32_WC_BUTTON(), wstr, DWORD(BS_PUSHBUTTON),
-                labelMeasured.width + px(52, for: context.parent), 0, px(24, for: context.parent), px(24, for: context.parent),
-                container, HMENU(bitPattern: UInt(minusID)), context.hInstance
-            )
-        }
-
-        // Plus button
+        let minusHwnd = makeButton("-", x: buttonsX, id: minusID)
         let plusID = nextControlID()
-        let plusHwnd = "+".withCString(encodedAs: UTF16.self) { wstr in
-            win32_CreateChildWindow(
-                win32_WC_BUTTON(), wstr, DWORD(BS_PUSHBUTTON),
-                labelMeasured.width + px(78, for: context.parent), 0, px(24, for: context.parent), px(24, for: context.parent),
-                container, HMENU(bitPattern: UInt(plusID)), context.hInstance
-            )
-        }
+        let plusHwnd = makeButton("+", x: buttonsX + buttonW + px(2, for: context.parent), id: plusID)
 
         let binding = value
         let stepVal = step
         let lo = range.lowerBound
         let hi = range.upperBound
+        // Disable the direction that can't change the value. Only ever
+        // disables here; a disabled ancestor (`.disabled`) is applied to the
+        // whole tree after creation and can't be undone by a click, since a
+        // disabled button can't be clicked.
+        let updateEnabled = {
+            let v = binding.wrappedValue
+            if let minusHwnd { EnableWindow(minusHwnd, v > lo) }
+            if let plusHwnd { EnableWindow(plusHwnd, v < hi) }
+        }
+        updateEnabled()
         registerCommandHandler(controlID: minusID) {
             let newVal = max(binding.wrappedValue - stepVal, lo)
             if newVal != binding.wrappedValue { binding.wrappedValue = newVal }
+            updateEnabled()
         }
         registerCommandHandler(controlID: plusID) {
             let newVal = min(binding.wrappedValue + stepVal, hi)
             if newVal != binding.wrappedValue { binding.wrappedValue = newVal }
+            updateEnabled()
         }
-        if let m = minusHwnd { SetWindowSubclass(m, buttonCleanupProc, 0, DWORD_PTR(minusID)) }
-        if let p = plusHwnd { SetWindowSubclass(p, buttonCleanupProc, 0, DWORD_PTR(plusID)) }
 
-        let totalW = labelMeasured.width + px(106, for: context.parent)
-        SetWindowPos(container, nil, 0, 0, totalW, px(24, for: context.parent), UINT(SWP_NOZORDER | SWP_NOMOVE))
+        let totalW = buttonsX + 2 * buttonW + px(2, for: context.parent)
+        SetWindowPos(container, nil, 0, 0, totalW, rowH, UINT(SWP_NOZORDER | SWP_NOMOVE))
 
         return container
     }
@@ -4625,13 +4933,13 @@ extension Label: WinRenderable {
             displayText = title
         }
         let measured = measureText(displayText, hwnd: context.parent)
-        return displayText.withCString(encodedAs: UTF16.self) { wstr in
+        return withBodyFont(displayText.withCString(encodedAs: UTF16.self) { wstr in
             win32_CreateChildWindow(
                 win32_WC_STATIC(), wstr, DWORD(SS_LEFTNOWORDWRAP | SS_NOTIFY | SS_NOPREFIX),
                 0, 0, measured.width + px(4, for: context.parent), measured.height + px(2, for: context.parent),
                 context.parent, nil, context.hInstance
             )
-        }
+        })
     }
 }
 
@@ -4653,8 +4961,15 @@ extension Link: WinRenderable {
 extension OnAppearView: WinRenderable {
     public func winCreateWidget(in context: RenderContext) -> HWND? {
         guard let hwnd = winRenderView(content, in: context) else { return nil }
-        // Fire onAppear after the view is rendered (deferred to next message loop cycle)
         let appearAction = bindActionToCurrentEnvironment(action)
+        // Inside a host's pass, fire only when this view's identity is new
+        // (#173); the host runs it once the pass's tree is in place.
+        if let lifecycle = Win32ViewHost.current?.lifecycle,
+           lifecycle.appearance.registerAppear(appearAction, for: lifecycle.recorder.record(Self.self)) {
+            return hwnd
+        }
+        // Outside a pass: fire after the view is rendered (deferred to
+        // the next message loop cycle).
         let root = findRootWindow(from: context.parent)
         runOnMainThread(hwnd: root) { appearAction() }
         return hwnd
@@ -4664,12 +4979,14 @@ extension OnAppearView: WinRenderable {
 extension OnDisappearView: WinRenderable {
     public func winCreateWidget(in context: RenderContext) -> HWND? {
         guard let hwnd = winRenderView(content, in: context) else { return nil }
-        // Fires onDisappear when the root HWND is destroyed.
-        // Known limitation: for stateful content, this fires when the
-        // ViewHost container is destroyed, not on individual rebuilds.
-        // Full SwiftUI disappearance semantics would require tracking
-        // view identity across rebuilds, which our architecture doesn't support yet.
         let disappearAction = bindActionToCurrentEnvironment(action)
+        // Inside a host's pass, fire when this view's identity goes away
+        // or its host does (#173), not when a rebuild destroys the HWND.
+        if let lifecycle = Win32ViewHost.current?.lifecycle,
+           lifecycle.appearance.registerDisappear(disappearAction, for: lifecycle.recorder.record(Self.self)) {
+            return hwnd
+        }
+        // Outside a pass: fire when the HWND is destroyed.
         let box = Unmanaged.passRetained(ClosureBox(disappearAction)).toOpaque()
         SetWindowSubclass(hwnd, onDisappearProc, 90, DWORD_PTR(UInt(bitPattern: box)))
         return hwnd
@@ -5231,7 +5548,7 @@ extension ConfirmationDialogView: WinRenderable {
 extension Form: WinRenderable {
     public func winCreateWidget(in context: RenderContext) -> HWND? {
         // Form renders as a VStack with padding — visual grouping for controls
-        let formView = VStack(alignment: .leading, spacing: 8) { content }.padding()
+        let formView = VStack(alignment: .leading, spacing: 8) { content }.padding(8)
         return winRenderView(formView, in: context)
     }
 }
@@ -5247,15 +5564,36 @@ extension TabView: WinRenderable {
             context.parent, nil, context.hInstance, nil
         )!
 
+        // The selected tab, without a selection binding: kept by identity in
+        // the host's pass, so a rebuild that recreates the TabView shows the
+        // tab the user picked (#223). `initialTab` applies when nothing is
+        // kept: on first show, or with a new identity.
+        var keptSelection: (store: RestorableStateStore, identity: ViewIdentity)?
+        if let host = Win32ViewHost.current,
+           let identity = host.lifecycle.recorder.record(Self.self) {
+            keptSelection = (host.lifecycle.restorable, identity)
+        }
+
         let childContext = RenderContext(parent: container, hInstance: context.hInstance)
         var tabPages: [(label: String, hwnd: HWND)] = []
-        for tab in tabs {
-            if let pageHwnd = winRenderAnyView(tab.wrapped, in: childContext) {
+        // Each tab at its own path, so tabs of one type are distinct views.
+        for (index, tab) in tabs.enumerated() {
+            if let pageHwnd = withViewPathComponent(.child(index), {
+                winRenderAnyView(tab.wrapped, in: childContext)
+            }) {
                 tabPages.append((label: tab.title, hwnd: pageHwnd))
             }
         }
 
         guard !tabPages.isEmpty else { return container }
+
+        let validTabs = tabPages.indices
+        var shownTab = 0
+        if let initialTab, validTabs.contains(initialTab) { shownTab = initialTab }
+        if let (store, identity) = keptSelection,
+           let kept = store.value(Int.self, for: identity), validTabs.contains(kept) {
+            shownTab = kept
+        }
 
         // Create tab buttons at the top
         // Tab bar is 28pt with a 2pt gap above the page.
@@ -5279,6 +5617,7 @@ extension TabView: WinRenderable {
             // Cleanup handler on WM_NCDESTROY to prevent command handler leak
             if let btn = btn {
                 SetWindowSubclass(btn, buttonCleanupProc, 0, DWORD_PTR(controlID))
+                assignOwnedFont(createHFont(for: .body, hwnd: btn), to: btn)
             }
             tabButtonIDs.append((id: controlID, index: i))
             buttonX += btnW + 2
@@ -5296,7 +5635,7 @@ extension TabView: WinRenderable {
         }
         for (i, tab) in tabPages.enumerated() {
             SetWindowPos(tab.hwnd, nil, 0, tabBarHeight + barGap, maxW, maxH, UINT(SWP_NOZORDER))
-            ShowWindow(tab.hwnd, i == 0 ? SW_SHOW : SW_HIDE)
+            ShowWindow(tab.hwnd, i == shownTab ? SW_SHOW : SW_HIDE)
         }
 
         SetWindowPos(container, nil, 0, 0, maxW, tabBarHeight + barGap + maxH,
@@ -5309,7 +5648,9 @@ extension TabView: WinRenderable {
             let pages = tabPages
             let selectedIndex = entry.index
             let barH = tabBarHeight
+            let kept = keptSelection
             registerCommandHandler(controlID: entry.id) {
+                if let (store, identity) = kept { store.set(selectedIndex, for: identity) }
                 for (i, page) in pages.enumerated() {
                     if i == selectedIndex {
                         SetWindowPos(page.hwnd, nil, 0, barH + barGap, pageAreaW, pageAreaH, UINT(SWP_NOZORDER))
@@ -5706,13 +6047,13 @@ extension Picker: WinRenderable {
         let displayedLabel = effectiveLabel
         if !displayedLabel.isEmpty {
             let labelW = measureText(displayedLabel, hwnd: context.parent).width
-            _ = displayedLabel.withCString(encodedAs: UTF16.self) { wstr in
+            _ = withBodyFont(displayedLabel.withCString(encodedAs: UTF16.self) { wstr in
                 win32_CreateChildWindow(
                     win32_WC_STATIC(), wstr, DWORD(SS_LEFTNOWORDWRAP | SS_NOTIFY | SS_NOPREFIX | SS_CENTERIMAGE),
                     0, 0, labelW + px(4, for: context.parent), m.rowH,
                     container, nil, context.hInstance
                 )
-            }
+            })
         }
 
         // D2D dropdown trigger — x offset collapses to 0 when the label is
@@ -5751,13 +6092,13 @@ extension Picker: WinRenderable {
         let displayedLabel = effectiveLabel
         if !displayedLabel.isEmpty {
             let labelMeasured = measureText(displayedLabel, hwnd: context.parent)
-            _ = displayedLabel.withCString(encodedAs: UTF16.self) { wstr in
+            _ = withBodyFont(displayedLabel.withCString(encodedAs: UTF16.self) { wstr in
                 win32_CreateChildWindow(
                     win32_WC_STATIC(), wstr, DWORD(SS_LEFTNOWORDWRAP | SS_NOTIFY | SS_NOPREFIX),
                     x, px(4, for: context.parent), labelMeasured.width + px(4, for: context.parent), px(20, for: context.parent),
                     container, nil, context.hInstance
                 )
-            }
+            })
             x += labelMeasured.width + px(8, for: context.parent)
         }
 
@@ -6011,6 +6352,25 @@ extension DisabledView: WinRenderable {
     }
 }
 
+extension DisabledView: WinDescribable {
+    /// Lets the controls inside stay on the narrow path (#79). The content is
+    /// described in the same environment it is rendered in. The narrow path
+    /// creates no windows, so a kept subtree stays disabled as created.
+    public func winDescribeNode() -> Win32DescriptorNode {
+        let previousEnv = getCurrentEnvironment()
+        var env = previousEnv
+        env.isEnabled = previousEnv.isEnabled && !isDisabled
+        setCurrentEnvironment(env)
+        defer { setCurrentEnvironment(previousEnv) }
+        return Win32DescriptorNode(
+            kind: .disabled,
+            typeName: String(describing: Self.self),
+            props: .disabled(isDisabled),
+            children: [winDescribeView(content)]
+        )
+    }
+}
+
 /// Recursively disable a window and all its children via EnableWindow.
 private func win32DisableTree(_ hwnd: HWND) {
     EnableWindow(hwnd, false)
@@ -6200,7 +6560,29 @@ extension DisclosureGroup: WinRenderable {
         )!
 
         let controlID = nextControlID()
-        let arrow = isExpanded ? "▼" : "▶"
+
+        // Expansion. With a binding, the app owns it. Without one, the group
+        // keeps its own (#175): stored by identity in the host's pass, so a
+        // rebuild keeps it, and a click stores the new value and rebuilds
+        // the host. Outside a pass (no identity) it stays as built.
+        var expanded = isExpanded
+        let toggle: (() -> Void)?
+        if let callback = onExpandedChange.map(bindActionToCurrentEnvironment) {
+            let current = isExpanded
+            toggle = { callback(!current) }
+        } else if let host = Win32ViewHost.current,
+                  let identity = host.lifecycle.recorder.record(Self.self) {
+            let store = host.lifecycle.restorable
+            expanded = store.value(Bool.self, for: identity) ?? isExpanded
+            let now = expanded
+            toggle = { [weak host] in
+                store.set(!now, for: identity)
+                host?.scheduleFullRebuild()
+            }
+        } else {
+            toggle = nil
+        }
+        let arrow = expanded ? "▼" : "▶"
 
         // Header. Two shapes depending on how the DisclosureGroup was built:
         //
@@ -6246,6 +6628,7 @@ extension DisclosureGroup: WinRenderable {
             // (badge + icon + text is normally taller than the bare arrow).
             let rowH = max(arrowH, labelH)
             if let arrowHwnd {
+                assignOwnedFont(createHFont(for: .body, hwnd: arrowHwnd), to: arrowHwnd)
                 SetWindowPos(arrowHwnd, nil, 0, max(0, (rowH - arrowH) / 2),
                              arrowW, arrowH, UINT(SWP_NOZORDER))
             }
@@ -6258,26 +6641,27 @@ extension DisclosureGroup: WinRenderable {
         } else {
             let btnText = "\(arrow) \(title)"
             let measured = measureText(btnText, hwnd: context.parent)
-            _ = btnText.withCString(encodedAs: UTF16.self) { wstr in
+            let headerHwnd = btnText.withCString(encodedAs: UTF16.self) { wstr in
                 win32_CreateChildWindow(
                     win32_WC_BUTTON(), wstr, DWORD(BS_PUSHBUTTON),
                     0, 0, measured.width + px(16, for: context.parent), measured.height + px(8, for: context.parent),
                     container, HMENU(bitPattern: UInt(controlID)), context.hInstance
                 )
             }
+            if let headerHwnd {
+                assignOwnedFont(createHFont(for: .body, hwnd: headerHwnd), to: headerHwnd)
+            }
             headerH = measured.height + px(8, for: context.parent)
             headerW = measured.width + px(20, for: context.parent)
         }
 
-        let expandCallback = onExpandedChange.map(bindActionToCurrentEnvironment)
-        let currentExpanded = isExpanded
         registerCommandHandler(controlID: controlID) {
-            expandCallback?(!currentExpanded)
+            toggle?()
         }
 
         // Content (shown only if expanded)
         var totalH = headerH + px(4, for: context.parent)
-        if isExpanded {
+        if expanded {
             let childContext = RenderContext(parent: container, hInstance: context.hInstance)
             if let childHwnd = winRenderView(content, in: childContext) {
                 var r = RECT()
@@ -6308,23 +6692,23 @@ extension DatePicker: WinRenderable {
 
         let labelText = title
         let labelMeasured = measureText(labelText, hwnd: context.parent)
-        _ = labelText.withCString(encodedAs: UTF16.self) { wstr in
+        _ = withBodyFont(labelText.withCString(encodedAs: UTF16.self) { wstr in
             win32_CreateChildWindow(
                 win32_WC_STATIC(), wstr, DWORD(SS_LEFTNOWORDWRAP | SS_NOTIFY | SS_NOPREFIX),
                 0, px(2, for: context.parent), labelMeasured.width + px(4, for: context.parent), px(20, for: context.parent),
                 container, nil, context.hInstance
             )
-        }
+        })
 
         let dtpClass: [WCHAR] = Array("SysDateTimePick32".utf16) + [0]
-        let dtp = dtpClass.withUnsafeBufferPointer { ptr in
+        let dtp = withBodyFont(dtpClass.withUnsafeBufferPointer { ptr in
             CreateWindowExW(
                 0, ptr.baseAddress!, nil,
                 DWORD(WS_CHILD | WS_VISIBLE | WS_TABSTOP),
                 labelMeasured.width + px(8, for: context.parent), 0, px(150, for: context.parent), px(24, for: context.parent),
                 container, nil, context.hInstance, nil
             )
-        }
+        })
 
         // Initialize control from binding value
         if let dtp = dtp, let sel = selection {
@@ -6585,6 +6969,7 @@ extension Grid: WinRenderable {
                 }
                 let rowInfo = StackLayoutInfo(direction: .horizontal, spacing: Int32(hSpacing),
                                               children: rowHwnds, flexibleIndices: [])
+                rowInfo.tracksNaturalSize = false  // columns are shared across rows
                 let rowInfoPtr = Unmanaged.passRetained(rowInfo).toOpaque()
                 SetWindowSubclass(rowContainer, stackLayoutProc, 1, DWORD_PTR(UInt(bitPattern: rowInfoPtr)))
                 let rowSize = computeNaturalSize(info: rowInfo)
@@ -6697,6 +7082,7 @@ extension LazyHGrid: WinRenderable {
             }
             let rowInfo = StackLayoutInfo(direction: .horizontal, spacing: 0,
                                           children: rowHwnds, flexibleIndices: [])
+            rowInfo.tracksNaturalSize = false  // columns are shared across rows
             let rowInfoPtr = Unmanaged.passRetained(rowInfo).toOpaque()
             SetWindowSubclass(rowContainer, stackLayoutProc, 1, DWORD_PTR(UInt(bitPattern: rowInfoPtr)))
             let rowSize = computeNaturalSize(info: rowInfo)
@@ -7212,14 +7598,14 @@ extension SearchableView: WinRenderable {
             var chipX: Int32 = 2
             for token in tokens {
                 let chipText = "[\(token.label)]"
-                let chipHwnd = chipText.withCString(encodedAs: UTF16.self) { wstr in
+                let chipHwnd = withBodyFont(chipText.withCString(encodedAs: UTF16.self) { wstr in
                     win32_CreateChildWindow(
                         win32_WC_STATIC(), wstr,
                         DWORD(SS_CENTER | SS_CENTERIMAGE),
                         chipX, 1, 0, tokenRowHeight - 2,
                         tokenRow, nil, context.hInstance
                     )
-                }
+                })
                 if let chipHwnd {
                     let measured = measureText(chipText, hwnd: tokenRow)
                     let chipW = measured.width + px(8, for: context.parent)
@@ -7265,6 +7651,7 @@ extension SearchableView: WinRenderable {
                 }
                 if let btn {
                     SetWindowSubclass(btn, buttonCleanupProc, 0, DWORD_PTR(controlID))
+                    assignOwnedFont(createHFont(for: .body, hwnd: btn), to: btn)
                     let scopeID = scope.id
                     let view = self
                     registerCommandHandler(controlID: controlID, action: {
@@ -7312,6 +7699,7 @@ extension SearchableView: WinRenderable {
                 }
                 if let btn {
                     SetWindowSubclass(btn, buttonCleanupProc, 0, DWORD_PTR(controlID))
+                    assignOwnedFont(createHFont(for: .body, hwnd: btn), to: btn)
                     registerCommandHandler(controlID: controlID, action: {
                         searchBinding.wrappedValue = completionText
                     })
@@ -7559,6 +7947,24 @@ extension ButtonStyleModifier: WinRenderable {
         setCurrentEnvironment(env)
         defer { setCurrentEnvironment(prev) }
         return winRenderView(content, in: context)
+    }
+}
+
+extension ButtonStyleModifier: WinDescribable {
+    /// Lets the buttons inside stay on the narrow path (#79). The content is
+    /// described in the same environment it is rendered in.
+    public func winDescribeNode() -> Win32DescriptorNode {
+        let prev = getCurrentEnvironment()
+        var env = prev
+        env.buttonStyle = style
+        setCurrentEnvironment(env)
+        defer { setCurrentEnvironment(prev) }
+        return Win32DescriptorNode(
+            kind: .buttonStyle,
+            typeName: String(describing: Self.self),
+            props: .buttonStyle(style),
+            children: [winDescribeView(content)]
+        )
     }
 }
 
@@ -8560,7 +8966,9 @@ extension TextCaseView: WinRenderable {
 
 extension IdView: WinRenderable {
     public func winCreateWidget(in context: RenderContext) -> HWND? {
-        guard let hwnd = winRenderView(content, in: context) else { return nil }
+        guard let hwnd = withViewPathComponent(.explicit(AnyHashable(id)), {
+            winRenderView(content, in: context)
+        }) else { return nil }
         registerViewID(id, element: hwnd)
         return hwnd
     }
@@ -8744,9 +9152,11 @@ extension PositionView: WinRenderable {
 
 extension LayoutPriorityView: WinRenderable {
     public func winCreateWidget(in context: RenderContext) -> HWND? {
-        // Priority stored on modifier — layout engine can read during
-        // stack space distribution. Pass through for now.
-        winRenderView(content, in: context)
+        // A stack reads it when splitting its length (#138); wrappers
+        // around this view carry it up to the stack's own child.
+        let hwnd = winRenderView(content, in: context)
+        if let hwnd { setLayoutPriority(hwnd, priority) }
+        return hwnd
     }
 }
 
@@ -10234,8 +10644,8 @@ extension ViewList: WinRenderable {
         var y: Int32 = 0
         var maxW: Int32 = 0
 
-        for child in children {
-            if let hwnd = winRenderAnyView(child, in: childContext) {
+        for (path, child) in identifiedChildren(of: self) {
+            if let hwnd = withViewPath(path, { winRenderAnyView(child, in: childContext) }) {
                 var r = RECT()
                 GetWindowRect(hwnd, &r)
                 let w = r.right - r.left

@@ -4,6 +4,108 @@ import SwiftOpenUI
 import Observation
 #endif
 
+/// A host's view identities and lifecycle actions across its passes
+/// (#173). It outlives the host when the host belongs to a parent's pass:
+/// a parent's full rebuild recreates its stateful children's hosts, and the
+/// new host takes over the old one's lifecycle, so its views don't appear
+/// again.
+final class WebLifecycle {
+    let recorder = ViewPassRecorder()
+    let appearance = ViewAppearanceTracker()
+    /// UI-only widget state by identity (#175): a DisclosureGroup's
+    /// expansion, a ScrollView's offset.
+    let restorable = RestorableStateStore()
+    /// This view's own @State / @StateObject, carried across its parent's
+    /// rebuilds (RFC #37). Used when this lifecycle belongs to a stateful
+    /// child.
+    let childState = ChildStateSlot()
+    /// Lifecycles of the stateful children rendered in this host's passes.
+    var children: [ViewIdentity: WebLifecycle] = [:]
+
+    private func lifecycle(for identity: ViewIdentity) -> WebLifecycle {
+        if let existing = children[identity] { return existing }
+        let created = WebLifecycle()
+        children[identity] = created
+        return created
+    }
+
+    /// The lifecycle for the stateful child `view` at the current path, with
+    /// its state restored from the child this pass replaces (RFC #37); nil
+    /// outside this host's pass. A second child claiming the same identity
+    /// in one pass restores nothing.
+    func adoptChild<V: View>(_ view: V) -> WebLifecycle? {
+        guard let identity = recorder.record(V.self) else { return nil }
+        let child = lifecycle(for: identity)
+        if recorder.timesRecorded(identity) == 1 {
+            child.childState.adopt(view)
+        }
+        return child
+    }
+
+    /// Finish a pass: this host's actions, plus every view of a stateful
+    /// child that went away.
+    func commit(_ result: ViewPassResult) -> ViewAppearanceActions {
+        var actions = appearance.commit(result)
+        restorable.commit(result)
+        // Two children claimed one identity: neither restores next time.
+        for identity in result.collisions {
+            children[identity]?.childState.reset()
+        }
+        for identity in result.disappeared {
+            if let gone = children.removeValue(forKey: identity) {
+                actions.disappear += gone.teardown().disappear
+            }
+        }
+        return actions
+    }
+
+    /// Everything in this host and its stateful children disappears.
+    func teardown() -> ViewAppearanceActions {
+        var actions = appearance.teardown()
+        restorable.removeAll()
+        for child in children.values {
+            actions.disappear += child.teardown().disappear
+        }
+        children = [:]
+        return actions
+    }
+}
+
+/// Lifecycle actions waiting for the next frame, oldest pass first.
+private var _webQueuedAppearance: [ViewAppearanceActions] = []
+private var _webAppearanceFrameRequested = false
+/// One closure for every frame request, so nothing is retained per pass
+/// (a host's retained closures are released by its next rebuild, which
+/// may run first).
+private let _webAppearanceFrame = JSClosure { _ in
+    _webAppearanceFrameRequested = false
+    let queued = _webQueuedAppearance
+    _webQueuedAppearance = []
+    for actions in queued { actions.run() }
+    return .undefined
+}
+
+/// Run a pass's lifecycle actions on the next animation frame: after the
+/// new DOM is attached and the rebuild has restored scroll and focus.
+func webRunAppearanceActionsNextFrame(_ actions: ViewAppearanceActions) {
+    guard !actions.isEmpty else { return }
+    _webQueuedAppearance.append(actions)
+    guard !_webAppearanceFrameRequested else { return }
+    _webAppearanceFrameRequested = true
+    _ = JSObject.global.requestAnimationFrame!(_webAppearanceFrame)
+}
+
+/// Marks a host's container while a rebuild of it is scheduled, so code
+/// inside it can tell from the DOM that it is about to be rebuilt.
+let webRebuildScheduledAttribute = "data-rebuild-scheduled"
+
+/// True when a rebuild is scheduled for a host whose container holds
+/// `element` (or is it).
+func webRebuildPending(around element: JSValue) -> Bool {
+    guard element.closest.function != nil else { return false }
+    return element.closest("[\(webRebuildScheduledAttribute)]").object != nil
+}
+
 /// Web-specific ViewHost that manages a stable DOM container element.
 /// On state change, rebuilds the body and swaps children.
 /// Supports narrow mutation path for text/color in-place updates.
@@ -11,6 +113,8 @@ public class WebViewHost: AnyViewHost, DependencyTrackingHost {
     public var lastReadSet: Set<ObjectIdentifier>?
     public var lastInputSnapshot: [StorageSnapshot]?
     let container: JSValue
+    /// This host's view identities and lifecycle actions (#173).
+    let lifecycle: WebLifecycle
     let buildBody: () -> JSValue
     /// Describes the body as a descriptor tree without creating DOM elements.
     var describeBody: (() -> WebDescriptorNode)?
@@ -20,6 +124,17 @@ public class WebViewHost: AnyViewHost, DependencyTrackingHost {
     /// Retained JSClosure instances for event handlers and callbacks.
     /// Cleared at the start of each full rebuild.
     var retainedClosures: [JSClosure] = []
+    /// The stateful children's hosts built in this host's last pass. This
+    /// host owns them: its next pass replaces them, and the old ones are
+    /// released. Hosts built outside a pass (the app's root, content an
+    /// event handler builds) are retained globally (`_webRetainedHosts`).
+    private(set) var ownedChildren: [WebViewHost] = []
+    /// Set once a parent's pass has replaced this host. A released host
+    /// never rebuilds again; its closures may still run (an event on a
+    /// detached element, a frame callback), and do nothing harmful.
+    private(set) var isReleased = false
+    /// Hosts alive now, for the leak check (`debugHostCounts`).
+    private static var liveCount = 0
     /// Per-host slot table — isolates slot ownership so rebuilding
     /// one host does not invalidate slots for unrelated hosts.
     let slotTable = WebSlotTable()
@@ -36,7 +151,16 @@ public class WebViewHost: AnyViewHost, DependencyTrackingHost {
         return key
     }
 
-    private var scheduled = false
+    private var scheduled = false {
+        didSet {
+            guard scheduled != oldValue else { return }
+            if scheduled {
+                _ = container.setAttribute(webRebuildScheduledAttribute, "")
+            } else {
+                _ = container.removeAttribute(webRebuildScheduledAttribute)
+            }
+        }
+    }
     private var interactiveUpdateDepth = 0
     private var rebuildDeferredDuringInteraction = false
     var capturedEnvironment: EnvironmentValues
@@ -47,10 +171,57 @@ public class WebViewHost: AnyViewHost, DependencyTrackingHost {
     /// Animation from withAnimation() — one-shot, consumed during next rebuild.
     private var pendingAnimation: Animation?
 
-    public init(buildBody: @escaping () -> JSValue) {
+    public convenience init(buildBody: @escaping () -> JSValue) {
+        self.init(buildBody: buildBody, lifecycle: nil)
+    }
+
+    /// `lifecycle` is the parent pass's lifecycle for this view, so it
+    /// survives the parent rebuilding this host; nil for a host of its own.
+    /// Web never destroys a host of its own (they're retained for the
+    /// page's life), so its views never get a final teardown.
+    init(buildBody: @escaping () -> JSValue, lifecycle: WebLifecycle?) {
+        self.lifecycle = lifecycle ?? WebLifecycle()
         self.buildBody = buildBody
         self.capturedEnvironment = getCurrentEnvironment()
         self.container = document.createElement("div")
+        WebViewHost.liveCount += 1
+    }
+
+    deinit {
+        WebViewHost.liveCount -= 1
+    }
+
+    /// Adopt a host built in this host's pass.
+    func own(_ child: WebViewHost) {
+        ownedChildren.append(child)
+    }
+
+    /// This host was replaced: stop rebuilding, drop what it holds, and
+    /// release the hosts it owns. Idempotent.
+    func release() {
+        guard !isReleased else { return }
+        isReleased = true
+        scheduled = false
+        fullRebuildRequested = false
+        rebuildDeferredDuringInteraction = false
+        clear()
+        releaseOwnedChildren()
+    }
+
+    /// Release the hosts the last pass built; a new pass builds their
+    /// replacements.
+    private func releaseOwnedChildren() {
+        let old = ownedChildren
+        ownedChildren = []
+        for child in old { child.release() }
+    }
+
+    /// For the leak check: hosts retained by the page (globally or by an
+    /// owner), and hosts alive at all (a released host lives on until the
+    /// browser collects the closures that still reference it).
+    @_spi(Debug) public static var debugHostCounts: (retained: Int, live: Int) {
+        func count(_ host: WebViewHost) -> Int { 1 + host.ownedChildren.reduce(0) { $0 + count($1) } }
+        return (_webRetainedHosts.reduce(0) { $0 + count($1) }, liveCount)
     }
 
     /// Capture the current animation context (from a wrapping .animation()).
@@ -59,6 +230,7 @@ public class WebViewHost: AnyViewHost, DependencyTrackingHost {
     }
 
     public func scheduleRebuild() {
+        guard !isReleased else { return }
         // Capture animation token now — by the time the RAF callback fires,
         // withAnimation() will have restored TLS to nil.
         if let anim = getCurrentAnimation() {
@@ -82,6 +254,19 @@ public class WebViewHost: AnyViewHost, DependencyTrackingHost {
         _ = JSObject.global.requestAnimationFrame!(callback)
     }
 
+    /// Set by `scheduleFullRebuild()`: the next rebuild builds the body even
+    /// if no state it read changed.
+    private var fullRebuildRequested = false
+
+    /// Rebuild the whole body on the next frame, even if no state it read
+    /// changed: for a change kept outside tracked state, such as a
+    /// NavigationStack's remembered pages (#193).
+    func scheduleFullRebuild() {
+        guard !isReleased else { return }
+        fullRebuildRequested = true
+        scheduleRebuild()
+    }
+
     public func beginInteractiveUpdate() {
         interactiveUpdateDepth += 1
     }
@@ -89,7 +274,7 @@ public class WebViewHost: AnyViewHost, DependencyTrackingHost {
     public func endInteractiveUpdate() {
         guard interactiveUpdateDepth > 0 else { return }
         interactiveUpdateDepth -= 1
-        guard interactiveUpdateDepth == 0,
+        guard !isReleased, interactiveUpdateDepth == 0,
               rebuildDeferredDuringInteraction,
               !scheduled else { return }
 
@@ -111,6 +296,31 @@ public class WebViewHost: AnyViewHost, DependencyTrackingHost {
 
     public func suppressNextFocusRestore() {
         suppressFocusRestoreOnce = true
+    }
+
+    // MARK: - Pass (#173)
+
+    /// Hosts whose body is being built, innermost last. Unlike
+    /// `currentRebuilding`, which event handlers also set, this holds a
+    /// host only while its body is built.
+    private static var building: [WebViewHost] = []
+
+    /// The host whose body is being built, if any.
+    static var currentBuilding: WebViewHost? { building.last }
+
+    /// Start a full body build as one pass: views rendered in it register
+    /// their identity and lifecycle actions with this host.
+    func beginPass() {
+        WebViewHost.building.append(self)
+        lifecycle.recorder.beginPass()
+    }
+
+    /// Finish the pass once the body's DOM is built and attached; its
+    /// actions run on the next frame.
+    func endPass() {
+        if WebViewHost.building.last === self { WebViewHost.building.removeLast() }
+        let actions = lifecycle.commit(lifecycle.recorder.endPass())
+        webRunAppearanceActionsNextFrame(actions)
     }
 
     /// Build the body with observation tracking for @Observable support.
@@ -140,6 +350,8 @@ public class WebViewHost: AnyViewHost, DependencyTrackingHost {
 
     func rebuild() {
         scheduled = false
+        // Replaced by its parent's pass: its DOM is gone.
+        guard !isReleased else { return }
 
         // --- Narrow mutation path: try text/color in-place update ---
         /*
@@ -183,9 +395,12 @@ public class WebViewHost: AnyViewHost, DependencyTrackingHost {
         pendingAnimation = nil
         let suppressFocus = suppressFocusRestoreOnce
         suppressFocusRestoreOnce = false
+        let forceFull = fullRebuildRequested
+        fullRebuildRequested = false
 
-        // Phase 7: skip body evaluation if no storage was mutated since last render
-        if let snapshot = lastInputSnapshot,
+        // Phase 7: skip body evaluation if no storage was mutated since last
+        // render, unless a full rebuild was asked for.
+        if !forceFull, let snapshot = lastInputSnapshot,
            inputsUnchanged(snapshot: snapshot) {
             return
         }
@@ -197,11 +412,13 @@ public class WebViewHost: AnyViewHost, DependencyTrackingHost {
             }
         }
 
-        // --- Focus: save input state before DOM teardown ---
+        // --- Focus: save before DOM teardown ---
         let focusSnapshot = webSaveFocusState(in: container)
 
-        // Release old state before new render pass to free memory
+        // Release old state before new render pass to free memory, and the
+        // children's hosts the last pass built; this pass builds new ones.
         clear()
+        releaseOwnedChildren()
 
         // Prepare sheet transition tracking for this render pass
         previousSheetState = currentSheetState
@@ -224,6 +441,7 @@ public class WebViewHost: AnyViewHost, DependencyTrackingHost {
             resetOnChangeTracking()
             // ID registry not cleared — global, overwrite + liveness handles stale entries
             beginDependencyTracking()
+            beginPass()
             let element = buildBodyWithTracking()
             if let tracking = endDependencyTracking() {
                 lastReadSet = tracking.readSet
@@ -232,7 +450,15 @@ public class WebViewHost: AnyViewHost, DependencyTrackingHost {
             setCurrentEnvironment(previousEnv)
 
             _ = container.appendChild(element)
+            webAdoptFlexRoot(container, child: element)
+            endPass()
         }
+
+        // --- Scroll: restore the offsets this pass's ScrollViews stored
+        // (#175) once the new DOM is in place, before focus (which keeps
+        // them, as the focused input was in view). A ScrollViewReader
+        // scrollTo made while building runs a frame later, so it wins.
+        webApplyScrollRestores()
 
         // --- Focus: restore input state after new DOM is in place ---
         // suppressFocus was consumed before Phase 7 early return (same
@@ -424,6 +650,102 @@ private func webCollectAnimatableWrappersRecursive(
     }
 }
 
+// MARK: - Scroll offset preservation (#175)
+
+/// A ScrollView's offset, kept in its host's `RestorableStateStore` under
+/// the ScrollView's identity. Its "scroll" event writes it through.
+struct WebScrollOffset: Equatable {
+    let x: Double
+    let y: Double
+}
+
+/// The offset to store for a ScrollView scrolled to (x, y): nil at the
+/// start, which needs no restore.
+func webStoredScrollOffset(x: Double, y: Double) -> WebScrollOffset? {
+    x == 0 && y == 0 ? nil : WebScrollOffset(x: x, y: y)
+}
+
+/// Whether restoring `wanted` must try again on the next frame: the
+/// element isn't in the page yet, or its content isn't laid out and the
+/// browser clamped the offset.
+func webScrollRestoreNeedsRetry(connected: Bool, wanted: WebScrollOffset, actual: WebScrollOffset) -> Bool {
+    !connected || abs(actual.x - wanted.x) > 1 || abs(actual.y - wanted.y) > 1
+}
+
+/// ScrollViews rendered in a pass with a stored offset, waiting for their
+/// DOM to be in place. Each gets one more try on the next frame.
+private var _webPendingScrollRestores: [(element: JSValue, offset: WebScrollOffset, isRetry: Bool)] = []
+private var _webScrollRestoreFrameRequested = false
+private let _webScrollRestoreFrame = JSClosure { _ in
+    _webScrollRestoreFrameRequested = false
+    webApplyScrollRestores()
+    return .undefined
+}
+
+private func webRequestScrollRestoreFrame() {
+    guard !_webScrollRestoreFrameRequested else { return }
+    _webScrollRestoreFrameRequested = true
+    _ = JSObject.global.requestAnimationFrame!(_webScrollRestoreFrame)
+}
+
+/// Restore `offset` into a ScrollView element built in this pass. A host's
+/// rebuild applies it once its new DOM is attached; anything left (a pass
+/// outside a rebuild, content not laid out) is applied on the next frame.
+func webQueueScrollRestore(_ element: JSValue, _ offset: WebScrollOffset) {
+    _webPendingScrollRestores.append((element, offset, false))
+    webRequestScrollRestoreFrame()
+}
+
+/// Keep a scrolling element's offset across its host's rebuilds (#175):
+/// restore the offset stored under `identity()`, and write the offset
+/// through under `identity()` on every "scroll". `identity` is read each
+/// time, so a container showing one of several pages (a TabView) keeps an
+/// offset per page. Each element of a ScrollView, a List and a TabView's
+/// content area goes through here.
+func webKeepScrollOffset(_ element: JSValue, in store: RestorableStateStore,
+                         identity: @escaping () -> ViewIdentity?) {
+    if let offset = store.value(WebScrollOffset.self, for: identity()) {
+        webQueueScrollRestore(element, offset)
+    }
+    let handler = webMakeClosure { _ in
+        store.set(webStoredScrollOffset(x: element.scrollLeft.number ?? 0,
+                                        y: element.scrollTop.number ?? 0), for: identity())
+        return .undefined
+    }
+    _ = element.addEventListener("scroll", handler)
+}
+
+/// Keep the offset of `element`, rendered for a view of type `V`, under
+/// that view's identity. Inside a host's pass only: a view that went away
+/// (hidden, then shown) starts at the top. Outside a pass (content an
+/// event handler builds) nothing is kept; no host rebuild rebuilds such
+/// content in place.
+func webKeepScrollOffset<V>(_ element: JSValue, of type: V.Type) {
+    guard let lifecycle = WebViewHost.currentBuilding?.lifecycle,
+          let identity = lifecycle.recorder.record(type) else { return }
+    webKeepScrollOffset(element, in: lifecycle.restorable) { identity }
+}
+
+/// Apply the queued restores; keep the ones to retry on the next frame.
+func webApplyScrollRestores() {
+    let pending = _webPendingScrollRestores
+    _webPendingScrollRestores = []
+    for entry in pending {
+        let connected = entry.element.isConnected.boolean == true
+        if connected {
+            entry.element.scrollLeft = .number(entry.offset.x)
+            entry.element.scrollTop = .number(entry.offset.y)
+        }
+        let actual = WebScrollOffset(x: entry.element.scrollLeft.number ?? 0,
+                                     y: entry.element.scrollTop.number ?? 0)
+        if !entry.isRetry,
+           webScrollRestoreNeedsRetry(connected: connected, wanted: entry.offset, actual: actual) {
+            _webPendingScrollRestores.append((entry.element, entry.offset, true))
+        }
+    }
+    if !_webPendingScrollRestores.isEmpty { webRequestScrollRestoreFrame() }
+}
+
 // MARK: - Focus state preservation
 
 /// Snapshot of the focused element's identity and selection state.
@@ -564,19 +886,32 @@ public func webRenderStatefulView<V: View>(_ view: V) -> JSValue {
     // Install mutation hooks on first use
     webInstallMutationHooks()
 
-    let host = WebViewHost {
+    // Inside a parent's pass, take over this view's lifecycle from the
+    // host the parent's last pass built, so a parent rebuild doesn't make
+    // this view's contents appear again (#173), and restore this view's
+    // @State / @StateObject from the view it replaces, by identity (RFC #37).
+    // Before installState, which wires the restored storages to the new host.
+    let parent = WebViewHost.currentBuilding
+    let lifecycle = parent?.lifecycle.adoptChild(view)
+    let host = WebViewHost(buildBody: {
         webRenderView(mutableView.body)
-    }
+    }, lifecycle: lifecycle)
     host.describeBody = {
         webDescribeView(mutableView.body)
     }
     installState(mutableView, host: host)
     host.captureAnimation()
 
-    // Retain the host so it survives beyond this function.
-    // Without this, the host is deallocated and scheduleRebuild
-    // (via requestAnimationFrame) finds a nil weak self.
-    _webRetainedHosts.append(host)
+    // Retain the host so it survives beyond this function (scheduleRebuild's
+    // frame callback holds it weakly). Built in a parent's pass, the parent
+    // owns it and releases it when its next pass replaces it. Otherwise
+    // (the app's root, content an event handler builds) it's retained for
+    // the page's life.
+    if let parent {
+        parent.own(host)
+    } else {
+        _webRetainedHosts.append(host)
+    }
 
     // Initial render — set currentRebuilding so child views (e.g. Slider)
     // can find their containing host for interactive update hooks.
@@ -586,12 +921,15 @@ public func webRenderStatefulView<V: View>(_ view: V) -> JSValue {
         resetOnChangeTracking()
         // ID registry not cleared — global, overwrite + liveness handles stale entries
         beginDependencyTracking()
+        host.beginPass()
         let element = host.buildBodyWithTracking()
         if let tracking = endDependencyTracking() {
             host.lastReadSet = tracking.readSet
             host.lastInputSnapshot = tracking.snapshots
         }
         _ = host.container.appendChild(element)
+        webAdoptFlexRoot(host.container, child: element)
+        host.endPass()
 
         // Capture initial descriptor state for narrow mutation path
         /* Temporarily disabled to isolate OOM

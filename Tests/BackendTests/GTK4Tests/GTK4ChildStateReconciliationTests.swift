@@ -6,23 +6,33 @@ import CGTKBridge
 
 /// A nested stateful child in the shape that caused the librano runaway
 /// `.task` loop: a child view whose `@State` guard must survive its
-/// PARENT host's rebuild. Before positional child-state reconciliation,
-/// every parent rebuild constructed a fresh `StateStorage` (guard reset),
-/// so guarded once-only work re-fired on every rebuild.
+/// PARENT host's rebuild. Without child-state reconciliation, every parent
+/// rebuild constructed a fresh `StateStorage` (guard reset), so guarded
+/// once-only work re-fired on every rebuild. Since RFC #37 step 3 the state
+/// is kept by view identity (ChildStateSlot), not by render position.
 private struct GuardedChild: View {
     @State private var hasStarted = false
     var body: some View {
-        Text(hasStarted ? "started" : "idle")
+        ChildProbe.guarded = $hasStarted
+        return Text(hasStarted ? "started" : "idle")
     }
 }
 
-/// Same-typed stateful siblings for the positional-identity hazard test.
+/// Same-typed stateful siblings.
 private struct TaggedChild: View {
     let tag: String
     @State private var value = 0
     var body: some View {
-        Text("\(tag):\(value)")
+        ChildProbe.tagged[tag] = $value
+        return Text("\(tag):\(value)")
     }
+}
+
+/// The latest rendered child's bindings, by child.
+private enum ChildProbe {
+    nonisolated(unsafe) static var guarded: Binding<Bool>?
+    nonisolated(unsafe) static var tagged: [String: Binding<Int>] = [:]
+    static func reset() { guarded = nil; tagged = [:] }
 }
 
 final class GTK4ChildStateReconciliationTests: XCTestCase {
@@ -31,6 +41,11 @@ final class GTK4ChildStateReconciliationTests: XCTestCase {
         if gtk_is_initialized() == 0 {
             _ = gtk_init_check()
         }
+    }
+
+    override func setUp() {
+        super.setUp()
+        ChildProbe.reset()
     }
 
     /// Regression test for the runaway-`.task` bug: a nested stateful
@@ -49,41 +64,31 @@ final class GTK4ChildStateReconciliationTests: XCTestCase {
         GTKViewHost.setCurrentRebuilding(previousHost)
         gtk_box_append(boxPointer(host.container), widgetFromOpaque(widget))
 
-        // The parent host cached the child's storage positionally.
-        XCTAssertEqual(host.childStateCache.count, 1)
-        let storageBefore = try XCTUnwrap(
-            host.childStateCache["0:GuardedChild"]?.first as? StateStorage<Bool>)
-        XCTAssertFalse(storageBefore.value)
         XCTAssertEqual(labelTexts(in: host.container), ["idle"])
 
         // Simulate the guarded work's first firing (task sets its flag) …
-        storageBefore.setValue(true)
+        try XCTUnwrap(ChildProbe.guarded).wrappedValue = true
 
         // … then a full parent rebuild (what reset the guard pre-fix).
         host.rebuild()
 
         // The freshly constructed child must have the restored value: the
         // guard stays latched, and the rendered output reflects it.
-        let storageAfter = try XCTUnwrap(
-            host.childStateCache["0:GuardedChild"]?.first as? StateStorage<Bool>)
-        XCTAssertTrue(storageAfter.value, "child @State was reset by parent rebuild")
+        XCTAssertEqual(ChildProbe.guarded?.wrappedValue, true, "child @State was reset by parent rebuild")
         XCTAssertEqual(labelTexts(in: host.container), ["started"])
     }
 
-    /// Documents the positional-identity limitation (NOT full SwiftUI
-    /// structural identity): when same-typed stateful siblings swap render
-    /// order, state follows the POSITION, migrating between them. ForEach
-    /// ids are not consulted. If this test starts failing because identity
-    /// became structural, that's an upgrade — rewrite the expectation.
-    func testSameTypedSiblingReorderMigratesStateByPosition() throws {
+    /// Keyed rows keep their own state when reordered: identity includes
+    /// the ForEach element id, so state follows the row, not the position.
+    /// (Before RFC #37 step 3 it stayed at the position: "B:7", "A:0".)
+    func testSameTypedKeyedSiblingReorderKeepsStateWithItsRow() throws {
         try requireGTK()
 
         var swapped = false
         let host = GTKViewHost(buildBody: {
             let tags = swapped ? ["B", "A"] : ["A", "B"]
             return gtkRenderView(VStack {
-                TaggedChild(tag: tags[0])
-                TaggedChild(tag: tags[1])
+                ForEach(tags, id: \.self) { tag in TaggedChild(tag: tag) }
             })
         })
 
@@ -95,23 +100,20 @@ final class GTK4ChildStateReconciliationTests: XCTestCase {
 
         XCTAssertEqual(labelTexts(in: host.container), ["A:0", "B:0"])
 
-        // Give position 0 (currently tagged "A") a distinctive value.
-        let position0 = try XCTUnwrap(
-            host.childStateCache["0:TaggedChild"]?.first as? StateStorage<Int>)
-        position0.setValue(7)
+        // Give row "A" a distinctive value.
+        try XCTUnwrap(ChildProbe.tagged["A"]).wrappedValue = 7
 
-        // Swap the siblings and rebuild the parent.
+        // Swap the rows and rebuild the parent.
         swapped = true
         host.rebuild()
 
-        // Positional keying: the value stays at position 0, now tagged "B".
         XCTAssertEqual(
-            labelTexts(in: host.container), ["B:7", "A:0"],
-            "state is keyed by position + type; a same-typed reorder migrates it")
+            labelTexts(in: host.container), ["B:0", "A:7"],
+            "state is keyed by identity; a keyed reorder keeps it with its row")
     }
 
     /// Mismatched type at the same position must fail open (no restore,
-    /// no crash) — the cache skips rather than corrupts.
+    /// no crash): the identity includes the type.
     func testTypeChangeAtSamePositionSkipsRestore() throws {
         try requireGTK()
 
@@ -128,15 +130,14 @@ final class GTK4ChildStateReconciliationTests: XCTestCase {
         GTKViewHost.setCurrentRebuilding(previousHost)
         gtk_box_append(boxPointer(host.container), widgetFromOpaque(widget))
 
-        (host.childStateCache["0:GuardedChild"]?.first as? StateStorage<Bool>)?
-            .setValue(true)
+        try XCTUnwrap(ChildProbe.guarded).wrappedValue = true
 
         useGuarded = false
         host.rebuild()
 
         // Different type at position 0 → fresh default state, no crash.
         XCTAssertEqual(labelTexts(in: host.container), ["T:0"])
-        XCTAssertNotNil(host.childStateCache["0:TaggedChild"])
+        XCTAssertEqual(ChildProbe.tagged["T"]?.wrappedValue, 0)
     }
 }
 

@@ -21,6 +21,255 @@ backend.
 
 ---
 
+## 2026-12-04 — Coordinator — view identity, appearance, widget state and child state (RFC #37)
+
+- **Shared surface (core, `Sources/SwiftOpenUI/State/`):**
+  - `ViewIdentity` / `ViewPath` / `ViewPassRecorder` (#177). `ViewList`
+    keeps its children's paths, and `identifiedChildren(of:)` exposes them.
+  - `ViewAppearanceTracker` (#178).
+  - `RestorableStateStore` (#186).
+  - `ChildStateSlot` and `ViewPassRecorder.timesRecorded(_:)` (#190).
+  - `StateObjectStorage.restoreValue` now takes over the previous object, and
+    `AnyPublishedStorage.removeObserver(token:)` is new (#190).
+  - `TaskModifierView` cancels its task on disappear (#202).
+  - `ViewAppearanceActions.init()` (#202).
+- **Impact:** every backend renders children at their identity path, runs
+  each full body build as a pass, fires `onAppear` / `onDisappear` by
+  identity, and keeps child `@State` / `@StateObject` and UI-only widget
+  state across parent rebuilds. Win32, GTK4, Web and Android all adopted it
+  (#179, #180, #185, #191, #195, #197, #199, #204). This closes the
+  2026-07-10 reconciliation item below.
+- **A backend that adds a container** must render each child at its own path
+  (`withViewPathComponent`); otherwise same-type siblings share one identity
+  and lose their state.
+- **Ping:** coordinator (core); the backend owner for its adoption.
+- **Refs:** `docs/proposals/child-state-reconciliation.md`,
+  `docs/proposals/rebuild-appearance-and-expansion.md`; #173, #175, #181,
+  #192, #201 (all closed).
+
+## 2026-12-02 — Windows (Win32) — AnyView described as the view it wraps
+
+- **Shared surface:** the Win32 descriptor tree. Core is unchanged. `AnyView`
+  is now `WinDescribable` and is described as its wrapped view; it was an
+  undescribed leaf, which rejected the narrow path for its whole host.
+- **Impact:** #78 proposal B, everywhere `AnyView` is used, not only in
+  button labels. A text inside `AnyView` now updates in place (it was
+  recreated), and a press held on a button with an `AnyView` label is kept
+  (0 of 3 rounds before, 3 of 3 after). A changed wrapped type or content
+  still rebuilds. **Backends differ here:** GTK4 records only the wrapped
+  type (`AnyView<T>`), so it still rebuilds on a content change. Both are
+  correct; RFC #59 question 2 asks whether GTK4 should follow. Web: not
+  affected.
+- **Ping:** Windows (Win32); Linux (GTK4) for RFC #59 question 2.
+- **Refs:** issue #78; RFC #59; `Win32NarrowPathChecksTests` (AnyView section).
+
+## 2026-12-02 — Windows (Win32) — decoded images in button labels compared by value
+
+- **Shared surface:** the Win32 narrow path's leaf values (`winLeafValue`).
+  Core is unchanged. An `Image(decoded:)` is now recorded by its size,
+  format, byte count and a hash of every pixel byte, so a button label that
+  contains one can be compared by value.
+- **Impact:** #78 proposal C. Such a label rebuilt its host on every change
+  and lost a held press (0 of 3 rounds); it is now kept (3 of 3), and a
+  change in the last byte of the pixels still rebuilds the button.
+  `Data.hashValue` was measured on Win32 (Swift 6.2.4) to cover only a prefix
+  of the bytes (a change at byte 100 of 4 MB went unnoticed), so it isn't
+  used; a control run with it fails the changed-pixels test. A full hash
+  costs about 1.1 ms per 4 MB, on every describe. Win32 still draws a
+  placeholder for decoded images, so the visible output is unchanged.
+  **GTK4:** `gtkLeafValue` still returns nil for `.decoded` (same gap); if it
+  adopts this, hash every byte, not `Data.hashValue`. Web: not affected.
+- **Ping:** Windows (Win32); Linux (GTK4) for the matching gap.
+- **Refs:** issue #78; `Win32NarrowPathChecksTests` (decoded image section).
+
+## 2026-12-02 — Windows (Win32) — button labels with a child host compared by value
+
+- **Shared surface:** the Win32 narrow path's button-label comparison
+  (`winLabelIsComparedByValue`). Core is unchanged. A view with its own state
+  in a button label (`.childHost`) is now compared by its inputs
+  (`winInputSignature`), like the rest of the label, instead of making the
+  label uncomparable.
+- **Impact:** #78 proposal A. A label made only of a child host was already
+  kept (it counts as fully described). A label that also needs comparing by
+  value, e.g. an `Image` beside the child host, rebuilt its host on every
+  change and lost a held press (0 of 3 rounds); it is now kept (3 of 3). A
+  changed input still rebuilds, and the child's own state change resizes the
+  kept button to match a fresh render. `AnyView` and decoded images are
+  unchanged (#78 B, C). GTK4/Web: not affected.
+- **Ping:** Windows (Win32).
+- **Refs:** issue #78; RFC #73; `Win32NarrowPathChecksTests` (#78 section).
+
+## 2026-12-02 — Windows (Win32) — focused button found by its label after a full rebuild
+
+- **Shared surface:** the Win32 view-host's focus restore after a full rebuild
+  (`saveInputState`/`restoreFocus`). Core is unchanged. A focused button is
+  now found again by its label text (`winButtonLabelText`: a flat button's
+  title, or the texts in a custom label) and which of the same-labelled
+  buttons it is. Other controls, and buttons whose label changed, still use
+  window class and index.
+- **Impact:** answers RFC #73 open question 4 (#81). Focus already survived a
+  plain full rebuild. When a control of the same class was inserted before the
+  focused button, focus moved to the wrong button (`B` → `A`); it now stays on
+  `B`, for flat and custom-label buttons. A descriptor-identity key was tried
+  and rejected: a false `if` adds no child to the description, so paths shift.
+  Web: not checked.
+- **Ping:** Windows (Win32).
+- **Refs:** issue #81; RFC #73; `Win32FocusAcrossRebuildTests`.
+
+## 2026-12-02 — Windows (Win32) — child host boundaries; drags hold every host
+
+- **Shared surface:** the Win32 narrow path and interaction deferral
+  (view-host behavior). Core is unchanged.
+  - **Child hosts:** a view with its own state, inside another host's body, is
+    now described as one `.childHost` node carrying the signature of what its
+    parent passes in (`winInputSignature`), not by its body. Slot capture stops
+    at nested host containers.
+  - **Drags:** a dragged slider holds back full rebuilds in every host from
+    itself to the root, not only the nearest one.
+- **Impact:**
+  - **Fixes a regression from #75 and #77:** a parent's narrow pass described
+    a child host's body from a fresh copy with detached `@State`, then
+    installed that copy's button actions and slider bindings on the child's
+    live controls. The child's button then wrote nowhere (`c0` stayed `c0`),
+    and its shown state was reset (`c1` → `c0`).
+  - **Changed inputs:** a parent input that changes now rebuilds the parent,
+    recreating the child with it. Inputs that can't be compared (a closure,
+    an `ObservedObject`) always rebuild.
+  - **Fixes #80:** a slider dragged in a child host survives the parent's full
+    rebuild, which runs on release.
+  - **Web:** not checked. GTK4 skips nested stateful views' buttons for the
+    same reason (RFC #59, section 3).
+- **Ping:** Windows (Win32).
+- **Refs:** issue #80; RFC #73; RFC #59 section 4; `Win32ChildHostBoundaryTests`.
+
+## 2026-12-02 — Windows (Win32) — .buttonStyle() and .disabled() described
+
+- **Shared surface:** the Win32 narrow path (view-host behavior). Core is
+  unchanged. `ButtonStyleModifier` and `DisabledView` now have Win32
+  descriptors (`.buttonStyle`, `.disabled`), with their style or flag as a
+  property and their content described in the same environment it is
+  rendered in. Neither creates an HWND, so slot capture and layout are
+  unaffected.
+- **Impact:** buttons inside them stay on the narrow path, so a press held
+  across an update survives (0 of 3 → 3 of 3), and a disabled button beside
+  changing text is kept, still disabled. A changed style or flag has no update
+  intent yet, so it rebuilds the host. Web: not checked.
+- **Ping:** Windows (Win32).
+- **Refs:** issue #79; RFC #73; `Win32NarrowPathChecksTests`.
+
+## 2026-12-02 — Windows (Win32) — interactions defer only full rebuilds
+
+- **Shared surface:** the Win32 view-host's interaction deferral
+  (`beginInteractiveUpdate`/`endInteractiveUpdate`). Core is unchanged.
+  Rebuilds are no longer held back during an interaction: what the narrow
+  path can apply in place runs, and only a full rebuild, which would destroy
+  the control being used, waits for the end of the interaction. A deferred
+  rebuild triggered by `@Observable` keeps its observation flag, so it isn't
+  skipped as "inputs unchanged". The slider's value is now applied in place
+  (`sliderValue` passes the host gate), except while it's being dragged, and
+  every narrow pass installs its current binding. RFC #73, step 4; GTK4's
+  drag exception (#60) solves the same problem differently.
+- **Impact:** text beside a dragged slider keeps updating (check B: frozen at
+  "tick 0" → "tick 12" during the drag), and the slider is kept across the
+  drag and its release. A slider value set from code is updated without a
+  rebuild. Still deferred: a change needing a full rebuild (an opaque node,
+  `@Observable`). A parent host's full rebuild can still destroy a slider
+  dragged in a child host, as before. Web: not checked.
+- **Ping:** Windows (Win32).
+- **Refs:** RFC #73; `Win32NarrowPathChecksTests`.
+
+## 2026-12-02 — Windows (Win32) — button labels compared by value
+
+- **Shared surface:** the Win32 narrow path (view-host behavior). Core is
+  unchanged. A custom button label that isn't fully described is compared by
+  a signature of its structure and recorded values (`winStructure`,
+  `winLabelIsComparedByValue`), as GTK4 does since #66, #68 and #69. An
+  `Image` is recorded by its symbol or file path, scale and resizability; a
+  `Label` by its title and icon.
+- **Impact:** a button labelled with, for example, `Image(systemName:)` keeps
+  its HWND across updates elsewhere in its host, so a press held on it
+  survives (0 of 3 → 3 of 3). A changed icon or title still rebuilds it. Still
+  rebuilt on any change: labels with a view that has its own state, a decoded
+  image, an `AnyView`, or a slider or button inside; and buttons inside
+  `.buttonStyle()` or `.disabled()`. A file edited on disk under the same path
+  isn't noticed. Web: not checked.
+- **Ping:** Windows (Win32).
+- **Refs:** RFC #73 (step 3 follow-up); `Win32NarrowPathChecksTests`.
+
+## 2026-12-02 — Windows (Win32) — buttons refreshed in place
+
+- **Shared surface:** the Win32 narrow path (view-host behavior). Core is
+  unchanged. `Button` now has a Win32 descriptor (`.button`): a plain `Text`
+  label is its title, any other label is described as children. Every narrow
+  pass installs the current action on each kept button, and a changed title
+  in place. This is RFC #73 step 3, the Win32 counterpart of GTK4's #61.
+- **Impact:** a host containing a button no longer rebuilds on every change,
+  so a press held across an update survives (check B: 0 of 3 → 3 of 3, #72).
+  Check A stays correct, now with the button HWND kept. Still rebuilt: labels
+  the descriptor can't see into (an `Image`, a nested stateful view, a
+  `.buttonStyle()` or `.disabled()` wrapper). A slider drag still freezes the
+  rest of its host until release (RFC #73 step 4). Keyboard shortcuts now run
+  the button's current action. Web: not checked.
+- **Ping:** Windows (Win32).
+- **Refs:** issue #72; RFC #73; `Win32NarrowPathChecksTests`.
+
+## 2026-12-02 — Windows (Win32) — layouts follow children that change size; GTK4 checks run
+
+- **Shared surface:** the Win32 counterpart of the 2026-12-01 GTK4 entry. Core
+  is unchanged; the shared layout functions are still called as before. Win32
+  containers now record a child's new natural size and lay out again when it
+  changes (`winPropagateNaturalSize`, `Win32NaturalSize.swift`), after an
+  in-place text update or a child host's full rebuild.
+- **Impact:** answers RFC #59, question 5, for Win32. The checks in
+  `docs/issues/win32-narrow-path-checks-from-gtk4.md` were run on `develop` @
+  `d48892b`:
+  - **Check 1 (layouts, #62's table):** reproduced in all four rows, including
+    a child host's full rebuild (#71). Fixed here: every row now matches a fresh
+    render.
+  - **Check A (stale button label or action, #58):** doesn't reproduce. A host
+    with a `Button` always takes the full rebuild.
+  - **Check B (interaction):** a press held across an update is lost, 0 of 3
+    (#72, open). A slider drag survives, but its host's other content is frozen
+    until release.
+  - **Web:** not checked.
+  - **Tests that catch it:** `Win32NarrowPathChecksTests`; the held-press test
+    is skipped until #72.
+- **Direction:** RFC #73 proposes adopting RFC #59's contract for Win32: these
+  layouts first, then buttons refreshed in place for #72.
+- **Ping:** Windows (Win32).
+- **Refs:** issues #71, #72; RFC #73.
+
+## 2026-12-01 — Linux (GTK4) — layouts follow children that change size in place
+
+- **Shared surface:** cross-cutting behavior of `HStack`, `ZStack` and
+  `.frame`. The shared layout functions in `Sources/SwiftOpenUI/Layout/`
+  (`computeHStackLayout`, `computeZStackLayout`, `computeFrameLayout`) are
+  unchanged. GTK4 now calls them on every layout pass
+  (`gtkComputedLayoutContainer` in `GTKRenderer.swift`) instead of once when
+  the container is built.
+- **Impact:** a layout computed once from its children's sizes keeps that
+  geometry when a child changes size in place, as after an update that
+  rewrites a label's text without rebuilding the view. On GTK4, text overlapped
+  its neighbour or left its frame (measurements in #62).
+  - **Win32:** its shared `HStack` path places children from natural sizes
+    measured when built (`info.naturalSizes`, `WinRenderer.swift`), which looks
+    like the same pattern. It matters only where Win32 changes a child's size
+    without rebuilding the stack, as its in-place update path may. This is from
+    reading; Win32 was not run. Check it with #62's table:
+    `HStack { Text(t); Text("END") }`, `t` changing from "i" to twelve W's.
+  - **Web:** not checked.
+  - **Tests that catch it:** `GTK4LayoutRecomputeTests`, which compare every
+    label's frame after an in-place change with a fresh render.
+- **Related, same backends:** GTK4's in-place update also kept stale button
+  labels and actions (#58, fixed by #61, #66, #68, #69). Win32 and Web have
+  their own descriptor trees and in-place update paths. RFC #59, question 5,
+  asks whether they share that bug.
+- **Win32 checks:** `docs/issues/win32-narrow-path-checks-from-gtk4.md`
+  has views to run, GTK4's numbers to compare against, and what reading
+  suggests for Win32.
+- **Ping:** Linux (GTK4).
+- **Refs:** issue #62, PR #64.
+
 ## 2026-10-16 — Linux (GTK4) — lazily built rows keep the list's render context
 
 - **Shared surface:** cross-cutting behavior of lazy containers (`List` over

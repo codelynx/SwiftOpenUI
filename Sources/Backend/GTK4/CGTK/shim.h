@@ -167,6 +167,10 @@ gtk_swift_scrolled_window_configure_clip(GtkWidget *scrolled,
     GtkScrolledWindow *window = GTK_SCROLLED_WINDOW(scrolled);
     gtk_scrolled_window_set_policy(window, GTK_POLICY_EXTERNAL, GTK_POLICY_EXTERNAL);
     gtk_scrolled_window_set_has_frame(window, FALSE);
+    // Clear the maximums first: a minimum above the current maximum is
+    // rejected when an existing clip grows.
+    gtk_scrolled_window_set_max_content_width(window, -1);
+    gtk_scrolled_window_set_max_content_height(window, -1);
     gtk_scrolled_window_set_min_content_width(window, width);
     gtk_scrolled_window_set_min_content_height(window, height);
     gtk_scrolled_window_set_max_content_width(window, width);
@@ -178,6 +182,66 @@ gtk_swift_scrolled_window_configure_clip(GtkWidget *scrolled,
 static inline void
 gtk_swift_scrolled_window_set_child(GtkWidget *scrolled, GtkWidget *child) {
     gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(scrolled), child);
+}
+
+// A scrolled window that clips `child` to width x height. The child is put in
+// an explicit viewport, which scrolls a focused descendant into view.
+static inline GtkWidget *
+gtk_swift_clip_window_new(GtkWidget *child, int width, int height) {
+    GtkWidget *scrolled = gtk_scrolled_window_new();
+    gtk_swift_scrolled_window_configure_clip(scrolled, width, height);
+    GtkWidget *viewport = gtk_viewport_new(NULL, NULL);
+    gtk_viewport_set_child(GTK_VIEWPORT(viewport), child);
+    gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(scrolled), viewport);
+    return scrolled;
+}
+
+// Once the clip window's viewport has been laid out, scroll the window's
+// focus widget into view if it is inside. A viewport scrolls to a newly
+// focused child itself, but not to one that had focus before the viewport
+// was laid out. Gives up after 60 frames without a size.
+static gboolean
+gtk_swift_clip_window_reveal_tick(GtkWidget *viewport, GdkFrameClock *clock, gpointer data) {
+    (void)clock;
+    guint *frames = data;
+    if (gtk_widget_get_width(viewport) <= 0 || gtk_widget_get_height(viewport) <= 0) {
+        return ++*frames < 60 ? G_SOURCE_CONTINUE : G_SOURCE_REMOVE;
+    }
+    GtkRoot *root = gtk_widget_get_root(viewport);
+    GtkWidget *focus = root ? gtk_root_get_focus(root) : NULL;
+    if (focus && gtk_widget_is_ancestor(focus, viewport)) {
+        gtk_viewport_scroll_to(GTK_VIEWPORT(viewport), focus, NULL);
+    }
+    return G_SOURCE_REMOVE;
+}
+
+static inline void
+gtk_swift_clip_window_reveal_focus(GtkWidget *scrolled) {
+    GtkWidget *viewport = gtk_scrolled_window_get_child(GTK_SCROLLED_WINDOW(scrolled));
+    if (viewport == NULL) return;
+    gtk_widget_add_tick_callback(viewport, gtk_swift_clip_window_reveal_tick,
+                                 g_new0(guint, 1), g_free);
+}
+
+// Take `child` out of its parent, whether a box or a viewport.
+static inline void
+gtk_swift_detach_child(GtkWidget *child) {
+    GtkWidget *parent = gtk_widget_get_parent(child);
+    if (parent == NULL) return;
+    if (GTK_IS_VIEWPORT(parent)) {
+        gtk_viewport_set_child(GTK_VIEWPORT(parent), NULL);
+    } else if (GTK_IS_BOX(parent)) {
+        gtk_box_remove(GTK_BOX(parent), child);
+    } else {
+        gtk_widget_unparent(child);
+    }
+}
+
+// The focus widget of the window `widget` is in, or NULL.
+static inline GtkWidget *
+gtk_swift_root_focus(GtkWidget *widget) {
+    GtkRoot *root = gtk_widget_get_root(widget);
+    return root ? gtk_root_get_focus(root) : NULL;
 }
 
 // --- Focus shims ---
@@ -235,23 +299,6 @@ gtk_swift_image_set_pixel_size(GtkWidget *image, int size) {
 static inline void
 gtk_swift_password_entry_set_show_peek_icon(GtkWidget *entry, gboolean show) {
     gtk_password_entry_set_show_peek_icon(GTK_PASSWORD_ENTRY(entry), show);
-}
-
-// --- GtkSpinButton ---
-
-static inline GtkWidget *
-gtk_swift_spin_button_new_with_range(double min, double max, double step) {
-    return gtk_spin_button_new_with_range(min, max, step);
-}
-
-static inline void
-gtk_swift_spin_button_set_value(GtkWidget *widget, double value) {
-    gtk_spin_button_set_value(GTK_SPIN_BUTTON(widget), value);
-}
-
-static inline double
-gtk_swift_spin_button_get_value(GtkWidget *widget) {
-    return gtk_spin_button_get_value(GTK_SPIN_BUTTON(widget));
 }
 
 // --- GtkGrid shims ---
@@ -660,6 +707,24 @@ gtk_swift_allocate_child(GtkWidget *child, int x, int y,
     graphene_point_t p = GRAPHENE_POINT_INIT((float)x, (float)y);
     GskTransform *t = gsk_transform_translate(NULL, &p);
     gtk_widget_allocate(child, width, height, baseline, t);
+}
+
+// Allocate a child at a fractional (x, y), as GtkFixed does.
+static inline void
+gtk_swift_allocate_child_at(GtkWidget *child, double x, double y,
+                            int width, int height) {
+    graphene_point_t p = GRAPHENE_POINT_INIT((float)x, (float)y);
+    GskTransform *t = gsk_transform_translate(NULL, &p);
+    gtk_widget_allocate(child, width, height, -1, t);
+}
+
+// The size GtkFixed gives a child: its minimum.
+static inline void
+gtk_swift_widget_get_minimum_size(GtkWidget *widget, int *width, int *height) {
+    GtkRequisition minimum;
+    gtk_widget_get_preferred_size(widget, &minimum, NULL);
+    *width = minimum.width;
+    *height = minimum.height;
 }
 
 // --- GtkPaned shims ---

@@ -79,8 +79,8 @@ swift run ColorMixer
 sudo apt install libgtk-4-dev
 swift run ColorMixer
 
-# Run in browser (Wasm)
-./web/run.sh ColorMixer
+# Run in browser (Wasm); once: cd web && npm install
+./web/run.sh ColorMixer   # serves http://localhost:3000/examples/ColorMixer.html
 
 # Run on Android (Emulator/Device)
 ./android/renderer/build-so.sh
