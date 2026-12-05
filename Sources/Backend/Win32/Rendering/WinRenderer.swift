@@ -6495,7 +6495,29 @@ extension DisclosureGroup: WinRenderable {
         )!
 
         let controlID = nextControlID()
-        let arrow = isExpanded ? "▼" : "▶"
+
+        // Expansion. With a binding, the app owns it. Without one, the group
+        // keeps its own (#175): stored by identity in the host's pass, so a
+        // rebuild keeps it, and a click stores the new value and rebuilds
+        // the host. Outside a pass (no identity) it stays as built.
+        var expanded = isExpanded
+        let toggle: (() -> Void)?
+        if let callback = onExpandedChange.map(bindActionToCurrentEnvironment) {
+            let current = isExpanded
+            toggle = { callback(!current) }
+        } else if let host = Win32ViewHost.current,
+                  let identity = host.lifecycle.recorder.record(Self.self) {
+            let store = host.lifecycle.restorable
+            expanded = store.value(Bool.self, for: identity) ?? isExpanded
+            let now = expanded
+            toggle = { [weak host] in
+                store.set(!now, for: identity)
+                host?.scheduleFullRebuild()
+            }
+        } else {
+            toggle = nil
+        }
+        let arrow = expanded ? "▼" : "▶"
 
         // Header. Two shapes depending on how the DisclosureGroup was built:
         //
@@ -6568,15 +6590,13 @@ extension DisclosureGroup: WinRenderable {
             headerW = measured.width + px(20, for: context.parent)
         }
 
-        let expandCallback = onExpandedChange.map(bindActionToCurrentEnvironment)
-        let currentExpanded = isExpanded
         registerCommandHandler(controlID: controlID) {
-            expandCallback?(!currentExpanded)
+            toggle?()
         }
 
         // Content (shown only if expanded)
         var totalH = headerH + px(4, for: context.parent)
-        if isExpanded {
+        if expanded {
             let childContext = RenderContext(parent: container, hInstance: context.hInstance)
             if let childHwnd = winRenderView(content, in: childContext) {
                 var r = RECT()
