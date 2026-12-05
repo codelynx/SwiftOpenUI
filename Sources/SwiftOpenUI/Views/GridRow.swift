@@ -9,15 +9,16 @@ public struct GridRow<Content: View>: View, MultiChildView {
         self.content = content()
     }
 
+    /// The row's cells: each statement of its body, or the body itself when
+    /// it is a single view. A single view is one cell, with its modifiers
+    /// (#194): reflecting over its stored properties found no cell for
+    /// `GridRow { Text("only") }`, and only the inner view for
+    /// `GridRow { Text("a").padding() }`.
     public var children: [any View] {
         if let multi = content as? MultiChildView {
             return multi.children
         }
-        let mirror = Mirror(reflecting: content)
-        if mirror.children.isEmpty {
-            return [content]
-        }
-        return mirror.children.compactMap { $0.value as? any View }
+        return [content]
     }
 
     public var body: Never { fatalError("GridRow is a primitive view") }
