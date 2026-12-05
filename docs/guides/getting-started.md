@@ -8,7 +8,9 @@ macOS is the primary development platform. Examples compile against real SwiftUI
 
 ### Prerequisites
 
-- **Xcode** (or Xcode Command Line Tools): `xcode-select --install`
+- **Xcode** (or Xcode Command Line Tools): `xcode-select --install`. Its Swift must be 6.3
+  or later (`swift --version`), as the Web backend's JavaScriptKit dependency needs Swift
+  tools 6.3; Xcode 26.6 (Swift 6.3.3) and 27.2 (Swift 6.4.2) work.
 
 ### Build and Run
 
@@ -184,19 +186,23 @@ SwiftOpenUI compiles to WebAssembly and renders into the browser DOM via [JavaSc
    ./configure
    ```
 
-   This installs swiftly, Swift 6.2.4, and the Wasm SDK automatically.
+   This installs swiftly, Swift 6.3.3, and the Wasm SDK automatically, without changing
+   your default toolchain. Swift 6.3 or later is required for Wasm (#200).
 
 2. **Wasm SDK**
 
    If not installed by `./configure`:
    ```bash
-   swift sdk install https://download.swift.org/swift-6.2.4-release/wasm-sdk/swift-6.2.4-RELEASE/swift-6.2.4-RELEASE_wasm.artifactbundle.tar.gz
+   swiftly install 6.3.3
+   swiftly run swift sdk install \
+     https://download.swift.org/swift-6.3.3-release/wasm-sdk/swift-6.3.3-RELEASE/swift-6.3.3-RELEASE_wasm.artifactbundle.tar.gz \
+     --checksum cabfa08b73bb8ac783927ecd15fa386e99d0c139c5f232445067bcf58379cae7 +6.3.3
    ```
 
    Verify:
    ```bash
-   swift sdk list
-   # Should include: swift-6.2.4-RELEASE_wasm
+   swiftly run swift sdk list +6.3.3
+   # Should include: swift-6.3.3-RELEASE_wasm
    ```
 
 3. **Node.js** (18+) — for the Vite dev server
@@ -340,10 +346,13 @@ If you develop for both macOS (Xcode) and Web (Wasm), you'll switch between tool
 swift build
 swift run HelloWorld
 
-# Switch to open-source Swift for Wasm builds
+# Open-source Swift for Wasm builds, selected per command
 source ~/.swiftly/env.sh
-swift package --swift-sdk swift-6.2.4-RELEASE_wasm js --product HelloWorld
+swiftly run swift package --swift-sdk swift-6.3.3-RELEASE_wasm js --product HelloWorld +6.3.3
 ```
+
+On Xcode 27, prefix Wasm builds with `DEVELOPER_DIR=<Xcode 26.x>/Contents/Developer`
+(see [web-setup.md](web-setup.md#toolchain-notes)).
 
 After switching, you may need to clean the build cache:
 
