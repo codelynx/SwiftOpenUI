@@ -4243,7 +4243,16 @@ extension TabView: WebRenderable {
         let contentArea = document.createElement("div")
         contentArea.style = "flex: 1; overflow: auto; display: flex; flex-direction: column;"
 
-        let activeIndex = initialTab ?? 0
+        // The picked tab survives the host's rebuilds (#223): kept in the
+        // host's RestorableStateStore under the TabView's identity, written
+        // through on a tab click. A TabView with a new identity (an `.id`
+        // change, another branch) starts at `initialTab`.
+        let lifecycle = WebViewHost.currentBuilding?.lifecycle
+        let identity = lifecycle?.recorder.record(Self.self)
+        let store = lifecycle?.restorable
+        let activeIndex = webShownTabIndex(
+            kept: store?.value(Int.self, for: identity),
+            initialTab: initialTab, count: tabs.count)
         var panels: [JSValue] = []
 
         // The content area scrolls the visible tab. Each tab keeps its own
@@ -4251,8 +4260,7 @@ extension TabView: WebRenderable {
         // a marker identity at the tab's path.
         var visibleTab = activeIndex
         var tabScrollIdentities: [ViewIdentity?] = []
-        let scrollStore = WebViewHost.currentBuilding?.lifecycle.restorable
-        if let lifecycle = WebViewHost.currentBuilding?.lifecycle {
+        if let lifecycle {
             tabScrollIdentities = tabs.indices.map { i in
                 withViewPathComponent(.child(i)) { lifecycle.recorder.record(WebTabScroll.self) }
             }
@@ -4292,7 +4300,8 @@ extension TabView: WebRenderable {
                 }
                 // Show the tab at its own offset (the top if it has none).
                 visibleTab = i
-                if let store = scrollStore, tabScrollIdentities.indices.contains(i) {
+                store?.set(i, for: identity)
+                if let store, tabScrollIdentities.indices.contains(i) {
                     let offset = store.value(WebScrollOffset.self, for: tabScrollIdentities[i])
                     contentArea.scrollLeft = .number(offset?.x ?? 0)
                     contentArea.scrollTop = .number(offset?.y ?? 0)
@@ -4310,6 +4319,15 @@ extension TabView: WebRenderable {
         webSetFlexAxes(container, [.horizontal, .vertical])
         return container
     }
+}
+
+/// The tab a TabView shows when it's built: the one picked before a
+/// rebuild if it's still in range, else `initialTab` if in range, else the
+/// first.
+func webShownTabIndex(kept: Int?, initialTab: Int?, count: Int) -> Int {
+    if let kept, (0..<count).contains(kept) { return kept }
+    if let initialTab, (0..<count).contains(initialTab) { return initialTab }
+    return 0
 }
 
 /// Marks a TabView tab's scroll offset in the host's RestorableStateStore,
