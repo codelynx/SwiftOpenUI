@@ -29,6 +29,20 @@ final class GTKLifecycle {
     let childState = ChildStateSlot()
     /// Lifecycles of the stateful children rendered in this host's passes.
     var children: [ViewIdentity: GTKLifecycle] = [:]
+    /// The rows of the lazy containers rendered in this host's passes, by
+    /// the container's identity (#192).
+    private var lazyContainers: [ViewIdentity: GTKLazyRows] = [:]
+
+    /// The rows of the lazy container being rendered now, in this
+    /// lifecycle's pass; nil outside it. The container records an identity
+    /// of its own at its path, so its rows go when it disappears.
+    func lazyRows() -> GTKLazyRows? {
+        guard let identity = recorder.record(GTKLazyContainerMarker.self) else { return nil }
+        if let existing = lazyContainers[identity] { return existing }
+        let created = GTKLazyRows()
+        lazyContainers[identity] = created
+        return created
+    }
 
     private func lifecycle(for identity: ViewIdentity) -> GTKLifecycle {
         if let existing = children[identity] { return existing }
@@ -63,6 +77,9 @@ final class GTKLifecycle {
             if let gone = children.removeValue(forKey: identity) {
                 actions.disappear += gone.teardown().disappear
             }
+            if let gone = lazyContainers.removeValue(forKey: identity) {
+                actions.disappear += gone.teardown().disappear
+            }
         }
         return actions
     }
@@ -75,8 +92,97 @@ final class GTKLifecycle {
             actions.disappear += child.teardown().disappear
         }
         children = [:]
+        for container in lazyContainers.values {
+            actions.disappear += container.teardown().disappear
+        }
+        lazyContainers = [:]
         return actions
     }
+}
+
+/// The type a lazy container records its identity with.
+private enum GTKLazyContainerMarker {}
+
+/// A lazy container's rows across its parent's passes (#192).
+///
+/// A lazy row is built when it scrolls into view, after the parent's pass
+/// has finished. Each row gets a lifecycle of its own, like a small host: a
+/// row's build is a pass of that lifecycle, so the stateful views in the
+/// row restore their state by identity, relative to the row. A row is
+/// identified as it would be in an eager container: `.element(id)` for a
+/// data row, `.child(index)` for a plain child. So its state follows its
+/// data when rows are inserted or reordered.
+///
+/// Each render of the container (a parent pass) starts a generation:
+/// rows whose path the new data no longer has are dropped, and rows not
+/// built yet are kept while the container exists.
+final class GTKLazyRows {
+    private var rows: [ViewPath: GTKLifecycle] = [:]
+    /// The row index that claimed each path in this generation.
+    private var claims: [ViewPath: Int] = [:]
+
+    /// Start a generation: the container now has the rows at `present`.
+    func beginGeneration(rows present: [ViewPath]) -> ViewAppearanceActions {
+        claims = [:]
+        let keep = Set(present)
+        var actions = gtkNoAppearanceActions()
+        for path in rows.keys where !keep.contains(path) {
+            if let gone = rows.removeValue(forKey: path) {
+                actions.disappear += gone.teardown().disappear
+            }
+        }
+        return actions
+    }
+
+    /// The lifecycle of row `index` at `path`, or nil when another row of
+    /// this generation already claimed the path (duplicate data ids): that
+    /// row is built as before, with no state carried.
+    func row(at path: ViewPath, index: Int) -> GTKLifecycle? {
+        if let owner = claims[path], owner != index { return nil }
+        claims[path] = index
+        if let existing = rows[path] { return existing }
+        let created = GTKLifecycle()
+        rows[path] = created
+        return created
+    }
+
+    func teardown() -> ViewAppearanceActions {
+        var actions = gtkNoAppearanceActions()
+        for row in rows.values {
+            actions.disappear += row.teardown().disappear
+        }
+        rows = [:]
+        claims = [:]
+        return actions
+    }
+}
+
+/// No actions. (`ViewAppearanceActions` has no public initializer; a new
+/// tracker has nothing to tear down.)
+private func gtkNoAppearanceActions() -> ViewAppearanceActions {
+    ViewAppearanceTracker().teardown()
+}
+
+/// The lazy rows being built, innermost last. Render thread only.
+private var gtkLazyRowStack: [GTKLifecycle] = []
+
+/// The lifecycle of the lazy row being built, if any.
+func gtkCurrentLazyRow() -> GTKLifecycle? { gtkLazyRowStack.last }
+
+/// Build a lazy row as a pass of its lifecycle.
+func gtkBuildLazyRow(_ row: GTKLifecycle, _ build: () -> OpaquePointer) -> OpaquePointer {
+    row.recorder.beginPass()
+    gtkLazyRowStack.append(row)
+    let widget = build()
+    gtkLazyRowStack.removeLast()
+    gtkRunAppearanceActionsOnIdle(row.commit(row.recorder.endPass()))
+    return widget
+}
+
+/// The rows of a lazy container rendered now: in the pass of the current
+/// host, or of the lazy row being built (a lazy container in a lazy row).
+func gtkCurrentLazyRows() -> GTKLazyRows? {
+    GTKViewHost.getCurrentRebuilding()?.lifecycle.lazyRows() ?? gtkCurrentLazyRow()?.lazyRows()
 }
 
 /// Run `actions` from the main loop, after the current build has finished
