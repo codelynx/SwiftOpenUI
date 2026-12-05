@@ -4647,6 +4647,8 @@ extension ScrollView: GTKRenderable, GTKDescribable {
             gtk_widget_set_halign(child, GTK_ALIGN_START)
         }
         gtk_scrolled_window_set_child(scrolledOp, child)
+        // Keep the offset across a parent rebuild (#216).
+        gtkKeepScrollPosition(scrolled)
 
         // SwiftUI: a ScrollView is flexible only along its scroll axes. On
         // the other axis it sizes like its content, so it expands there
@@ -4978,6 +4980,8 @@ extension List: GTKRenderable {
         gtk_scrolled_window_set_child(scrolledOp, listBox)
         gtk_widget_set_vexpand(scrolled, 1)
         gtk_widget_set_hexpand(scrolled, 1)
+        // Keep the offset across a parent rebuild (#216).
+        gtkKeepScrollPosition(scrolled)
 
         return opaqueFromWidget(scrolled)
     }
@@ -5791,6 +5795,8 @@ private func gtkCreateLazyListWidget(
         gtk_scrolled_window_set_propagate_natural_width(OpaquePointer(scrolled), 1)
         gtk_scrolled_window_set_propagate_natural_height(OpaquePointer(scrolled), 0)
     }
+    // Keep the offset across a parent rebuild (#216).
+    gtkKeepScrollPosition(scrolled)
 
     return opaqueFromWidget(scrolled)
 }
@@ -6192,6 +6198,8 @@ private func gtkCreateLazyTreeWidget(_ context: LazyTreeContext) -> OpaquePointe
     gtk_widget_set_vexpand(scrolled, 1)
     gtk_widget_set_hexpand(scrolled, 1)
     applyCSSToWidget(scrolled, properties: "background-color: transparent;")
+    // Keep the offset across a parent rebuild (#216).
+    gtkKeepScrollPosition(scrolled)
 
     return opaqueFromWidget(scrolled)
 }
