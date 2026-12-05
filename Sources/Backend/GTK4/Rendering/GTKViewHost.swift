@@ -234,6 +234,9 @@ public class GTKViewHost: AnyViewHost, DependencyTrackingHost {
     /// and can't see @Observable mutations, so it would wrongly declare the inputs
     /// unchanged and leave observation permanently unsubscribed.
     private var observationDidFire = false
+    /// The next rebuild must rebuild the body: no narrow update, no
+    /// unchanged-inputs skip (#193).
+    private var fullRebuildRequested = false
     /// True when this host's view owns `@State`-like storage.
     var holdsState = false
     var capturedEnvironment: EnvironmentValues
@@ -309,6 +312,23 @@ public class GTKViewHost: AnyViewHost, DependencyTrackingHost {
         isContainerAlive = false
         scheduled = false
         lock.unlock()
+    }
+
+    /// False once the host's container is destroyed.
+    var isAlive: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return isContainerAlive
+    }
+
+    /// Schedule a rebuild that rebuilds the body even though no state it
+    /// read changed: for state kept outside the body's inputs, such as the
+    /// pages a NavigationStack remembers (#193).
+    func scheduleFullRebuild() {
+        lock.lock()
+        fullRebuildRequested = true
+        lock.unlock()
+        scheduleRebuild()
     }
 
     /// True between `scheduleRebuild()` and the rebuild running.
@@ -569,6 +589,8 @@ public class GTKViewHost: AnyViewHost, DependencyTrackingHost {
         suppressFocusRestoreOnce = false
         let fromObservation = observationDidFire
         observationDidFire = false
+        let forceFull = fullRebuildRequested
+        fullRebuildRequested = false
         lock.unlock()
 
         // --- Narrow mutation path: try text/color in-place update ---
@@ -581,7 +603,7 @@ public class GTKViewHost: AnyViewHost, DependencyTrackingHost {
         // describe pass runs under observation tracking, and a full rebuild
         // when the drag ends picks up whatever the narrow passes missed.
         let duringDrag = fromObservation && canNarrowDuringDrag()
-        if !fromObservation || duringDrag,
+        if !forceFull, !fromObservation || duringDrag,
            let describeBody = describeBody,
            let oldRetained = lastRetainedDescriptor,
            let oldExecutor = retainedExecutor {
@@ -631,7 +653,7 @@ public class GTKViewHost: AnyViewHost, DependencyTrackingHost {
         // buildBodyWithTracking again. inputsUnchanged only tracks @State /
         // @Published generations, so it can't detect @Observable mutations and
         // would wrongly report "unchanged" here, leaving observation dead.
-        if !fromObservation,
+        if !fromObservation, !forceFull,
            let snapshot = lastInputSnapshot,
            inputsUnchanged(snapshot: snapshot) {
             return

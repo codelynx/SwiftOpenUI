@@ -21,6 +21,9 @@ struct GTKNavigationEntry {
     var toolbarWidgets: [(widget: UnsafeMutablePointer<GtkWidget>, placement: ToolbarItemPlacement)] = []
     /// Pushed for an element of the bound path, so the path owns it.
     var fromPath = false
+    /// Kept in the stack's memory (a closure link, or a value with no bound
+    /// path), so the memory owns it (#193).
+    var fromMemory = false
 }
 
 /// What a NavigationStack rendered in a host's pass remembers across the
@@ -28,7 +31,25 @@ struct GTKNavigationEntry {
 /// the stack's identity. A rebuild recreates the GtkStack from the bound
 /// path; with this, the new stack knows how many pages the old one showed,
 /// and can slide from the old top page to the new one.
+///
+/// It also keeps the pages the bound path doesn't own (#193): pushed by a
+/// closure NavigationLink, or by value with no bound path. The recreated
+/// stack shows its root, the path's pages, then these. A push writes the
+/// page here and asks the host for a full rebuild, so the page is first
+/// built inside a pass, at its own path, and appears once (the #181
+/// pattern). Back and pop-to-root work the same way.
 final class GTKNavigationMemory {
+    enum Page {
+        /// A closure link's page. Its builder takes the stack that shows
+        /// it: a recreated stack, not the one the link was in.
+        case destination(make: (GTKNavigationContext) -> GTKResolvedDestination)
+        case value(AnyHashable)
+    }
+    /// Each page, with the number of path pages below it when it was pushed.
+    var pages: [(page: Page, pathDepth: Int)] = []
+    /// The host whose pass rendered the stack.
+    weak var host: GTKViewHost?
+
     /// Pages the stack showed, root included. Written through on every
     /// push and removal.
     var shownCount: Int?
@@ -80,6 +101,54 @@ class GTKNavigationContext {
 
     /// Set when the stack was rendered in a host's pass (#184).
     var memory: GTKNavigationMemory?
+    /// Replaying the memory's pages into this new stack (#193).
+    private var isReplaying = false
+
+    /// The memory, if a live host will rebuild this stack from it.
+    private var liveMemory: (memory: GTKNavigationMemory, host: GTKViewHost)? {
+        guard !isReplaying, let memory, let host = memory.host, host.isAlive else { return nil }
+        return (memory, host)
+    }
+
+    private var pathDepth: Int { entries.filter(\.fromPath).count }
+
+    /// Push a page the path doesn't own (#193): through the memory and a
+    /// full rebuild of its host when there is one; otherwise here, as before.
+    func pushRemembered(_ page: GTKNavigationMemory.Page) {
+        if let (memory, host) = liveMemory {
+            memory.pages.append((page, pathDepth))
+            host.scheduleFullRebuild()
+            return
+        }
+        show(page)
+    }
+
+    /// Build `page` at its own path (the root is page 0) and show it here.
+    private func show(_ page: GTKNavigationMemory.Page) {
+        let index = entries.count
+        switch page {
+        case .destination(let make):
+            let resolved = withViewPathComponent(.child(index)) { make(self) }
+            push(title: resolved.title, toolbarItems: resolved.toolbarItems) { resolved.widget }
+        case .value(let value):
+            pushResolved(value)
+        }
+        if entries.count == index + 1, memory != nil {
+            entries[index].fromMemory = true
+        }
+    }
+
+    /// After the root and the path's pages: show the remembered pages that
+    /// were pushed on top of this many path pages. A page pushed below a
+    /// path page can't be put back in order, so it's dropped.
+    func replayMemory() {
+        guard let memory else { return }
+        let depth = pathDepth
+        memory.pages.removeAll { $0.pathDepth != depth }
+        isReplaying = true
+        for entry in memory.pages { show(entry.page) }
+        isReplaying = false
+    }
 
     private func recordShownCount() { memory?.shownCount = entries.count }
 
@@ -135,6 +204,11 @@ class GTKNavigationContext {
     func pushValue(_ value: AnyHashable) {
         // Resolving builds the page, so only check for a destination here.
         guard destinationRegistry.canResolve(value) else { return }
+        if pathBinding == nil, liveMemory != nil {
+            // No path owns it: the memory does (#193).
+            pushRemembered(.value(value))
+            return
+        }
         if pathBinding != nil, !isSyncing {
             // With a bound path, append to it first. If that schedules a
             // rebuild of a host this stack is in, the rebuild recreates the
@@ -146,6 +220,11 @@ class GTKNavigationContext {
             // Nothing rebuilds this stack (the path isn't host state): push
             // it here, as before. The path already has the value.
         }
+        pushResolved(value)
+    }
+
+    /// Build the page for `value` and show it here.
+    private func pushResolved(_ value: AnyHashable) {
         // Each page has its own path, so two pages of one type are two
         // views, not one. The root page is page 0.
         let page = entries.count
@@ -174,6 +253,15 @@ class GTKNavigationContext {
     /// Pop the top view from the navigation stack.
     func pop() {
         guard entries.count > 1 else { return }
+        // A remembered page goes by removing it from the memory; the
+        // rebuild then shows one page fewer, sliding away from a frozen
+        // image of this one (#193, #184).
+        if entries.last?.fromMemory == true, let (memory, host) = liveMemory, !memory.pages.isEmpty {
+            freezeTopForPop()
+            memory.pages.removeLast()
+            host.scheduleFullRebuild()
+            return
+        }
         // A page replayed from the bound path goes away by removing it from
         // the path; the rebuild then replays one page fewer (#181).
         if pathBinding != nil, !isSyncing, entries.last?.fromPath == true {
@@ -232,9 +320,25 @@ class GTKNavigationContext {
 
     /// Pop to the root view.
     func popToRoot() {
+        guard entries.count > 1 else { return }
+        // Remembered pages: forget them all, and empty the path; the
+        // rebuild shows only the root (#193).
+        if let (memory, host) = liveMemory, !memory.pages.isEmpty {
+            freezeTopForPop()
+            memory.pages = []
+            if let pathBinding, !isSyncing, !pathBinding.wrappedValue.isEmpty {
+                isSyncing = true
+                var path = pathBinding.wrappedValue
+                while !path.isEmpty { path.removeLast() }
+                pathBinding.wrappedValue = path
+                isSyncing = false
+            }
+            host.scheduleFullRebuild()
+            return
+        }
         // Path-owned pages: empty the path in one write; the rebuild
-        // replays none of them (#181). Pages pushed by a closure live only
-        // in this stack and go with it.
+        // replays none of them (#181). Outside a pass, pages pushed by a
+        // closure live only in this stack and go with it.
         if let pathBinding, !isSyncing, entries.dropFirst().contains(where: { $0.fromPath }) {
             freezeTopForPop()
             isSyncing = true
@@ -483,11 +587,12 @@ extension NavigationStack: GTKRenderable {
         // Inside a host's pass, the stack remembers across rebuilds how many
         // pages it showed (#184). Outside a pass there is nothing to compare.
         var memory: GTKNavigationMemory?
-        if let lifecycle = GTKViewHost.getCurrentRebuilding()?.lifecycle,
-           let identity = lifecycle.recorder.record(Self.self) {
-            let store = lifecycle.restorable
+        if let host = GTKViewHost.getCurrentRebuilding(),
+           let identity = host.lifecycle.recorder.record(Self.self) {
+            let store = host.lifecycle.restorable
             let kept = store.value(GTKNavigationMemory.self, for: identity) ?? GTKNavigationMemory()
             store.set(kept, for: identity)
+            kept.host = host
             memory = kept
         }
         let previousCount = memory?.shownCount
@@ -600,6 +705,17 @@ extension NavigationStack: GTKRenderable {
 
         // From here on, pushes and pops write the count through.
         context.memory = memory
+
+        // Then the pages the path doesn't own (#193), under this stack's
+        // navigation context and environment, as the path's pages.
+        if let memory, !memory.pages.isEmpty {
+            setCurrentNavigationContext(context)
+            setCurrentEnvironment(env)
+            context.replayMemory()
+            setCurrentEnvironment(prevEnv)
+            setCurrentNavigationContext(nil)
+        }
+
         if let memory {
             let snapshot = memory.takePopSnapshot()
             memory.shownCount = context.entries.count
@@ -678,28 +794,38 @@ extension NavigationLink: GTKRenderable {
         // at dispatch time). See deferred-callback-environment-binding.md.
         let capturedEnv = getCurrentEnvironment()
 
-        let box = Unmanaged.passRetained(ClosureBox {
-            // Set context for rendering the destination
-            setCurrentNavigationContext(context)
+        // The page's builder takes the stack that shows it: the stack
+        // remembers the page, and a rebuild that recreates the stack builds
+        // it again for the new one (#193).
+        let make: (GTKNavigationContext) -> GTKResolvedDestination = { stack in
+            let prevContext = getCurrentNavigationContext()
             let prevEnv = getCurrentEnvironment()
+            setCurrentNavigationContext(stack)
             var env = capturedEnv
             env[NavigateKey.self] = NavigateAction(
-                push: { [weak context] value in context?.pushValue(value) },
-                pop: { [weak context] in context?.pop() },
-                popToRoot: { [weak context] in context?.popToRoot() }
+                push: { [weak stack] value in stack?.pushValue(value) },
+                pop: { [weak stack] in stack?.pop() },
+                popToRoot: { [weak stack] in stack?.popToRoot() }
             )
             setCurrentEnvironment(env)
+            defer {
+                setCurrentEnvironment(prevEnv)
+                setCurrentNavigationContext(prevContext)
+            }
             let destView = dest()
             let extracted = gtkExtractTitle(from: destView)
             let finalTitle = extracted.isEmpty ? destTitle : extracted
             let rawItems = gtkExtractToolbarItems(from: destView)
             let destConfig = gtkExtractToolbarConfiguration(from: destView)
             let (toolbarItems, destHidden) = gtkApplyToolbarConfiguration(items: rawItems, configuration: destConfig)
-            context.push(title: finalTitle, toolbarItems: destHidden ? [] : toolbarItems) {
-                gtkRenderView(destView)
-            }
-            setCurrentEnvironment(prevEnv)
-            setCurrentNavigationContext(nil)
+            return GTKResolvedDestination(
+                widget: gtkRenderView(destView),
+                title: finalTitle,
+                toolbarItems: destHidden ? [] : toolbarItems)
+        }
+
+        let box = Unmanaged.passRetained(ClosureBox {
+            context.pushRemembered(.destination(make: make))
         }).toOpaque()
 
         g_signal_connect_data(
