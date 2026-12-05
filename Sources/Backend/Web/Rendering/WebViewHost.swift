@@ -696,6 +696,36 @@ func webQueueScrollRestore(_ element: JSValue, _ offset: WebScrollOffset) {
     webRequestScrollRestoreFrame()
 }
 
+/// Keep a scrolling element's offset across its host's rebuilds (#175):
+/// restore the offset stored under `identity()`, and write the offset
+/// through under `identity()` on every "scroll". `identity` is read each
+/// time, so a container showing one of several pages (a TabView) keeps an
+/// offset per page. Each element of a ScrollView, a List and a TabView's
+/// content area goes through here.
+func webKeepScrollOffset(_ element: JSValue, in store: RestorableStateStore,
+                         identity: @escaping () -> ViewIdentity?) {
+    if let offset = store.value(WebScrollOffset.self, for: identity()) {
+        webQueueScrollRestore(element, offset)
+    }
+    let handler = webMakeClosure { _ in
+        store.set(webStoredScrollOffset(x: element.scrollLeft.number ?? 0,
+                                        y: element.scrollTop.number ?? 0), for: identity())
+        return .undefined
+    }
+    _ = element.addEventListener("scroll", handler)
+}
+
+/// Keep the offset of `element`, rendered for a view of type `V`, under
+/// that view's identity. Inside a host's pass only: a view that went away
+/// (hidden, then shown) starts at the top. Outside a pass (content an
+/// event handler builds) nothing is kept; no host rebuild rebuilds such
+/// content in place.
+func webKeepScrollOffset<V>(_ element: JSValue, of type: V.Type) {
+    guard let lifecycle = WebViewHost.currentBuilding?.lifecycle,
+          let identity = lifecycle.recorder.record(type) else { return }
+    webKeepScrollOffset(element, in: lifecycle.restorable) { identity }
+}
+
 /// Apply the queued restores; keep the ones to retry on the next frame.
 func webApplyScrollRestores() {
     let pending = _webPendingScrollRestores

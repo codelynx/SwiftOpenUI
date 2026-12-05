@@ -2963,25 +2963,8 @@ extension ScrollView: WebRenderable {
         let overflowY = axes.contains(.vertical) ? "auto" : "hidden"
         div.style = .string("overflow-x: \(overflowX); overflow-y: \(overflowY); max-height: 100%;")
 
-        // Inside a host's pass, the offset survives its rebuilds (#175): the
-        // "scroll" event writes it through under this ScrollView's identity,
-        // and a later pass restores it once the new DOM is in place. A
-        // ScrollView that went away (hidden, then shown) starts at the top.
-        // Outside a pass (content an event handler builds) nothing is kept;
-        // no host rebuild rebuilds such content in place.
-        if let lifecycle = WebViewHost.currentBuilding?.lifecycle,
-           let identity = lifecycle.recorder.record(Self.self) {
-            let store = lifecycle.restorable
-            if let offset = store.value(WebScrollOffset.self, for: identity) {
-                webQueueScrollRestore(div, offset)
-            }
-            let handler = webMakeClosure { _ in
-                store.set(webStoredScrollOffset(x: div.scrollLeft.number ?? 0,
-                                                y: div.scrollTop.number ?? 0), for: identity)
-                return .undefined
-            }
-            _ = div.addEventListener("scroll", handler)
-        }
+        // The offset survives the host's rebuilds (#175).
+        webKeepScrollOffset(div, of: Self.self)
 
         // One content element. Several views (a ForEach, a list of views)
         // sit in an implicit stack, as in SwiftUI: a VStack, or an HStack in
@@ -3204,6 +3187,9 @@ extension List: WebRenderable {
     public func webCreateElement() -> JSValue {
         let div = document.createElement("div")
         div.style = .string(webListCSS)
+        // A List scrolls its own div; its offset survives the host's
+        // rebuilds, as a ScrollView's does (#216 / #220 on GTK4 / Win32).
+        webKeepScrollOffset(div, of: Self.self)
 
         webRenderChildren(content) { child in
             let row = document.createElement("div")
@@ -4260,6 +4246,21 @@ extension TabView: WebRenderable {
         let activeIndex = initialTab ?? 0
         var panels: [JSValue] = []
 
+        // The content area scrolls the visible tab. Each tab keeps its own
+        // offset, across the host's rebuilds and across tab switches, under
+        // a marker identity at the tab's path.
+        var visibleTab = activeIndex
+        var tabScrollIdentities: [ViewIdentity?] = []
+        let scrollStore = WebViewHost.currentBuilding?.lifecycle.restorable
+        if let lifecycle = WebViewHost.currentBuilding?.lifecycle {
+            tabScrollIdentities = tabs.indices.map { i in
+                withViewPathComponent(.child(i)) { lifecycle.recorder.record(WebTabScroll.self) }
+            }
+            webKeepScrollOffset(contentArea, in: lifecycle.restorable) {
+                tabScrollIdentities.indices.contains(visibleTab) ? tabScrollIdentities[visibleTab] : nil
+            }
+        }
+
         for (i, tab) in tabs.enumerated() {
             // Tab button
             let btn = document.createElement("button")
@@ -4289,6 +4290,13 @@ extension TabView: WebRenderable {
                         tabBtn.style = .string("padding: 8px 16px; cursor: pointer; border: none; border-bottom: 2px solid \(j == i ? "#0a84ff" : "transparent"); background: \(j == i ? "#2a2a2a" : "#1a1a1a"); color: \(j == i ? "white" : "#888"); font-size: 14px;")
                     }
                 }
+                // Show the tab at its own offset (the top if it has none).
+                visibleTab = i
+                if let store = scrollStore, tabScrollIdentities.indices.contains(i) {
+                    let offset = store.value(WebScrollOffset.self, for: tabScrollIdentities[i])
+                    contentArea.scrollLeft = .number(offset?.x ?? 0)
+                    contentArea.scrollTop = .number(offset?.y ?? 0)
+                }
                 return .undefined
             }
             btn.onclick = .object(handler)
@@ -4303,6 +4311,10 @@ extension TabView: WebRenderable {
         return container
     }
 }
+
+/// Marks a TabView tab's scroll offset in the host's RestorableStateStore,
+/// at the tab's path (beside the tab's own content, of another type).
+enum WebTabScroll {}
 
 // A NavigationStack's page, a TabView's tab and a NavigationSplitView's
 // detail are laid out as a window lays out its view (webRootContainerCSS):
