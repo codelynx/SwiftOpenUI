@@ -19,6 +19,8 @@ struct GTKNavigationEntry {
     let name: String
     let widget: UnsafeMutablePointer<GtkWidget>
     var toolbarWidgets: [(widget: UnsafeMutablePointer<GtkWidget>, placement: ToolbarItemPlacement)] = []
+    /// Pushed for an element of the bound path, so the path owns it.
+    var fromPath = false
 }
 
 /// Manages the navigation stack state for GTK4.
@@ -81,7 +83,25 @@ class GTKNavigationContext {
 
     /// Push a hashable value, resolving destination via the registry.
     func pushValue(_ value: AnyHashable) {
-        guard let resolved = destinationRegistry.resolve(value) else { return }
+        // Resolving builds the page, so only check for a destination here.
+        guard destinationRegistry.canResolve(value) else { return }
+        if pathBinding != nil, !isSyncing {
+            // With a bound path, append to it first. If that schedules a
+            // rebuild of a host this stack is in, the rebuild recreates the
+            // stack and replays the page inside its pass, so it appears once
+            // (#181). Building it here as well made it appear, disappear with
+            // the rebuild, and appear again.
+            syncPathAfterPush(value)
+            if rebuildPending { return }
+            // Nothing rebuilds this stack (the path isn't host state): push
+            // it here, as before. The path already has the value.
+        }
+        // Each page has its own path, so two pages of one type are two
+        // views, not one. The root page is page 0.
+        let page = entries.count
+        guard let resolved = withViewPathComponent(.child(page), {
+            destinationRegistry.resolve(value)
+        }) else { return }
 
         // SwiftUI titles the page with the destination's .navigationTitle;
         // a destination without one shows the root page's title. The pushed
@@ -90,13 +110,35 @@ class GTKNavigationContext {
         push(title: title, toolbarItems: resolved.toolbarItems) {
             resolved.widget
         }
-        syncPathAfterPush(value)
+        if isSyncing, entries.count == page + 1 {
+            entries[page].fromPath = true
+        }
+    }
+
+    /// A host this stack is in will rebuild, recreating the stack from the
+    /// bound path.
+    private var rebuildPending: Bool {
+        GTKViewHost.containingHosts(of: widgetFromOpaque(stack)).contains { $0.isRebuildScheduled }
     }
 
     /// Pop the top view from the navigation stack.
     func pop() {
         guard entries.count > 1 else { return }
+        // A page replayed from the bound path goes away by removing it from
+        // the path; the rebuild then replays one page fewer (#181).
+        if pathBinding != nil, !isSyncing, entries.last?.fromPath == true {
+            syncPathAfterPop()
+            if rebuildPending { return }
+            removeTop()
+            return
+        }
+        removeTop()
+        syncPathAfterPop()
+    }
 
+    /// Remove the top page here, without touching the path. The widget goes
+    /// after the slide transition.
+    private func removeTop() {
         removeCurrentToolbarWidgets()
         let removed = entries.removeLast()
         let previous = entries.last!
@@ -133,11 +175,23 @@ class GTKNavigationContext {
         }, Unmanaged.passRetained(WidgetRef(widget)).toOpaque())
 
         updateHeaderBar()
-        syncPathAfterPop()
     }
 
     /// Pop to the root view.
     func popToRoot() {
+        // Path-owned pages: empty the path in one write; the rebuild
+        // replays none of them (#181). Pages pushed by a closure live only
+        // in this stack and go with it.
+        if let pathBinding, !isSyncing, entries.dropFirst().contains(where: { $0.fromPath }) {
+            isSyncing = true
+            var path = pathBinding.wrappedValue
+            while !path.isEmpty { path.removeLast() }
+            pathBinding.wrappedValue = path
+            isSyncing = false
+            if rebuildPending { return }
+            while entries.count > 1 { removeTop() }
+            return
+        }
         while entries.count > 1 {
             pop()
         }
@@ -203,6 +257,11 @@ class GTKNavigationDestinationRegistry {
         factories[ObjectIdentifier(type)] = { anyValue in
             factory(anyValue.base as! V)
         }
+    }
+
+    /// Whether `value` has a destination, without building it.
+    func canResolve(_ value: AnyHashable) -> Bool {
+        factories[ObjectIdentifier(type(of: value.base))] != nil
     }
 
     func resolve(_ value: AnyHashable) -> GTKResolvedDestination? {
@@ -424,7 +483,8 @@ extension NavigationStack: GTKRenderable {
         let prevEnv = getCurrentEnvironment()
         setCurrentEnvironment(env)
         let title = gtkExtractTitle(from: content)
-        let rootWidget = widgetFromOpaque(gtkRenderView(content))
+        // The root page is page 0; pages pushed for the path are 1, 2, …
+        let rootWidget = widgetFromOpaque(withViewPathComponent(.child(0)) { gtkRenderView(content) })
         setCurrentEnvironment(prevEnv)
         setCurrentNavigationContext(nil)
 
