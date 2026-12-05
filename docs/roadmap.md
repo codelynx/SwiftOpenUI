@@ -69,12 +69,12 @@ _Last reviewed: 2026-11-30 against `develop` @ `4afcacd`._
 - Canvas: bezier/quadratic curves and rotate/translate transforms — `GraphicsContext` has no transform API yet. Stroke styles (line caps, joins, dash) are done on all four backends via `StrokeStyle`
 - `@AppStorage`, `@SceneStorage` — not started
 
-### Logical coordinates & DPI — in progress
-- D4: merged (PR #39, issue #18 closed). Still to check: a real drag between monitors at different scales. Known limits: nested child `@State`, focus, and scroll position (other than `OutlineGroup`'s) are not preserved, and an open D2D dropdown keeps the old scale until reopened
+### Logical coordinates & DPI — done (RFC #16)
+- D4: merged (PR #39, issue #18 closed). Still to check: a real drag between monitors at different scales. Known limit: an open D2D dropdown keeps the old scale until reopened. (Nested child `@State` and scroll position are now kept across the re-render: #190, #221)
 - D5: done — Win32 150% (`150-d3a/`, `150-d3b/`) and 200% (`win32-200/`) captured (issue #19). Client rects scale linearly; four content-sized windows hit the ¾-screen height cap at 200%. Found: native BUTTON controls (Toggle, Stepper, TabView, DisclosureGroup, searchable scopes) get no `WM_SETFONT`, so their text ignores DPI
 - D6: done — `Scripts/capture-dpi-baseline.ps1` captures every example at the current scale into `docs/evidence/dpi/win32-<scale>/` with a `dimensions.csv`; 100% reference set in `win32-100/` (issue #20)
 - D8: done (PR #44, issue #21 closed). Not tested: GNOME's "Large Text" setting and X11 sessions
-- RFC #16 itself (`docs/proposals/dpi-scaling.md`, `docs/plans/dpi-scaling-breakdown.md`) is still unmerged, so the links to it from `logical-coordinates.md` do not resolve on `develop` (PR #16)
+- RFC #16 (`docs/proposals/dpi-scaling.md`, `docs/plans/dpi-scaling-breakdown.md`) is merged as the design record
 
 ### Cross-backend parity gaps
 - Win32 and Web do not reconcile a nested view's `@State` across a parent rebuild; GTK4 does, via positional child-state reconciliation. This is what makes `.task()` re-fire on those backends. RFC in PR #37. `OutlineGroup` expansion on Win32 is carried over separately (PR #52)
