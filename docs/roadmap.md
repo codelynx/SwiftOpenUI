@@ -1,6 +1,6 @@
 # Roadmap
 
-_Last reviewed: 2026-11-30 against `develop` @ `4afcacd`._
+_Last reviewed: 2026-12-05 against `develop` @ `f56daf1`._
 
 ## Completed
 
@@ -31,7 +31,13 @@ _Last reviewed: 2026-11-30 against `develop` @ `4afcacd`._
 - Win32: points→pixels at a single chokepoint — API geometry scaled from logical points (D3a), hard-coded control constants scaled from points (D3b), DPI-scaled text measurement, D2D rendering, symbol glyph boxes, navigation header, window defaults, and dropdown chevron; verified by 150% captures under `docs/evidence/dpi/`
 - Win32: visual-parity run after the DPI merges — Segoe UI body font for unstyled `Text` and text inputs, automatic window grows to fit content, outer `.foregroundColor()` reaches text through backgrounds, leading-aligned `List` rows, D2D views clear to the inherited background, finite `maxWidth`/`maxHeight` frames grow to their max; screenshots refreshed
 - Layout parity suite — 53 scenarios comparing GTK4 and Win32 against recorded macOS SwiftUI fixtures (`Tests/LayoutParityTests/`)
-- `.task()` — fires once per view identity, composed over `.onAppear()` plus nested `@State` (GTK4 pilot; see gaps below)
+- `.task()` — runs once per view identity and is cancelled when the view disappears, on GTK4, Win32, and Web (#202). On Web, `Task.sleep` and `@MainActor` work in it since the Wasm build moved to Swift 6.3.3 (#213)
+- View identity drives lifecycle and state on GTK4, Win32, and Web (RFC #37, `docs/proposals/child-state-reconciliation.md`):
+  - `onAppear`/`onDisappear` fire by identity, not per rebuild;
+  - UI-only state (`DisclosureGroup` expansion, scroll offsets, `TabView` selection) is kept by identity (#186, #216/#220/#222, #223);
+  - a nested view's `@State`/`@StateObject` survives a parent rebuild (#190).
+- Navigation: pages pushed by a closure `NavigationLink`, or by value without a bound path, survive the rebuild that recreates their stack (#193: Win32 #207, Web #208, GTK4 #211)
+- Lazy containers: rows keep their `@State` across parent rebuilds (GTK4 #197, Web #199); on GTK4 a row's `onAppear`/`onDisappear` and `.task` follow it scrolling out of view and back (#198)
 - Window sizing API — `.defaultWindowSize()`, `.windowSizeConstraints()`, `.windowSizing()`, `.windowResizability()`, `.windowResizeBehavior()`
 - `Image` sources — `Image(resource:)` for bundle-relative files and `Image(decoded:width:height:format:)` for in-memory pixel buffers; SimplePaint ships generated PNG tool icons through the former
 - Win32: re-layout on `WM_DPICHANGED` (RFC #16 D4, PR #39) — the window takes the size Windows suggests and re-renders at the new scale; checked with a synthetic message only (see D4 below)
@@ -65,7 +71,6 @@ _Last reviewed: 2026-11-30 against `develop` @ `4afcacd`._
 - ~~.onSubmit()~~ — done (environment-based; TextField + SecureField wired on all platforms)
 
 ### Views & Modifiers — Remaining
-- `.task()` gaps: does not cancel when the view disappears, and re-fires on parent rebuilds on Win32/Web (see cross-backend gaps below)
 - Canvas: bezier/quadratic curves and rotate/translate transforms — `GraphicsContext` has no transform API yet. Stroke styles (line caps, joins, dash) are done on all four backends via `StrokeStyle`
 - `@AppStorage`, `@SceneStorage` — not started
 
@@ -77,12 +82,12 @@ _Last reviewed: 2026-11-30 against `develop` @ `4afcacd`._
 - RFC #16 (`docs/proposals/dpi-scaling.md`, `docs/plans/dpi-scaling-breakdown.md`) is merged as the design record
 
 ### Cross-backend parity gaps
-- Win32 and Web do not reconcile a nested view's `@State` across a parent rebuild; GTK4 does, via positional child-state reconciliation. This is what makes `.task()` re-fire on those backends. RFC in PR #37. `OutlineGroup` expansion on Win32 is carried over separately (PR #52)
+- GTK4 lazy rows: `onAppear`/`onDisappear` aren't always paired: a row mapped and unmapped within one main-loop turn gets `onDisappear` alone (#219), and rows without `@State` re-fire both on every parent rebuild (#218)
+- Win32: a window-root re-render (the D4 DPI change) has no parent lifecycle, so it doesn't keep identity-based state the way a host rebuild does
 - Win32, Web, and Android ignore `StrokedShape.isBorder`, so `strokeBorder` may draw half its line outside the frame there
 - Win32 and Web lazy containers have not been checked for the lost-row-context bugs fixed on GTK4 in PR #51
-- GTK4: `@State` inside a row of a virtualized list resets when the row scrolls out of view and back
 - Modifiers on multi-element views apply to the group rather than to each child — issue #5
-- GTK4: `@Observable` changes during a drag cancel the gesture. PR #12 (external) has changes requested; the contributor has accepted the offer to extract the first focused PR from that branch
+- GTK4: `@Observable` changes during a drag no longer cancel the gesture (PR #60, extracted from the external PR #12, which stays open for the contributor's follow-ups)
 - Win32 `OutlineGroup`/dropdown follow-ups 3 and 4 (`.font()` size on icons; wider `WinMeasurable` adoption and tests) — `docs/issues/win32-outlinegroup-dropdown-followups.md`
 - SimplePaint's generated tool icons are unverified on Win32 and Web; the opaque-white icon backgrounds exist because the Win32 file-image path uses `StretchBlt(SRCCOPY)` and does not alpha-blend
 
@@ -99,6 +104,5 @@ _Last reviewed: 2026-11-30 against `develop` @ `4afcacd`._
     - **Automated Parity:** Integrate with `capture-android.sh` for standard layout parity testing.
 
 ### Infrastructure
-- CI: GitHub Actions for macOS + Linux + Wasm builds — nothing runs on PRs today; merges rely on the contributor's local build and test run
-- CI: automated test runs on all platforms
+- CI: every PR builds and runs the full test suite on Linux (GTK4, `.github/workflows/linux-gtk4.yml`). macOS, Windows, Wasm, and Android aren't built in CI; their PRs rely on the platform agent's local build and test run
 - Release build pipeline for Wasm (wasm-opt, strip)
