@@ -260,7 +260,10 @@ private final class GTKLazyRowWatch {
     func unmapped() {
         row.mappedRowWidgets = max(0, row.mappedRowWidgets - 1)
         guard row.mappedRowWidgets == 0 else { return }
-        if GTKViewHost.fullRebuildDepth > 0, let clock = gtk_widget_get_frame_clock(widget) {
+        // A frame comes only while the window is mapped.
+        if GTKViewHost.fullRebuildDepth > 0, let clock = gtk_widget_get_frame_clock(widget),
+           let root = gtk_widget_get_root(widget),
+           gtk_widget_get_mapped(UnsafeMutableRawPointer(root).assumingMemoryBound(to: GtkWidget.self)) != 0 {
             row.rowAppearance?.scheduleCheckAfterPaint(of: clock)
         } else {
             row.rowAppearance?.scheduleCheck()
@@ -353,7 +356,8 @@ final class GTKRowAppearance {
         gtkOnIdle { [self] in check() }
     }
 
-    /// Check once `clock`'s next frame is painted.
+    /// Check once `clock`'s next frame is painted (or a short timeout
+    /// passed without one).
     func scheduleCheckAfterPaint(of clock: OpaquePointer) {
         awaitingPaint += 1
         let waiter = GTKAfterPaint(clock: clock) { [self] in
@@ -419,11 +423,16 @@ final class GTKRowAppearance {
     }
 }
 
-/// Runs `work` once, after a frame clock's next "after-paint".
+/// Runs `work` once: after a frame clock's next "after-paint", or after
+/// `timeout` if no frame is painted by then (the window minimized or
+/// hidden). Whichever comes first runs it; the other is cancelled.
 private final class GTKAfterPaint {
     private let clock: gpointer
     private let work: () -> Void
     private var handler: gulong = 0
+    private var timeoutSource: guint = 0
+    /// Held from `start()` until it has run.
+    private var keepAlive: GTKAfterPaint?
 
     init(clock: OpaquePointer, work: @escaping () -> Void) {
         self.clock = UnsafeMutableRawPointer(clock)
@@ -433,20 +442,30 @@ private final class GTKAfterPaint {
 
     deinit { g_object_unref(clock) }
 
-    /// Retained until it has run.
-    func start() {
+    func start(timeout milliseconds: guint = 250) {
+        keepAlive = self
+        let me = Unmanaged.passUnretained(self).toOpaque()
         let onPaint: @convention(c) (gpointer?, gpointer?) -> Void = { _, userData in
-            Unmanaged<GTKAfterPaint>.fromOpaque(userData!).takeRetainedValue().fired()
+            Unmanaged<GTKAfterPaint>.fromOpaque(userData!).takeUnretainedValue().finish(fromTimeout: false)
         }
         handler = g_signal_connect_data(clock, "after-paint", unsafeBitCast(onPaint, to: GCallback.self),
-                                        Unmanaged.passRetained(self).toOpaque(), nil, GConnectFlags(rawValue: 0))
+                                        me, nil, GConnectFlags(rawValue: 0))
+        timeoutSource = g_timeout_add(milliseconds, { userData -> gboolean in
+            Unmanaged<GTKAfterPaint>.fromOpaque(userData!).takeUnretainedValue().finish(fromTimeout: true)
+            return 0 // G_SOURCE_REMOVE
+        }, me)
         // Make sure a frame comes.
         gdk_frame_clock_request_phase(OpaquePointer(clock), GDK_FRAME_CLOCK_PHASE_PAINT)
     }
 
-    private func fired() {
+    private func finish(fromTimeout: Bool) {
+        guard let me = keepAlive else { return }
         g_signal_handler_disconnect(clock, handler)
+        // A timeout source that ran is removed by returning G_SOURCE_REMOVE.
+        if !fromTimeout { g_source_remove(timeoutSource) }
         work()
+        _ = me
+        keepAlive = nil
     }
 }
 
@@ -478,24 +497,32 @@ private func gtkNoAppearanceActions() -> ViewAppearanceActions {
     ViewAppearanceTracker().teardown()
 }
 
-/// The lazy rows being built, innermost last. Render thread only.
-private var gtkLazyRowStack: [GTKLifecycle] = []
+/// The lazy rows being built, innermost last, each with the host that was
+/// rebuilding when it started. Render thread only.
+private var gtkLazyRowStack: [(row: GTKLifecycle, host: GTKViewHost?)] = []
 
 /// The lifecycle of the lazy row being built, if any.
-func gtkCurrentLazyRow() -> GTKLifecycle? { gtkLazyRowStack.last }
+func gtkCurrentLazyRow() -> GTKLifecycle? { gtkLazyRowStack.last?.row }
+
+/// The lifecycle of the innermost pass in progress: a lazy row's, while it
+/// builds (even during a host's pass, #218), else the rebuilding host's
+/// (also a stateful child's host inside a row being built). For what a
+/// view keeps by identity: its recorder, appearance and restorable state.
+/// What needs the host itself (a container to anchor to) keeps using
+/// `GTKViewHost.getCurrentRebuilding()`.
+func gtkCurrentPassLifecycle() -> GTKLifecycle? {
+    let host = GTKViewHost.getCurrentRebuilding()
+    if let building = gtkLazyRowStack.last, building.host === host { return building.row }
+    return host?.lifecycle ?? gtkCurrentLazyRow()
+}
 
 /// Build a lazy row as a pass of its lifecycle.
 func gtkBuildLazyRow(_ row: GTKLifecycle, _ build: () -> OpaquePointer) -> OpaquePointer {
     // A row built after its appearance ended appears in this build (#198).
     row.appearanceEnded = false
     row.recorder.beginPass()
-    gtkLazyRowStack.append(row)
-    // The row is the innermost pass while it builds, even when a host's
-    // pass is in progress.
-    let host = GTKViewHost.getCurrentRebuilding()
-    GTKViewHost.setCurrentRebuilding(nil)
+    gtkLazyRowStack.append((row, GTKViewHost.getCurrentRebuilding()))
     let widget = build()
-    GTKViewHost.setCurrentRebuilding(host)
     gtkLazyRowStack.removeLast()
     row.deliver(row.commit(row.recorder.endPass()))
     return widget
@@ -504,7 +531,7 @@ func gtkBuildLazyRow(_ row: GTKLifecycle, _ build: () -> OpaquePointer) -> Opaqu
 /// The rows of a lazy container rendered now: in the pass of the current
 /// host, or of the lazy row being built (a lazy container in a lazy row).
 func gtkCurrentLazyRows() -> GTKLazyRows? {
-    GTKViewHost.getCurrentRebuilding()?.lifecycle.lazyRows() ?? gtkCurrentLazyRow()?.lazyRows()
+    gtkCurrentPassLifecycle()?.lazyRows()
 }
 
 /// Run `actions` from the main loop, after the current build has finished

@@ -3309,7 +3309,7 @@ extension OnAppearView: GTKRenderable {
         // Inside a host's pass, fire only when this view's identity is new
         // (#173); the host runs it once the pass's widgets are in place. In
         // a lazy row's pass, the row runs it once the row is shown (#218).
-        if let lifecycle = GTKViewHost.getCurrentRebuilding()?.lifecycle ?? gtkCurrentLazyRow() {
+        if let lifecycle = gtkCurrentPassLifecycle() {
             let appear = GTKAppearWhenMapped(widget: widget, action: bindActionToCurrentEnvironment(action),
                                              epoch: lifecycle.rowAppearance?.epoch)
             if lifecycle.appearance.registerAppear(appear.run, for: lifecycle.recorder.record(Self.self)) {
@@ -3367,7 +3367,7 @@ extension OnDisappearView: GTKRenderable {
         // Inside a host's pass, fire when this view's identity goes away or
         // its host does (#173), not when a rebuild unmaps the widget. In a
         // lazy row's pass, also when the row is hidden (#218).
-        if let lifecycle = GTKViewHost.getCurrentRebuilding()?.lifecycle ?? gtkCurrentLazyRow(),
+        if let lifecycle = gtkCurrentPassLifecycle(),
            lifecycle.appearance.registerDisappear(
                bindActionToCurrentEnvironment(action),
                for: lifecycle.recorder.record(Self.self)) {
@@ -5101,7 +5101,7 @@ extension TabView: GTKRenderable {
         // user picked (#223). `initialTab` applies when nothing is kept: on
         // first show, or with a new identity.
         var keptSelection: (store: RestorableStateStore, identity: ViewIdentity)?
-        if let lifecycle = GTKViewHost.getCurrentRebuilding()?.lifecycle ?? gtkCurrentLazyRow(),
+        if let lifecycle = gtkCurrentPassLifecycle(),
            let identity = lifecycle.recorder.record(Self.self) {
             keptSelection = (lifecycle.restorable, identity)
         }
@@ -5494,7 +5494,7 @@ extension DisclosureGroup: GTKRenderable {
         var expanded = isExpanded
         var writeThrough: ((Bool) -> Void)?
         if onExpandedChange == nil,
-           let lifecycle = GTKViewHost.getCurrentRebuilding()?.lifecycle,
+           let lifecycle = gtkCurrentPassLifecycle(),
            let identity = lifecycle.recorder.record(Self.self) {
             let store = lifecycle.restorable
             expanded = store.value(Bool.self, for: identity) ?? isExpanded
@@ -6287,7 +6287,7 @@ extension OutlineGroup: GTKRenderable {
         )
         // Inside a host's pass, the expanded nodes survive its rebuilds
         // (#175), keyed by ancestor-ID path, never by position.
-        if let lifecycle = GTKViewHost.getCurrentRebuilding()?.lifecycle,
+        if let lifecycle = gtkCurrentPassLifecycle(),
            let identity = lifecycle.recorder.record(Self.self) {
             context.expansion = GTKTreeExpansion(store: lifecycle.restorable, identity: identity)
         }
@@ -7799,11 +7799,9 @@ private func gtkRenderStatefulView<V: View>(_ view: V) -> OpaquePointer {
     // @StateObject from the view it replaces, by identity (RFC #37). This
     // keeps e.g. TaskModifierView's run-once state, so `.task` doesn't re-fire
     // on every parent rebuild. A parent host is current only during its
-    // pass; a lazy row, built after it, has a pass of its own (#192).
-    let lifecycle = GTKViewHost.getCurrentRebuilding()?.lifecycle.adoptChild(view)
-        // A lazy row built after the parent's pass: adopt in the row's own
-        // pass (#192).
-        ?? gtkCurrentLazyRow()?.adoptChild(view)
+    // pass; a lazy row has a pass of its own (#192), the innermost while
+    // it builds.
+    let lifecycle = gtkCurrentPassLifecycle()?.adoptChild(view)
     let host = GTKViewHost(buildBody: {
         gtkRenderView(view.body)
     }, lifecycle: lifecycle)

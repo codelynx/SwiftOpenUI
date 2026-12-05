@@ -26,7 +26,7 @@ private enum GTKScrollMarker {}
 /// Call it when the container is created, at its path, after its child is
 /// set. Outside a pass it does nothing.
 func gtkKeepScrollPosition(_ scrolled: UnsafeMutablePointer<GtkWidget>) {
-    guard let lifecycle = GTKViewHost.getCurrentRebuilding()?.lifecycle ?? gtkCurrentLazyRow(),
+    guard let lifecycle = gtkCurrentPassLifecycle(),
           let identity = lifecycle.recorder.record(GTKScrollMarker.self) else { return }
     let store = lifecycle.restorable
     let memory = store.value(GTKScrollMemory.self, for: identity) ?? GTKScrollMemory()
