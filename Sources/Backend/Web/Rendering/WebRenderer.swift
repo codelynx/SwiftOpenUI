@@ -28,6 +28,12 @@ public func webMakeClosure(_ handler: @escaping ([JSValue]) -> JSValue) -> JSClo
     return closure
 }
 
+/// `webBindingRenderEnvironment` for an action without an argument.
+func webBindingRenderEnvironment(_ action: @escaping () -> Void) -> () -> Void {
+    let bound: (Void) -> Void = webBindingRenderEnvironment { (_: Void) in action() }
+    return { bound(()) }
+}
+
 /// Wraps a callback so it runs under the current (render-time) environment
 /// and restores the ambient one afterwards.
 func webBindingRenderEnvironment<Argument, Result>(
@@ -128,10 +134,11 @@ public func webRenderChildren<V: View>(_ view: V, _ body: (JSValue) -> Void) {
         multi.webForEachChild(body)
         return
     }
-    if let multi = view as? MultiChildView {
-        for child in multi.children {
-            func render<C: View>(_ c: C) -> JSValue { webRenderView(c) }
-            body(render(child))
+    if view is MultiChildView {
+        // Each child inside its path, so its identity survives an `if`
+        // above it showing or hiding (#173).
+        for child in identifiedChildren(of: view) {
+            body(withViewPath(child.path) { webRenderAnyView(child.view) })
         }
         return
     }
@@ -924,7 +931,7 @@ extension TextCaseView: WebRenderable {
 
 extension IdView: WebRenderable {
     public func webCreateElement() -> JSValue {
-        let element = webRenderView(content)
+        let element = withViewPathComponent(.explicit(AnyHashable(id))) { webRenderView(content) }
         registerViewID(id, element: element)
         return element
     }
@@ -1218,13 +1225,18 @@ extension TextFieldStyleModifier: WebRenderable {
 
 /// Destination registry for type-based path navigation.
 private class WebDestinationRegistry {
-    private var factories: [(type: Any.Type, factory: (AnyHashable) -> JSValue?)] = []
+    private var factories: [(matches: (AnyHashable) -> Bool, factory: (AnyHashable) -> JSValue?)] = []
 
     func register<V: Hashable>(for type: V.Type, factory: @escaping (V) -> JSValue) {
-        factories.append((type: V.self, factory: { value in
+        factories.append((matches: { $0.base is V }, factory: { value in
             guard let typed = value.base as? V else { return nil }
             return factory(typed)
         }))
+    }
+
+    /// Whether a destination is registered for `value`'s type.
+    func handles(_ value: AnyHashable) -> Bool {
+        factories.contains { $0.matches(value) }
     }
 
     func resolve(_ value: AnyHashable) -> JSValue? {
@@ -1306,6 +1318,13 @@ func webNavigationLinkAction(pushValue: AnyHashable?) -> WebNavigationLinkAction
     pushValue.map(WebNavigationLinkAction.pushValue) ?? .pushDestination
 }
 
+/// Whether a push from the UI writes the bound path first and lets the
+/// rebuild it schedules show the page (#181): only with a bound path, and
+/// not while the stack is replaying that path.
+func webNavigationPushWritesPathFirst(hasPathBinding: Bool, isSyncing: Bool) -> Bool {
+    hasPathBinding && !isSyncing
+}
+
 /// Thread-local navigation context for the Web backend.
 /// Manages a stack of DOM elements with push/pop transitions and path binding sync.
 private class WebNavigationContext {
@@ -1313,7 +1332,9 @@ private class WebNavigationContext {
     let headerTitle: JSValue       // <span> for title text
     let backButton: JSValue        // <button> Back
     let contentArea: JSValue       // div holding current page
-    var stack: [(element: JSValue, title: String)] = []
+    /// `fromPath`: pushed for an element of the bound path, so the path
+    /// owns the page.
+    var stack: [(element: JSValue, title: String, fromPath: Bool)] = []
     var pathBinding: Binding<NavigationPath>?
     let destinationRegistry = WebDestinationRegistry()
     private var isSyncing = false
@@ -1377,8 +1398,8 @@ private class WebNavigationContext {
 
     var rootTitle: String { stack.first?.title ?? "" }
 
-    func push(element: JSValue, title: String) {
-        stack.append((element: element, title: title))
+    func push(element: JSValue, title: String, fromPath: Bool = false) {
+        stack.append((element: element, title: title, fromPath: fromPath))
         show(element)
         headerTitle.textContent = .string(title)
         backButton.style = "display: inline-block; padding: 4px 8px; cursor: pointer;"
@@ -1388,21 +1409,57 @@ private class WebNavigationContext {
     /// path), resolved through `.navigationDestination(for:)`. The page is
     /// titled with the destination's `.navigationTitle`, never the value.
     func pushValue(_ value: AnyHashable) {
-        titleCapture.begin()
-        let resolved = destinationRegistry.resolve(value)
-        let destinationTitle = titleCapture.end()
-        guard let element = resolved else {
+        guard destinationRegistry.handles(value) else {
             _ = JSObject.global.console.object?.warn?(
                 "SwiftOpenUI Web: no .navigationDestination for \(type(of: value.base)); nothing pushed.")
             return
         }
-        let title = webPushedPageTitle(destinationTitle: destinationTitle,
-                                       rootTitle: rootTitle)
-        push(element: element, title: title)
+        let page = stack.count
+        if webNavigationPushWritesPathFirst(hasPathBinding: pathBinding != nil, isSyncing: isSyncing) {
+            // With a bound path, append to it first (#181). If that
+            // schedules a rebuild of a host this stack is in, the rebuild
+            // recreates the stack and replays the page inside its pass, so
+            // it appears once. Building it here as well made it appear
+            // twice (and, with onDisappear, disappear in between).
+            syncPathAfterPush(value)
+            if webRebuildPending(around: container) { return }
+            // Nothing rebuilds this stack (the path isn't host state):
+            // push it here, as before.
+            pushResolved(value, page: page, fromPath: false)
+            return
+        }
+        pushResolved(value, page: page, fromPath: isSyncing)
         syncPathAfterPush(value)
     }
 
+    /// Build the page for `value` and show it. Each page renders at its own
+    /// path (the root is page 0), so two pages of one type are two views.
+    private func pushResolved(_ value: AnyHashable, page: Int, fromPath: Bool) {
+        titleCapture.begin()
+        let resolved = withViewPathComponent(.child(page)) { destinationRegistry.resolve(value) }
+        let destinationTitle = titleCapture.end()
+        guard let element = resolved else { return }
+        let title = webPushedPageTitle(destinationTitle: destinationTitle,
+                                       rootTitle: rootTitle)
+        push(element: element, title: title, fromPath: fromPath)
+    }
+
     func pop() {
+        guard stack.count > 1 else { return }
+        // A page replayed from the bound path goes away by removing it from
+        // the path; the rebuild then replays one page fewer (#181).
+        if pathBinding != nil, !isSyncing, stack.last?.fromPath == true {
+            syncPathAfterPop()
+            if webRebuildPending(around: container) { return }
+            removeTop()
+            return
+        }
+        removeTop()
+        syncPathAfterPop()
+    }
+
+    /// Remove the top page here, without touching the path.
+    private func removeTop() {
         guard stack.count > 1 else { return }
         stack.removeLast()
         let current = stack.last!
@@ -1411,17 +1468,35 @@ private class WebNavigationContext {
         if stack.count <= 1 {
             backButton.style = "display: none; padding: 4px 8px; cursor: pointer;"
         }
-        syncPathAfterPop()
     }
 
     func popToRoot() {
+        guard stack.count > 1 else { return }
+        // Path-owned pages: empty the path in one write; the rebuild
+        // replays none of them (#181). Pages a closure link pushed live
+        // only in this stack and go with it.
+        if pathBinding != nil, !isSyncing, stack.dropFirst().contains(where: { $0.fromPath }) {
+            clearPath()
+            if webRebuildPending(around: container) { return }
+            showRoot()
+            return
+        }
+        showRoot()
+        clearPath()
+    }
+
+    /// Show the root page here, without touching the path.
+    private func showRoot() {
         guard stack.count > 1 else { return }
         let root = stack[0]
         stack = [root]
         show(root.element)
         headerTitle.textContent = .string(root.title)
         backButton.style = "display: none; padding: 4px 8px; cursor: pointer;"
-        // Clear the entire path, not just one element
+    }
+
+    /// Empty the bound path in one write.
+    private func clearPath() {
         guard !isSyncing, var path = pathBinding?.wrappedValue, !path.isEmpty else { return }
         isSyncing = true
         path.removeLast(path.count)
@@ -1430,7 +1505,7 @@ private class WebNavigationContext {
     }
 
     func setRoot(element: JSValue, title: String) {
-        stack = [(element: element, title: title)]
+        stack = [(element: element, title: title, fromPath: false)]
         show(element)
         headerTitle.textContent = .string(title)
         backButton.style = "display: none; padding: 4px 8px; cursor: pointer;"
@@ -1482,7 +1557,8 @@ extension NavigationStack: WebRenderable {
         // Render root content, collecting its .navigationTitle wherever it
         // is among the modifiers.
         ctx.titleCapture.begin()
-        let rootElement = webRenderView(content)
+        // The root page is page 0; pages pushed for the path are 1, 2, …
+        let rootElement = withViewPathComponent(.child(0)) { webRenderView(content) }
         let title = webRootPageTitle(ctx.titleCapture.end())
         ctx.setRoot(element: rootElement, title: title)
 
@@ -2199,7 +2275,7 @@ extension ForEach: WebRenderable, WebMultiChildRenderable {
     public func webForEachChild(_ body: (JSValue) -> Void) {
         for item in data {
             let view = content(item)
-            body(webRenderView(view))
+            body(withViewPathComponent(.element(AnyHashable(item[keyPath: id]))) { webRenderView(view) })
         }
     }
 }
@@ -2578,8 +2654,8 @@ extension _ViewModifierContent: WebRenderable {
 extension _ConditionalView: WebRenderable {
     public func webCreateElement() -> JSValue {
         switch self {
-        case .trueContent(let view): return webRenderView(view)
-        case .falseContent(let view): return webRenderView(view)
+        case .trueContent(let view): return withViewPathComponent(.branch(0)) { webRenderView(view) }
+        case .falseContent(let view): return withViewPathComponent(.branch(1)) { webRenderView(view) }
         }
     }
 }
@@ -2587,8 +2663,8 @@ extension _ConditionalView: WebRenderable {
 extension ViewList: WebRenderable {
     public func webCreateElement() -> JSValue {
         let container = document.createElement("div")
-        for child in children {
-            _ = container.appendChild(webRenderAnyView(child))
+        for (path, child) in identifiedChildren(of: self) {
+            _ = container.appendChild(withViewPath(path) { webRenderAnyView(child) })
         }
         return container
     }
@@ -2598,7 +2674,12 @@ extension ViewList: WebRenderable {
 
 extension TupleView: WebMultiChildRenderable {
     public func webForEachChild(_ body: (JSValue) -> Void) {
-        repeat body(webRenderView(each value))
+        var index = 0
+        func render<C: View>(_ child: C) {
+            body(withViewPathComponent(.child(index)) { webRenderView(child) })
+            index += 1
+        }
+        repeat render(each value)
     }
 }
 
@@ -2607,7 +2688,7 @@ extension TupleView: WebMultiChildRenderable {
 extension Optional: WebRenderable where Wrapped: View {
     public func webCreateElement() -> JSValue {
         switch self {
-        case .some(let view): return webRenderView(view)
+        case .some(let view): return withViewPathComponent(.branch(0)) { webRenderView(view) }
         case .none: return document.createElement("span")
         }
     }
@@ -3690,9 +3771,30 @@ extension SafeAreaPaddingView: WebRenderable, WebDescribable {
 extension OnAppearView: WebRenderable {
     public func webCreateElement() -> JSValue {
         let child = webRenderView(content)
-        // Fire on render — host-level approximation only.
-        // See web-parity-plan.md for limitations.
+        // Inside a host's pass, fire only when this view's identity is new
+        // (#173), on the frame after the pass's DOM is in place.
+        if let lifecycle = WebViewHost.currentBuilding?.lifecycle,
+           lifecycle.appearance.registerAppear(webBindingRenderEnvironment(action),
+                                               for: lifecycle.recorder.record(Self.self)) {
+            return child
+        }
+        // Outside a pass (content built by an event handler, such as a page
+        // a closure NavigationLink pushes): fire on render, as before.
         action()
+        return child
+    }
+}
+
+extension OnDisappearView: WebRenderable {
+    public func webCreateElement() -> JSValue {
+        let child = webRenderView(content)
+        // Inside a host's pass, fire when this view's identity goes away
+        // (#173), on the frame after the pass that dropped it. Outside a
+        // pass nothing tracks it, so it doesn't fire there.
+        if let lifecycle = WebViewHost.currentBuilding?.lifecycle {
+            lifecycle.appearance.registerDisappear(webBindingRenderEnvironment(action),
+                                                   for: lifecycle.recorder.record(Self.self))
+        }
         return child
     }
 }
