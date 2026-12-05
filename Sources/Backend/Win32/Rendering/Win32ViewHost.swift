@@ -20,6 +20,8 @@ import Observation
 final class Win32Lifecycle {
     let recorder = ViewPassRecorder()
     let appearance = ViewAppearanceTracker()
+    /// UI-only widget state kept across passes (#175).
+    let restorable = RestorableStateStore()
     /// Lifecycles of the stateful children rendered in this host's passes.
     var children: [ViewIdentity: Win32Lifecycle] = [:]
 
@@ -36,6 +38,7 @@ final class Win32Lifecycle {
     /// Finish a pass: this host's actions, plus every view of a stateful
     /// child that went away.
     func commit(_ result: ViewPassResult) -> ViewAppearanceActions {
+        restorable.commit(result)
         var actions = appearance.commit(result)
         for identity in result.disappeared {
             if let gone = children.removeValue(forKey: identity) {
@@ -47,6 +50,7 @@ final class Win32Lifecycle {
 
     /// Everything in this host and its stateful children disappears.
     func teardown() -> ViewAppearanceActions {
+        restorable.removeAll()
         var actions = appearance.teardown()
         for child in children.values {
             actions.disappear += child.teardown().disappear
@@ -121,6 +125,9 @@ public class Win32ViewHost: AnyViewHost, DependencyTrackingHost {
     private var scheduled = false
     private var isContainerAlive = true
     private var suppressFocusRestoreOnce = false
+    /// Set by `scheduleFullRebuild()`: the next rebuild re-runs the body
+    /// even though no tracked storage changed.
+    private var fullRebuildRequested = false
     private var interactiveUpdateDepth = 0
     private var rebuildDeferredDuringInteraction = false
 
@@ -206,6 +213,17 @@ public class Win32ViewHost: AnyViewHost, DependencyTrackingHost {
         lock.lock()
         defer { lock.unlock() }
         return scheduled
+    }
+
+    /// Rebuild the body although no tracked state changed: a widget's own
+    /// UI state, kept in `lifecycle.restorable`, changed and the body must
+    /// render it (#175). Skips the unchanged-inputs check and the narrow
+    /// text/color path.
+    func scheduleFullRebuild() {
+        lock.lock()
+        fullRebuildRequested = true
+        lock.unlock()
+        scheduleRebuild()
     }
 
     public func scheduleRebuild() {
@@ -380,6 +398,8 @@ public class Win32ViewHost: AnyViewHost, DependencyTrackingHost {
         suppressFocusRestoreOnce = false
         let fromObservation = observationDidFire
         observationDidFire = false
+        let forceFull = fullRebuildRequested
+        fullRebuildRequested = false
         lock.unlock()
 
         // Phase 7: skip rebuild entirely if no tracked inputs changed.
@@ -393,7 +413,7 @@ public class Win32ViewHost: AnyViewHost, DependencyTrackingHost {
         // tracks @State / @Published generations, so it can't detect
         // @Observable mutations and would wrongly report "unchanged"
         // here, leaving observation dead.
-        if !fromObservation,
+        if !fromObservation, !forceFull,
            let snapshot = lastInputSnapshot,
            inputsUnchanged(snapshot: snapshot) {
             return
@@ -438,7 +458,7 @@ public class Win32ViewHost: AnyViewHost, DependencyTrackingHost {
         // withObservationTracking, which would leave @Observable
         // subscriptions dead after the first change. Fall through to
         // the full rebuild so observation re-registers.
-        if !fromObservation, tryTextColorMutationRebuild() {
+        if !fromObservation, !forceFull, tryTextColorMutationRebuild() {
             return
         }
 
@@ -450,6 +470,7 @@ public class Win32ViewHost: AnyViewHost, DependencyTrackingHost {
         if interactiveUpdateDepth > 0 {
             rebuildDeferredDuringInteraction = true
             if fromObservation { observationDidFire = true }
+            if forceFull { fullRebuildRequested = true }
             lock.unlock()
             return
         }
