@@ -10,6 +10,8 @@ import Foundation
 struct Win32NavigationEntry {
     let title: String
     let hwnd: HWND
+    /// Pushed for an element of the bound path, so the path owns it.
+    var fromPath = false
 }
 
 /// Manages the navigation stack state for Win32.
@@ -91,10 +93,36 @@ class Win32NavigationContext {
     /// Push a hashable value, resolving destination via the registry.
     func pushValue(_ value: AnyHashable) {
         guard let resolved = destinationRegistry.resolve(value) else { return }
-        push(title: pageTitle(for: resolved)) {
-            resolved.makeWidget()
+        let fromUI = pathBinding != nil && !isSyncing
+        if fromUI {
+            // With a bound path, append to it first. If that schedules a
+            // rebuild of a host this stack is in, the rebuild recreates the
+            // stack and replays the page inside its pass, so it appears once
+            // (#181). Building it here as well made it appear, disappear with
+            // the rebuild, and appear again.
+            syncPathAfterPush(value)
+            if rebuildPending { return }
+            // Nothing rebuilds this stack (the path isn't host state):
+            // push it here, as before.
         }
-        syncPathAfterPush(value)
+        // Each page has its own path, so two pages of one type are two
+        // views, not one.
+        let page = entries.count
+        push(title: pageTitle(for: resolved)) {
+            withViewPathComponent(.child(page)) { resolved.makeWidget() }
+        }
+        if isSyncing, entries.count == page + 1 {
+            entries[page].fromPath = true
+        }
+        if !fromUI {
+            syncPathAfterPush(value)
+        }
+    }
+
+    /// A host this stack is in will rebuild, recreating the stack from the
+    /// bound path.
+    private var rebuildPending: Bool {
+        winContainingViewHosts(from: container).contains { $0.isRebuildScheduled }
     }
 
     /// The title of a page pushed by value. SwiftUI (macOS) shows the
@@ -107,7 +135,20 @@ class Win32NavigationContext {
     /// Pop the top view from the navigation stack.
     func pop() {
         guard entries.count > 1 else { return }
+        // A page replayed from the bound path goes away by removing it from
+        // the path; the rebuild then replays one page fewer (#181).
+        if pathBinding != nil, !isSyncing, entries.last?.fromPath == true {
+            syncPathAfterPop()
+            if rebuildPending { return }
+            removeTop()
+            return
+        }
+        removeTop()
+        syncPathAfterPop()
+    }
 
+    /// Remove the top page here, without touching the path.
+    private func removeTop() {
         let removed = entries.removeLast()
         DestroyWindow(removed.hwnd)
 
@@ -117,11 +158,23 @@ class Win32NavigationContext {
         }
 
         updateHeader()
-        syncPathAfterPop()
     }
 
     /// Pop to the root view.
     func popToRoot() {
+        // Path-owned pages: empty the path in one write; the rebuild
+        // replays none of them (#181). Pages pushed by a closure live only
+        // in this stack and go with it.
+        if let pathBinding, !isSyncing, entries.dropFirst().contains(where: { $0.fromPath }) {
+            isSyncing = true
+            var path = pathBinding.wrappedValue
+            while !path.isEmpty { path.removeLast() }
+            pathBinding.wrappedValue = path
+            isSyncing = false
+            if rebuildPending { return }
+            while entries.count > 1 { removeTop() }
+            return
+        }
         while entries.count > 1 {
             pop()
         }
@@ -481,7 +534,8 @@ extension NavigationStack: WinRenderable {
 
         let title = win32ExtractTitle(from: content)
         let rootContext = RenderContext(parent: contentArea, hInstance: context.hInstance)
-        let rootHwnd = winRenderView(content, in: rootContext)
+        // The root page is page 0; pages pushed for the path are 1, 2, …
+        let rootHwnd = withViewPathComponent(.child(0)) { winRenderView(content, in: rootContext) }
 
         setCurrentEnvironment(prevEnv)
         setCurrentNavigationContext(nil)
