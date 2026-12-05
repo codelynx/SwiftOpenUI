@@ -5564,6 +5564,16 @@ extension TabView: WinRenderable {
             context.parent, nil, context.hInstance, nil
         )!
 
+        // The selected tab, without a selection binding: kept by identity in
+        // the host's pass, so a rebuild that recreates the TabView shows the
+        // tab the user picked (#223). `initialTab` applies when nothing is
+        // kept: on first show, or with a new identity.
+        var keptSelection: (store: RestorableStateStore, identity: ViewIdentity)?
+        if let host = Win32ViewHost.current,
+           let identity = host.lifecycle.recorder.record(Self.self) {
+            keptSelection = (host.lifecycle.restorable, identity)
+        }
+
         let childContext = RenderContext(parent: container, hInstance: context.hInstance)
         var tabPages: [(label: String, hwnd: HWND)] = []
         // Each tab at its own path, so tabs of one type are distinct views.
@@ -5576,6 +5586,14 @@ extension TabView: WinRenderable {
         }
 
         guard !tabPages.isEmpty else { return container }
+
+        let validTabs = tabPages.indices
+        var shownTab = 0
+        if let initialTab, validTabs.contains(initialTab) { shownTab = initialTab }
+        if let (store, identity) = keptSelection,
+           let kept = store.value(Int.self, for: identity), validTabs.contains(kept) {
+            shownTab = kept
+        }
 
         // Create tab buttons at the top
         // Tab bar is 28pt with a 2pt gap above the page.
@@ -5617,7 +5635,7 @@ extension TabView: WinRenderable {
         }
         for (i, tab) in tabPages.enumerated() {
             SetWindowPos(tab.hwnd, nil, 0, tabBarHeight + barGap, maxW, maxH, UINT(SWP_NOZORDER))
-            ShowWindow(tab.hwnd, i == 0 ? SW_SHOW : SW_HIDE)
+            ShowWindow(tab.hwnd, i == shownTab ? SW_SHOW : SW_HIDE)
         }
 
         SetWindowPos(container, nil, 0, 0, maxW, tabBarHeight + barGap + maxH,
@@ -5630,7 +5648,9 @@ extension TabView: WinRenderable {
             let pages = tabPages
             let selectedIndex = entry.index
             let barH = tabBarHeight
+            let kept = keptSelection
             registerCommandHandler(controlID: entry.id) {
+                if let (store, identity) = kept { store.set(selectedIndex, for: identity) }
                 for (i, page) in pages.enumerated() {
                     if i == selectedIndex {
                         SetWindowPos(page.hwnd, nil, 0, barH + barGap, pageAreaW, pageAreaH, UINT(SWP_NOZORDER))
