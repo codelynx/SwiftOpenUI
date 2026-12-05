@@ -5059,7 +5059,7 @@ extension TabView: GTKRenderable {
 
         var usedIds = Set<String>()
         var orderedIds: [String] = []
-        for tab in tabs {
+        for (index, tab) in tabs.enumerated() {
             var id = tab.id
             if usedIds.contains(id) {
                 var suffix = 2
@@ -5068,7 +5068,11 @@ extension TabView: GTKRenderable {
             }
             usedIds.insert(id)
             orderedIds.append(id)
-            let childWidget = widgetFromOpaque(gtkRenderAnyView(tab.wrapped))
+            // Each tab at its own path, so tabs of one type are distinct
+            // views with their own state (RFC #37).
+            let childWidget = widgetFromOpaque(withViewPathComponent(.child(index)) {
+                gtkRenderAnyView(tab.wrapped)
+            })
             gtk_swift_stack_add_titled(stack, childWidget, id, tab.title)
         }
 
@@ -5287,12 +5291,16 @@ private func gtkCollectGridRows<V: View>(_ view: V) -> [[GTKGridCell]] {
     let topLevel = gtkFlattenChildren(view)
     var rows: [[GTKGridCell]] = []
 
-    for child in topLevel {
-        if let rowCells = gtkExtractRowCells(child) {
-            rows.append(rowCells)
-        } else {
-            func render<C: View>(_ c: C) -> OpaquePointer { gtkRenderView(c) }
-            rows.append([GTKGridCell(widget: render(child), columnSpan: 1)])
+    // Each row and cell at its own path, so same-type cells don't share an
+    // identity (RFC #37). The rows are flattened, so the path is positional.
+    for (rowIndex, child) in topLevel.enumerated() {
+        withViewPathComponent(.child(rowIndex)) {
+            if let rowCells = gtkExtractRowCells(child) {
+                rows.append(rowCells)
+            } else {
+                func render<C: View>(_ c: C) -> OpaquePointer { gtkRenderView(c) }
+                rows.append([GTKGridCell(widget: render(child), columnSpan: 1)])
+            }
         }
     }
 
@@ -5310,8 +5318,8 @@ private func gtkExtractRowCells(_ view: any View) -> [GTKGridCell]? {
 
     // GridRow conforms to MultiChildView — use its children for cell extraction
     if let multi = view as? MultiChildView {
-        return multi.children.map { child in
-            gtkMakeCell(from: child)
+        return multi.children.enumerated().map { index, child in
+            withViewPathComponent(.child(index)) { gtkMakeCell(from: child) }
         }
     }
 
@@ -7653,29 +7661,14 @@ extension StrokedShape: GTKRenderable {
 // MARK: - Stateful view rendering
 
 private func gtkRenderStatefulView<V: View>(_ view: V) -> OpaquePointer {
-    // Positional state reconciliation: when a parent host's rebuild
-    // re-constructs this view, its @State storages are brand new. Restore
-    // the previous pass's values (matched by render position + type) so
-    // nested state survives parent rebuilds — SwiftUI structural-identity
-    // semantics. Without this, e.g. TaskModifierView's `hasStarted` guard
-    // resets on every parent rebuild and `.task` re-fires in a loop.
-    if let parentHost = GTKViewHost.getCurrentRebuilding() {
-        let key = parentHost.nextChildStateKey(type: String(describing: V.self))
-        let providers = Mirror(reflecting: view).children.compactMap {
-            $0.value as? AnyStateStorageProvider
-        }
-        if let cached = parentHost.childStateCache[key], cached.count == providers.count {
-            for (provider, old) in zip(providers, cached) {
-                provider.anyStorage.restoreValue(from: old)
-            }
-        }
-        parentHost.childStateCache[key] = providers.map { $0.anyStorage }
-    }
-
     // Inside a parent's pass, take over this view's lifecycle from the host
     // the parent's last pass built, so a parent rebuild doesn't make this
-    // view's contents appear again (#173).
-    let lifecycle = GTKViewHost.getCurrentRebuilding()?.lifecycle.child(V.self)
+    // view's contents appear again (#173), and restore this view's @State /
+    // @StateObject from the view it replaces, by identity (RFC #37). This
+    // keeps e.g. TaskModifierView's `hasStarted`, so `.task` doesn't re-fire
+    // on every parent rebuild. A parent host is current only during its
+    // pass, so there is no rendering under a host outside one.
+    let lifecycle = GTKViewHost.getCurrentRebuilding()?.lifecycle.adoptChild(view)
     let host = GTKViewHost(buildBody: {
         gtkRenderView(view.body)
     }, lifecycle: lifecycle)
@@ -7951,7 +7944,9 @@ extension ViewThatFits: GTKRenderable {
 
         var childWidgets: [UnsafeMutablePointer<GtkWidget>] = []
         for (i, child) in children.enumerated() {
-            let widget = widgetFromOpaque(gtkRenderAnyView(child))
+            // Each candidate at its own path, so same-type candidates don't
+            // share an identity (RFC #37).
+            let widget = widgetFromOpaque(withViewPathComponent(.child(i)) { gtkRenderAnyView(child) })
             gtk_stack_add_named(stackOp, widget, "vtf-\(i)")
             childWidgets.append(widget)
         }

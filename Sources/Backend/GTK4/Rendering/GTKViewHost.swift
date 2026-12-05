@@ -23,23 +23,41 @@ final class GTKLifecycle {
     let appearance = ViewAppearanceTracker()
     /// UI-only widget state kept across passes (#175).
     let restorable = RestorableStateStore()
+    /// This view's own @State / @StateObject, carried across its parent's
+    /// rebuilds (RFC #37). Used when this lifecycle belongs to a stateful
+    /// child.
+    let childState = ChildStateSlot()
     /// Lifecycles of the stateful children rendered in this host's passes.
     var children: [ViewIdentity: GTKLifecycle] = [:]
 
-    /// The lifecycle for a stateful child of `type` at the current path, or
-    /// nil outside this host's pass.
-    func child(_ type: Any.Type) -> GTKLifecycle? {
-        guard let identity = recorder.record(type) else { return nil }
+    private func lifecycle(for identity: ViewIdentity) -> GTKLifecycle {
         if let existing = children[identity] { return existing }
         let created = GTKLifecycle()
         children[identity] = created
         return created
     }
 
+    /// The lifecycle for the stateful child `view` at the current path, with
+    /// its state restored from the child this pass replaces (RFC #37); nil
+    /// outside this host's pass. A second child claiming the same identity
+    /// in one pass restores nothing.
+    func adoptChild<V: View>(_ view: V) -> GTKLifecycle? {
+        guard let identity = recorder.record(V.self) else { return nil }
+        let child = lifecycle(for: identity)
+        if recorder.timesRecorded(identity) == 1 {
+            child.childState.adopt(view)
+        }
+        return child
+    }
+
     /// Finish a pass: this host's actions, plus every view of a stateful
     /// child that went away.
     func commit(_ result: ViewPassResult) -> ViewAppearanceActions {
         restorable.commit(result)
+        // Two children claimed one identity: neither restores next time.
+        for identity in result.collisions {
+            children[identity]?.childState.reset()
+        }
         var actions = appearance.commit(result)
         for identity in result.disappeared {
             if let gone = children.removeValue(forKey: identity) {
@@ -113,27 +131,6 @@ public class GTKViewHost: AnyViewHost, DependencyTrackingHost {
     /// True when this host's view owns `@State`-like storage.
     var holdsState = false
     var capturedEnvironment: EnvironmentValues
-
-    /// Positional cache of nested stateful children's @State storages.
-    /// When this host rebuilds, body re-evaluation constructs child view
-    /// structs fresh — including brand-new StateStorage boxes. Without
-    /// reconciliation, a nested stateful view (e.g. TaskModifierView's
-    /// `hasStarted` guard) loses all state on every parent rebuild, which
-    /// can re-fire `.task`/`.onAppear` work in a rebuild→refire loop.
-    /// Keyed by "<render-order index>:<view type>" within one body pass —
-    /// positional identity, the same approximation SwiftUI uses for
-    /// unnamed structural state (and the same scheme AndroidRenderer's
-    /// state cache uses). Mismatched type or storage count skips restore.
-    var childStateCache: [String: [AnyStateStorage]] = [:]
-    private var childStatefulCounter = 0
-
-    /// Next positional key for a nested stateful child encountered during
-    /// the current body pass. Called by `gtkRenderStatefulView` in render
-    /// order; the counter resets at the start of each body evaluation.
-    func nextChildStateKey(type: String) -> String {
-        defer { childStatefulCounter += 1 }
-        return "\(childStatefulCounter):\(type)"
-    }
 
     /// Objects read by body via `@Environment(Type.self)` during the
     /// last successful render. Re-pushed into the environment before
@@ -305,9 +302,6 @@ public class GTKViewHost: AnyViewHost, DependencyTrackingHost {
     /// accessed during rendering are automatically tracked; when they change,
     /// scheduleRebuild() fires and the next rebuild re-registers tracking.
     private func buildBodyObserved() -> OpaquePointer {
-        // Positional keys for nested stateful children restart each pass.
-        childStatefulCounter = 0
-
         // Track `@Environment(Type.self)` reads so we can re-push the
         // same objects into env on rebuild even if the pushing
         // modifier lives below us in the render tree. Pairs with
