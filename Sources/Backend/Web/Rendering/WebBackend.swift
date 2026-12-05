@@ -1,4 +1,7 @@
 import JavaScriptKit
+#if canImport(JavaScriptEventLoop)
+import JavaScriptEventLoop
+#endif
 import SwiftOpenUI
 
 /// Protocol for scenes that can render into the DOM.
@@ -80,6 +83,14 @@ public struct WebBackend: RenderBackend {
     public init() {}
 
     public func run<A: App>(_ appType: A.Type) {
+        // Run Swift concurrency jobs (`.task`, `Task { }`) on the browser's
+        // event loop (#196). Without an executor they never run. Before the
+        // app's body is built, so a `.task` started in the first render runs.
+        // Wasm only: the module is a WASI-only dependency (it doesn't build
+        // for macOS, where BackendWeb is only compiled for tests).
+        #if canImport(JavaScriptEventLoop)
+        JavaScriptEventLoop.installGlobalExecutor()
+        #endif
         webRegisterSymbolFont()
         let instance = A()
         let scenes = webLeafScenes(instance.body)

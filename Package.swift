@@ -175,6 +175,7 @@ targets += [
         dependencies: [
             "SwiftOpenUI",
             .product(name: "JavaScriptKit", package: "JavaScriptKit"),
+            .product(name: "JavaScriptEventLoop", package: "JavaScriptKit", condition: .when(platforms: [.wasi])),
             "SwiftOpenUISymbols",
         ],
         path: "Sources/Backend/Web/Rendering"
