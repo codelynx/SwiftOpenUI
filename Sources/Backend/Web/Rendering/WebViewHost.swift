@@ -15,17 +15,31 @@ final class WebLifecycle {
     /// UI-only widget state by identity (#175): a DisclosureGroup's
     /// expansion, a ScrollView's offset.
     let restorable = RestorableStateStore()
+    /// This view's own @State / @StateObject, carried across its parent's
+    /// rebuilds (RFC #37). Used when this lifecycle belongs to a stateful
+    /// child.
+    let childState = ChildStateSlot()
     /// Lifecycles of the stateful children rendered in this host's passes.
     var children: [ViewIdentity: WebLifecycle] = [:]
 
-    /// The lifecycle for a stateful child of `type` at the current path, or
-    /// nil outside this host's pass.
-    func child(_ type: Any.Type) -> WebLifecycle? {
-        guard let identity = recorder.record(type) else { return nil }
+    private func lifecycle(for identity: ViewIdentity) -> WebLifecycle {
         if let existing = children[identity] { return existing }
         let created = WebLifecycle()
         children[identity] = created
         return created
+    }
+
+    /// The lifecycle for the stateful child `view` at the current path, with
+    /// its state restored from the child this pass replaces (RFC #37); nil
+    /// outside this host's pass. A second child claiming the same identity
+    /// in one pass restores nothing.
+    func adoptChild<V: View>(_ view: V) -> WebLifecycle? {
+        guard let identity = recorder.record(V.self) else { return nil }
+        let child = lifecycle(for: identity)
+        if recorder.timesRecorded(identity) == 1 {
+            child.childState.adopt(view)
+        }
+        return child
     }
 
     /// Finish a pass: this host's actions, plus every view of a stateful
@@ -33,6 +47,10 @@ final class WebLifecycle {
     func commit(_ result: ViewPassResult) -> ViewAppearanceActions {
         var actions = appearance.commit(result)
         restorable.commit(result)
+        // Two children claimed one identity: neither restores next time.
+        for identity in result.collisions {
+            children[identity]?.childState.reset()
+        }
         for identity in result.disappeared {
             if let gone = children.removeValue(forKey: identity) {
                 actions.disappear += gone.teardown().disappear
@@ -106,6 +124,17 @@ public class WebViewHost: AnyViewHost, DependencyTrackingHost {
     /// Retained JSClosure instances for event handlers and callbacks.
     /// Cleared at the start of each full rebuild.
     var retainedClosures: [JSClosure] = []
+    /// The stateful children's hosts built in this host's last pass. This
+    /// host owns them: its next pass replaces them, and the old ones are
+    /// released. Hosts built outside a pass (the app's root, content an
+    /// event handler builds) are retained globally (`_webRetainedHosts`).
+    private(set) var ownedChildren: [WebViewHost] = []
+    /// Set once a parent's pass has replaced this host. A released host
+    /// never rebuilds again; its closures may still run (an event on a
+    /// detached element, a frame callback), and do nothing harmful.
+    private(set) var isReleased = false
+    /// Hosts alive now, for the leak check (`debugHostCounts`).
+    private static var liveCount = 0
     /// Per-host slot table — isolates slot ownership so rebuilding
     /// one host does not invalidate slots for unrelated hosts.
     let slotTable = WebSlotTable()
@@ -155,6 +184,43 @@ public class WebViewHost: AnyViewHost, DependencyTrackingHost {
         self.buildBody = buildBody
         self.capturedEnvironment = getCurrentEnvironment()
         self.container = document.createElement("div")
+        WebViewHost.liveCount += 1
+    }
+
+    deinit {
+        WebViewHost.liveCount -= 1
+    }
+
+    /// Adopt a host built in this host's pass.
+    func own(_ child: WebViewHost) {
+        ownedChildren.append(child)
+    }
+
+    /// This host was replaced: stop rebuilding, drop what it holds, and
+    /// release the hosts it owns. Idempotent.
+    func release() {
+        guard !isReleased else { return }
+        isReleased = true
+        scheduled = false
+        rebuildDeferredDuringInteraction = false
+        clear()
+        releaseOwnedChildren()
+    }
+
+    /// Release the hosts the last pass built; a new pass builds their
+    /// replacements.
+    private func releaseOwnedChildren() {
+        let old = ownedChildren
+        ownedChildren = []
+        for child in old { child.release() }
+    }
+
+    /// For the leak check: hosts retained by the page (globally or by an
+    /// owner), and hosts alive at all (a released host lives on until the
+    /// browser collects the closures that still reference it).
+    @_spi(Debug) public static var debugHostCounts: (retained: Int, live: Int) {
+        func count(_ host: WebViewHost) -> Int { 1 + host.ownedChildren.reduce(0) { $0 + count($1) } }
+        return (_webRetainedHosts.reduce(0) { $0 + count($1) }, liveCount)
     }
 
     /// Capture the current animation context (from a wrapping .animation()).
@@ -163,6 +229,7 @@ public class WebViewHost: AnyViewHost, DependencyTrackingHost {
     }
 
     public func scheduleRebuild() {
+        guard !isReleased else { return }
         // Capture animation token now — by the time the RAF callback fires,
         // withAnimation() will have restored TLS to nil.
         if let anim = getCurrentAnimation() {
@@ -193,7 +260,7 @@ public class WebViewHost: AnyViewHost, DependencyTrackingHost {
     public func endInteractiveUpdate() {
         guard interactiveUpdateDepth > 0 else { return }
         interactiveUpdateDepth -= 1
-        guard interactiveUpdateDepth == 0,
+        guard !isReleased, interactiveUpdateDepth == 0,
               rebuildDeferredDuringInteraction,
               !scheduled else { return }
 
@@ -269,6 +336,8 @@ public class WebViewHost: AnyViewHost, DependencyTrackingHost {
 
     func rebuild() {
         scheduled = false
+        // Replaced by its parent's pass: its DOM is gone.
+        guard !isReleased else { return }
 
         // --- Narrow mutation path: try text/color in-place update ---
         /*
@@ -329,8 +398,10 @@ public class WebViewHost: AnyViewHost, DependencyTrackingHost {
         // --- Focus: save before DOM teardown ---
         let focusSnapshot = webSaveFocusState(in: container)
 
-        // Release old state before new render pass to free memory
+        // Release old state before new render pass to free memory, and the
+        // children's hosts the last pass built; this pass builds new ones.
         clear()
+        releaseOwnedChildren()
 
         // Prepare sheet transition tracking for this render pass
         previousSheetState = currentSheetState
@@ -770,8 +841,11 @@ public func webRenderStatefulView<V: View>(_ view: V) -> JSValue {
 
     // Inside a parent's pass, take over this view's lifecycle from the
     // host the parent's last pass built, so a parent rebuild doesn't make
-    // this view's contents appear again (#173).
-    let lifecycle = WebViewHost.currentBuilding?.lifecycle.child(V.self)
+    // this view's contents appear again (#173), and restore this view's
+    // @State / @StateObject from the view it replaces, by identity (RFC #37).
+    // Before installState, which wires the restored storages to the new host.
+    let parent = WebViewHost.currentBuilding
+    let lifecycle = parent?.lifecycle.adoptChild(view)
     let host = WebViewHost(buildBody: {
         webRenderView(mutableView.body)
     }, lifecycle: lifecycle)
@@ -781,10 +855,16 @@ public func webRenderStatefulView<V: View>(_ view: V) -> JSValue {
     installState(mutableView, host: host)
     host.captureAnimation()
 
-    // Retain the host so it survives beyond this function.
-    // Without this, the host is deallocated and scheduleRebuild
-    // (via requestAnimationFrame) finds a nil weak self.
-    _webRetainedHosts.append(host)
+    // Retain the host so it survives beyond this function (scheduleRebuild's
+    // frame callback holds it weakly). Built in a parent's pass, the parent
+    // owns it and releases it when its next pass replaces it. Otherwise
+    // (the app's root, content an event handler builds) it's retained for
+    // the page's life.
+    if let parent {
+        parent.own(host)
+    } else {
+        _webRetainedHosts.append(host)
+    }
 
     // Initial render — set currentRebuilding so child views (e.g. Slider)
     // can find their containing host for interactive update hooks.

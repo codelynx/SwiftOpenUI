@@ -5,13 +5,13 @@ import XCTest
 /// #173 / #181 on Web: the parts of the host lifecycle that need no DOM.
 final class WebLifecycleTests: XCTestCase {
 
-    private struct Page {}
+    private struct Page: View { var body: some View { EmptyView() } }
 
-    /// One pass of `parent` that renders a stateful child of type `T` at
+    /// One pass of `parent` that renders a stateful child `view` at
     /// each of `paths`; returns the children's lifecycles.
-    private func pass<T>(_ parent: WebLifecycle, _ type: T.Type, at paths: [ViewPath]) -> (lifecycles: [WebLifecycle], actions: ViewAppearanceActions) {
+    private func pass<V: View>(_ parent: WebLifecycle, _ view: V, at paths: [ViewPath]) -> (lifecycles: [WebLifecycle], actions: ViewAppearanceActions) {
         parent.recorder.beginPass()
-        let children = paths.compactMap { path in withViewPath(path) { parent.child(type) } }
+        let children = paths.compactMap { path in withViewPath(path) { parent.adoptChild(view) } }
         return (children, parent.commit(parent.recorder.endPass()))
     }
 
@@ -26,8 +26,8 @@ final class WebLifecycleTests: XCTestCase {
     /// child had, so its views don't appear again.
     func testParentPassKeepsChildLifecycle() {
         let parent = WebLifecycle()
-        let first = pass(parent, Page.self, at: [ViewPath([.child(0)])]).lifecycles
-        let second = pass(parent, Page.self, at: [ViewPath([.child(0)])]).lifecycles
+        let first = pass(parent, Page(), at: [ViewPath([.child(0)])]).lifecycles
+        let second = pass(parent, Page(), at: [ViewPath([.child(0)])]).lifecycles
         XCTAssertEqual(first.count, 1)
         XCTAssertTrue(first[0] === second[0])
     }
@@ -35,18 +35,18 @@ final class WebLifecycleTests: XCTestCase {
     /// Outside the parent's pass there is no lifecycle to take over: the
     /// child host makes its own.
     func testNoChildLifecycleOutsideAPass() {
-        XCTAssertNil(WebLifecycle().child(Page.self))
+        XCTAssertNil(WebLifecycle().adoptChild(Page()))
     }
 
     /// A child the parent's pass no longer renders disappears: its views'
     /// onDisappear actions come with the parent's actions.
     func testDroppedChildDisappears() {
         let parent = WebLifecycle()
-        let child = pass(parent, Page.self, at: [ViewPath([.child(1)])]).lifecycles[0]
+        let child = pass(parent, Page(), at: [ViewPath([.child(1)])]).lifecycles[0]
         var log: [String] = []
         renderDisappear(in: child) { log.append("child disappear") }
 
-        let dropped = pass(parent, Page.self, at: []).actions
+        let dropped = pass(parent, Page(), at: []).actions
         XCTAssertTrue(log.isEmpty, "runs when the actions run, not on commit")
         dropped.run()
         XCTAssertEqual(log, ["child disappear"])
@@ -58,14 +58,14 @@ final class WebLifecycleTests: XCTestCase {
     /// popping the top one disappears only it.
     func testPagesOfOneTypeAreDistinct() {
         let parent = WebLifecycle()
-        let pages = pass(parent, Page.self, at: [ViewPath([.child(1)]), ViewPath([.child(2)])]).lifecycles
+        let pages = pass(parent, Page(), at: [ViewPath([.child(1)]), ViewPath([.child(2)])]).lifecycles
         XCTAssertEqual(pages.count, 2)
         XCTAssertFalse(pages[0] === pages[1])
         var log: [String] = []
         renderDisappear(in: pages[0]) { log.append("page 1 disappear") }
         renderDisappear(in: pages[1]) { log.append("page 2 disappear") }
 
-        pass(parent, Page.self, at: [ViewPath([.child(1)])]).actions.run()
+        pass(parent, Page(), at: [ViewPath([.child(1)])]).actions.run()
         XCTAssertEqual(log, ["page 2 disappear"])
     }
 
