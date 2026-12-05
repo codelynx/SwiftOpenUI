@@ -7,7 +7,6 @@ final class AndroidRenderTests: XCTestCase {
     override func setUp() {
         super.setUp()
         androidBeginRenderPass()
-        androidStateCache.removeAll()
         androidCurrentHost = nil
     }
 
@@ -577,39 +576,38 @@ final class AndroidRenderTests: XCTestCase {
         XCTAssertTrue(node.children.isEmpty)
     }
 
-    // MARK: - Structural state cache
+    // MARK: - Nested state across rebuilds
 
     func testNestedStateRestoredAcrossRenders() {
-        // A child view with its own @State
+        // A child view with its own @State, rendered by a host's passes.
+        final class Box { var binding: Binding<Int>? }
         struct ChildCounter: View {
+            let box: Box
             @SwiftOpenUI.State var count: Int = 0
             var body: some View {
+                let _ = { box.binding = $count }()
                 Text("Count: \(count)")
             }
         }
 
-        // Set up a mock host
-        let host = MockViewHost()
-        androidCurrentHost = host
-
-        // First render — state cache is empty, count = 0
-        androidBeginRenderPass()
-        var child = ChildCounter()
-        let node1 = androidRenderView(child)
-        XCTAssertEqual(node1.props["content"], "Count: 0")
-
-        // Simulate state mutation: find the cached storage and set it to 5
-        let cachedEntries = androidStateCache.values.first { $0.count > 0 }
-        XCTAssertNotNil(cachedEntries, "State should be cached after first render")
-        if let storage = cachedEntries?.first as? StateStorage<Int> {
-            storage.setValue(5)
+        let box = Box()
+        var last: RenderNode?
+        let host = AndroidViewHost {
+            let node = androidRenderView(ChildCounter(box: box))  // a fresh child each pass
+            last = node
+            return renderNodeToJSON(node)
         }
 
-        // Second render — should restore cached value (5)
-        androidBeginRenderPass()
-        child = ChildCounter()  // fresh instance with count = 0
-        let node2 = androidRenderView(child)
-        XCTAssertEqual(node2.props["content"], "Count: 5")
+        // First render: count = 0
+        _ = host.render()
+        XCTAssertEqual(last?.props["content"], "Count: 0")
+
+        // A state change rebuilds; the new child restores 5 by identity.
+        box.binding?.wrappedValue = 5
+        XCTAssertTrue(host.needsRebuild)
+        host.needsRebuild = false
+        host.rebuild()
+        XCTAssertEqual(last?.props["content"], "Count: 5")
 
         androidCurrentHost = nil
     }
