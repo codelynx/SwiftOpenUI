@@ -34,10 +34,12 @@
 > **unconfirmed**; a `git bisect` using the new end-to-end test would settle
 > which commit changed the behaviour.
 >
-> **Scope note.** These tests cover the conditional *branch swap* only. They
-> do **not** resolve the broader Win32 child-`@State` reconciliation gap that
-> the 2026-07-10 cross-platform changelog entry ties to this same issue doc;
-> that remains open.
+> **Scope note.** These tests cover the conditional *branch swap* only. The
+> broader Win32 child-`@State` reconciliation gap, which the 2026-07-10
+> cross-platform changelog entry ties to this issue doc, is **resolved**
+> (2026-12-04): a child keeps its state by view identity across its parent's
+> rebuilds (RFC #37, #190; `Win32ChildStateTests`). The GTK4 OutlineGroup
+> expansion reset mentioned there is fixed by #187 (#175).
 >
 > The original analysis below is retained for historical context.
 

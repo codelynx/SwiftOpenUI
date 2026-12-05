@@ -70,7 +70,7 @@ directory.
 ```bash
 # macOS (uses real SwiftUI for examples)
 swift build
-swift test                   # ~705 macOS / ~842 Linux
+swift test                   # ~873 macOS / ~994 Linux / ~943 Windows
 
 # WebAssembly (requires open-source Swift 6.2.4 via swiftly, not Xcode's)
 # Build per product: a blanket Wasm build fails linking the BackendAndroid dynamic library.
@@ -106,6 +106,13 @@ swift package create-bundle HelloWorld --allow-writing-to-package-directory
 - **Manifest conditionals check HOST, not target**: `#if os()` and `#if arch()` in Package.swift evaluate the build machine. Example deps always include SwiftOpenUI. Web backend + JavaScriptKit are gated to `#if os(macOS)` (Wasm cross-compilation always happens from macOS). GTK4 and Win32 backends are gated to their native OS.
 - **Namespace conflicts**: On macOS, `ObservableObject` and `Published` clash with Combine. Tests qualify as `SwiftOpenUI.ObservableObject` and `@SwiftOpenUI.Published`. See `docs/issues/observable-namespace-conflict.md`.
 - **State management** (@State, @Binding, @ObservedObject, @Published, @StateObject, @EnvironmentObject, @FocusState, @Observable) is fully platform-independent with thread-safe storage.
+- **View identity drives lifecycle and state** (RFC #37, `docs/proposals/child-state-reconciliation.md`):
+  - Backends render each child at its structural path (`withViewPathComponent` / `identifiedChildren`), and each full body build is a pass of the host's `ViewPassRecorder`.
+  - By identity, a host keeps:
+    - `onAppear` / `onDisappear` (`ViewAppearanceTracker`);
+    - UI-only widget state (`RestorableStateStore`);
+    - a stateful child's `@State` / `@StateObject` (`ChildStateSlot`).
+  - A new container must give each child its own path, or same-type siblings share state.
 - **Environment TLS**: pthread on Linux/macOS, TlsAlloc on Windows, simple global on Wasm (single-threaded).
 - **Scene rendering is recursive**: `renderScene` walks `Scene.body` until it hits a terminal `WindowGroup` or `Window`.
 - **App bundle dev mode**: When running via `swift run`, `AppBundle.main` walks up from the executable looking for `Package.swift` + `Resources/`. Place resources in `Resources/` at the package root for development-time resource lookup without a `.app` bundle.
