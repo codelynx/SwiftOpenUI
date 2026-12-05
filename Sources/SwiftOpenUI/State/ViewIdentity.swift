@@ -193,6 +193,12 @@ public final class ViewPassRecorder {
         return identity
     }
 
+    /// How many times `identity` was recorded in the current pass (0
+    /// outside one). More than 1 means two views claim it.
+    public func timesRecorded(_ identity: ViewIdentity) -> Int {
+        recorded?[identity] ?? 0
+    }
+
     /// Keep every identity from the previous pass under `prefix` (relative
     /// to this host), though this pass doesn't render it.
     public func pinSubtree(_ prefix: ViewPath) {
