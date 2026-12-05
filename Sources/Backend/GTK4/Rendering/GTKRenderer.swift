@@ -4863,36 +4863,64 @@ protocol GTKSelfScrollingContent {
 /// Lists with more rows than this are virtualized. Below it, `List` keeps
 /// the eager GtkListBox it has always used, so small lists look and behave
 /// exactly as before. Rows of a virtualized list are rebuilt when they
-/// scroll back into view, so `@State` inside a row does not survive
-/// scrolling away.
+/// scroll back into view; `@State` inside a row is kept by the row's
+/// identity (#192).
 let gtkLazyListRowThreshold = 200
+
+/// One `List` row, not built yet: its path below the list (as the eager
+/// list renders it) and its builder.
+struct GTKListRow {
+    let path: ViewPath
+    let build: () -> OpaquePointer
+}
 
 /// Content that can hand `List` one builder per row without building them.
 protocol GTKListRowSource {
-    func gtkListRowBuilders() -> [() -> OpaquePointer]
+    func gtkListRowBuilders() -> [GTKListRow]
 }
 
 extension ForEach: GTKListRowSource {
-    func gtkListRowBuilders() -> [() -> OpaquePointer] {
+    func gtkListRowBuilders() -> [GTKListRow] {
         let content = self.content
-        return data.map { item in { gtkRenderView(content(item)) } }
+        let id = self.id
+        return data.map { item in
+            GTKListRow(path: ViewPath([.element(AnyHashable(item[keyPath: id]))])) { gtkRenderView(content(item)) }
+        }
     }
 }
 
 /// One builder per `List` row, without building any row view or widget.
 /// Transparent containers (tuples, `Group`, conditionals, `ForEach`) are
 /// flattened into their rows, as in SwiftUI; anything else is one row.
-func gtkListRowBuilders<V: View>(_ view: V) -> [() -> OpaquePointer] {
+/// Each row's path is the one the eager list gives it.
+func gtkListRowBuilders<V: View>(_ view: V) -> [GTKListRow] {
     if let source = view as? GTKListRowSource {
         return source.gtkListRowBuilders()
     }
-    if view is any TransparentMultiChildView, let multi = view as? any MultiChildView {
-        return multi.children.flatMap { child in
-            func builders<C: View>(_ c: C) -> [() -> OpaquePointer] { gtkListRowBuilders(c) }
-            return builders(child)
+    if view is any TransparentMultiChildView, view is any MultiChildView {
+        return identifiedChildren(of: view).flatMap { child in
+            func builders<C: View>(_ c: C) -> [GTKListRow] { gtkListRowBuilders(c) }
+            return builders(child.view).map { GTKListRow(path: child.path + $0.path, build: $0.build) }
         }
     }
-    return [{ gtkRenderView(view) }]
+    return [GTKListRow(path: .root) { gtkRenderView(view) }]
+}
+
+/// The path of each lazy stack or grid item below its container, as an
+/// eager container would give it: the item's id when it is `Identifiable`,
+/// the item itself when it is `Hashable` (as `ForEach(data, id: \.self)`),
+/// else its index.
+func gtkLazyRowPaths<Data>(_ items: [Data]) -> [ViewPath] {
+    items.enumerated().map { index, item in
+        func id<T: Identifiable>(_ value: T) -> AnyHashable { AnyHashable(value.id) }
+        if let identifiable = item as? any Identifiable {
+            return ViewPath([.element(id(identifiable))])
+        }
+        if let hashable = item as? AnyHashable {
+            return ViewPath([.element(hashable)])
+        }
+        return ViewPath([.child(index)])
+    }
 }
 
 extension List: GTKRenderable {
@@ -5614,15 +5642,30 @@ final class GTKDeferredRenderContext {
     private let foregroundColor: Color?
     private weak var navigationContext: GTKNavigationContext?
     private weak var host: GTKViewHost?
+    /// The container's rows, kept in the parent's lifecycle (#192); nil
+    /// when the container isn't rendered in a pass.
+    private let rows: GTKLazyRows?
 
-    init() {
+    /// `rowPaths` is every row's path below the container, by row index.
+    init(rowPaths: [ViewPath]) {
         environment = getCurrentEnvironment()
         foregroundColor = _gtkCurrentForegroundColor
         navigationContext = getCurrentNavigationContext()
         host = GTKViewHost.getCurrentRebuilding()
+        rows = gtkCurrentLazyRows()
+        if let rows {
+            gtkRunAppearanceActionsOnIdle(rows.beginGeneration(rows: rowPaths))
+        }
     }
 
-    func render(_ makeRow: () -> OpaquePointer) -> UnsafeMutablePointer<GtkWidget> {
+    /// Build row `index`, whose path below the container is `path`. Its
+    /// stateful views keep their state across the parent's rebuilds (#192).
+    func render(row index: Int, at path: ViewPath, _ makeRow: () -> OpaquePointer) -> UnsafeMutablePointer<GtkWidget> {
+        guard let lifecycle = rows?.row(at: path, index: index) else { return render(makeRow) }
+        return render { gtkBuildLazyRow(lifecycle, makeRow) }
+    }
+
+    private func render(_ makeRow: () -> OpaquePointer) -> UnsafeMutablePointer<GtkWidget> {
         let previousEnvironment = getCurrentEnvironment()
         let previousForeground = _gtkCurrentForegroundColor
         let previousNavigation = getCurrentNavigationContext()
@@ -5645,17 +5688,19 @@ private class LazyListContext {
     let renderItem: (Int) -> UnsafeMutablePointer<GtkWidget>
 
     init<Data, Content: View>(items: [Data], contentBuilder: @escaping (Data) -> Content) {
-        let renderContext = GTKDeferredRenderContext()
+        let paths = gtkLazyRowPaths(items)
+        let renderContext = GTKDeferredRenderContext(rowPaths: paths)
         self.itemCount = items.count
         self.renderItem = { index in
-            renderContext.render { gtkRenderView(contentBuilder(items[index])) }
+            renderContext.render(row: index, at: paths[index]) { gtkRenderView(contentBuilder(items[index])) }
         }
     }
 
-    init(rows: [() -> OpaquePointer]) {
-        let renderContext = GTKDeferredRenderContext()
+    init(rows: [GTKListRow]) {
+        let paths = rows.map(\.path)
+        let renderContext = GTKDeferredRenderContext(rowPaths: paths)
         self.itemCount = rows.count
-        self.renderItem = { index in renderContext.render(rows[index]) }
+        self.renderItem = { index in renderContext.render(row: index, at: paths[index], rows[index].build) }
     }
 }
 
@@ -5874,13 +5919,16 @@ private final class LazyTreeContext {
         self.rootKeys = items.map { assign($0, parentPath: []) }
         self.childKeysByKey = childKeys
         self.idPathByKey = idPaths
-        let renderContext = GTKDeferredRenderContext()
+        // A node is identified by its ids from the root, so its row state
+        // follows the node (#192).
+        func rowPath(_ ids: [AnyHashable]) -> ViewPath { ViewPath(ids.map { .element($0) }) }
+        let renderContext = GTKDeferredRenderContext(rowPaths: idPaths.values.map(rowPath))
         self.renderRow = { key in
-            guard let element = nodesByKey[key] else {
+            guard let element = nodesByKey[key], let ids = idPaths[key], let index = Int(key) else {
                 return widgetFromOpaque(
                     opaqueFromWidget(gtk_box_new(GTK_ORIENTATION_VERTICAL, 0)!))
             }
-            return renderContext.render { gtkRenderView(rowContent(element)) }
+            return renderContext.render(row: index, at: rowPath(ids)) { gtkRenderView(rowContent(element)) }
         }
     }
 
@@ -6178,11 +6226,12 @@ private class LazyGridContext {
 
     init<Data, Content: View>(items: [Data], contentBuilder: @escaping (Data) -> Content,
                               cellMinWidth: Int) {
-        let renderContext = GTKDeferredRenderContext()
+        let paths = gtkLazyRowPaths(items)
+        let renderContext = GTKDeferredRenderContext(rowPaths: paths)
         self.itemCount = items.count
         self.cellMinWidth = cellMinWidth
         self.renderItem = { index in
-            renderContext.render { gtkRenderView(contentBuilder(items[index])) }
+            renderContext.render(row: index, at: paths[index]) { gtkRenderView(contentBuilder(items[index])) }
         }
     }
 }
@@ -7667,8 +7716,11 @@ private func gtkRenderStatefulView<V: View>(_ view: V) -> OpaquePointer {
     // @StateObject from the view it replaces, by identity (RFC #37). This
     // keeps e.g. TaskModifierView's `hasStarted`, so `.task` doesn't re-fire
     // on every parent rebuild. A parent host is current only during its
-    // pass, so there is no rendering under a host outside one.
+    // pass; a lazy row, built after it, has a pass of its own (#192).
     let lifecycle = GTKViewHost.getCurrentRebuilding()?.lifecycle.adoptChild(view)
+        // A lazy row built after the parent's pass: adopt in the row's own
+        // pass (#192).
+        ?? gtkCurrentLazyRow()?.adoptChild(view)
     let host = GTKViewHost(buildBody: {
         gtkRenderView(view.body)
     }, lifecycle: lifecycle)
