@@ -120,11 +120,10 @@ final class GTK4ChildStateTests: XCTestCase {
         set(probe.counters["g1"], 1)
         set(probe.counters["g2"], 2)
         set(probe.counters["g3"], 3)
-        set(probe.counters["g4"], 4)
         set(probe.parent, 1)
         let shown = labelTexts(in: root)
         XCTAssertTrue(shown.contains("row 0"), "no structural rebuild")
-        for expected in ["g1=1", "g2=2", "g3=3", "g4=4"] {
+        for expected in ["g1=1", "g2=2", "g3=3"] {
             XCTAssertTrue(shown.contains(expected), "\(expected) missing: \(shown)")
         }
     }
@@ -263,11 +262,8 @@ private struct GridCells: View {
                     Counter(label: "g1", probe: probe)
                     Counter(label: "g2", probe: probe)
                 }
-                // Two cells: a single-cell GridRow isn't rendered on GTK4
-                // (a separate, pre-existing bug).
                 GridRow {
                     Counter(label: "g3", probe: probe)
-                    Counter(label: "g4", probe: probe)
                 }
             }
         }
