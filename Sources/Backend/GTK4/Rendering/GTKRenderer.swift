@@ -7714,7 +7714,7 @@ private func gtkRenderStatefulView<V: View>(_ view: V) -> OpaquePointer {
     // the parent's last pass built, so a parent rebuild doesn't make this
     // view's contents appear again (#173), and restore this view's @State /
     // @StateObject from the view it replaces, by identity (RFC #37). This
-    // keeps e.g. TaskModifierView's `hasStarted`, so `.task` doesn't re-fire
+    // keeps e.g. TaskModifierView's run-once state, so `.task` doesn't re-fire
     // on every parent rebuild. A parent host is current only during its
     // pass; a lazy row, built after it, has a pass of its own (#192).
     let lifecycle = GTKViewHost.getCurrentRebuilding()?.lifecycle.adoptChild(view)
