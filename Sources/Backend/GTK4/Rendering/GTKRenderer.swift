@@ -5089,6 +5089,16 @@ extension TabView: GTKRenderable {
         let stack = gtk_stack_new()!
         gtk_swift_stack_set_transition_type(stack, GTK_STACK_TRANSITION_TYPE_SLIDE_LEFT_RIGHT)
 
+        // The selected tab, without a selection binding: kept by identity in
+        // the pass, so a rebuild that recreates the TabView shows the tab the
+        // user picked (#223). `initialTab` applies when nothing is kept: on
+        // first show, or with a new identity.
+        var keptSelection: (store: RestorableStateStore, identity: ViewIdentity)?
+        if let lifecycle = GTKViewHost.getCurrentRebuilding()?.lifecycle ?? gtkCurrentLazyRow(),
+           let identity = lifecycle.recorder.record(Self.self) {
+            keptSelection = (lifecycle.restorable, identity)
+        }
+
         var usedIds = Set<String>()
         var orderedIds: [String] = []
         for (index, tab) in tabs.enumerated() {
@@ -5108,8 +5118,19 @@ extension TabView: GTKRenderable {
             gtk_swift_stack_add_titled(stack, childWidget, id, tab.title)
         }
 
-        if let tabIndex = initialTab, tabIndex >= 0, tabIndex < orderedIds.count {
-            gtk_swift_stack_set_visible_child_name(stack, orderedIds[tabIndex])
+        // Shown: the kept tab if in range, else initialTab if in range, else
+        // the first.
+        var shownTab = 0
+        if let initialTab, orderedIds.indices.contains(initialTab) { shownTab = initialTab }
+        if let (store, identity) = keptSelection,
+           let kept = store.value(Int.self, for: identity), orderedIds.indices.contains(kept) {
+            shownTab = kept
+        }
+        if orderedIds.indices.contains(shownTab) {
+            gtk_swift_stack_set_visible_child_name(stack, orderedIds[shownTab])
+        }
+        if let (store, identity) = keptSelection {
+            GTKTabSelectionKeeper(stack: stack, names: orderedIds, store: store, identity: identity).install()
         }
 
         let switcher = gtk_stack_switcher_new()!
@@ -5121,6 +5142,45 @@ extension TabView: GTKRenderable {
         gtk_widget_set_vexpand(stack, 1)
 
         return opaqueFromWidget(vbox)
+    }
+}
+
+/// Writes a TabView's selected tab through to its kept index as the user
+/// switches tabs. Owned by the stack.
+private final class GTKTabSelectionKeeper {
+    let stack: UnsafeMutablePointer<GtkWidget>
+    let names: [String]
+    let store: RestorableStateStore
+    let identity: ViewIdentity
+
+    init(stack: UnsafeMutablePointer<GtkWidget>, names: [String],
+         store: RestorableStateStore, identity: ViewIdentity) {
+        self.stack = stack
+        self.names = names
+        self.store = store
+        self.identity = identity
+    }
+
+    func install() {
+        let gobject = UnsafeMutableRawPointer(stack).assumingMemoryBound(to: GObject.self)
+        g_object_set_data_full(gobject, "gtk-swift-tab-selection-keeper", Unmanaged.passRetained(self).toOpaque()) {
+            Unmanaged<GTKTabSelectionKeeper>.fromOpaque($0!).release()
+        }
+        let onChange: @convention(c) (gpointer?, gpointer?, gpointer?) -> Void = { _, _, userData in
+            Unmanaged<GTKTabSelectionKeeper>.fromOpaque(userData!).takeUnretainedValue().visibleChildChanged()
+        }
+        g_signal_connect_data(gpointer(stack), "notify::visible-child-name",
+                              unsafeBitCast(onChange, to: GCallback.self),
+                              Unmanaged.passUnretained(self).toOpaque(), nil, GConnectFlags(rawValue: 0))
+    }
+
+    private func visibleChildChanged() {
+        // A stack being taken down (unmapped) changes its visible child as
+        // its pages go; that isn't the user's pick.
+        guard gtk_widget_get_mapped(stack) != 0,
+              let name = gtk_stack_get_visible_child_name(OpaquePointer(stack)),
+              let index = names.firstIndex(of: String(cString: name)) else { return }
+        store.set(index, for: identity)
     }
 }
 
