@@ -3259,11 +3259,15 @@ extension AnimatedView: GTKRenderable, GTKDescribable {
 private final class GTKAppearWhenMapped {
     let widget: UnsafeMutablePointer<GtkWidget>
     let action: () -> Void
+    /// In a lazy row: once the row's appearance ends, this doesn't run
+    /// (#219).
+    let epoch: GTKAppearanceEpoch?
     private var fired = false
 
-    init(widget: UnsafeMutablePointer<GtkWidget>, action: @escaping () -> Void) {
+    init(widget: UnsafeMutablePointer<GtkWidget>, action: @escaping () -> Void, epoch: GTKAppearanceEpoch?) {
         self.widget = widget
         self.action = action
+        self.epoch = epoch
         g_object_ref(gpointer(widget))
     }
 
@@ -3292,7 +3296,7 @@ private final class GTKAppearWhenMapped {
     }
 
     private func fire() {
-        guard !fired else { return }
+        guard !fired, epoch?.ended != true else { return }
         fired = true
         action()
     }
@@ -3303,9 +3307,11 @@ extension OnAppearView: GTKRenderable {
         let widget = widgetFromOpaque(gtkRenderView(content))
 
         // Inside a host's pass, fire only when this view's identity is new
-        // (#173); the host runs it once the pass's widgets are in place.
-        if let lifecycle = GTKViewHost.getCurrentRebuilding()?.lifecycle {
-            let appear = GTKAppearWhenMapped(widget: widget, action: bindActionToCurrentEnvironment(action))
+        // (#173); the host runs it once the pass's widgets are in place. In
+        // a lazy row's pass, the row runs it once the row is shown (#218).
+        if let lifecycle = GTKViewHost.getCurrentRebuilding()?.lifecycle ?? gtkCurrentLazyRow() {
+            let appear = GTKAppearWhenMapped(widget: widget, action: bindActionToCurrentEnvironment(action),
+                                             epoch: lifecycle.rowAppearance?.epoch)
             if lifecycle.appearance.registerAppear(appear.run, for: lifecycle.recorder.record(Self.self)) {
                 return opaqueFromWidget(widget)
             }
@@ -3359,8 +3365,9 @@ extension OnDisappearView: GTKRenderable {
         let widget = widgetFromOpaque(gtkRenderView(content))
 
         // Inside a host's pass, fire when this view's identity goes away or
-        // its host does (#173), not when a rebuild unmaps the widget.
-        if let lifecycle = GTKViewHost.getCurrentRebuilding()?.lifecycle,
+        // its host does (#173), not when a rebuild unmaps the widget. In a
+        // lazy row's pass, also when the row is hidden (#218).
+        if let lifecycle = GTKViewHost.getCurrentRebuilding()?.lifecycle ?? gtkCurrentLazyRow(),
            lifecycle.appearance.registerDisappear(
                bindActionToCurrentEnvironment(action),
                for: lifecycle.recorder.record(Self.self)) {
@@ -5724,9 +5731,15 @@ final class GTKDeferredRenderContext {
 
     /// Build row `index`, whose path below the container is `path`. Its
     /// stateful views keep their state across the parent's rebuilds (#192).
-    func render(row index: Int, at path: ViewPath, _ makeRow: () -> OpaquePointer) -> UnsafeMutablePointer<GtkWidget> {
+    func render(row index: Int, at path: ViewPath,
+                _ makeRow: @escaping () -> OpaquePointer) -> UnsafeMutablePointer<GtkWidget> {
         guard let lifecycle = rows?.row(at: path, index: index) else { return render(makeRow) }
         let widget = render { gtkBuildLazyRow(lifecycle, makeRow) }
+        // A row shown again without being bound again renders again in
+        // place, so its views appear (#218).
+        lifecycle.rowAppearance?.rendered(widget) { [weak self] in
+            self?.render(row: index, at: path, makeRow)
+        }
         gtkWatchLazyRowWidget(widget, row: lifecycle)
         return widget
     }

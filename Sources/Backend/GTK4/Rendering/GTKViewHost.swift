@@ -35,6 +35,11 @@ final class GTKLifecycle {
     /// whether its views' appearance ended when it scrolled out of view.
     var mappedRowWidgets = 0
     var appearanceEnded = false
+    /// The lazy row this lifecycle's views are in (#218, #219): the row's
+    /// own, inherited by the stateful children rendered in it. Their
+    /// passes' actions go through it, so the row's views appear and
+    /// disappear with the row. Nil outside a lazy row.
+    var rowAppearance: GTKRowAppearance?
     /// The rows of the lazy containers rendered in this host's passes, by
     /// the container's identity (#192).
     private var lazyContainers: [ViewIdentity: GTKLazyRows] = [:]
@@ -53,6 +58,7 @@ final class GTKLifecycle {
     private func lifecycle(for identity: ViewIdentity) -> GTKLifecycle {
         if let existing = children[identity] { return existing }
         let created = GTKLifecycle()
+        created.rowAppearance = rowAppearance
         children[identity] = created
         return created
     }
@@ -68,6 +74,16 @@ final class GTKLifecycle {
             child.childState.adopt(view)
         }
         return child
+    }
+
+    /// Run a pass's actions: from the main loop once the pass's widgets
+    /// are in place, or, in a lazy row, as the row's appearance decides.
+    func deliver(_ actions: ViewAppearanceActions) {
+        if let rowAppearance {
+            rowAppearance.deliver(actions)
+        } else {
+            gtkRunAppearanceActionsOnIdle(actions)
+        }
     }
 
     /// Finish a pass: this host's actions, plus every view of a stateful
@@ -150,7 +166,7 @@ final class GTKLazyRows {
         var actions = gtkNoAppearanceActions()
         for path in rows.keys where !keep.contains(path) {
             if let gone = rows.removeValue(forKey: path) {
-                actions.disappear += gone.teardown().disappear
+                actions.disappear += gone.rowAppearance?.close(gone.teardown()) ?? []
             }
         }
         return actions
@@ -164,6 +180,7 @@ final class GTKLazyRows {
         claims[path] = index
         if let existing = rows[path] { return existing }
         let created = GTKLifecycle()
+        created.rowAppearance = GTKRowAppearance(row: created)
         rows[path] = created
         return created
     }
@@ -171,7 +188,7 @@ final class GTKLazyRows {
     func teardown() -> ViewAppearanceActions {
         var actions = gtkNoAppearanceActions()
         for row in rows.values {
-            actions.disappear += row.teardown().disappear
+            actions.disappear += row.rowAppearance?.close(row.teardown()) ?? []
         }
         rows = [:]
         claims = [:]
@@ -183,27 +200,24 @@ final class GTKLazyRows {
         var actions = gtkNoAppearanceActions()
         for row in rows.values where !row.appearanceEnded {
             row.appearanceEnded = true
-            actions.disappear += row.endAppearance().disappear
+            actions.disappear += row.rowAppearance?.close(row.endAppearance()) ?? []
         }
         return actions
     }
 }
 
 /// Watch `widget`, a lazy row's widget, for the row scrolling out of view
-/// and back (#198).
+/// and back (#198). Its row's `GTKRowAppearance` decides, once the main
+/// loop is idle, whether the row is shown.
 ///
 /// A row's widget is mapped while the row is in view. GtkListView binds and
 /// unbinds list items far more often than rows scroll in and out, so
-/// mapping is the signal, not binding. When no widget of the row is mapped
-/// any more, and that is still so once the main loop is idle, the row's
-/// views disappear, keeping their state (`GTKLifecycle.endAppearance`).
-/// When a widget built before that is mapped again, the hosts in it rebuild
-/// fully, and their passes see every view as new, so the views appear
-/// again. A widget built after it appears in its own build.
+/// mapping is the signal, not binding.
 ///
-/// An unmap during a host's full rebuild is the list being replaced or
-/// removed, not a scroll: the new list binds the row again with no change,
-/// or the container's rows are torn down with it.
+/// An unmap during a host's full rebuild is usually the list being
+/// replaced: the new list binds the row on its first layout, which may come
+/// after the next idle. So that row is checked after the next frame is
+/// painted, not on the next idle.
 func gtkWatchLazyRowWidget(_ widget: UnsafeMutablePointer<GtkWidget>, row: GTKLifecycle) {
     let watch = Unmanaged.passRetained(GTKLazyRowWatch(row: row, widget: widget)).toOpaque()
     let release: GClosureNotify = { userData, _ in
@@ -215,12 +229,17 @@ func gtkWatchLazyRowWidget(_ widget: UnsafeMutablePointer<GtkWidget>, row: GTKLi
     let onUnmap: @convention(c) (gpointer?, gpointer?) -> Void = { _, userData in
         Unmanaged<GTKLazyRowWatch>.fromOpaque(userData!).takeUnretainedValue().unmapped()
     }
-    g_signal_connect_data(gpointer(widget), "map", unsafeBitCast(onMap, to: GCallback.self),
-                          watch, release, GConnectFlags(rawValue: 0))
-    let watch2 = Unmanaged.passRetained(Unmanaged<GTKLazyRowWatch>.fromOpaque(watch).takeUnretainedValue()).toOpaque()
-    g_signal_connect_data(gpointer(widget), "unmap", unsafeBitCast(onUnmap, to: GCallback.self),
-                          watch2, release, GConnectFlags(rawValue: 0))
+    let onDestroy: @convention(c) (gpointer?, gpointer?) -> Void = { _, userData in
+        Unmanaged<GTKLazyRowWatch>.fromOpaque(userData!).takeUnretainedValue().destroyed()
+    }
+    for (signal, handler) in [("map", onMap), ("unmap", onUnmap), ("destroy", onDestroy)] {
+        let retained = Unmanaged.passRetained(Unmanaged<GTKLazyRowWatch>.fromOpaque(watch).takeUnretainedValue()).toOpaque()
+        g_signal_connect_data(gpointer(widget), signal, unsafeBitCast(handler, to: GCallback.self),
+                              retained, release, GConnectFlags(rawValue: 0))
+    }
+    Unmanaged<GTKLazyRowWatch>.fromOpaque(watch).release()
     if gtk_widget_get_mapped(widget) != 0 { row.mappedRowWidgets += 1 }
+    row.rowAppearance?.scheduleCheck()
 }
 
 private final class GTKLazyRowWatch {
@@ -235,24 +254,199 @@ private final class GTKLazyRowWatch {
 
     func mapped() {
         row.mappedRowWidgets += 1
-        guard row.appearanceEnded else { return }
-        // Shown again without being rebuilt: rebuild the hosts in it, whose
-        // passes make the views appear.
-        row.appearanceEnded = false
-        for host in gtkOutermostHosts(in: widget) {
-            host.scheduleFullRebuild()
-        }
+        row.rowAppearance?.scheduleCheck()
     }
 
     func unmapped() {
         row.mappedRowWidgets = max(0, row.mappedRowWidgets - 1)
-        guard row.mappedRowWidgets == 0, !row.appearanceEnded, GTKViewHost.fullRebuildDepth == 0 else { return }
-        let row = self.row
-        gtkOnIdle {
-            guard row.mappedRowWidgets == 0, !row.appearanceEnded else { return }
-            row.appearanceEnded = true
-            row.endAppearance().disappear.forEach { $0() }
+        guard row.mappedRowWidgets == 0 else { return }
+        if GTKViewHost.fullRebuildDepth > 0, let clock = gtk_widget_get_frame_clock(widget) {
+            row.rowAppearance?.scheduleCheckAfterPaint(of: clock)
+        } else {
+            row.rowAppearance?.scheduleCheck()
         }
+    }
+
+    func destroyed() {
+        row.rowAppearance?.widgetDestroyed(widget)
+    }
+}
+
+/// Whether a view of a lazy row's whole appearance is cancelled: its
+/// `onAppear` waiting for its widget to be mapped doesn't run.
+final class GTKAppearanceEpoch {
+    var ended = false
+}
+
+/// A lazy row's appearance (#218, #219): its views' `onAppear` and
+/// `onDisappear` run in pairs, with the row.
+///
+/// One debounced check, on the next idle after a row's widget is built,
+/// mapped or unmapped, decides:
+/// - shown: a widget of the row is mapped, and still is at the check. The
+///   `onAppear`s its passes held run. A row whose views' appearance ended
+///   (it scrolled out) and that is shown again without being bound again
+///   is rendered again in place, and its pass makes its views appear.
+/// - hidden: no widget of the row is mapped, and still none is at the
+///   check. A shown row's views disappear, keeping their state
+///   (`GTKLifecycle.endAppearance`). A row that wasn't shown (mapped and
+///   unmapped before the check) drops the `onAppear`s it held, and its
+///   views' `onDisappear`s don't run: they never appeared.
+///
+/// So an `onDisappear` runs only after its view's `onAppear`, and an
+/// `onAppear` runs at most once until the next `onDisappear`. A pending
+/// `onAppear` from an older build (waiting for its widget's map) is
+/// cancelled when the row's appearance ends (`GTKAppearanceEpoch`).
+final class GTKRowAppearance {
+    /// Weak: a check on idle can outlive the row.
+    private weak var row: GTKLifecycle?
+    private(set) var shown = false
+    /// The `onAppear`s of passes while the row isn't shown.
+    private var pending: [() -> Void] = []
+    private(set) var epoch = GTKAppearanceEpoch()
+    private var checkScheduled = false
+    /// Checks waiting for a frame to be painted: until then the row isn't
+    /// hidden.
+    private var awaitingPaint = 0
+    /// The row's newest widget, and how to render the row again.
+    private var widget: UnsafeMutablePointer<GtkWidget>?
+    private var rerender: (() -> UnsafeMutablePointer<GtkWidget>?)?
+
+    init(row: GTKLifecycle) {
+        self.row = row
+    }
+
+    /// The row was rendered as `widget`; `rerender` renders it again.
+    func rendered(_ widget: UnsafeMutablePointer<GtkWidget>,
+                  rerender: @escaping () -> UnsafeMutablePointer<GtkWidget>?) {
+        self.widget = widget
+        self.rerender = rerender
+    }
+
+    func widgetDestroyed(_ destroyed: UnsafeMutablePointer<GtkWidget>) {
+        if widget == destroyed { widget = nil }
+    }
+
+    /// Run a pass's actions of a view in this row.
+    func deliver(_ actions: ViewAppearanceActions) {
+        if shown {
+            gtkRunAppearanceActionsOnIdle(actions)
+            return
+        }
+        // Not shown: the views haven't appeared, so none disappears; they
+        // appear when the row is shown.
+        pending += actions.appear
+        scheduleCheck()
+    }
+
+    /// The row's views go away with it (`teardown`, or their appearance
+    /// ended with an outer view's): the `onDisappear`s to run.
+    func close(_ actions: ViewAppearanceActions) -> [() -> Void] {
+        let disappear = shown ? actions.disappear : []
+        endShown()
+        return disappear
+    }
+
+    func scheduleCheck() {
+        guard !checkScheduled else { return }
+        checkScheduled = true
+        gtkOnIdle { [self] in check() }
+    }
+
+    /// Check once `clock`'s next frame is painted.
+    func scheduleCheckAfterPaint(of clock: OpaquePointer) {
+        awaitingPaint += 1
+        let waiter = GTKAfterPaint(clock: clock) { [self] in
+            awaitingPaint -= 1
+            scheduleCheck()
+        }
+        waiter.start()
+    }
+
+    private func endShown() {
+        shown = false
+        pending = []
+        epoch.ended = true
+        epoch = GTKAppearanceEpoch()
+    }
+
+    private func check() {
+        checkScheduled = false
+        guard let row else { return }
+        if row.mappedRowWidgets > 0 {
+            guard !shown else { return }
+            shown = true
+            if row.appearanceEnded {
+                renderAgain(row)
+            } else {
+                let appear = pending
+                pending = []
+                appear.forEach { $0() }
+            }
+            return
+        }
+        guard awaitingPaint == 0 else { return }
+        let wasShown = shown
+        endShown()
+        guard !row.appearanceEnded else { return }
+        row.appearanceEnded = true
+        let disappear = row.endAppearance().disappear
+        if wasShown { disappear.forEach { $0() } }
+    }
+
+    /// Shown again without being bound again: render the row again in
+    /// place, so its pass makes its views appear. The pass sees every view
+    /// as new: the row's appearance ended, and so does anything its
+    /// stateful children's passes recorded since.
+    private func renderAgain(_ row: GTKLifecycle) {
+        _ = row.endAppearance()
+        if let old = widget, let parent = gtk_widget_get_parent(old),
+           g_type_check_instance_is_a(UnsafeMutableRawPointer(parent).assumingMemoryBound(to: GTypeInstance.self),
+                                      gtk_box_get_type()) != 0,
+           let new = rerender?() {
+            // Insert first: the row stays mapped throughout.
+            gtk_box_insert_child_after(boxPointer(parent), new, old)
+            gtk_box_remove(boxPointer(parent), old)
+            return
+        }
+        // No widget to replace: rebuild the hosts in the row, whose passes
+        // make their views appear.
+        guard let old = widget else { return }
+        row.appearanceEnded = false
+        for host in gtkOutermostHosts(in: old) {
+            host.scheduleFullRebuild()
+        }
+    }
+}
+
+/// Runs `work` once, after a frame clock's next "after-paint".
+private final class GTKAfterPaint {
+    private let clock: gpointer
+    private let work: () -> Void
+    private var handler: gulong = 0
+
+    init(clock: OpaquePointer, work: @escaping () -> Void) {
+        self.clock = UnsafeMutableRawPointer(clock)
+        self.work = work
+        g_object_ref(self.clock)
+    }
+
+    deinit { g_object_unref(clock) }
+
+    /// Retained until it has run.
+    func start() {
+        let onPaint: @convention(c) (gpointer?, gpointer?) -> Void = { _, userData in
+            Unmanaged<GTKAfterPaint>.fromOpaque(userData!).takeRetainedValue().fired()
+        }
+        handler = g_signal_connect_data(clock, "after-paint", unsafeBitCast(onPaint, to: GCallback.self),
+                                        Unmanaged.passRetained(self).toOpaque(), nil, GConnectFlags(rawValue: 0))
+        // Make sure a frame comes.
+        gdk_frame_clock_request_phase(OpaquePointer(clock), GDK_FRAME_CLOCK_PHASE_PAINT)
+    }
+
+    private func fired() {
+        g_signal_handler_disconnect(clock, handler)
+        work()
     }
 }
 
@@ -296,9 +490,14 @@ func gtkBuildLazyRow(_ row: GTKLifecycle, _ build: () -> OpaquePointer) -> Opaqu
     row.appearanceEnded = false
     row.recorder.beginPass()
     gtkLazyRowStack.append(row)
+    // The row is the innermost pass while it builds, even when a host's
+    // pass is in progress.
+    let host = GTKViewHost.getCurrentRebuilding()
+    GTKViewHost.setCurrentRebuilding(nil)
     let widget = build()
+    GTKViewHost.setCurrentRebuilding(host)
     gtkLazyRowStack.removeLast()
-    gtkRunAppearanceActionsOnIdle(row.commit(row.recorder.endPass()))
+    row.deliver(row.commit(row.recorder.endPass()))
     return widget
 }
 
@@ -429,7 +628,7 @@ public class GTKViewHost: AnyViewHost, DependencyTrackingHost {
         // A host of its own is gone for good. This runs while the container
         // is finalized, so the actions wait for the main loop.
         if !lifecycleOwnedByParent {
-            gtkRunAppearanceActionsOnIdle(lifecycle.teardown())
+            lifecycle.deliver(lifecycle.teardown())
         }
         lock.lock()
         isContainerAlive = false
@@ -542,8 +741,7 @@ public class GTKViewHost: AnyViewHost, DependencyTrackingHost {
     func buildBodyWithTracking() -> OpaquePointer {
         lifecycle.recorder.beginPass()
         let result = buildBodyObserved()
-        let actions = lifecycle.commit(lifecycle.recorder.endPass())
-        gtkRunAppearanceActionsOnIdle(actions)
+        lifecycle.deliver(lifecycle.commit(lifecycle.recorder.endPass()))
         return result
     }
 
