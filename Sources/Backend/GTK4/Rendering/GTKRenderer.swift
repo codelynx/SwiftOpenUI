@@ -5662,7 +5662,9 @@ final class GTKDeferredRenderContext {
     /// stateful views keep their state across the parent's rebuilds (#192).
     func render(row index: Int, at path: ViewPath, _ makeRow: () -> OpaquePointer) -> UnsafeMutablePointer<GtkWidget> {
         guard let lifecycle = rows?.row(at: path, index: index) else { return render(makeRow) }
-        return render { gtkBuildLazyRow(lifecycle, makeRow) }
+        let widget = render { gtkBuildLazyRow(lifecycle, makeRow) }
+        gtkWatchLazyRowWidget(widget, row: lifecycle)
+        return widget
     }
 
     private func render(_ makeRow: () -> OpaquePointer) -> UnsafeMutablePointer<GtkWidget> {
