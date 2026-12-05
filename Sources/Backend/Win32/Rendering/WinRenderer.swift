@@ -4155,6 +4155,15 @@ extension ScrollView: WinRenderable {
     public func winCreateWidget(in context: RenderContext) -> HWND? {
         registerScrollViewClassIfNeeded(hInstance: context.hInstance)
 
+        // The offset the user scrolled to, kept by identity in the host's
+        // pass, so a rebuild that recreates this window keeps it (#220).
+        // A new identity is a new scroll view, starting at the top.
+        var keptOffset: (store: RestorableStateStore, identity: ViewIdentity)?
+        if let host = Win32ViewHost.current,
+           let identity = host.lifecycle.recorder.record(Self.self) {
+            keptOffset = (host.lifecycle.restorable, identity)
+        }
+
         // Vertical scrolling only — horizontal scroll is not yet implemented.
         var style = DWORD(WS_CHILD | WS_VISIBLE | WS_CLIPCHILDREN)
         if axes.contains(.vertical) { style |= DWORD(WS_VSCROLL) }
@@ -4185,6 +4194,15 @@ extension ScrollView: WinRenderable {
         // Store scroll state
         let scrollState = ScrollViewState(child: child, contentWidth: contentW, contentHeight: contentH,
                                           scrollsHorizontally: axes.contains(.horizontal))
+        if let (store, identity) = keptOffset {
+            if let points = store.value(Double.self, for: identity), points > 0 {
+                scrollState.requestedY = px(points, for: container)
+            }
+            // Called only from this window's own WM_VSCROLL, so it's alive.
+            scrollState.onUserScroll = { y in
+                store.set(Double(y) / dpiScaleFactor(for: container), for: identity)
+            }
+        }
         let statePtr = Unmanaged.passRetained(scrollState).toOpaque()
         win32_SetWindowLongPtrW(container, GWLP_USERDATA, LONG_PTR(Int(bitPattern: statePtr)))
 
@@ -4193,6 +4211,10 @@ extension ScrollView: WinRenderable {
 
         // Set initial scroll range
         updateScrollRange(container, state: scrollState)
+        // Apply a kept offset now, in case layout never resizes the window.
+        if scrollState.requestedY != nil {
+            SendMessageW(container, UINT(WM_SIZE), 0, 0)
+        }
 
         // A visible scrollbar takes its width from the client area. Add it to
         // the natural width so content the ScrollView hugs isn't squeezed.
@@ -4223,6 +4245,12 @@ private class ScrollViewState {
     /// edge; otherwise it fills the visible width.
     let scrollsHorizontally: Bool
     var scrollY: Int32 = 0
+    /// An offset to restore (#220): applied, clamped to the content, on
+    /// every resize until the user scrolls, so an early small layout
+    /// doesn't cut it short.
+    var requestedY: Int32?
+    /// Called with the new offset, in pixels, when the user scrolls.
+    var onUserScroll: ((Int32) -> Void)?
 
     init(child: HWND, contentWidth: Int32, contentHeight: Int32, scrollsHorizontally: Bool) {
         self.child = child
@@ -4286,8 +4314,19 @@ private let scrollViewWndProc: WNDPROC = { (hwnd, uMsg, wParam, lParam) in
             // unless the view also scrolls horizontally, where it keeps its
             // natural width at the leading edge, as in SwiftUI.
             let childW = state.scrollsHorizontally ? state.contentWidth : visibleW
+            if let requested = state.requestedY {
+                let maxScroll = max(0, state.contentHeight - (rect.bottom - rect.top))
+                state.scrollY = min(max(requested, 0), maxScroll)
+            }
             SetWindowPos(state.child, nil, 0, -state.scrollY, childW, state.contentHeight, UINT(SWP_NOZORDER))
             updateScrollRange(hwnd!, state: state)
+            if state.requestedY != nil {
+                var si = SCROLLINFO()
+                si.cbSize = UINT(MemoryLayout<SCROLLINFO>.size)
+                si.fMask = UINT(SIF_POS)
+                si.nPos = state.scrollY
+                SetScrollInfo(hwnd, INT(SB_VERT), &si, true)
+            }
         }
         return 0
 
@@ -4316,8 +4355,10 @@ private let scrollViewWndProc: WNDPROC = { (hwnd, uMsg, wParam, lParam) in
         }
 
         newPos = min(max(newPos, 0), maxScroll)
+        state.requestedY = nil
         if newPos != state.scrollY {
             state.scrollY = newPos
+            state.onUserScroll?(newPos)
             SetWindowPos(state.child, nil, 0, -newPos,
                          rect.right - rect.left, state.contentHeight, UINT(SWP_NOZORDER))
             var si = SCROLLINFO()
