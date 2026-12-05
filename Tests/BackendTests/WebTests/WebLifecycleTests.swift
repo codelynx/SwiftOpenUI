@@ -69,6 +69,30 @@ final class WebLifecycleTests: XCTestCase {
         XCTAssertEqual(log, ["page 2 disappear"])
     }
 
+    /// #175: a group's expansion is kept while it's present, dropped when
+    /// it goes away, and goes with a stateful child's lifecycle.
+    func testRestorableStateFollowsThePasses() {
+        let parent = WebLifecycle()
+        let group = ViewPath([.child(0)])
+        parent.recorder.beginPass()
+        let identity = withViewPath(group) { parent.recorder.record(Bool.self) }
+        _ = parent.commit(parent.recorder.endPass())
+        parent.restorable.set(true, for: identity)
+
+        parent.recorder.beginPass()
+        _ = withViewPath(group) { parent.recorder.record(Bool.self) }
+        _ = parent.commit(parent.recorder.endPass())
+        XCTAssertEqual(parent.restorable.value(Bool.self, for: identity), true)
+
+        parent.recorder.beginPass()
+        _ = parent.commit(parent.recorder.endPass())
+        XCTAssertNil(parent.restorable.value(Bool.self, for: identity))
+
+        parent.restorable.set(true, for: identity)
+        _ = parent.teardown()
+        XCTAssertEqual(parent.restorable.count, 0)
+    }
+
     /// #181: a push from the UI with a bound path writes the path first
     /// (the rebuild that schedules shows the page); replaying the path, or
     /// a stack without one, pushes directly.
