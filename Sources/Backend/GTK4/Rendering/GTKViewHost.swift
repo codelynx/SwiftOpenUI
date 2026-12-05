@@ -204,6 +204,24 @@ public class GTKViewHost: AnyViewHost, DependencyTrackingHost {
         lock.unlock()
     }
 
+    /// True between `scheduleRebuild()` and the rebuild running.
+    var isRebuildScheduled: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return scheduled
+    }
+
+    /// The hosts whose containers hold `widget`, innermost first.
+    static func containingHosts(of widget: UnsafeMutablePointer<GtkWidget>) -> [GTKViewHost] {
+        var hosts: [GTKViewHost] = []
+        var current = gtk_widget_get_parent(widget)
+        while let w = current {
+            if let host = owner(ofContainer: w) { hosts.append(host) }
+            current = gtk_widget_get_parent(w)
+        }
+        return hosts
+    }
+
     public func scheduleRebuild() {
         lock.lock()
         let currentAnimation = getCurrentAnimation()
