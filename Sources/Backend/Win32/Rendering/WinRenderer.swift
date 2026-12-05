@@ -9025,8 +9025,10 @@ extension ScrollViewReader: WinRenderable {
 private let popoverSubclassID: UINT_PTR = 71
 
 private class PopoverState {
-    let binding: Binding<Bool>
-    let anchor: HWND?
+    /// The latest view's: a rebuild hands the open popover to the new view.
+    var binding: Binding<Bool>
+    var anchor: HWND?
+    /// Nil once the popup is destroyed.
     var popoverWindow: HWND?
     init(_ binding: Binding<Bool>, anchor: HWND? = nil) {
         self.binding = binding
@@ -9045,9 +9047,32 @@ private let popoverPropName: UnsafePointer<WCHAR> = {
 
 extension PopoverView: WinRenderable {
     public func winCreateWidget(in context: RenderContext) -> HWND? {
+        // The open popover is kept by identity in the host's pass, not on the
+        // anchor: a rebuild recreates the anchor, and the new view must find
+        // the popover already shown instead of opening a second one (whose
+        // activation closed the first and reset isPresented).
+        var kept: (store: RestorableStateStore, identity: ViewIdentity)?
+        if let host = Win32ViewHost.current,
+           let identity = host.lifecycle.recorder.record(Self.self) {
+            kept = (host.lifecycle.restorable, identity)
+        }
         guard let anchor = winRenderView(content, in: context) else { return nil }
 
+        var shown: PopoverState?
+        if let (store, identity) = kept,
+           let state = store.value(PopoverState.self, for: identity),
+           let popup = state.popoverWindow, IsWindow(popup) {
+            shown = state
+        }
+
         if isPresented.wrappedValue {
+            if let shown, let popup = shown.popoverWindow {
+                // Already shown: hand it to this view.
+                shown.binding = isPresented
+                shown.anchor = anchor
+                SetPropW(anchor, popoverPropName, popup)
+                return anchor
+            }
             // Guard against duplicate popups on rebuild
             if GetPropW(anchor, popoverPropName) != nil { return anchor }
 
@@ -9084,12 +9109,18 @@ extension PopoverView: WinRenderable {
                 // Close popover on deactivation
                 let state = PopoverState(isPresented, anchor: anchor)
                 state.popoverWindow = popup
+                if let (store, identity) = kept { store.set(state, for: identity) }
                 let statePtr = Unmanaged.passRetained(state).toOpaque()
                 SetWindowSubclass(popup, popoverDismissProc, popoverSubclassID,
                                   DWORD_PTR(UInt(bitPattern: statePtr)))
             }
         } else {
             // Programmatic dismiss: isPresented became false.
+            if let shown, let popup = shown.popoverWindow {
+                if let anchor = shown.anchor { RemovePropW(anchor, popoverPropName) }
+                DestroyWindow(popup)
+            }
+            if let (store, identity) = kept { store.set(Optional<PopoverState>.none, for: identity) }
             // Destroy the popup if one exists on this anchor.
             if let existingPopup = GetPropW(anchor, popoverPropName) {
                 let popupHwnd = UnsafeMutableRawPointer(existingPopup).assumingMemoryBound(to: HWND__.self)
@@ -9122,7 +9153,10 @@ private let popoverDismissProc: SUBCLASSPROC = { (hwnd, uMsg, wParam, lParam, uI
 
     case UINT(WM_NCDESTROY):
         let statePtr = UnsafeMutableRawPointer(bitPattern: UInt(dwRefData))!
-        Unmanaged<PopoverState>.fromOpaque(statePtr).release()
+        let state = Unmanaged<PopoverState>.fromOpaque(statePtr)
+        // A kept state outlives its popup: mark it closed.
+        state.takeUnretainedValue().popoverWindow = nil
+        state.release()
         RemoveWindowSubclass(hwnd, popoverDismissProc, uIdSubclass)
         return DefSubclassProc(hwnd, uMsg, wParam, lParam)
 
