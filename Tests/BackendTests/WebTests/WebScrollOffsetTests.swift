@@ -56,6 +56,37 @@ final class WebScrollOffsetTests: XCTestCase {
         XCTAssertEqual(after[ViewIdentity(path: inserted, type: Scroll.self)], .some(nil))
     }
 
+    /// A TabView keeps one offset per tab, under a WebTabScroll marker at
+    /// the tab's path. The marker shares the path with the tab's content,
+    /// so it must not collide with it, and each tab's offset survives a
+    /// rebuild.
+    func testTabViewKeepsAnOffsetPerTab() {
+        let lifecycle = WebLifecycle()
+        let tabView = ViewPath([.child(2)])
+        func tabPass() -> [ViewIdentity] {
+            lifecycle.recorder.beginPass()
+            let ids = (0..<2).map { i in
+                withViewPath(tabView.appending(.child(i))) { () -> ViewIdentity in
+                    let marker = lifecycle.recorder.record(WebTabScroll.self)!
+                    _ = lifecycle.recorder.record(Scroll.self)   // the tab's content
+                    return marker
+                }
+            }
+            let result = lifecycle.recorder.endPass()
+            XCTAssertTrue(result.collisions.isEmpty)
+            _ = lifecycle.commit(result)
+            return ids
+        }
+        let ids = tabPass()
+        XCTAssertNotEqual(ids[0], ids[1])
+        lifecycle.restorable.set(webStoredScrollOffset(x: 0, y: 300), for: ids[0])
+        lifecycle.restorable.set(webStoredScrollOffset(x: 0, y: 120), for: ids[1])
+
+        XCTAssertEqual(tabPass(), ids)
+        XCTAssertEqual(lifecycle.restorable.value(WebScrollOffset.self, for: ids[0]), WebScrollOffset(x: 0, y: 300))
+        XCTAssertEqual(lifecycle.restorable.value(WebScrollOffset.self, for: ids[1]), WebScrollOffset(x: 0, y: 120))
+    }
+
     /// A ScrollView hidden and shown again starts at the top.
     func testHiddenThenShownStartsAtTheTop() {
         let lifecycle = WebLifecycle()
