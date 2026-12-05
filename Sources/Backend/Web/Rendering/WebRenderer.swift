@@ -2817,8 +2817,26 @@ extension ScrollView: WebRenderable {
         let overflowX = axes.contains(.horizontal) ? "auto" : "hidden"
         let overflowY = axes.contains(.vertical) ? "auto" : "hidden"
         div.style = .string("overflow-x: \(overflowX); overflow-y: \(overflowY); max-height: 100%;")
-        // Lets a rebuild keep the scroll offset (webSaveScrollOffsets).
-        _ = div.setAttribute(webScrollViewAttribute, "")
+
+        // Inside a host's pass, the offset survives its rebuilds (#175): the
+        // "scroll" event writes it through under this ScrollView's identity,
+        // and a later pass restores it once the new DOM is in place. A
+        // ScrollView that went away (hidden, then shown) starts at the top.
+        // Outside a pass (content an event handler builds) nothing is kept;
+        // no host rebuild rebuilds such content in place.
+        if let lifecycle = WebViewHost.currentBuilding?.lifecycle,
+           let identity = lifecycle.recorder.record(Self.self) {
+            let store = lifecycle.restorable
+            if let offset = store.value(WebScrollOffset.self, for: identity) {
+                webQueueScrollRestore(div, offset)
+            }
+            let handler = webMakeClosure { _ in
+                store.set(webStoredScrollOffset(x: div.scrollLeft.number ?? 0,
+                                                y: div.scrollTop.number ?? 0), for: identity)
+                return .undefined
+            }
+            _ = div.addEventListener("scroll", handler)
+        }
 
         // One content element. Several views (a ForEach, a list of views)
         // sit in an implicit stack, as in SwiftUI: a VStack, or an HStack in
@@ -3277,7 +3295,22 @@ func webDisclosureSummary(title: String, hasLabelView: Bool) -> WebDisclosureSum
 extension DisclosureGroup: WebRenderable {
     public func webCreateElement() -> JSValue {
         let details = document.createElement("details")
-        if isExpanded {
+
+        // Expansion. With a binding, the app owns it. Without one, the group
+        // keeps its own (#175): stored by identity in the host's pass, so a
+        // rebuild keeps it. <details> toggles itself and already holds its
+        // content, so a toggle only writes the new value through; no
+        // rebuild. Outside a pass (no identity) it stays as built.
+        var expanded = isExpanded
+        var writeThrough: ((Bool) -> Void)?
+        if onExpandedChange == nil,
+           let lifecycle = WebViewHost.currentBuilding?.lifecycle,
+           let identity = lifecycle.recorder.record(Self.self) {
+            let store = lifecycle.restorable
+            expanded = store.value(Bool.self, for: identity) ?? isExpanded
+            writeThrough = { store.set($0, for: identity) }
+        }
+        if expanded {
             details.open = .boolean(true)
         }
 
@@ -3293,18 +3326,23 @@ extension DisclosureGroup: WebRenderable {
             summary.style = "cursor: pointer; padding: 4px 0;"
             let label = document.createElement("span")
             label.style = "display: inline-flex; vertical-align: middle;"
-            _ = label.appendChild(webRenderView(labelView!))
+            // Label and content are the group's two children, so views in
+            // one never share an identity with views in the other.
+            _ = label.appendChild(withViewPathComponent(.child(0)) { webRenderView(labelView!) })
             _ = summary.appendChild(label)
         }
         _ = details.appendChild(summary)
 
         let contentDiv = document.createElement("div")
         contentDiv.style = "padding: 4px 0 4px 16px;"
-        let child = webRenderView(content)
+        let child = withViewPathComponent(.child(1)) { webRenderView(content) }
         _ = contentDiv.appendChild(child)
         _ = details.appendChild(contentDiv)
 
-        if let callback = onExpandedChange {
+        // Attached after `open` is set. Setting `open` above also queues a
+        // "toggle" event; it fires later with the value set here, so it
+        // writes the value the group already has.
+        if let callback = onExpandedChange ?? writeThrough {
             let handler = webMakeClosure { _ in
                 let isOpen = details.open.boolean ?? false
                 callback(isOpen)

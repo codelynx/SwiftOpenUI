@@ -12,6 +12,9 @@ import Observation
 final class WebLifecycle {
     let recorder = ViewPassRecorder()
     let appearance = ViewAppearanceTracker()
+    /// UI-only widget state by identity (#175): a DisclosureGroup's
+    /// expansion, a ScrollView's offset.
+    let restorable = RestorableStateStore()
     /// Lifecycles of the stateful children rendered in this host's passes.
     var children: [ViewIdentity: WebLifecycle] = [:]
 
@@ -29,6 +32,7 @@ final class WebLifecycle {
     /// child that went away.
     func commit(_ result: ViewPassResult) -> ViewAppearanceActions {
         var actions = appearance.commit(result)
+        restorable.commit(result)
         for identity in result.disappeared {
             if let gone = children.removeValue(forKey: identity) {
                 actions.disappear += gone.teardown().disappear
@@ -40,6 +44,7 @@ final class WebLifecycle {
     /// Everything in this host and its stateful children disappears.
     func teardown() -> ViewAppearanceActions {
         var actions = appearance.teardown()
+        restorable.removeAll()
         for child in children.values {
             actions.disappear += child.teardown().disappear
         }
@@ -321,9 +326,8 @@ public class WebViewHost: AnyViewHost, DependencyTrackingHost {
             }
         }
 
-        // --- Focus and scroll: save before DOM teardown ---
+        // --- Focus: save before DOM teardown ---
         let focusSnapshot = webSaveFocusState(in: container)
-        let scrollSnapshot = webSaveScrollOffsets(in: container)
 
         // Release old state before new render pass to free memory
         clear()
@@ -362,13 +366,11 @@ public class WebViewHost: AnyViewHost, DependencyTrackingHost {
             endPass()
         }
 
-        // --- Scroll: restore offsets once the new DOM is in place, before
-        // focus (which keeps them, as the focused input was in view). A
-        // ScrollViewReader scrollTo made while building runs a frame later,
-        // so it wins over these offsets (see ScrollViewReader).
-        if let snapshot = scrollSnapshot {
-            webRestoreScrollOffsets(snapshot, in: container)
-        }
+        // --- Scroll: restore the offsets this pass's ScrollViews stored
+        // (#175) once the new DOM is in place, before focus (which keeps
+        // them, as the focused input was in view). A ScrollViewReader
+        // scrollTo made while building runs a frame later, so it wins.
+        webApplyScrollRestores()
 
         // --- Focus: restore input state after new DOM is in place ---
         // suppressFocus was consumed before Phase 7 early return (same
@@ -560,66 +562,70 @@ private func webCollectAnimatableWrappersRecursive(
     }
 }
 
-// MARK: - Scroll offset preservation
+// MARK: - Scroll offset preservation (#175)
 
-/// Marks a ScrollView's scrolling element, so a rebuild can carry its offset
-/// over to the element that replaces it.
-let webScrollViewAttribute = "data-scroll-view"
-
-/// One ScrollView's offset, by its position among the host's ScrollViews.
+/// A ScrollView's offset, kept in its host's `RestorableStateStore` under
+/// the ScrollView's identity. Its "scroll" event writes it through.
 struct WebScrollOffset: Equatable {
-    let index: Int
     let x: Double
     let y: Double
 }
 
-/// The scroll offsets of a host's ScrollViews before a rebuild.
-struct WebScrollSnapshot: Equatable {
-    /// How many ScrollViews there were (the restore's bail guard).
-    let count: Int
-    /// The ones not at the start; a ScrollView at (0, 0) needs no restore.
-    let offsets: [WebScrollOffset]
+/// The offset to store for a ScrollView scrolled to (x, y): nil at the
+/// start, which needs no restore.
+func webStoredScrollOffset(x: Double, y: Double) -> WebScrollOffset? {
+    x == 0 && y == 0 ? nil : WebScrollOffset(x: x, y: y)
 }
 
-/// A snapshot of the offsets of a host's ScrollViews, in document order, or
-/// nil when all are at the start.
-func webMakeScrollSnapshot(_ offsets: [(x: Double, y: Double)]) -> WebScrollSnapshot? {
-    let moved = offsets.enumerated()
-        .filter { $0.element.x != 0 || $0.element.y != 0 }
-        .map { WebScrollOffset(index: $0.offset, x: $0.element.x, y: $0.element.y) }
-    return moved.isEmpty ? nil : WebScrollSnapshot(count: offsets.count, offsets: moved)
+/// Whether restoring `wanted` must try again on the next frame: the
+/// element isn't in the page yet, or its content isn't laid out and the
+/// browser clamped the offset.
+func webScrollRestoreNeedsRetry(connected: Bool, wanted: WebScrollOffset, actual: WebScrollOffset) -> Bool {
+    !connected || abs(actual.x - wanted.x) > 1 || abs(actual.y - wanted.y) > 1
 }
 
-/// The offsets to write back after a rebuild that produced `newCount`
-/// ScrollViews. Matching is by position, so if the count changed the
-/// structure shifted and nothing is restored, as for focus.
-func webScrollOffsetsToRestore(_ snapshot: WebScrollSnapshot, newCount: Int) -> [WebScrollOffset] {
-    newCount == snapshot.count ? snapshot.offsets : []
+/// ScrollViews rendered in a pass with a stored offset, waiting for their
+/// DOM to be in place. Each gets one more try on the next frame.
+private var _webPendingScrollRestores: [(element: JSValue, offset: WebScrollOffset, isRetry: Bool)] = []
+private var _webScrollRestoreFrameRequested = false
+private let _webScrollRestoreFrame = JSClosure { _ in
+    _webScrollRestoreFrameRequested = false
+    webApplyScrollRestores()
+    return .undefined
 }
 
-private func webScrollViews(in container: JSValue) -> [JSValue] {
-    let nodeList = container.querySelectorAll("[\(webScrollViewAttribute)]")
-    let count = Int(nodeList.length.number ?? 0)
-    return (0..<count).map { nodeList[$0] }
+private func webRequestScrollRestoreFrame() {
+    guard !_webScrollRestoreFrameRequested else { return }
+    _webScrollRestoreFrameRequested = true
+    _ = JSObject.global.requestAnimationFrame!(_webScrollRestoreFrame)
 }
 
-/// Save the offsets of the ScrollViews in a host's container before its DOM
-/// is torn down. Nested hosts' ScrollViews are inside it and are rebuilt
-/// with it, so they are included.
-func webSaveScrollOffsets(in container: JSValue) -> WebScrollSnapshot? {
-    webMakeScrollSnapshot(webScrollViews(in: container).map {
-        (x: $0.scrollLeft.number ?? 0, y: $0.scrollTop.number ?? 0)
-    })
+/// Restore `offset` into a ScrollView element built in this pass. A host's
+/// rebuild applies it once its new DOM is attached; anything left (a pass
+/// outside a rebuild, content not laid out) is applied on the next frame.
+func webQueueScrollRestore(_ element: JSValue, _ offset: WebScrollOffset) {
+    _webPendingScrollRestores.append((element, offset, false))
+    webRequestScrollRestoreFrame()
 }
 
-/// Write saved offsets to the new ScrollViews. The browser clamps an offset
-/// that no longer fits shorter content.
-func webRestoreScrollOffsets(_ snapshot: WebScrollSnapshot, in container: JSValue) {
-    let views = webScrollViews(in: container)
-    for offset in webScrollOffsetsToRestore(snapshot, newCount: views.count) {
-        views[offset.index].scrollLeft = .number(offset.x)
-        views[offset.index].scrollTop = .number(offset.y)
+/// Apply the queued restores; keep the ones to retry on the next frame.
+func webApplyScrollRestores() {
+    let pending = _webPendingScrollRestores
+    _webPendingScrollRestores = []
+    for entry in pending {
+        let connected = entry.element.isConnected.boolean == true
+        if connected {
+            entry.element.scrollLeft = .number(entry.offset.x)
+            entry.element.scrollTop = .number(entry.offset.y)
+        }
+        let actual = WebScrollOffset(x: entry.element.scrollLeft.number ?? 0,
+                                     y: entry.element.scrollTop.number ?? 0)
+        if !entry.isRetry,
+           webScrollRestoreNeedsRetry(connected: connected, wanted: entry.offset, actual: actual) {
+            _webPendingScrollRestores.append((entry.element, entry.offset, true))
+        }
     }
+    if !_webPendingScrollRestores.isEmpty { webRequestScrollRestoreFrame() }
 }
 
 // MARK: - Focus state preservation

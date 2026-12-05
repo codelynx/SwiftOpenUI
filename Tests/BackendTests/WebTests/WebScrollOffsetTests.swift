@@ -2,39 +2,68 @@ import XCTest
 @testable import SwiftOpenUI
 @testable import BackendWeb
 
-/// Issue #117: a rebuild keeps each ScrollView's scroll offset, matched by
-/// its position among the host's ScrollViews.
+/// #117 / #175: a rebuild keeps each ScrollView's offset, stored in its
+/// host's RestorableStateStore by the ScrollView's identity.
 final class WebScrollOffsetTests: XCTestCase {
 
-    func testSnapshotKeepsOnlyMovedScrollViews() {
-        let snapshot = webMakeScrollSnapshot([(x: 0, y: 0), (x: 80, y: 60), (x: 0, y: 12)])
-        XCTAssertEqual(snapshot, WebScrollSnapshot(count: 3, offsets: [
-            WebScrollOffset(index: 1, x: 80, y: 60),
-            WebScrollOffset(index: 2, x: 0, y: 12),
-        ]))
+    private struct Scroll {}
+
+    /// A ScrollView at the start stores nothing; a scrolled one its offset.
+    func testStoredOffset() {
+        XCTAssertNil(webStoredScrollOffset(x: 0, y: 0))
+        XCTAssertEqual(webStoredScrollOffset(x: 0, y: 12), WebScrollOffset(x: 0, y: 12))
+        XCTAssertEqual(webStoredScrollOffset(x: 80, y: 60), WebScrollOffset(x: 80, y: 60))
     }
 
-    /// Nothing to restore when every ScrollView is at the start.
-    func testNoSnapshotWhenAllAtTheStart() {
-        XCTAssertNil(webMakeScrollSnapshot([(x: 0, y: 0), (x: 0, y: 0)]))
-        XCTAssertNil(webMakeScrollSnapshot([]))
+    /// Retry on the next frame when the element isn't in the page yet, or
+    /// its content isn't laid out and the browser clamped the offset.
+    func testRestoreRetry() {
+        let wanted = WebScrollOffset(x: 0, y: 1890)
+        XCTAssertFalse(webScrollRestoreNeedsRetry(connected: true, wanted: wanted, actual: wanted))
+        XCTAssertFalse(webScrollRestoreNeedsRetry(connected: true, wanted: wanted, actual: WebScrollOffset(x: 0, y: 1889.5)))
+        XCTAssertTrue(webScrollRestoreNeedsRetry(connected: true, wanted: wanted, actual: WebScrollOffset(x: 0, y: 200)))
+        XCTAssertTrue(webScrollRestoreNeedsRetry(connected: false, wanted: wanted, actual: wanted))
     }
 
-    func testSameCountRestoresByPosition() {
-        let snapshot = webMakeScrollSnapshot([(x: 0, y: 0), (x: 80, y: 60)])!
-        XCTAssertEqual(webScrollOffsetsToRestore(snapshot, newCount: 2),
-                       [WebScrollOffset(index: 1, x: 80, y: 60)])
+    /// One pass of `lifecycle` rendering a ScrollView at each of `paths`;
+    /// returns each one's stored offset.
+    private func pass(_ lifecycle: WebLifecycle, at paths: [ViewPath]) -> [ViewIdentity: WebScrollOffset?] {
+        lifecycle.recorder.beginPass()
+        var found: [ViewIdentity: WebScrollOffset?] = [:]
+        for path in paths {
+            withViewPath(path) {
+                let identity = lifecycle.recorder.record(Scroll.self)!
+                found[identity] = lifecycle.restorable.value(WebScrollOffset.self, for: identity)
+            }
+        }
+        _ = lifecycle.commit(lifecycle.recorder.endPass())
+        return found
     }
 
-    /// A ScrollView added or removed shifts the positions: restore nothing
-    /// rather than give an offset to the wrong ScrollView.
-    func testDifferentCountRestoresNothing() {
-        let snapshot = webMakeScrollSnapshot([(x: 0, y: 0), (x: 80, y: 60)])!
-        XCTAssertEqual(webScrollOffsetsToRestore(snapshot, newCount: 1), [])
-        XCTAssertEqual(webScrollOffsetsToRestore(snapshot, newCount: 3), [])
+    /// A rebuild that inserts a ScrollView above a scrolled one keeps the
+    /// scrolled one's offset: the `if` adds a branch at its own statement,
+    /// and the scrolled one's path doesn't change. (Matching by position
+    /// restored nothing when the count changed.)
+    func testInsertedScrollViewAboveKeepsOffset() {
+        let lifecycle = WebLifecycle()
+        let scrolled = ViewPath([.child(2)])
+        let inserted = ViewPath([.child(1), .branch(0)])
+        let identity = pass(lifecycle, at: [scrolled]).keys.first!
+        lifecycle.restorable.set(webStoredScrollOffset(x: 0, y: 300), for: identity)
+
+        let after = pass(lifecycle, at: [inserted, scrolled])
+        XCTAssertEqual(after[identity], WebScrollOffset(x: 0, y: 300))
+        XCTAssertEqual(after[ViewIdentity(path: inserted, type: Scroll.self)], .some(nil))
     }
 
-    func testScrollViewMarker() {
-        XCTAssertEqual(webScrollViewAttribute, "data-scroll-view")
+    /// A ScrollView hidden and shown again starts at the top.
+    func testHiddenThenShownStartsAtTheTop() {
+        let lifecycle = WebLifecycle()
+        let path = ViewPath([.child(1), .branch(0)])
+        let identity = pass(lifecycle, at: [path]).keys.first!
+        lifecycle.restorable.set(webStoredScrollOffset(x: 0, y: 300), for: identity)
+
+        _ = pass(lifecycle, at: [])
+        XCTAssertEqual(pass(lifecycle, at: [path])[identity], .some(nil))
     }
 }
