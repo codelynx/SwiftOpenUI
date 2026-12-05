@@ -1253,8 +1253,7 @@ private class WebDestinationRegistry {
 
 /// Collects the `.navigationTitle` of a page while it renders. Only the
 /// outermost title counts: the first one met, since a modifier renders
-/// before its content. Titles rendered outside a capture (a closure-based
-/// link's destination) are ignored.
+/// before its content. Titles rendered outside a capture are ignored.
 struct WebNavigationTitleCapture {
     private var active = false
     private var title: String?
@@ -1327,6 +1326,55 @@ func webNavigationPushWritesPathFirst(hasPathBinding: Bool, isSyncing: Bool) -> 
     hasPathBinding && !isSyncing
 }
 
+/// The remembered pages a recreated stack shows (#193): those pushed on top
+/// of as many path pages as the stack now has. A page pushed below a path
+/// page can't be put back in order, so it's dropped.
+func webRememberedPagesToReplay<Page>(_ pages: [(page: Page, pathDepth: Int)],
+                                      pathDepth: Int) -> [(page: Page, pathDepth: Int)] {
+    pages.filter { $0.pathDepth == pathDepth }
+}
+
+/// What Back does with a stack's top page.
+enum WebNavigationPop: Equatable {
+    /// Remove it from the stack's memory, then rebuild its host (#193).
+    case forgetRemembered
+    /// Remove it from the bound path; the rebuild replays one page fewer (#181).
+    case removeFromPath
+    /// Remove it here.
+    case removeHere
+}
+
+func webNavigationPop(topFromMemory: Bool, hasLiveMemory: Bool,
+                      topFromPath: Bool, hasPathBinding: Bool, isSyncing: Bool) -> WebNavigationPop {
+    if topFromMemory && hasLiveMemory { return .forgetRemembered }
+    if hasPathBinding && !isSyncing && topFromPath { return .removeFromPath }
+    return .removeHere
+}
+
+/// The pages of a NavigationStack that the bound path doesn't own: pushed
+/// by a closure NavigationLink, or by value with no bound path (#193).
+///
+/// Kept in the building host's `RestorableStateStore` under the stack's
+/// identity. A rebuild of that host recreates the stack, which shows its
+/// root and the path's pages, then these. A push writes the page here and
+/// asks the host for a full rebuild, so the page is first built inside a
+/// pass, at its own path, and appears once. Back and pop-to-root work the
+/// same way.
+private final class WebNavigationMemory {
+    enum Page {
+        /// A closure link's page: its builder, given the stack showing it
+        /// (a recreated stack, not the one the link was in), and its title
+        /// from the destination's `.navigationTitle` and the root's title.
+        case destination(make: (WebNavigationContext) -> JSValue,
+                         title: (_ destinationTitle: String?, _ rootTitle: String) -> String)
+        case value(AnyHashable)
+    }
+    /// Each page, with the number of path pages below it when it was pushed.
+    var pages: [(page: Page, pathDepth: Int)] = []
+    /// The host whose pass rendered the stack.
+    weak var host: WebViewHost?
+}
+
 /// Thread-local navigation context for the Web backend.
 /// Manages a stack of DOM elements with push/pop transitions and path binding sync.
 private class WebNavigationContext {
@@ -1335,8 +1383,9 @@ private class WebNavigationContext {
     let backButton: JSValue        // <button> Back
     let contentArea: JSValue       // div holding current page
     /// `fromPath`: pushed for an element of the bound path, so the path
-    /// owns the page.
-    var stack: [(element: JSValue, title: String, fromPath: Bool)] = []
+    /// owns the page. `fromMemory`: kept in the stack's memory (a closure
+    /// link, or a value with no bound path), so the memory owns it (#193).
+    var stack: [(element: JSValue, title: String, fromPath: Bool, fromMemory: Bool)] = []
     var pathBinding: Binding<NavigationPath>?
     let destinationRegistry = WebDestinationRegistry()
     private var isSyncing = false
@@ -1346,6 +1395,11 @@ private class WebNavigationContext {
     var pendingToolbarConfig: ToolbarConfiguration?
     /// Collects the `.navigationTitle` of the page being rendered.
     var titleCapture = WebNavigationTitleCapture()
+    /// Pages the path doesn't own, when the stack was rendered in a host's
+    /// pass (#193).
+    var memory: WebNavigationMemory?
+    /// Replaying `memory` into this new stack.
+    private var isReplaying = false
 
     init() {
         let doc = JSObject.global.document
@@ -1400,8 +1454,54 @@ private class WebNavigationContext {
 
     var rootTitle: String { stack.first?.title ?? "" }
 
+    /// The memory, if a live host will rebuild this stack from it.
+    private var liveMemory: (memory: WebNavigationMemory, host: WebViewHost)? {
+        guard !isReplaying, let memory, let host = memory.host, !host.isReleased else { return nil }
+        return (memory, host)
+    }
+
+    private var pathDepth: Int { stack.filter(\.fromPath).count }
+
+    /// Push a page the path doesn't own (#193): through the memory and a
+    /// full rebuild of its host when there is one; otherwise here, as before.
+    func pushRemembered(_ page: WebNavigationMemory.Page) {
+        if let (memory, host) = liveMemory {
+            memory.pages.append((page, pathDepth))
+            host.scheduleFullRebuild()
+            return
+        }
+        showPage(page)
+    }
+
+    /// Build `page` at its own path (the root is page 0) and show it here.
+    private func showPage(_ page: WebNavigationMemory.Page) {
+        let index = stack.count
+        switch page {
+        case .destination(let make, let title):
+            titleCapture.begin()
+            let element = withViewPathComponent(.child(index)) { make(self) }
+            let destinationTitle = titleCapture.end()
+            push(element: element, title: title(destinationTitle, rootTitle))
+        case .value(let value):
+            pushResolved(value, page: index, fromPath: false)
+        }
+        if stack.count == index + 1, memory != nil {
+            stack[index].fromMemory = true
+        }
+    }
+
+    /// After the root and the path's pages: show the remembered pages that
+    /// were pushed on top of this many path pages, dropping the others.
+    func replayMemory() {
+        guard let memory else { return }
+        memory.pages = webRememberedPagesToReplay(memory.pages, pathDepth: pathDepth)
+        isReplaying = true
+        for entry in memory.pages { showPage(entry.page) }
+        isReplaying = false
+    }
+
     func push(element: JSValue, title: String, fromPath: Bool = false) {
-        stack.append((element: element, title: title, fromPath: fromPath))
+        stack.append((element: element, title: title, fromPath: fromPath, fromMemory: false))
         show(element)
         headerTitle.textContent = .string(title)
         backButton.style = "display: inline-block; padding: 4px 8px; cursor: pointer;"
@@ -1414,6 +1514,11 @@ private class WebNavigationContext {
         guard destinationRegistry.handles(value) else {
             _ = JSObject.global.console.object?.warn?(
                 "SwiftOpenUI Web: no .navigationDestination for \(type(of: value.base)); nothing pushed.")
+            return
+        }
+        if pathBinding == nil, liveMemory != nil {
+            // No path owns it: the memory does (#193).
+            pushRemembered(.value(value))
             return
         }
         let page = stack.count
@@ -1447,17 +1552,26 @@ private class WebNavigationContext {
     }
 
     func pop() {
-        guard stack.count > 1 else { return }
-        // A page replayed from the bound path goes away by removing it from
-        // the path; the rebuild then replays one page fewer (#181).
-        if pathBinding != nil, !isSyncing, stack.last?.fromPath == true {
+        guard stack.count > 1, let top = stack.last else { return }
+        let live = liveMemory
+        switch webNavigationPop(topFromMemory: top.fromMemory,
+                                hasLiveMemory: live.map { !$0.memory.pages.isEmpty } ?? false,
+                                topFromPath: top.fromPath, hasPathBinding: pathBinding != nil,
+                                isSyncing: isSyncing) {
+        case .forgetRemembered:
+            // The rebuild shows one page fewer (#193).
+            live!.memory.pages.removeLast()
+            live!.host.scheduleFullRebuild()
+        case .removeFromPath:
+            // A page replayed from the bound path goes away by removing it
+            // from the path; the rebuild then replays one page fewer (#181).
             syncPathAfterPop()
             if webRebuildPending(around: container) { return }
             removeTop()
-            return
+        case .removeHere:
+            removeTop()
+            syncPathAfterPop()
         }
-        removeTop()
-        syncPathAfterPop()
     }
 
     /// Remove the top page here, without touching the path.
@@ -1474,9 +1588,17 @@ private class WebNavigationContext {
 
     func popToRoot() {
         guard stack.count > 1 else { return }
+        // Remembered pages: forget them all, and empty the path; the
+        // rebuild shows only the root (#193).
+        if let (memory, host) = liveMemory, !memory.pages.isEmpty {
+            memory.pages = []
+            clearPath()
+            host.scheduleFullRebuild()
+            return
+        }
         // Path-owned pages: empty the path in one write; the rebuild
-        // replays none of them (#181). Pages a closure link pushed live
-        // only in this stack and go with it.
+        // replays none of them (#181). Outside a pass, pages a closure link
+        // pushed live only in this stack and go with it.
         if pathBinding != nil, !isSyncing, stack.dropFirst().contains(where: { $0.fromPath }) {
             clearPath()
             if webRebuildPending(around: container) { return }
@@ -1507,7 +1629,7 @@ private class WebNavigationContext {
     }
 
     func setRoot(element: JSValue, title: String) {
-        stack = [(element: element, title: title, fromPath: false)]
+        stack = [(element: element, title: title, fromPath: false, fromMemory: false)]
         show(element)
         headerTitle.textContent = .string(title)
         backButton.style = "display: none; padding: 4px 8px; cursor: pointer;"
@@ -1542,6 +1664,16 @@ extension NavigationStack: WebRenderable {
     public func webCreateElement() -> JSValue {
         let ctx = WebNavigationContext()
         ctx.pathBinding = pathBinding
+        // Inside a host's pass, the stack remembers the pages the path
+        // doesn't own across that host's rebuilds (#193).
+        if let host = WebViewHost.currentBuilding,
+           let identity = host.lifecycle.recorder.record(Self.self) {
+            let store = host.lifecycle.restorable
+            let memory = store.value(WebNavigationMemory.self, for: identity) ?? WebNavigationMemory()
+            store.set(memory, for: identity)
+            memory.host = host
+            ctx.memory = memory
+        }
         let previousCtx = _webCurrentNavContext
         _webCurrentNavContext = ctx
 
@@ -1573,6 +1705,10 @@ extension NavigationStack: WebRenderable {
             ctx.endSync()
         }
 
+        // Then the pages the path doesn't own (#193), under this stack's
+        // navigation context and environment, as the root.
+        ctx.replayMemory()
+
         setCurrentEnvironment(prevEnv)
         _webCurrentNavContext = previousCtx
         // Fills its window or stack, as in SwiftUI.
@@ -1601,27 +1737,32 @@ extension NavigationLink: WebRenderable {
             return button
         }
 
+        // The stack remembers the page, so a rebuild that recreates the
+        // stack keeps it (#193).
+        let destination = self.destination
+        let linkTitle = self.title, linkLabel = self.label
         let handler = webMakeClosure { _ in
             guard let ctx = capturedCtx else { return .undefined }
-            let prevCtx = _webCurrentNavContext
-            _webCurrentNavContext = ctx
-            // Install NavigateAction so pushed destinations can use @Environment(\.navigate)
-            let prevEnv = getCurrentEnvironment()
-            var env = prevEnv
-            env.navigate = NavigateAction(
-                push: { [weak ctx] value in ctx?.pushValue(value) },
-                pop: { [weak ctx] in ctx?.pop() },
-                popToRoot: { [weak ctx] in ctx?.popToRoot() }
-            )
-            setCurrentEnvironment(env)
-            ctx.titleCapture.begin()
-            let destElement = webRenderView(self.destination())
-            let destinationTitle = ctx.titleCapture.end()
-            setCurrentEnvironment(prevEnv)
-            _webCurrentNavContext = prevCtx
-            ctx.push(element: destElement, title: webClosureLinkPageTitle(
-                destinationTitle: destinationTitle, linkTitle: self.title,
-                linkLabel: self.label, rootTitle: ctx.rootTitle))
+            ctx.pushRemembered(.destination(make: { ctx in
+                let prevCtx = _webCurrentNavContext
+                _webCurrentNavContext = ctx
+                // Install NavigateAction so pushed destinations can use @Environment(\.navigate)
+                let prevEnv = getCurrentEnvironment()
+                var env = prevEnv
+                env.navigate = NavigateAction(
+                    push: { [weak ctx] value in ctx?.pushValue(value) },
+                    pop: { [weak ctx] in ctx?.pop() },
+                    popToRoot: { [weak ctx] in ctx?.popToRoot() }
+                )
+                setCurrentEnvironment(env)
+                let element = webRenderView(destination())
+                setCurrentEnvironment(prevEnv)
+                _webCurrentNavContext = prevCtx
+                return element
+            }, title: { destinationTitle, rootTitle in
+                webClosureLinkPageTitle(destinationTitle: destinationTitle, linkTitle: linkTitle,
+                                        linkLabel: linkLabel, rootTitle: rootTitle)
+            }))
             return .undefined
         }
         button.onclick = .object(handler)
@@ -3821,7 +3962,8 @@ extension OnAppearView: WebRenderable {
             return child
         }
         // Outside a pass (content built by an event handler, such as a page
-        // a closure NavigationLink pushes): fire on render, as before.
+        // pushed on a stack rendered outside a host's pass): fire on
+        // render, as before.
         action()
         return child
     }
