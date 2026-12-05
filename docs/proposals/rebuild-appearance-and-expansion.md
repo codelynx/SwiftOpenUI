@@ -1,6 +1,11 @@
 # Design note: `onAppear` and expansion across rebuilds (#173, #175)
 
-> **Status: accepted (2026-12-04).** Coordinator design note, docs only. It
+> **Status: implemented (2026-12-04).** #173 (appearance by identity:
+> #177–#180, #185, #204), #175 (restorable widget state: #186–#188) and
+> #181 (bound-path navigation: #182, #183, #185) are fixed on every backend
+> they affected; see `child-state-reconciliation.md` for RFC #37.
+>
+> Originally: **accepted (2026-12-04).** Coordinator design note, docs only. It
 > maps two cross-backend bugs onto designs that already exist, and sets the
 > order of work. It does not add a new API.
 

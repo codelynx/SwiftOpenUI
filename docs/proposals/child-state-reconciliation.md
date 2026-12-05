@@ -1,5 +1,22 @@
 # RFC: Preserve child `@State` across parent rebuilds
 
+> **Status: Implemented (2026-12-04)** on every backend. A stateful child
+> keeps its `@State`, `@FocusState` and `@StateObject` object across its
+> parent's rebuilds, by view identity:
+> - **Core:** identity and pass boundary (#177), `ChildStateSlot` and
+>   `@StateObject` takeover (#190), and `.task` cancelled on disappear (#202).
+> - **Win32:** #190. **GTK4:** #191, plus lazy rows in #197.
+> - **Web:** #195, which also fixes the host leak, plus lazy rows in #199.
+> - **Android:** #204, which also adds by-identity `onAppear`, `.task` and `.id()`.
+>
+> Still open:
+> - the Win32 window root's re-render (D4), which has no parent lifecycle;
+> - #193, closure-pushed nav pages lost on a parent rebuild;
+> - #198, lazy-row `onAppear` on scroll-back.
+>
+> The rest of this document is the accepted design, kept as written. See
+> "Implementation notes" for what changed in implementation.
+
 > **Status: Accepted (2026-12-04).** Accepted in full by the project owner
 > on PR #37. The work order is set by
 > `docs/proposals/rebuild-appearance-and-expansion.md` (#176): this RFC's

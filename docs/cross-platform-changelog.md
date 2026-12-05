@@ -21,6 +21,32 @@ backend.
 
 ---
 
+## 2026-12-04 — Coordinator — view identity, appearance, widget state and child state (RFC #37)
+
+- **Shared surface (core, `Sources/SwiftOpenUI/State/`):**
+  - `ViewIdentity` / `ViewPath` / `ViewPassRecorder` (#177). `ViewList`
+    keeps its children's paths, and `identifiedChildren(of:)` exposes them.
+  - `ViewAppearanceTracker` (#178).
+  - `RestorableStateStore` (#186).
+  - `ChildStateSlot` and `ViewPassRecorder.timesRecorded(_:)` (#190).
+  - `StateObjectStorage.restoreValue` now takes over the previous object, and
+    `AnyPublishedStorage.removeObserver(token:)` is new (#190).
+  - `TaskModifierView` cancels its task on disappear (#202).
+  - `ViewAppearanceActions.init()` (#202).
+- **Impact:** every backend renders children at their identity path, runs
+  each full body build as a pass, fires `onAppear` / `onDisappear` by
+  identity, and keeps child `@State` / `@StateObject` and UI-only widget
+  state across parent rebuilds. Win32, GTK4, Web and Android all adopted it
+  (#179, #180, #185, #191, #195, #197, #199, #204). This closes the
+  2026-07-10 reconciliation item below.
+- **A backend that adds a container** must render each child at its own path
+  (`withViewPathComponent`); otherwise same-type siblings share one identity
+  and lose their state.
+- **Ping:** coordinator (core); the backend owner for its adoption.
+- **Refs:** `docs/proposals/child-state-reconciliation.md`,
+  `docs/proposals/rebuild-appearance-and-expansion.md`; #173, #175, #181,
+  #192, #201 (all closed).
+
 ## 2026-12-02 — Windows (Win32) — AnyView described as the view it wraps
 
 - **Shared surface:** the Win32 descriptor tree. Core is unchanged. `AnyView`
