@@ -189,6 +189,32 @@ The probe branches are the acceptance tests:
 They stay off develop until the step that makes them pass, so the suite
 stays green.
 
+## Implementation decision: write-through, not a capture walk (#175)
+
+`restorable-widget-state.md` sketched a capture walk: before teardown,
+walk the outgoing widget tree for `RestorableStateHost`s and stash each
+one's token; after the rebuild, walk again and restore. With the shared
+identity from step 1, a simpler shape gives the same result:
+
+- `RestorableStateStore` (core) keeps UI-only state per `ViewIdentity`,
+  one store per host lifecycle, next to the `ViewPassRecorder`.
+- **Write-through:** when the user changes a widget's UI state (expands
+  a group, scrolls), the widget writes it under the identity it was
+  rendered with. No walk of the outgoing tree, so backends don't need to
+  attach an identity to every native widget.
+- **Restore at render:** a widget rendered in a pass reads its state from
+  the store.
+- **Release:** after each pass the store keeps only the identities still
+  present (pinned views included) and drops collisions. A view that goes
+  away loses its state, as in SwiftUI.
+- A stateful child's store moves with its lifecycle, so its widgets keep
+  their state when the parent rebuilds.
+
+Win32 also needed a way to rebuild when only such state changed:
+`scheduleFullRebuild()` skips the unchanged-inputs check and the narrow
+text/color path. On Win32, a `DisclosureGroup` without a binding
+previously couldn't be expanded at all.
+
 ## Decisions (2026-12-04, project owner)
 
 1. **RFC #37 is accepted in full** (PR #37), including the child-state
