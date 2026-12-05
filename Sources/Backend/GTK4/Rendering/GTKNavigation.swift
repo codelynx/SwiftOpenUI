@@ -19,6 +19,66 @@ struct GTKNavigationEntry {
     let name: String
     let widget: UnsafeMutablePointer<GtkWidget>
     var toolbarWidgets: [(widget: UnsafeMutablePointer<GtkWidget>, placement: ToolbarItemPlacement)] = []
+    /// Pushed for an element of the bound path, so the path owns it.
+    var fromPath = false
+    /// Kept in the stack's memory (a closure link, or a value with no bound
+    /// path), so the memory owns it (#193).
+    var fromMemory = false
+}
+
+/// What a NavigationStack rendered in a host's pass remembers across the
+/// host's rebuilds (#184), kept in the host's `RestorableStateStore` under
+/// the stack's identity. A rebuild recreates the GtkStack from the bound
+/// path; with this, the new stack knows how many pages the old one showed,
+/// and can slide from the old top page to the new one.
+///
+/// It also keeps the pages the bound path doesn't own (#193): pushed by a
+/// closure NavigationLink, or by value with no bound path. The recreated
+/// stack shows its root, the path's pages, then these. A push writes the
+/// page here and asks the host for a full rebuild, so the page is first
+/// built inside a pass, at its own path, and appears once (the #181
+/// pattern). Back and pop-to-root work the same way.
+final class GTKNavigationMemory {
+    enum Page {
+        /// A closure link's page. Its builder takes the stack that shows
+        /// it: a recreated stack, not the one the link was in.
+        case destination(make: (GTKNavigationContext) -> GTKResolvedDestination)
+        case value(AnyHashable)
+    }
+    /// Each page, with the number of path pages below it when it was pushed.
+    var pages: [(page: Page, pathDepth: Int)] = []
+    /// The host whose pass rendered the stack.
+    weak var host: GTKViewHost?
+
+    /// Pages the stack showed, root included. Written through on every
+    /// push and removal.
+    var shownCount: Int?
+    /// The outgoing top page, frozen just before a pop wrote the path
+    /// (an immutable GdkPaintable, owned). The new stack slides away from it.
+    private(set) var popSnapshot: OpaquePointer?
+
+    func setPopSnapshot(_ paintable: OpaquePointer?) {
+        if let old = popSnapshot { g_object_unref(gpointer(old)) }
+        popSnapshot = paintable
+    }
+
+    /// Hand the snapshot over (the caller owns it now).
+    func takePopSnapshot() -> OpaquePointer? {
+        defer { popSnapshot = nil }
+        return popSnapshot
+    }
+
+    deinit { if let popSnapshot { g_object_unref(gpointer(popSnapshot)) } }
+}
+
+/// An immutable image of `widget` as it is on screen now, or nil if it
+/// isn't drawn. Owned by the caller.
+private func gtkFreezeWidget(_ widget: UnsafeMutablePointer<GtkWidget>) -> OpaquePointer? {
+    guard gtk_widget_get_mapped(widget) != 0,
+          gtk_widget_get_width(widget) > 0, gtk_widget_get_height(widget) > 0,
+          let live = gtk_widget_paintable_new(widget) else { return nil }
+    defer { g_object_unref(gpointer(live)) }
+    return gdk_paintable_get_current_image(live)
 }
 
 /// Manages the navigation stack state for GTK4.
@@ -38,6 +98,66 @@ class GTKNavigationContext {
 
     /// Guard against re-entrant sync between path and stack.
     private var isSyncing = false
+
+    /// Set when the stack was rendered in a host's pass (#184).
+    var memory: GTKNavigationMemory?
+    /// Replaying the memory's pages into this new stack (#193).
+    private var isReplaying = false
+
+    /// The memory, if a live host will rebuild this stack from it.
+    private var liveMemory: (memory: GTKNavigationMemory, host: GTKViewHost)? {
+        guard !isReplaying, let memory, let host = memory.host, host.isAlive else { return nil }
+        return (memory, host)
+    }
+
+    private var pathDepth: Int { entries.filter(\.fromPath).count }
+
+    /// Push a page the path doesn't own (#193): through the memory and a
+    /// full rebuild of its host when there is one; otherwise here, as before.
+    func pushRemembered(_ page: GTKNavigationMemory.Page) {
+        if let (memory, host) = liveMemory {
+            memory.pages.append((page, pathDepth))
+            host.scheduleFullRebuild()
+            return
+        }
+        show(page)
+    }
+
+    /// Build `page` at its own path (the root is page 0) and show it here.
+    private func show(_ page: GTKNavigationMemory.Page) {
+        let index = entries.count
+        switch page {
+        case .destination(let make):
+            let resolved = withViewPathComponent(.child(index)) { make(self) }
+            push(title: resolved.title, toolbarItems: resolved.toolbarItems) { resolved.widget }
+        case .value(let value):
+            pushResolved(value)
+        }
+        if entries.count == index + 1, memory != nil {
+            entries[index].fromMemory = true
+        }
+    }
+
+    /// After the root and the path's pages: show the remembered pages that
+    /// were pushed on top of this many path pages. A page pushed below a
+    /// path page can't be put back in order, so it's dropped.
+    func replayMemory() {
+        guard let memory else { return }
+        let depth = pathDepth
+        memory.pages.removeAll { $0.pathDepth != depth }
+        isReplaying = true
+        for entry in memory.pages { show(entry.page) }
+        isReplaying = false
+    }
+
+    private func recordShownCount() { memory?.shownCount = entries.count }
+
+    /// Freeze the top page before a path write that a rebuild will replay
+    /// without it, so the new stack can slide away from it (#184).
+    private func freezeTopForPop() {
+        guard let memory, let top = entries.last else { return }
+        memory.setPopSnapshot(gtkFreezeWidget(top.widget))
+    }
 
     init(stack: OpaquePointer, headerBar: OpaquePointer, backButton: UnsafeMutablePointer<GtkWidget>) {
         self.stack = stack
@@ -72,6 +192,7 @@ class GTKNavigationContext {
         }
 
         entries.append(entry)
+        recordShownCount()
 
         // Slide left for push
         gtk_stack_set_transition_type(stack, GTK_STACK_TRANSITION_TYPE_SLIDE_LEFT)
@@ -81,22 +202,87 @@ class GTKNavigationContext {
 
     /// Push a hashable value, resolving destination via the registry.
     func pushValue(_ value: AnyHashable) {
-        guard let resolved = destinationRegistry.resolve(value) else { return }
+        // Resolving builds the page, so only check for a destination here.
+        guard destinationRegistry.canResolve(value) else { return }
+        if pathBinding == nil, liveMemory != nil {
+            // No path owns it: the memory does (#193).
+            pushRemembered(.value(value))
+            return
+        }
+        if pathBinding != nil, !isSyncing {
+            // With a bound path, append to it first. If that schedules a
+            // rebuild of a host this stack is in, the rebuild recreates the
+            // stack and replays the page inside its pass, so it appears once
+            // (#181). Building it here as well made it appear, disappear with
+            // the rebuild, and appear again.
+            syncPathAfterPush(value)
+            if rebuildPending { return }
+            // Nothing rebuilds this stack (the path isn't host state): push
+            // it here, as before. The path already has the value.
+        }
+        pushResolved(value)
+    }
 
-        let title = resolved.title.isEmpty ? String(describing: value.base) : resolved.title
+    /// Build the page for `value` and show it here.
+    private func pushResolved(_ value: AnyHashable) {
+        // Each page has its own path, so two pages of one type are two
+        // views, not one. The root page is page 0.
+        let page = entries.count
+        guard let resolved = withViewPathComponent(.child(page), {
+            destinationRegistry.resolve(value)
+        }) else { return }
+
+        // SwiftUI titles the page with the destination's .navigationTitle;
+        // a destination without one shows the root page's title. The pushed
+        // value is never used as the title (#155).
+        let title = resolved.title.isEmpty ? (entries.first?.title ?? "") : resolved.title
         push(title: title, toolbarItems: resolved.toolbarItems) {
             resolved.widget
         }
-        syncPathAfterPush(value)
+        if isSyncing, entries.count == page + 1 {
+            entries[page].fromPath = true
+        }
+    }
+
+    /// A host this stack is in will rebuild, recreating the stack from the
+    /// bound path.
+    private var rebuildPending: Bool {
+        GTKViewHost.containingHosts(of: widgetFromOpaque(stack)).contains { $0.isRebuildScheduled }
     }
 
     /// Pop the top view from the navigation stack.
     func pop() {
         guard entries.count > 1 else { return }
+        // A remembered page goes by removing it from the memory; the
+        // rebuild then shows one page fewer, sliding away from a frozen
+        // image of this one (#193, #184).
+        if entries.last?.fromMemory == true, let (memory, host) = liveMemory, !memory.pages.isEmpty {
+            freezeTopForPop()
+            memory.pages.removeLast()
+            host.scheduleFullRebuild()
+            return
+        }
+        // A page replayed from the bound path goes away by removing it from
+        // the path; the rebuild then replays one page fewer (#181).
+        if pathBinding != nil, !isSyncing, entries.last?.fromPath == true {
+            freezeTopForPop()
+            syncPathAfterPop()
+            if rebuildPending { return }
+            memory?.setPopSnapshot(nil)
+            removeTop()
+            return
+        }
+        removeTop()
+        syncPathAfterPop()
+    }
 
+    /// Remove the top page here, without touching the path. The widget goes
+    /// after the slide transition.
+    private func removeTop() {
         removeCurrentToolbarWidgets()
         let removed = entries.removeLast()
         let previous = entries.last!
+        recordShownCount()
 
         // Restore previous entry's toolbar widgets
         for item in previous.toolbarWidgets {
@@ -130,11 +316,41 @@ class GTKNavigationContext {
         }, Unmanaged.passRetained(WidgetRef(widget)).toOpaque())
 
         updateHeaderBar()
-        syncPathAfterPop()
     }
 
     /// Pop to the root view.
     func popToRoot() {
+        guard entries.count > 1 else { return }
+        // Remembered pages: forget them all, and empty the path; the
+        // rebuild shows only the root (#193).
+        if let (memory, host) = liveMemory, !memory.pages.isEmpty {
+            freezeTopForPop()
+            memory.pages = []
+            if let pathBinding, !isSyncing, !pathBinding.wrappedValue.isEmpty {
+                isSyncing = true
+                var path = pathBinding.wrappedValue
+                while !path.isEmpty { path.removeLast() }
+                pathBinding.wrappedValue = path
+                isSyncing = false
+            }
+            host.scheduleFullRebuild()
+            return
+        }
+        // Path-owned pages: empty the path in one write; the rebuild
+        // replays none of them (#181). Outside a pass, pages pushed by a
+        // closure live only in this stack and go with it.
+        if let pathBinding, !isSyncing, entries.dropFirst().contains(where: { $0.fromPath }) {
+            freezeTopForPop()
+            isSyncing = true
+            var path = pathBinding.wrappedValue
+            while !path.isEmpty { path.removeLast() }
+            pathBinding.wrappedValue = path
+            isSyncing = false
+            if rebuildPending { return }
+            memory?.setPopSnapshot(nil)
+            while entries.count > 1 { removeTop() }
+            return
+        }
         while entries.count > 1 {
             pop()
         }
@@ -200,6 +416,11 @@ class GTKNavigationDestinationRegistry {
         factories[ObjectIdentifier(type)] = { anyValue in
             factory(anyValue.base as! V)
         }
+    }
+
+    /// Whether `value` has a destination, without building it.
+    func canResolve(_ value: AnyHashable) -> Bool {
+        factories[ObjectIdentifier(type(of: value.base))] != nil
     }
 
     func resolve(_ value: AnyHashable) -> GTKResolvedDestination? {
@@ -268,7 +489,16 @@ private func gtkExtractTitleAny(from view: Any, depth: Int = 0) -> String {
             if !result.isEmpty { return result }
         }
     }
+    // A custom view sets its title inside its body.
+    if let view = view as? any View, let body = gtkCustomBody(of: view) {
+        return gtkExtractTitleAny(from: body, depth: depth + 1)
+    }
     return ""
+}
+
+/// The body of a custom (composite) view; nil for a primitive view.
+private func gtkCustomBody<V: View>(of view: V) -> Any? {
+    V.Body.self == Never.self ? nil : view.body
 }
 
 // MARK: - Toolbar extraction
@@ -354,6 +584,19 @@ func gtkApplyToolbarConfiguration(
 
 extension NavigationStack: GTKRenderable {
     public func gtkCreateWidget() -> OpaquePointer {
+        // Inside a host's pass, the stack remembers across rebuilds how many
+        // pages it showed (#184). Outside a pass there is nothing to compare.
+        var memory: GTKNavigationMemory?
+        if let host = GTKViewHost.getCurrentRebuilding(),
+           let identity = host.lifecycle.recorder.record(Self.self) {
+            let store = host.lifecycle.restorable
+            let kept = store.value(GTKNavigationMemory.self, for: identity) ?? GTKNavigationMemory()
+            store.set(kept, for: identity)
+            kept.host = host
+            memory = kept
+        }
+        let previousCount = memory?.shownCount
+
         // Create header bar
         let headerBar = gtk_header_bar_new()!
         let headerBarOp = OpaquePointer(headerBar)
@@ -412,7 +655,8 @@ extension NavigationStack: GTKRenderable {
         let prevEnv = getCurrentEnvironment()
         setCurrentEnvironment(env)
         let title = gtkExtractTitle(from: content)
-        let rootWidget = widgetFromOpaque(gtkRenderView(content))
+        // The root page is page 0; pages pushed for the path are 1, 2, …
+        let rootWidget = widgetFromOpaque(withViewPathComponent(.child(0)) { gtkRenderView(content) })
         setCurrentEnvironment(prevEnv)
         setCurrentNavigationContext(nil)
 
@@ -457,6 +701,28 @@ extension NavigationStack: GTKRenderable {
                 setCurrentNavigationContext(nil)
                 context.endSync()
             }
+        }
+
+        // From here on, pushes and pops write the count through.
+        context.memory = memory
+
+        // Then the pages the path doesn't own (#193), under this stack's
+        // navigation context and environment, as the path's pages.
+        if let memory, !memory.pages.isEmpty {
+            setCurrentNavigationContext(context)
+            setCurrentEnvironment(env)
+            context.replayMemory()
+            setCurrentEnvironment(prevEnv)
+            setCurrentNavigationContext(nil)
+        }
+
+        if let memory {
+            let snapshot = memory.takePopSnapshot()
+            memory.shownCount = context.entries.count
+            gtkAnimateReplayedStack(
+                context: context,
+                previousCount: previousCount,
+                popSnapshot: snapshot)
         }
 
         // Expose the header bar to Window via widget data
@@ -528,28 +794,38 @@ extension NavigationLink: GTKRenderable {
         // at dispatch time). See deferred-callback-environment-binding.md.
         let capturedEnv = getCurrentEnvironment()
 
-        let box = Unmanaged.passRetained(ClosureBox {
-            // Set context for rendering the destination
-            setCurrentNavigationContext(context)
+        // The page's builder takes the stack that shows it: the stack
+        // remembers the page, and a rebuild that recreates the stack builds
+        // it again for the new one (#193).
+        let make: (GTKNavigationContext) -> GTKResolvedDestination = { stack in
+            let prevContext = getCurrentNavigationContext()
             let prevEnv = getCurrentEnvironment()
+            setCurrentNavigationContext(stack)
             var env = capturedEnv
             env[NavigateKey.self] = NavigateAction(
-                push: { [weak context] value in context?.pushValue(value) },
-                pop: { [weak context] in context?.pop() },
-                popToRoot: { [weak context] in context?.popToRoot() }
+                push: { [weak stack] value in stack?.pushValue(value) },
+                pop: { [weak stack] in stack?.pop() },
+                popToRoot: { [weak stack] in stack?.popToRoot() }
             )
             setCurrentEnvironment(env)
+            defer {
+                setCurrentEnvironment(prevEnv)
+                setCurrentNavigationContext(prevContext)
+            }
             let destView = dest()
             let extracted = gtkExtractTitle(from: destView)
             let finalTitle = extracted.isEmpty ? destTitle : extracted
             let rawItems = gtkExtractToolbarItems(from: destView)
             let destConfig = gtkExtractToolbarConfiguration(from: destView)
             let (toolbarItems, destHidden) = gtkApplyToolbarConfiguration(items: rawItems, configuration: destConfig)
-            context.push(title: finalTitle, toolbarItems: destHidden ? [] : toolbarItems) {
-                gtkRenderView(destView)
-            }
-            setCurrentEnvironment(prevEnv)
-            setCurrentNavigationContext(nil)
+            return GTKResolvedDestination(
+                widget: gtkRenderView(destView),
+                title: finalTitle,
+                toolbarItems: destHidden ? [] : toolbarItems)
+        }
+
+        let box = Unmanaged.passRetained(ClosureBox {
+            context.pushRemembered(.destination(make: make))
         }).toOpaque()
 
         g_signal_connect_data(
@@ -795,5 +1071,127 @@ extension NavigationSplitViewColumnWidthView: GTKRenderable {
             gtk_widget_set_size_request(widget, gint(minW), -1)
         }
         return opaqueFromWidget(widget)
+    }
+}
+
+// MARK: - Animating a replayed stack (#184)
+
+/// A host rebuild recreated the stack from the bound path. When the page
+/// count changed since the stack it replaces, show what that stack showed,
+/// then slide to the new top page once the new stack is on screen:
+/// - more pages (a push): show the previous top page, slide left;
+/// - fewer (a pop), with a frozen image of the outgoing page: show the
+///   image, slide right, then drop it.
+/// Otherwise (first render, same count, a pop without an image) the stack
+/// just shows its top page, as before.
+private func gtkAnimateReplayedStack(
+    context: GTKNavigationContext,
+    previousCount: Int?,
+    popSnapshot: OpaquePointer?
+) {
+    defer { if let popSnapshot { g_object_unref(gpointer(popSnapshot)) } }
+    guard let previousCount, let top = context.entries.last else { return }
+    let count = context.entries.count
+    let stack = context.stack
+
+    let start: UnsafeMutablePointer<GtkWidget>
+    let transition: GtkStackTransitionType
+    var placeholder: UnsafeMutablePointer<GtkWidget>?
+    if count > previousCount, previousCount >= 1 {
+        start = context.entries[previousCount - 1].widget
+        transition = GTK_STACK_TRANSITION_TYPE_SLIDE_LEFT
+    } else if count < previousCount, let popSnapshot {
+        let picture = gtk_picture_new_for_paintable(popSnapshot)!
+        gtk_picture_set_content_fit(OpaquePointer(picture), GTK_CONTENT_FIT_FILL)
+        gtk_picture_set_can_shrink(OpaquePointer(picture), 1)
+        gtk_stack_add_named(stack, picture, "nav-outgoing")
+        placeholder = picture
+        start = picture
+        transition = GTK_STACK_TRANSITION_TYPE_SLIDE_RIGHT
+    } else {
+        return
+    }
+
+    gtk_stack_set_transition_type(stack, GTK_STACK_TRANSITION_TYPE_NONE)
+    gtk_stack_set_visible_child(stack, start)
+    GTKNavigationSlide(
+        stack: stack, to: top.widget, transition: transition, placeholder: placeholder
+    ).startWhenShown()
+}
+
+/// Switches a new stack to its top page with a slide, once it has been on
+/// screen for a frame (GtkStack only animates between pages it has drawn).
+/// A fallback timeout switches anyway, so the stack never stays on the
+/// wrong page. Holds the widgets until it is done.
+private final class GTKNavigationSlide {
+    let stack: OpaquePointer
+    let target: UnsafeMutablePointer<GtkWidget>
+    let transition: GtkStackTransitionType
+    let placeholder: UnsafeMutablePointer<GtkWidget>?
+    private var done = false
+    private var framesSeen = 0
+
+    init(stack: OpaquePointer, to target: UnsafeMutablePointer<GtkWidget>,
+         transition: GtkStackTransitionType, placeholder: UnsafeMutablePointer<GtkWidget>?) {
+        self.stack = stack
+        self.target = target
+        self.transition = transition
+        self.placeholder = placeholder
+        g_object_ref(gpointer(stack))
+        g_object_ref(gpointer(target))
+        if let placeholder { g_object_ref(gpointer(placeholder)) }
+    }
+
+    deinit {
+        g_object_unref(gpointer(stack))
+        g_object_unref(gpointer(target))
+        if let placeholder { g_object_unref(gpointer(placeholder)) }
+    }
+
+    private var stackWidget: UnsafeMutablePointer<GtkWidget> {
+        UnsafeMutableRawPointer(stack).assumingMemoryBound(to: GtkWidget.self)
+    }
+
+    func startWhenShown() {
+        let me = Unmanaged.passRetained(self).toOpaque()
+        // Wait for frames once the stack is mapped.
+        _ = gtk_widget_add_tick_callback(stackWidget, { widget, _, userData -> gboolean in
+            let slide = Unmanaged<GTKNavigationSlide>.fromOpaque(userData!).takeUnretainedValue()
+            guard gtk_widget_get_mapped(widget) != 0 else { return 1 }
+            slide.framesSeen += 1
+            // One full frame drawn with the starting page, then switch.
+            guard slide.framesSeen >= 2 else { return 1 }
+            slide.switchNow()
+            return 0 // G_SOURCE_REMOVE
+        }, me, { userData in
+            Unmanaged<GTKNavigationSlide>.fromOpaque(userData!).release()
+        })
+        // Fallback: no frame clock (never shown, or no display).
+        let fallback = Unmanaged.passRetained(self).toOpaque()
+        g_timeout_add(500, { userData -> gboolean in
+            Unmanaged<GTKNavigationSlide>.fromOpaque(userData!).takeRetainedValue().switchNow()
+            return 0
+        }, fallback)
+    }
+
+    private func switchNow() {
+        guard !done else { return }
+        done = true
+        // The page may be gone if the stack was replaced meanwhile.
+        guard gtk_widget_get_parent(target) == stackWidget else { return }
+        gtk_stack_set_transition_type(stack, transition)
+        gtk_stack_set_visible_child(stack, target)
+        guard let placeholder else { return }
+        // Drop the frozen image after the slide.
+        g_object_ref(gpointer(placeholder))
+        let duration = gtk_stack_get_transition_duration(stack)
+        g_timeout_add(duration + 50, { userData -> gboolean in
+            let w = Unmanaged<WidgetRef>.fromOpaque(userData!).takeRetainedValue()
+            if gtk_swift_is_widget(w.widget) != 0, let parent = gtk_widget_get_parent(w.widget) {
+                gtk_stack_remove(OpaquePointer(parent), w.widget)
+            }
+            g_object_unref(gpointer(w.widget))
+            return 0
+        }, Unmanaged.passRetained(WidgetRef(placeholder)).toOpaque())
     }
 }

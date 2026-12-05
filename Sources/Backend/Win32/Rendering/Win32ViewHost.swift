@@ -12,7 +12,92 @@ import Observation
 ///
 /// Uses PostMessage(WM_SWIFTUI_REBUILD) for coalesced scheduling
 /// instead of GTK's g_idle_add.
+/// A host's view identities and lifecycle actions across its passes
+/// (#173). It outlives the host when the host belongs to a parent's pass:
+/// a parent's full rebuild destroys and recreates its stateful children's
+/// hosts, and the new host takes over the old one's lifecycle, so its views
+/// don't appear again.
+final class Win32Lifecycle {
+    let recorder = ViewPassRecorder()
+    let appearance = ViewAppearanceTracker()
+    /// UI-only widget state kept across passes (#175).
+    let restorable = RestorableStateStore()
+    /// This view's own @State / @StateObject, carried across its parent's
+    /// rebuilds (RFC #37). Used when this lifecycle belongs to a stateful
+    /// child.
+    let childState = ChildStateSlot()
+    /// Lifecycles of the stateful children rendered in this host's passes.
+    var children: [ViewIdentity: Win32Lifecycle] = [:]
+
+    /// The lifecycle for a stateful child of `type` at the current path, or
+    /// nil outside this host's pass.
+    func child(_ type: Any.Type) -> Win32Lifecycle? {
+        guard let identity = recorder.record(type) else { return nil }
+        return lifecycle(for: identity)
+    }
+
+    private func lifecycle(for identity: ViewIdentity) -> Win32Lifecycle {
+        if let existing = children[identity] { return existing }
+        let created = Win32Lifecycle()
+        children[identity] = created
+        return created
+    }
+
+    /// The lifecycle for the stateful child `view` at the current path, with
+    /// its state restored from the child this pass replaces (RFC #37); nil
+    /// outside this host's pass. A second child claiming the same identity
+    /// in one pass restores nothing.
+    func adoptChild<V: View>(_ view: V) -> Win32Lifecycle? {
+        guard let identity = recorder.record(V.self) else { return nil }
+        let child = lifecycle(for: identity)
+        if recorder.timesRecorded(identity) == 1 {
+            child.childState.adopt(view)
+        }
+        return child
+    }
+
+    /// Finish a pass: this host's actions, plus every view of a stateful
+    /// child that went away.
+    func commit(_ result: ViewPassResult) -> ViewAppearanceActions {
+        restorable.commit(result)
+        // Two children claimed one identity: neither restores next time.
+        for identity in result.collisions {
+            children[identity]?.childState.reset()
+        }
+        var actions = appearance.commit(result)
+        for identity in result.disappeared {
+            if let gone = children.removeValue(forKey: identity) {
+                actions.disappear += gone.teardown().disappear
+            }
+        }
+        return actions
+    }
+
+    /// Everything in this host and its stateful children disappears.
+    func teardown() -> ViewAppearanceActions {
+        restorable.removeAll()
+        var actions = appearance.teardown()
+        for child in children.values {
+            actions.disappear += child.teardown().disappear
+        }
+        children = [:]
+        return actions
+    }
+}
+
 public class Win32ViewHost: AnyViewHost, DependencyTrackingHost {
+    /// Hosts whose body is being built, innermost last.
+    private(set) static var rendering: [Win32ViewHost] = []
+
+    /// The host whose body is being built, if any.
+    static var current: Win32ViewHost? { rendering.last }
+
+    let lifecycle: Win32Lifecycle
+
+    /// True when the lifecycle belongs to the parent host's pass, which
+    /// then decides when its views disappear.
+    private let lifecycleOwnedByParent: Bool
+
     /// Phase 6: storages read during last body evaluation.
     public var lastReadSet: Set<ObjectIdentifier>?
     /// Phase 7: generation snapshots for input-equality short-circuiting.
@@ -65,11 +150,19 @@ public class Win32ViewHost: AnyViewHost, DependencyTrackingHost {
     private var scheduled = false
     private var isContainerAlive = true
     private var suppressFocusRestoreOnce = false
+    /// Set by `scheduleFullRebuild()`: the next rebuild re-runs the body
+    /// even though no tracked storage changed.
+    private var fullRebuildRequested = false
     private var interactiveUpdateDepth = 0
     private var rebuildDeferredDuringInteraction = false
 
     /// Current child HWND inside the container.
     private var currentChild: HWND?
+
+    /// The current child's natural size, as built (before the container's
+    /// size is applied to it). A full rebuild that changes it tells the
+    /// layouts above the host (#71).
+    var childNaturalSize: WinSize?
 
     /// Descriptor/executor bookkeeping for narrow text/color host integration.
     private(set) var retainedDescriptorRoot: Win32RetainedDescriptorNode?
@@ -78,9 +171,20 @@ public class Win32ViewHost: AnyViewHost, DependencyTrackingHost {
     /// The root window to post rebuild messages to.
     private var rootWindow: HWND?
 
-    public init(context: RenderContext,
-                buildBody: @escaping (RenderContext) -> HWND?,
-                describeBody: @escaping () -> Win32DescriptorNode) {
+    public convenience init(context: RenderContext,
+                            buildBody: @escaping (RenderContext) -> HWND?,
+                            describeBody: @escaping () -> Win32DescriptorNode) {
+        self.init(context: context, buildBody: buildBody, describeBody: describeBody, lifecycle: nil)
+    }
+
+    /// `lifecycle` is the parent pass's lifecycle for this view, so it
+    /// survives the parent rebuilding this host; nil for a host of its own.
+    init(context: RenderContext,
+         buildBody: @escaping (RenderContext) -> HWND?,
+         describeBody: @escaping () -> Win32DescriptorNode,
+         lifecycle: Win32Lifecycle?) {
+        self.lifecycle = lifecycle ?? Win32Lifecycle()
+        self.lifecycleOwnedByParent = lifecycle != nil
         self.context = context
         self.buildBody = buildBody
         self.describeBody = describeBody
@@ -113,12 +217,14 @@ public class Win32ViewHost: AnyViewHost, DependencyTrackingHost {
     public func addChild(_ child: HWND) {
         currentChild = child
         SetParent(child, container)
+        invalidateInheritedBackgrounds()
         syncExpandFlagsFromChild()
 
         var childRect = RECT()
         GetWindowRect(child, &childRect)
         let w = childRect.right - childRect.left
         let h = childRect.bottom - childRect.top
+        childNaturalSize = WinSize(width: w, height: h)
         if w > 0 || h > 0 {
             SetWindowPos(container, nil, 0, 0, w, h, UINT(SWP_NOZORDER | SWP_NOMOVE))
         }
@@ -127,6 +233,24 @@ public class Win32ViewHost: AnyViewHost, DependencyTrackingHost {
     }
 
     /// Schedule a coalesced rebuild via PostMessage.
+    /// True between `scheduleRebuild()` and the rebuild running.
+    var isRebuildScheduled: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return scheduled
+    }
+
+    /// Rebuild the body although no tracked state changed: a widget's own
+    /// UI state, kept in `lifecycle.restorable`, changed and the body must
+    /// render it (#175). Skips the unchanged-inputs check and the narrow
+    /// text/color path.
+    func scheduleFullRebuild() {
+        lock.lock()
+        fullRebuildRequested = true
+        lock.unlock()
+        scheduleRebuild()
+    }
+
     public func scheduleRebuild() {
         lock.lock()
         let currentAnim = getCurrentAnimation()
@@ -134,11 +258,8 @@ public class Win32ViewHost: AnyViewHost, DependencyTrackingHost {
             lock.unlock()
             return
         }
-        if interactiveUpdateDepth > 0 {
-            rebuildDeferredDuringInteraction = true
-            lock.unlock()
-            return
-        }
+        // Scheduled even during an interaction: `rebuild()` applies what it
+        // can in place and defers only a full rebuild.
         if let currentAnim {
             pendingAnimation = currentAnim
         }
@@ -155,8 +276,10 @@ public class Win32ViewHost: AnyViewHost, DependencyTrackingHost {
         }
     }
 
-    /// Defer coalesced rebuilds while an interactive control owns pointer capture.
-    /// Controls still repaint locally; one rebuild is posted when interaction ends.
+    /// While an interactive control owns pointer capture, rebuilds that the
+    /// narrow path can apply in place still run (text beside a dragged
+    /// slider keeps updating); a full rebuild, which would destroy the
+    /// control, is deferred and posted once when the interaction ends.
     public func beginInteractiveUpdate() {
         lock.lock()
         defer { lock.unlock() }
@@ -197,8 +320,24 @@ public class Win32ViewHost: AnyViewHost, DependencyTrackingHost {
         lock.unlock()
     }
 
-    /// Build the body with observation tracking for @Observable support.
+    /// Build the body with observation tracking for @Observable support,
+    /// as one pass (#173): views rendered in it register their lifecycle
+    /// actions, which run once the new tree is in place. Every full build
+    /// (initial and rebuild) comes through here; the narrow update doesn't.
     public func buildBodyWithTracking(_ context: RenderContext) -> HWND? {
+        Win32ViewHost.rendering.append(self)
+        lifecycle.recorder.beginPass()
+        let result = buildBodyObserved(context)
+        let passResult = lifecycle.recorder.endPass()
+        Win32ViewHost.rendering.removeLast()
+        let actions = lifecycle.commit(passResult)
+        if !actions.isEmpty {
+            runOnMainThread(hwnd: rootWindow ?? container) { actions.run() }
+        }
+        return result
+    }
+
+    private func buildBodyObserved(_ context: RenderContext) -> HWND? {
         // Track `@Environment(Type.self)` reads so we can re-push the
         // same objects into env on rebuild even if the pushing
         // modifier lives below us in the render tree. Pairs with
@@ -273,6 +412,7 @@ public class Win32ViewHost: AnyViewHost, DependencyTrackingHost {
 
     /// Perform the rebuild.
     public func rebuild() {
+        invalidateInheritedBackgrounds()
         lock.lock()
         scheduled = false
         guard isContainerAlive else {
@@ -283,6 +423,8 @@ public class Win32ViewHost: AnyViewHost, DependencyTrackingHost {
         suppressFocusRestoreOnce = false
         let fromObservation = observationDidFire
         observationDidFire = false
+        let forceFull = fullRebuildRequested
+        fullRebuildRequested = false
         lock.unlock()
 
         // Phase 7: skip rebuild entirely if no tracked inputs changed.
@@ -296,7 +438,7 @@ public class Win32ViewHost: AnyViewHost, DependencyTrackingHost {
         // tracks @State / @Published generations, so it can't detect
         // @Observable mutations and would wrongly report "unchanged"
         // here, leaving observation dead.
-        if !fromObservation,
+        if !fromObservation, !forceFull,
            let snapshot = lastInputSnapshot,
            inputsUnchanged(snapshot: snapshot) {
             return
@@ -305,6 +447,7 @@ public class Win32ViewHost: AnyViewHost, DependencyTrackingHost {
         SendMessageW(container, UINT(WM_SETREDRAW), 0, 0)
 
         let inputState = saveInputState(in: container)
+        let outlineStates = saveOutlineTreeStates(in: container)
 
         let previousEnv = getCurrentEnvironment()
         defer { setCurrentEnvironment(previousEnv) }
@@ -322,6 +465,7 @@ public class Win32ViewHost: AnyViewHost, DependencyTrackingHost {
         defer { setCurrentAnimation(previousAnim) }
 
         defer {
+            restoreOutlineTreeStates(outlineStates, in: container)
             restoreEditStates(inputState.editStates, in: container)
 
             if !shouldSuppressFocus {
@@ -339,9 +483,23 @@ public class Win32ViewHost: AnyViewHost, DependencyTrackingHost {
         // withObservationTracking, which would leave @Observable
         // subscriptions dead after the first change. Fall through to
         // the full rebuild so observation re-registers.
-        if !fromObservation, tryTextColorMutationRebuild() {
+        if !fromObservation, !forceFull, tryTextColorMutationRebuild() {
             return
         }
+
+        // A full rebuild would destroy the control being dragged: defer it
+        // to the end of the interaction. Keep the observation flag, so the
+        // deferred rebuild re-runs body under observation tracking instead
+        // of being skipped as "inputs unchanged".
+        lock.lock()
+        if interactiveUpdateDepth > 0 {
+            rebuildDeferredDuringInteraction = true
+            if fromObservation { observationDidFire = true }
+            if forceFull { fullRebuildRequested = true }
+            lock.unlock()
+            return
+        }
+        lock.unlock()
 
         if let oldChild = currentChild {
             DestroyWindow(oldChild)
@@ -363,8 +521,16 @@ public class Win32ViewHost: AnyViewHost, DependencyTrackingHost {
         if let newChild = newChild {
             currentChild = newChild
             syncExpandFlagsFromChild()
+            let previousNatural = childNaturalSize
+            let natural = windowSize(of: newChild)
+            childNaturalSize = natural
             layoutChild()
             captureRetainedDescriptorState()
+            // The container keeps the size its parent gave it; if the new
+            // content wants a different size, the parent must lay out again.
+            if let previousNatural, previousNatural != natural {
+                winPropagateNaturalSize(of: container, to: natural)
+            }
         } else {
             retainedDescriptorRoot = nil
             retainedExecutorRoot = nil
@@ -382,11 +548,14 @@ public class Win32ViewHost: AnyViewHost, DependencyTrackingHost {
     /// swaps in a child that no longer expands, the stale flag must be dropped —
     /// otherwise parents keep treating the subtree as flexible forever.
     private func syncExpandFlagsFromChild() {
-        RemovePropW(container, expandWidthPropName)
-        RemovePropW(container, expandHeightPropName)
+        // Clear caps too, or a rebuild that swaps in an unbounded expander
+        // would keep the old child's cap.
+        clearExpandFlags(container)
         guard let child = currentChild else { return }
-        if shouldExpandWidth(child) { markExpandWidth(container) }
-        if shouldExpandHeight(child) { markExpandHeight(container) }
+        // The host adds nothing around its child. Its current size is
+        // whatever the parent assigned, so measuring "container - child"
+        // would inflate the cap after a rebuild.
+        propagateExpandFlags(from: child, to: container, extraWidth: 0, extraHeight: 0)
     }
 
     func layoutChild() {
@@ -449,6 +618,12 @@ public class Win32ViewHost: AnyViewHost, DependencyTrackingHost {
 
     /// Called when the container is about to be destroyed.
     public func markDestroyed() {
+        // A parent's pass decides when a parent-owned lifecycle's views
+        // disappear (usually: a rebuild recreates this host and reuses it).
+        // A host of its own is gone for good.
+        if !lifecycleOwnedByParent {
+            lifecycle.teardown().run()
+        }
         lock.lock()
         isContainerAlive = false
         scheduled = false
@@ -487,6 +662,27 @@ public class Win32ViewHost: AnyViewHost, DependencyTrackingHost {
 
         RegisterClassExW(&wc)
     }
+}
+
+/// The host whose container is exactly `hwnd`, if any.
+func win32ViewHost(ofContainer hwnd: HWND) -> Win32ViewHost? {
+    guard getWindowClassName(hwnd) == "SwiftUIContainer" else { return nil }
+    let userData = win32_GetWindowLongPtrW(hwnd, GWLP_USERDATA)
+    guard userData != 0 else { return nil }
+    return Unmanaged<Win32ViewHost>.fromOpaque(
+        UnsafeMutableRawPointer(bitPattern: Int(userData))!
+    ).takeUnretainedValue()
+}
+
+/// Every host containing `hwnd`, innermost first, up to the root window.
+func winContainingViewHosts(from hwnd: HWND) -> [Win32ViewHost] {
+    var hosts: [Win32ViewHost] = []
+    var current: HWND? = hwnd
+    while let window = current {
+        if let host = win32ViewHost(ofContainer: window) { hosts.append(host) }
+        current = GetParent(window)
+    }
+    return hosts
 }
 
 func findContainingViewHost(from hwnd: HWND?) -> Win32ViewHost? {
@@ -561,6 +757,12 @@ struct FocusSnapshot {
     let selStart: Int
     let selEnd: Int
     let hasFocus: Bool
+    /// For a button: its label text (`winButtonLabelText`), and which of the
+    /// same-class controls with that label it is. Found by these first,
+    /// since a control of the same class added or removed before it shifts
+    /// `classIndex` (#81).
+    var buttonLabel: String? = nil
+    var buttonLabelIndex = 0
 }
 
 struct EditControlSnapshot {
@@ -587,8 +789,14 @@ func saveInputState(in container: HWND) -> InputStateSnapshot {
             selStart = Int(win32_LOWORD(DWORD_PTR(sel)))
             selEnd = Int(win32_HIWORD(DWORD_PTR(sel)))
         }
-        focus = FocusSnapshot(className: className, classIndex: classIndex,
-                              selStart: selStart, selEnd: selEnd, hasFocus: true)
+        var snapshot = FocusSnapshot(className: className, classIndex: classIndex,
+                                     selStart: selStart, selEnd: selEnd, hasFocus: true)
+        if let label = winButtonLabelText(focused) {
+            snapshot.buttonLabel = label
+            snapshot.buttonLabelIndex = controlsLabelled(label, className: className, in: container)
+                .firstIndex(of: focused) ?? 0
+        }
+        focus = snapshot
     } else {
         focus = FocusSnapshot(className: "", classIndex: 0, selStart: 0, selEnd: 0, hasFocus: false)
     }
@@ -621,6 +829,13 @@ func restoreEditStates(_ editStates: [EditControlSnapshot], in parent: HWND) {
 
 func restoreFocus(_ snapshot: FocusSnapshot, in parent: HWND) {
     guard snapshot.hasFocus else { return }
+    if let label = snapshot.buttonLabel {
+        let labelled = controlsLabelled(label, className: snapshot.className, in: parent)
+        if snapshot.buttonLabelIndex < labelled.count {
+            SetFocus(labelled[snapshot.buttonLabelIndex])
+            return
+        }
+    }
     if let target = findNthControlByClass(className: snapshot.className,
                                           index: snapshot.classIndex, in: parent) {
         SetFocus(target)
@@ -629,6 +844,13 @@ func restoreFocus(_ snapshot: FocusSnapshot, in parent: HWND) {
                          WPARAM(snapshot.selStart), LPARAM(snapshot.selEnd))
         }
     }
+}
+
+/// The buttons of `className` under `parent` whose label text is `label`.
+private func controlsLabelled(_ label: String, className: String, in parent: HWND) -> [HWND] {
+    var controls: [HWND] = []
+    collectControlsByClass(parent: parent, className: className, into: &controls)
+    return controls.filter { winButtonLabelText($0) == label }
 }
 
 private func getWindowClassName(_ hwnd: HWND) -> String {

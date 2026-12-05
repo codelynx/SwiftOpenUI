@@ -57,16 +57,25 @@ Cross-platform SwiftUI framework — write SwiftUI, run anywhere.
   - parity/doc truth
 - If a platform report arrives after the batch is already integrated, coordinator should prefer cherry-picking the focused fix commit instead of merging the stale platform branch head.
 
+## Concurrent Sessions
+
+Several agent sessions may run against this repo at once, sharing one working
+directory. Before switching branches, modifying files, or running builds, read
+`AGENTS.md` → "Concurrent Sessions". Use the main checkout only when ownership is
+explicitly established; otherwise create a separate worktree with its own build
+directory.
+
 ## Build & Test
 
 ```bash
 # macOS (uses real SwiftUI for examples)
 swift build
-swift test                   # ~628 macOS / ~707 Linux
+swift test                   # ~882 macOS / ~1009 Linux / ~952 Windows
 
-# WebAssembly (requires open-source Swift toolchain, not Xcode's)
-source ~/.swiftly/env.sh     # activate swiftly-managed toolchain
-swift build --swift-sdk swift-6.2.4-RELEASE_wasm
+# WebAssembly (requires open-source Swift 6.3.3 via swiftly, not Xcode's; ./configure installs it)
+# Build per product: a blanket Wasm build fails linking the BackendAndroid dynamic library.
+# On Xcode 27, prefix with DEVELOPER_DIR=<Xcode 26.x>/Contents/Developer (see docs/guides/web-setup.md).
+swiftly run swift build --swift-sdk swift-6.3.3-RELEASE_wasm --product HelloWorld +6.3.3
 
 # Run examples on macOS
 swift run HelloWorld
@@ -76,9 +85,10 @@ swift run SimplePaint
 swift run LayoutStress
 swift run ParityViewsBasic
 
-# Run in browser (Wasm)
-swift package --swift-sdk swift-6.2.4-RELEASE_wasm js --product HelloWorld
-npx serve .build/plugins/PackageToJS/outputs/Package
+# Run in browser (Wasm) — builds all examples into web/examples, then serves them
+./web/build-wasm.sh          # or: ./web/build-wasm.sh HelloWorld ...
+cd web && npx vite           # http://localhost:3000 (npm install once)
+./web/run.sh HelloWorld      # build + serve one example at /examples/HelloWorld.html
 
 # Package an app as a .app bundle
 swift package create-bundle HelloWorld --allow-writing-to-package-directory
@@ -93,9 +103,16 @@ swift package create-bundle HelloWorld --allow-writing-to-package-directory
 - **Core is platform-independent**: `Sources/SwiftOpenUI/` has zero platform imports. All GTK/Win32/Web code lives in `Sources/Backend/`.
 - **Protocol-based rendering**: Backends extend core views with `GTKRenderable` / `WebRenderable` / etc. The renderer checks `if let renderable = view as? Renderable` before falling back to body recursion.
 - **On macOS, examples use real SwiftUI**: `#if os(macOS) import SwiftUI` — validates API compatibility.
-- **Manifest conditionals check HOST, not target**: `#if os()` and `#if arch()` in Package.swift evaluate the build machine. Example deps always include SwiftOpenUI. Web backend + JavaScriptKit are gated to `#if os(macOS)` (Wasm cross-compilation always happens from macOS). GTK4 and Win32 backends are gated to their native OS.
+- **Manifest conditionals check HOST, not target**: `#if os()` and `#if arch()` in Package.swift evaluate the build machine. Example deps always include SwiftOpenUI. Web backend + JavaScriptKit are gated to `#if os(macOS)` (Wasm cross-compilation always happens from macOS). JavaScriptKit 0.64 needs Swift tools 6.3, so a macOS build needs an Xcode whose Swift is 6.3 or later (Xcode 26.6+); native Linux/Windows builds and CI stay on 6.2.4 (`.swift-version`). GTK4 and Win32 backends are gated to their native OS.
 - **Namespace conflicts**: On macOS, `ObservableObject` and `Published` clash with Combine. Tests qualify as `SwiftOpenUI.ObservableObject` and `@SwiftOpenUI.Published`. See `docs/issues/observable-namespace-conflict.md`.
 - **State management** (@State, @Binding, @ObservedObject, @Published, @StateObject, @EnvironmentObject, @FocusState, @Observable) is fully platform-independent with thread-safe storage.
+- **View identity drives lifecycle and state** (RFC #37, `docs/proposals/child-state-reconciliation.md`):
+  - Backends render each child at its structural path (`withViewPathComponent` / `identifiedChildren`), and each full body build is a pass of the host's `ViewPassRecorder`.
+  - By identity, a host keeps:
+    - `onAppear` / `onDisappear` (`ViewAppearanceTracker`);
+    - UI-only widget state (`RestorableStateStore`);
+    - a stateful child's `@State` / `@StateObject` (`ChildStateSlot`).
+  - A new container must give each child its own path, or same-type siblings share state.
 - **Environment TLS**: pthread on Linux/macOS, TlsAlloc on Windows, simple global on Wasm (single-threaded).
 - **Scene rendering is recursive**: `renderScene` walks `Scene.body` until it hits a terminal `WindowGroup` or `Window`.
 - **App bundle dev mode**: When running via `swift run`, `AppBundle.main` walks up from the executable looking for `Package.swift` + `Resources/`. Place resources in `Resources/` at the package root for development-time resource lookup without a `.app` bundle.
@@ -168,6 +185,7 @@ NavigationStack, NavigationLink, NavigationSplitView, NavigationPath, .navigatio
 | `docs/guides/web-setup.md` | Web/Wasm build, Vite, screenshots, DOM mapping |
 | `docs/guides/android-setup.md` | Android cross-compilation setup |
 | `docs/architecture/rendering-backends.md` | Backend architecture, ViewHost patterns |
+| `docs/architecture/logical-coordinates.md` | Every dimension is a logical point; how each backend scales (Win32 `px()` chokepoint) |
 | `docs/architecture/gtk4-animation-pipeline.md` | GTK4 animation: CSS transitions, transform composition, descriptors |
 | `docs/architecture/web-animation-two-phase-rebuild.md` | Web animation: two-phase DOM rebuild, marker-based pairing, token lifecycle |
 | `docs/architecture/android-backend-design.md` | Android backend design (batched JNI diffs) |
@@ -183,3 +201,12 @@ NavigationStack, NavigationLink, NavigationSplitView, NavigationPath, .navigatio
 - `~/Projects/SwiftLinuxUI` — POC for Linux (GTK4), 150 commits, v0.28.0
 - `~/Projects/SwiftWindowsUI` — POC for Windows (Win32/D2D), 81 source files
 - These are references only — SwiftOpenUI has its own architecture
+
+## Next Suggested Actions
+
+When a response finishes a piece of work or a report, and there are clear follow-ups, end it with a short **Next suggested actions** list:
+
+- 1–3 concrete actions, most useful first (for example: push and open a PR, file an issue for a bug found along the way, run a check that was skipped).
+- Name what each one acts on (branch, issue, file, command), so the user can answer "do 1".
+- Mark any that are outward-facing or hard to undo (push, merge, close an issue, delete).
+- Skip the list for quick answers, mid-task updates, or when nothing obvious follows. Don't pad it.

@@ -25,9 +25,11 @@ import Foundation
 // expanded ancestor are ever realized, so a large diff never eagerly
 // materializes every node.
 
-private let outlineIndentPerLevel: Int32 = 22
-private let outlineArrowSlot: Int32 = 26
-private let outlineRowVPad: Int32 = 4
+// Row geometry in points (22pt indent, 26pt arrow slot, 4pt row gap),
+// converted for the tree's window.
+private func outlineIndentPerLevel(_ hwnd: HWND) -> Int32 { px(22, for: hwnd) }
+private func outlineArrowSlot(_ hwnd: HWND) -> Int32 { px(26, for: hwnd) }
+private func outlineRowVPad(_ hwnd: HWND) -> Int32 { px(4, for: hwnd) }
 
 /// Posted to the tree container by an arrow click to run the toggle +
 /// relayout *after* the click's own message handler returns — relayout
@@ -97,6 +99,11 @@ final class Win32OutlineModel {
     let rootKeys: [String]
     private let childKeysByKey: [String: [String]]
     private let depthByKey: [String: Int]
+    /// Each node's id chain from its root (`[rootID, …, nodeID]`). Unlike the
+    /// positional keys, it still names the same node after the data changes
+    /// (e.g. a filter drops rows), so it is what survives a rebuild.
+    private let identityPathByKey: [String: [AnyHashable]]
+    private let keyByIdentityPath: [[AnyHashable]: String]
     /// Renders the row body (badge/icon/name — no arrow) for a key into
     /// `parent`. Captures the OutlineGroup's generic `rowContent`.
     private let renderRow: (String, HWND, HINSTANCE) -> HWND?
@@ -108,37 +115,61 @@ final class Win32OutlineModel {
     var content: HWND?
     var hInstance: HINSTANCE?
     var capturedEnv: EnvironmentValues?
+    /// The enclosing NavigationStack at build time. Rows re-rendered on
+    /// expand/collapse run outside the body pass, where the current
+    /// navigation context is unset, so a NavigationLink row would render as
+    /// plain text. Weak: the stack owns the tree's window, and the context
+    /// TLS slot is unretained too.
+    weak var capturedNavigationContext: Win32NavigationContext?
     var scrollY: Int32 = 0
+    /// DPI scale the rows were last laid out at. Read when saving state:
+    /// during WM_DPICHANGED the window already reports the new DPI, but
+    /// `scrollY` is still in the old pixels.
+    var layoutScale: Double = 1
     var contentHeight: Int32 = 0
     var contentWidth: Int32 = 0
+    /// Row bodies that want to fill the row (a `Spacer`, `maxWidth:
+    /// .infinity`, …), with their x offset and natural width. Re-stretched
+    /// whenever the list width changes.
+    var flexibleRows: [(body: HWND, x: Int32, naturalWidth: Int32)] = []
     /// Set by an arrow click, consumed by the container's toggle message.
     var pendingToggleKey: String?
 
-    init<Data: RandomAccessCollection, Row: View>(
+    init<Data: RandomAccessCollection, ID: Hashable, Row: View>(
         items: [Data.Element],
+        idKeyPath: KeyPath<Data.Element, ID>,
         childrenKeyPath: KeyPath<Data.Element, Data?>,
         rowContent: @escaping (Data.Element) -> Row
     ) {
         var nodesByKey: [String: Data.Element] = [:]
         var childKeys: [String: [String]] = [:]
         var depths: [String: Int] = [:]
+        var paths: [String: [AnyHashable]] = [:]
+        var keysByPath: [[AnyHashable]: String] = [:]
         var counter = 0
 
         // Positional depth-first keying ("0", "1", …): unique and stable,
         // and immune to two nodes in different subtrees sharing an id.
-        func assign(_ element: Data.Element, _ depth: Int) -> String {
+        func assign(_ element: Data.Element, _ depth: Int, _ parentPath: [AnyHashable]) -> String {
             let key = String(counter)
             counter += 1
             nodesByKey[key] = element
             depths[key] = depth
+            let path = parentPath + [AnyHashable(element[keyPath: idKeyPath])]
+            paths[key] = path
+            // First wins if siblings share an id; such a node just won't
+            // have its expansion restored.
+            if keysByPath[path] == nil { keysByPath[path] = key }
             if let kids = element[keyPath: childrenKeyPath], !kids.isEmpty {
-                childKeys[key] = kids.map { assign($0, depth + 1) }
+                childKeys[key] = kids.map { assign($0, depth + 1, path) }
             }
             return key
         }
-        rootKeys = items.map { assign($0, 0) }
+        rootKeys = items.map { assign($0, 0, []) }
         childKeysByKey = childKeys
         depthByKey = depths
+        identityPathByKey = paths
+        keyByIdentityPath = keysByPath
         renderRow = { key, parent, hInst in
             guard let element = nodesByKey[key] else { return nil }
             return winRenderView(rowContent(element), in: RenderContext(parent: parent, hInstance: hInst))
@@ -167,6 +198,92 @@ final class Win32OutlineModel {
 
     func toggle(_ key: String) {
         if expanded.contains(key) { expanded.remove(key) } else { expanded.insert(key) }
+    }
+
+    /// The expanded nodes as id chains, for carrying across a rebuild.
+    var expandedIdentityPaths: Set<[AnyHashable]> {
+        Set(expanded.compactMap { identityPathByKey[$0] })
+    }
+
+    /// Re-expands the nodes named by `paths` that still exist in this tree.
+    /// Returns whether the expansion set changed.
+    @discardableResult
+    func restoreExpansion(_ paths: Set<[AnyHashable]>) -> Bool {
+        let restored = Set(paths.compactMap { keyByIdentityPath[$0] })
+        guard restored != expanded else { return false }
+        expanded = restored
+        return true
+    }
+}
+
+// MARK: - State across ancestor rebuilds
+
+/// Expansion and scroll state of one outline tree, saved before a view host
+/// (or a DPI change) destroys and re-renders its subtree. A rebuild creates
+/// a fresh `Win32OutlineModel`, so without this every ancestor state change
+/// would collapse the tree back to its roots.
+struct OutlineTreeSnapshot {
+    let expanded: Set<[AnyHashable]>
+    /// In points, so it survives a DPI change.
+    let scrollPoints: Double
+}
+
+/// `root` itself if it is an outline tree, else every outline tree below it.
+private func outlineTrees(at root: HWND) -> [HWND] {
+    if isOutlineContainer(root) { return [root] }
+    var trees: [HWND] = []
+    collectOutlineTrees(in: root, into: &trees)
+    return trees
+}
+
+/// Every outline tree under `parent`, in depth-first window order.
+private func collectOutlineTrees(in parent: HWND, into result: inout [HWND]) {
+    var child = GetWindow(parent, UINT(GW_CHILD))
+    while let c = child {
+        if isOutlineContainer(c) {
+            result.append(c)
+        } else {
+            collectOutlineTrees(in: c, into: &result)
+        }
+        child = GetWindow(c, UINT(GW_HWNDNEXT))
+    }
+}
+
+private func isOutlineContainer(_ hwnd: HWND) -> Bool {
+    var buffer = [WCHAR](repeating: 0, count: 64)
+    let length = GetClassNameW(hwnd, &buffer, Int32(buffer.count))
+    guard length > 0 else { return false }
+    return String(decodingCString: buffer, as: UTF16.self) == "SwiftUIOutlineTree"
+}
+
+/// Saves the state of each outline tree under `container`, matched back by
+/// position (the same ordinal matching `saveInputState` uses for focus).
+func saveOutlineTreeStates(in container: HWND) -> [OutlineTreeSnapshot] {
+    outlineTrees(at: container).compactMap { tree in
+        guard let model = outlineModel(from: tree) else { return nil }
+        return OutlineTreeSnapshot(
+            expanded: model.expandedIdentityPaths,
+            scrollPoints: Double(model.scrollY) / model.layoutScale
+        )
+    }
+}
+
+/// Re-applies saved outline state to the trees under `container` after a
+/// rebuild. A tree whose state already matches (the narrow mutation path
+/// kept it) is left alone.
+func restoreOutlineTreeStates(_ snapshots: [OutlineTreeSnapshot], in container: HWND) {
+    guard !snapshots.isEmpty else { return }
+    for (tree, snapshot) in zip(outlineTrees(at: container), snapshots) {
+        guard let model = outlineModel(from: tree) else { continue }
+        let expansionChanged = model.restoreExpansion(snapshot.expanded)
+        let scrollY = px(snapshot.scrollPoints, for: tree)
+        guard expansionChanged || model.scrollY != scrollY else { continue }
+        model.scrollY = scrollY
+        if expansionChanged {
+            outlineRelayout(model) // clamps scrollY to the new content height
+        } else {
+            outlineHandleResize(model)
+        }
     }
 }
 
@@ -200,14 +317,21 @@ private func outlineRelayout(_ model: Win32OutlineModel) {
     // Row bodies render through winRenderView, which reads the current
     // environment (fonts/colors). Restore the environment captured at
     // build time so rows re-rendered during a toggle match the originals.
+    // Likewise the enclosing NavigationStack, so link rows stay links.
     let prevEnv = getCurrentEnvironment()
+    let prevNav = getCurrentNavigationContext()
     if let env = model.capturedEnv { setCurrentEnvironment(env) }
-    defer { setCurrentEnvironment(prevEnv) }
+    if let nav = model.capturedNavigationContext { setCurrentNavigationContext(nav) }
+    defer {
+        setCurrentEnvironment(prevEnv)
+        setCurrentNavigationContext(prevNav)
+    }
 
     var y: Int32 = 0
     var widest: Int32 = 0
+    model.flexibleRows = []
     for key in model.visibleKeys() {
-        let indent = Int32(model.depth(key)) * outlineIndentPerLevel
+        let indent = Int32(model.depth(key)) * outlineIndentPerLevel(container)
 
         // Row body (badge + icon + name + count).
         let bodyHwnd = model.render(key, into: content, hInst)
@@ -230,7 +354,7 @@ private func outlineRelayout(_ model: Win32OutlineModel) {
             arrowContainer = CreateWindowExW(
                 0, outlineContentClassName, nil,
                 DWORD(WS_CHILD | WS_VISIBLE | WS_CLIPCHILDREN),
-                0, 0, outlineArrowSlot, max(bodyH, 1),
+                0, 0, outlineArrowSlot(container), max(bodyH, 1),
                 content, nil, hInst, nil
             )
             if let arrowContainer {
@@ -251,25 +375,29 @@ private func outlineRelayout(_ model: Win32OutlineModel) {
 
         let rowH = max(bodyH, glyphH)
         if let arrowContainer {
-            SetWindowPos(arrowContainer, nil, indent, y, outlineArrowSlot, rowH, UINT(SWP_NOZORDER))
+            SetWindowPos(arrowContainer, nil, indent, y, outlineArrowSlot(container), rowH, UINT(SWP_NOZORDER))
             if let glyphHwnd {
                 SetWindowPos(glyphHwnd, nil,
-                             max(0, (outlineArrowSlot - glyphW) / 2),
+                             max(0, (outlineArrowSlot(container) - glyphW) / 2),
                              max(0, (rowH - glyphH) / 2),
                              glyphW, glyphH, UINT(SWP_NOZORDER))
             }
         }
-        let bodyX = indent + outlineArrowSlot
+        let bodyX = indent + outlineArrowSlot(container)
         if let bodyHwnd {
             SetWindowPos(bodyHwnd, nil, bodyX, y + max(0, (rowH - bodyH) / 2),
                          bodyW, bodyH, UINT(SWP_NOZORDER))
+            if shouldExpandWidth(bodyHwnd) {
+                model.flexibleRows.append((bodyHwnd, bodyX, bodyW))
+            }
         }
         widest = max(widest, bodyX + bodyW)
-        y += rowH + outlineRowVPad
+        y += rowH + outlineRowVPad(container)
     }
 
     model.contentHeight = y
     model.contentWidth = widest
+    model.layoutScale = dpiScaleFactor(for: container)
 
     var crect = RECT(); GetClientRect(container, &crect)
     let clientW = crect.right - crect.left
@@ -279,8 +407,25 @@ private func outlineRelayout(_ model: Win32OutlineModel) {
     if model.scrollY > maxScroll { model.scrollY = maxScroll }
 
     SetWindowPos(content, nil, 0, -model.scrollY, contentW, max(y, 1), UINT(SWP_NOZORDER))
+    outlineStretchFlexibleRows(model, contentWidth: contentW)
     outlineUpdateScrollRange(model)
     InvalidateRect(container, nil, true)
+}
+
+/// Widens each flexible row body to the list's right edge (as a SwiftUI
+/// List row is proposed the full row width), so a `Spacer` or trailing
+/// element inside it has room to push against. Row stacks re-lay out their
+/// children on the resulting WM_SIZE. Rows that don't expand keep their
+/// natural, leading-aligned width.
+private func outlineStretchFlexibleRows(_ model: Win32OutlineModel, contentWidth: Int32) {
+    for row in model.flexibleRows {
+        var width = max(row.naturalWidth, contentWidth - row.x)
+        if let cap = expandMaxWidth(row.body) { width = min(width, max(cap, row.naturalWidth)) }
+        var r = RECT(); GetWindowRect(row.body, &r)
+        guard width != r.right - r.left else { continue }
+        SetWindowPos(row.body, nil, 0, 0, width, r.bottom - r.top,
+                     UINT(SWP_NOZORDER | SWP_NOMOVE | SWP_NOACTIVATE))
+    }
 }
 
 /// Reposition content on container resize (no re-render — row heights are
@@ -295,6 +440,7 @@ private func outlineHandleResize(_ model: Win32OutlineModel) {
     let maxScroll = max(0, model.contentHeight - visibleH)
     if model.scrollY > maxScroll { model.scrollY = maxScroll }
     SetWindowPos(content, nil, 0, -model.scrollY, contentW, max(model.contentHeight, 1), UINT(SWP_NOZORDER))
+    outlineStretchFlexibleRows(model, contentWidth: contentW)
     outlineUpdateScrollRange(model)
 }
 
@@ -308,8 +454,8 @@ private func outlineHandleVScroll(_ model: Win32OutlineModel, wParam: WPARAM) {
     let action = Int32(win32_LOWORD(DWORD_PTR(wParam)))
     var newPos = model.scrollY
     switch action {
-    case SB_LINEUP: newPos -= 20
-    case SB_LINEDOWN: newPos += 20
+    case SB_LINEUP: newPos -= px(20, for: container)
+    case SB_LINEDOWN: newPos += px(20, for: container)
     case SB_PAGEUP: newPos -= visibleH
     case SB_PAGEDOWN: newPos += visibleH
     case SB_THUMBTRACK, SB_THUMBPOSITION:
@@ -499,6 +645,7 @@ private func winMakeOutlineTree(_ model: Win32OutlineModel, in context: RenderCo
     model.content = content
     model.hInstance = context.hInstance
     model.capturedEnv = getCurrentEnvironment()
+    model.capturedNavigationContext = getCurrentNavigationContext()
 
     let ptr = Unmanaged.passRetained(model).toOpaque()
     win32_SetWindowLongPtrW(container, GWLP_USERDATA, LONG_PTR(Int(bitPattern: ptr)))
@@ -517,6 +664,7 @@ extension OutlineGroup: WinRenderable {
     public func winCreateWidget(in context: RenderContext) -> HWND? {
         let model = Win32OutlineModel(
             items: items,
+            idKeyPath: idKeyPath,
             childrenKeyPath: childrenKeyPath,
             rowContent: rowContent
         )

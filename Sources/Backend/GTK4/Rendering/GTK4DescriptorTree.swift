@@ -50,11 +50,17 @@ public struct GTK4DisabledDescriptor: Equatable {
 public enum GTK4WidgetPropertyValue: Equatable {
     case textSelectable(Bool)
     case accessibilityLabel(String)
+    case layoutPriority(Double)
 }
 
 public struct GTK4WidgetPropertyDescriptor: Equatable {
     public let value: GTK4WidgetPropertyValue
     public init(value: GTK4WidgetPropertyValue) { self.value = value }
+}
+
+/// A Spacer's own `minLength`, when set.
+public struct GTK4SpacerDescriptor: Equatable {
+    public let minLength: Int
 }
 
 public struct GTK4OpacityDescriptor: Equatable {
@@ -210,6 +216,65 @@ public final class GTK4CanvasPayload {
     }
 }
 
+/// A button's title (nil for a custom label) and its action. Closures can't be
+/// compared, so equality leaves the action out; it is refreshed on every
+/// narrow pass.
+public struct GTK4ButtonDescriptor: Equatable {
+    public let title: String?
+    /// The view structure of a custom label that isn't described. The label
+    /// can't be refreshed, but a different view in it must be mounted.
+    var omittedLabel: [String] = []
+    /// The label's widgets are left out of slot matching: it is described by
+    /// `omittedLabel`, or by `title`. Its widgets that have slots must then be
+    /// of these kinds, in order; otherwise something in it isn't described
+    /// (`Text("x").bold()`), and nothing gets a slot.
+    var skipsLabelWidgets = false
+    var labelHostedKinds: [GTK4HostedNodeKind] = []
+    let action: () -> Void
+
+    public static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.title == rhs.title && lhs.omittedLabel == rhs.omittedLabel
+    }
+}
+
+/// Type names of a description's nodes, in order, with their child counts and
+/// properties. A view with its own host counts as one node: what it shows
+/// depends on its live state, which the fresh copy described here doesn't have.
+func gtkStructure(of node: GTK4DescriptorNode) -> [String] {
+    if let hostType = node.hostType { return ["host \(hostType)"] }
+    return ["\(node.kind) \(node.typeName) \(node.children.count) \(node.props) \(node.leafValue ?? "")"]
+        + node.children.flatMap(gtkStructure)
+}
+
+/// Whether everything a label that isn't described shows is compared through
+/// `gtkStructure`, so its widgets can be left out of slot matching. Not when
+/// it contains:
+/// - a canvas's drawing, a slider's binding or a button's action, which
+///   aren't values;
+/// - a node that leaves out what it shows (`leavesOutProperties`);
+/// - a view with its own host, which needs new inputs from its parent.
+/// Then the label's widgets stay in, and the host rebuilds on any change.
+/// A leaf without a description counts only if its value is recorded
+/// (`leafValue`); its widgets are also checked (`gtkHostedKinds`).
+func gtkLabelIsComparedByValue(_ node: GTK4DescriptorNode) -> Bool {
+    if node.hostType != nil || node.leavesOutProperties { return false }
+    // A leaf without a description (a Toggle, a TextField, `Text(…).bold()`)
+    // counts only with its value recorded.
+    if !gtkKindIsFullyDescribed(node.kind), node.children.isEmpty, node.leafValue == nil {
+        return false
+    }
+    switch node.kind {
+    case .canvas, .slider, .button: return false
+    default: return node.children.allSatisfy(gtkLabelIsComparedByValue)
+    }
+}
+
+/// The kinds of the widgets a description has slots for, in order.
+func gtkHostedKinds(of node: GTK4DescriptorNode) -> [GTK4HostedNodeKind] {
+    (gtkHostedKindForDescriptor(node.kind).map { [$0] } ?? [])
+        + node.children.flatMap(gtkHostedKinds)
+}
+
 // MARK: - Descriptor props and node
 
 public enum GTK4DescriptorProps: Equatable {
@@ -218,6 +283,7 @@ public enum GTK4DescriptorProps: Equatable {
     case background(GTK4ColorDescriptor)
     case backgroundLayout(GTK4BackgroundLayoutDescriptor)
     case border(GTK4BorderDescriptor)
+    case button(GTK4ButtonDescriptor)
     case canvas(GTK4CanvasDescriptor)
     case font(GTK4FontDescriptor)
     case animated(GTK4AnimatedDescriptor)
@@ -232,6 +298,7 @@ public enum GTK4DescriptorProps: Equatable {
     case hStack(GTK4HStackDescriptor)
     case padding(GTK4PaddingDescriptor)
     case slider(GTK4SliderDescriptor)
+    case spacer(GTK4SpacerDescriptor)
     case vStack(GTK4VStackDescriptor)
     case safeAreaInset(GTK4SafeAreaInsetDescriptor)
     case safeAreaPadding(GTK4SafeAreaPaddingDescriptor)
@@ -245,6 +312,20 @@ public struct GTK4DescriptorNode: Equatable {
     public let typeName: String
     public let props: GTK4DescriptorProps
     public let children: [GTK4DescriptorNode]
+    /// Nothing the subtree shows is missing from its description, and no view
+    /// in it has a host of its own. Only then may the description stand in for
+    /// a button's label.
+    var isComplete: Bool
+    /// The type of the outermost view described by this node that gets a host
+    /// of its own; nil if there is none.
+    var hostType: ObjectIdentifier?
+    /// Some of what the node shows isn't in its description and isn't in its
+    /// children's either (ScrollView's axes, a gesture's callback). A leaf
+    /// without a description (an icon) shows only what its widgets show.
+    var leavesOutProperties: Bool
+    /// For a leaf without a description: everything it shows, as a value, if
+    /// known (`Image`). Without one, the leaf may show anything.
+    var leafValue: String?
 
     public init(kind: GTK4DescriptorKind,
                 typeName: String,
@@ -254,6 +335,22 @@ public struct GTK4DescriptorNode: Equatable {
         self.typeName = typeName
         self.props = props
         self.children = children
+        isComplete = gtkKindIsFullyDescribed(kind) && children.allSatisfy(\.isComplete)
+        leavesOutProperties = !gtkKindIsFullyDescribed(kind) && !children.isEmpty
+    }
+}
+
+/// Kinds whose properties cover everything the widget is created from. A new
+/// kind starts out as incomplete. `.composite` is incomplete because it has no
+/// properties (ScrollView's axes); `gtkDescribeView` exempts plain child lists.
+private func gtkKindIsFullyDescribed(_ kind: GTK4DescriptorKind) -> Bool {
+    switch kind {
+    case .text, .color, .spacer, .divider, .hStack, .vStack, .zStack, .padding,
+         .frame, .background, .border, .font, .foregroundColor, .opacity,
+         .offset, .scale, .rotation, .disabled, .widgetProperty:
+        return true
+    default:
+        return false
     }
 }
 
@@ -360,6 +457,7 @@ public enum GTK4DescriptorPlanKind: Equatable {
 }
 
 public enum GTK4DescriptorUpdateIntent: Equatable {
+    case buttonContent
     case none
     case animatedTiming
     case backgroundColor
@@ -525,19 +623,66 @@ public func gtkDescribeView<V: View>(_ view: V) -> GTK4DescriptorNode {
         return describable.gtkDescribeNode()
     }
     if let multi = view as? MultiChildView {
-        return GTK4DescriptorNode(
+        var node = GTK4DescriptorNode(
             kind: .composite,
             typeName: String(describing: type(of: view)),
             children: multi.children.map(gtkDescribeAnyView)
         )
+        // A plain child list, unlike GridRow or Form, has no properties.
+        node.isComplete = view is any TransparentMultiChildView
+            && node.children.allSatisfy(\.isComplete)
+        node.leavesOutProperties = !(view is any TransparentMultiChildView)
+        return node
     }
     if V.Body.self != Never.self {
-        return gtkDescribeAnyView(view.body)
+        var node = gtkDescribeAnyView(view.body)
+        if hasReactiveProperties(view) {
+            node.isComplete = false
+            // Not the name, which two types may share.
+            node.hostType = ObjectIdentifier(V.self)
+        }
+        return node
     }
-    return GTK4DescriptorNode(
+    if let erased = view as? AnyView {
+        // The content isn't described, but a different type is a different view.
+        return GTK4DescriptorNode(
+            kind: .composite, typeName: "AnyView<\(gtkErasedTypeName(erased))>")
+    }
+    var leaf = GTK4DescriptorNode(
         kind: .composite,
         typeName: String(describing: type(of: view))
     )
+    leaf.leafValue = gtkLeafValue(view)
+    return leaf
+}
+
+/// Everything a leaf without a description shows, as a value, for the views
+/// where that is known.
+private func gtkLeafValue(_ view: some View) -> String? {
+    // A file is recorded by its path: one changed on disk under the same
+    // path isn't noticed (#67).
+    if let label = view as? Label {
+        // Rendered from its title and icon alone.
+        return String(reflecting: (label.title, label.systemImage, label.imagePath))
+    }
+    guard let image = view as? Image else { return nil }
+    switch image.source {
+    case .systemName, .materialSymbol, .filePath:
+        return String(reflecting: (image.source, image.scale, image.isResizable))
+    case let .decoded(pixels, width, height, format):
+        // Every pixel byte is hashed: `Data`'s own hash covers only its first
+        // 80 bytes on Linux Foundation, so a change past them would be missed
+        // (#90). About 1.2 ms per 4 MB with `-O`, on every describe.
+        var hasher = Hasher()
+        pixels.withUnsafeBytes { hasher.combine(bytes: $0) }
+        return String(reflecting: ("decoded", width, height, format, pixels.count,
+                                   hasher.finalize(), image.scale, image.isResizable))
+    }
+}
+
+private func gtkErasedTypeName(_ view: AnyView) -> String {
+    if let inner = view.wrapped as? AnyView { return gtkErasedTypeName(inner) }
+    return String(reflecting: type(of: view.wrapped))
 }
 
 public func gtkDescribeAnyView(_ view: any View) -> GTK4DescriptorNode {
@@ -645,7 +790,8 @@ public func gtkPlanDescriptorTree(old: GTK4RetainedDescriptorNode?,
         gtkPlanDescriptorTree(old: oldChild, new: newChild)
     }
     let localKind: GTK4DescriptorPlanKind
-    if new.descriptor.kind == .canvas {
+    if new.descriptor.kind == .canvas || new.descriptor.kind == .button {
+        // Closures can't be compared, so these are refreshed on every pass.
         localKind = .update
     } else {
         localKind = old.descriptor.props == new.descriptor.props ? .reuse : .update
@@ -692,7 +838,14 @@ private func gtkUpdateIntent(old: GTK4DescriptorNode,
     case .vStack:        return .vStackLayout
     case .zStack:        return .zStackLayout
     case .animated:      return .animatedTiming
-    case .button:        return .none
+    case .button:
+        // These change the widget's structure: a title appearing or
+        // disappearing, or a different view in a label that isn't described.
+        guard case let .button(oldButton) = old.props,
+              case let .button(newButton) = new.props,
+              (oldButton.title == nil) == (newButton.title == nil),
+              oldButton.omittedLabel == newButton.omittedLabel else { return .none }
+        return .buttonContent
     case .divider:       return .none
     case .font:          return .fontStyle
     case .offset:        return .offsetTransform
@@ -785,19 +938,28 @@ public func gtkHookMutationSucceeded(_ result: GTK4HookResult) -> Bool {
 /// Check if a plan tree contains only reuse + supported in-place updates.
 /// Opaque composites (Body = Never, no describable conformance) with no
 /// described children are rejected — their child content is not captured
-/// in the descriptor, so we can't prove nothing changed inside.
+/// in the descriptor, so we can't prove nothing changed inside — unless the
+/// leaf records everything it shows as a `leafValue` (`Image`, `Label`) and
+/// that value is unchanged. Without that exception, one icon anywhere in a
+/// host disabled the narrow path for the whole host, and a Canvas next to
+/// it never redrew during a drag (#109).
 public func gtkCanApplyTextColorHostMutation(plan: GTK4DescriptorPlan) -> Bool {
     switch plan.kind {
     case .create, .replace:
         return false
     case .reuse:
         if plan.newDescriptor.kind == .composite && plan.children.isEmpty {
-            return false
+            guard let newValue = plan.newDescriptor.leafValue,
+                  newValue == plan.oldDescriptor?.leafValue else {
+                return false
+            }
+            return true
         }
         return plan.children.allSatisfy(gtkCanApplyTextColorHostMutation)
     case .update:
         guard plan.updateIntent == .textContent || plan.updateIntent == .colorFill
                 || plan.updateIntent == .canvasContent
+                || plan.updateIntent == .buttonContent
                 || plan.updateIntent == .sliderValue
                 || plan.updateIntent == .paddingLayout else {
             // .widgetPropertyUpdate is deliberately NOT here: `.widgetProperty`
@@ -834,6 +996,8 @@ private func gtkUpdateHook(action: GTK4ExecutorAction,
         return gtkColorFillHook(action: action, performMutation: performMutation)
     case .canvasContent:
         return gtkCanvasContentHook(action: action, performMutation: performMutation)
+    case .buttonContent:
+        return gtkButtonContentHook(action: action, performMutation: performMutation)
     case .sliderValue:
         return gtkSliderValueHook(action: action, performMutation: performMutation)
     case .paddingLayout:
@@ -862,6 +1026,21 @@ private func gtkCanvasContentHook(action: GTK4ExecutorAction,
         mutationSucceeded = false
     }
     return gtkUpdatedHookResult(action: action, intent: .canvasContent,
+                                 performMutation: performMutation,
+                                 mutationSucceeded: mutationSucceeded)
+}
+
+private func gtkButtonContentHook(action: GTK4ExecutorAction,
+                                   performMutation: Bool) -> GTK4HookResult {
+    var mutationSucceeded = true
+    if performMutation,
+       case let .button(buttonDesc) = action.currentDescriptor.props,
+       let slotID = action.resultingNode.nativeSlotID ?? action.previousNode?.nativeSlotID {
+        mutationSucceeded = gtkSetButtonContent(slotID: slotID, button: buttonDesc)
+    } else if performMutation {
+        mutationSucceeded = false
+    }
+    return gtkUpdatedHookResult(action: action, intent: .buttonContent,
                                  performMutation: performMutation,
                                  mutationSucceeded: mutationSucceeded)
 }
@@ -1022,6 +1201,7 @@ public enum GTK4HostedNodeKind: String {
     case canvas
     case slider
     case padding
+    case button
     case unknown
 }
 
@@ -1043,6 +1223,8 @@ public func gtkMarkHostedNodeKind(_ widget: UnsafeMutablePointer<GtkWidget>,
         g_object_set_data(gobject, gtkHostedKindKey, UnsafeMutableRawPointer(mutating: gtkHostedKindSliderPtr))
     case .padding:
         g_object_set_data(gobject, gtkHostedKindKey, UnsafeMutableRawPointer(mutating: gtkHostedKindPaddingPtr))
+    case .button:
+        g_object_set_data(gobject, gtkHostedKindKey, UnsafeMutableRawPointer(mutating: gtkHostedKindButtonPtr))
     case .unknown:
         break
     }
@@ -1057,6 +1239,7 @@ public func gtkHostedNodeKind(of widget: UnsafeMutablePointer<GtkWidget>) -> GTK
     if raw == UnsafeMutableRawPointer(mutating: gtkHostedKindCanvasPtr) { return .canvas }
     if raw == UnsafeMutableRawPointer(mutating: gtkHostedKindSliderPtr) { return .slider }
     if raw == UnsafeMutableRawPointer(mutating: gtkHostedKindPaddingPtr) { return .padding }
+    if raw == UnsafeMutableRawPointer(mutating: gtkHostedKindButtonPtr) { return .button }
     return .unknown
 }
 
@@ -1091,6 +1274,12 @@ private let gtkHostedKindPaddingPtr: UnsafePointer<CChar> = {
     return UnsafePointer(p)
 }()
 
+private let gtkHostedKindButtonPtr: UnsafePointer<CChar> = {
+    let p = UnsafeMutablePointer<CChar>.allocate(capacity: 1)
+    p.pointee = 6
+    return UnsafePointer(p)
+}()
+
 /// Map descriptor kind to hosted kind (nil = not supported for mutation).
 public func gtkHostedKindForDescriptor(_ kind: GTK4DescriptorKind) -> GTK4HostedNodeKind? {
     switch kind {
@@ -1099,6 +1288,7 @@ public func gtkHostedKindForDescriptor(_ kind: GTK4DescriptorKind) -> GTK4Hosted
     case .canvas: return .canvas
     case .slider: return .slider
     case .padding: return .padding
+    case .button: return .button
     default: return nil
     }
 }
@@ -1125,32 +1315,51 @@ public func gtkCaptureSupportedNativeSlots(
     descriptorRoot: GTK4IdentifiedDescriptorNode,
     executorRoot: GTK4RetainedExecutorNode
 ) -> GTK4RetainedExecutorNode {
-    let supportedDescriptors = gtkCollectSupportedLeafDescriptors(from: descriptorRoot)
-    var supportedWidgets: [UnsafeMutablePointer<GtkWidget>] = []
-    gtkCollectSupportedHostedWidgets(from: widgetRoot, into: &supportedWidgets)
+    let descriptors = gtkCollectSupportedLeafDescriptors(from: descriptorRoot)
+    // For each button, in order: the kinds its skipped label must have, or nil.
+    var skippedLabels = descriptors.compactMap { $0.skippedLabel }[...]
+    var widgets: [GTK4HostedWidget] = []
+    var labelsMatch = true
+    gtkCollectSupportedHostedWidgets(
+        from: widgetRoot, underHost: false, underStatefulHost: false,
+        insideLabel: false, skippedLabels: &skippedLabels, labelsMatch: &labelsMatch,
+        into: &widgets)
 
-    guard supportedDescriptors.count == supportedWidgets.count else {
+    // No slots means every change takes the full rebuild. That covers labels
+    // that aren't described and contain something not compared by value (the
+    // counts differ), and labels below a nested host: a description of it
+    // made here holds fresh state.
+    guard labelsMatch, descriptors.count == widgets.count,
+          zip(descriptors, widgets).allSatisfy({ $0.kind == $1.kind }),
+          !widgets.contains(where: \.isNestedLabelPart) else {
         return executorRoot
     }
-
     var slotsByIdentity: [GTK4DescriptorIdentity: Int] = [:]
-    for (entry, widget) in zip(supportedDescriptors, supportedWidgets) {
-        guard let expectedKind = gtkHostedKindForDescriptor(entry.kind),
-              gtkHostedNodeKind(of: widget) == expectedKind else {
-            return executorRoot
-        }
-        slotsByIdentity[entry.identity] = gtkNativeSlotID(for: widget)
+    for (descriptor, widget) in zip(descriptors, widgets) {
+        slotsByIdentity[descriptor.identity] = widget.slotID
     }
-
     return gtkAssignNativeSlots(executorRoot, slotsByIdentity: slotsByIdentity)
+}
+
+private struct GTK4HostedWidget {
+    let kind: GTK4HostedNodeKind
+    let slotID: Int
+    /// Inside a button's label and below a nested host, which refreshes it.
+    let isNestedLabelPart: Bool
 }
 
 private func gtkCollectSupportedLeafDescriptors(
     from node: GTK4IdentifiedDescriptorNode
-) -> [(identity: GTK4DescriptorIdentity, kind: GTK4DescriptorKind)] {
-    var result: [(identity: GTK4DescriptorIdentity, kind: GTK4DescriptorKind)] = []
-    if gtkHostedKindForDescriptor(node.descriptor.kind) != nil {
-        result.append((identity: node.identity, kind: node.descriptor.kind))
+) -> [(kind: GTK4HostedNodeKind, identity: GTK4DescriptorIdentity, skippedLabel: [GTK4HostedNodeKind]??)] {
+    var result: [(kind: GTK4HostedNodeKind, identity: GTK4DescriptorIdentity, skippedLabel: [GTK4HostedNodeKind]??)] = []
+    if let kind = gtkHostedKindForDescriptor(node.descriptor.kind) {
+        // For a button: the kinds its skipped label must have, or nil if
+        // its label isn't skipped.
+        var skipped: [GTK4HostedNodeKind]??
+        if case let .button(button) = node.descriptor.props {
+            skipped = .some(button.skipsLabelWidgets ? button.labelHostedKinds : nil)
+        }
+        result.append((kind: kind, identity: node.identity, skippedLabel: skipped))
     }
     for child in node.children {
         result.append(contentsOf: gtkCollectSupportedLeafDescriptors(from: child))
@@ -1160,15 +1369,62 @@ private func gtkCollectSupportedLeafDescriptors(
 
 private func gtkCollectSupportedHostedWidgets(
     from widget: UnsafeMutablePointer<GtkWidget>,
-    into result: inout [UnsafeMutablePointer<GtkWidget>]
+    underHost: Bool,
+    underStatefulHost: Bool,
+    insideLabel: Bool,
+    skippedLabels: inout ArraySlice<[GTK4HostedNodeKind]?>,
+    labelsMatch: inout Bool,
+    into result: inout [GTK4HostedWidget]
 ) {
     let kind = gtkHostedNodeKind(of: widget)
-    if kind == .text || kind == .color || kind == .canvas || kind == .slider || kind == .padding {
-        result.append(widget)
+    let nested = GTKViewHost.owner(ofContainer: widget)
+    let underHost = underHost || nested != nil
+    let underStatefulHost = underStatefulHost || nested?.holdsState == true
+    switch kind {
+    case .unknown:
+        break
+    case .button:
+        // A described copy of a stateful view holds fresh state, so its action
+        // must not replace the live button's; that host refreshes it itself.
+        let slotID = underStatefulHost
+            ? GTKButtonBox.foreignSlotID : GTKButtonBox.id(of: widget) ?? 0
+        result.append(GTK4HostedWidget(kind: kind, slotID: slotID,
+                                       isNestedLabelPart: insideLabel && underHost))
+        // The matching descriptor says whether this label is left out. If
+        // the buttons don't line up, the counts won't either.
+        if case let .some(.some(expected)) = skippedLabels.popFirst() {
+            var found: [GTK4HostedNodeKind] = []
+            var child = gtk_widget_get_first_child(widget)
+            while let c = child {
+                gtkCollectHostedKinds(from: c, into: &found)
+                child = gtk_widget_get_next_sibling(c)
+            }
+            if found != expected { labelsMatch = false }
+            return
+        }
+    default:
+        result.append(GTK4HostedWidget(kind: kind, slotID: gtkNativeSlotID(for: widget),
+                                       isNestedLabelPart: insideLabel && underHost))
     }
     var child = gtk_widget_get_first_child(widget)
     while let c = child {
-        gtkCollectSupportedHostedWidgets(from: c, into: &result)
+        gtkCollectSupportedHostedWidgets(
+            from: c, underHost: underHost, underStatefulHost: underStatefulHost,
+            insideLabel: insideLabel || kind == .button, skippedLabels: &skippedLabels,
+            labelsMatch: &labelsMatch, into: &result)
+        child = gtk_widget_get_next_sibling(c)
+    }
+}
+
+private func gtkCollectHostedKinds(
+    from widget: UnsafeMutablePointer<GtkWidget>,
+    into result: inout [GTK4HostedNodeKind]
+) {
+    let kind = gtkHostedNodeKind(of: widget)
+    if kind != .unknown { result.append(kind) }
+    var child = gtk_widget_get_first_child(widget)
+    while let c = child {
+        gtkCollectHostedKinds(from: c, into: &result)
         child = gtk_widget_get_next_sibling(c)
     }
 }
@@ -1195,6 +1451,12 @@ public func gtkAssignNativeSlots(
 public func gtkAllSlotsValid(action: GTK4ExecutorAction) -> Bool {
     switch action.kind {
     case .update:
+        if action.updateIntent == .buttonContent {
+            guard let slotID = action.resultingNode.nativeSlotID ?? action.previousNode?.nativeSlotID,
+                  slotID == GTKButtonBox.foreignSlotID || GTKButtonBox.live(slotID) != nil else {
+                return false
+            }
+        }
         if action.updateIntent == .textContent || action.updateIntent == .colorFill
             || action.updateIntent == .canvasContent
             || action.updateIntent == .sliderValue
@@ -1258,6 +1520,15 @@ public func gtkSetColorFill(slotID: Int, color: GTK4ColorDescriptor) -> Bool {
     return true
 }
 
+/// Refresh a button's action, and its title if it has one, in place.
+func gtkSetButtonContent(slotID: Int, button: GTK4ButtonDescriptor) -> Bool {
+    if slotID == GTKButtonBox.foreignSlotID { return true }
+    guard let box = GTKButtonBox.live(slotID) else { return false }
+    box.action = button.action
+    if let title = button.title { box.setTitle(title) }
+    return true
+}
+
 /// Set slider value on a hosted GtkScale widget in place.
 public func gtkSetSliderValue(slotID: Int, value: Double) -> Bool {
     guard let widget = gtkWidgetFromSlotID(slotID) else { return false }
@@ -1318,40 +1589,15 @@ private func gtkCollectCanvasDescriptorIdentities(
     return result
 }
 
-/// Update CSS padding on a hosted PaddedView wrapper widget in place.
-private let gtkPaddingProviderKey = "gtk-swift-padding-provider"
-
+/// Set the padding of a `PaddedView` wrapper in place. It is rendered as
+/// margins on the wrapper's child, so it is updated there.
 public func gtkSetPadding(slotID: Int, padding: GTK4PaddingDescriptor) -> Bool {
-    guard let widget = gtkWidgetFromSlotID(slotID) else { return false }
-    guard gtk_swift_is_widget(widget) != 0 else { return false }
-
-    let gobject = UnsafeMutableRawPointer(widget).assumingMemoryBound(to: GObject.self)
-    let className = "gtk-swift-padding-\(gtkNativeSlotID(for: widget))"
-    let css = """
-        .\(className) {
-            padding-top: \(padding.top)px;
-            padding-bottom: \(padding.bottom)px;
-            padding-left: \(padding.leading)px;
-            padding-right: \(padding.trailing)px;
-        }
-        """
-
-    if let existingRaw = g_object_get_data(gobject, gtkPaddingProviderKey) {
-        let provider = UnsafeMutableRawPointer(existingRaw)
-            .assumingMemoryBound(to: GtkCssProvider.self)
-        gtk_css_provider_load_from_string(provider, css)
-    } else {
-        gtk_widget_add_css_class(widget, className)
-
-        let provider = gtk_css_provider_new()!
-        gtk_css_provider_load_from_string(provider, css)
-        let display = gtk_widget_get_display(widget)!
-        gtk_swift_add_css_provider_to_display(display, provider, UInt32(GTK_STYLE_PROVIDER_PRIORITY_USER))
-
-        g_object_set_data_full(gobject, gtkPaddingProviderKey, gpointer(provider), { userData in
-            g_object_unref(userData)
-        })
-    }
-
+    guard let widget = gtkWidgetFromSlotID(slotID),
+          gtk_swift_is_widget(widget) != 0,
+          let child = gtk_widget_get_first_child(widget) else { return false }
+    gtk_widget_set_margin_top(child, gint(padding.top))
+    gtk_widget_set_margin_bottom(child, gint(padding.bottom))
+    gtk_widget_set_margin_start(child, gint(padding.leading))
+    gtk_widget_set_margin_end(child, gint(padding.trailing))
     return true
 }

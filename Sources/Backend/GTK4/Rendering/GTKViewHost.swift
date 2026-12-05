@@ -13,6 +13,317 @@ private var rebuildingViewHostKey: pthread_key_t = {
     return key
 }()
 
+/// A host's view identities and lifecycle actions across its passes
+/// (#173). It outlives the host when the host belongs to a parent's pass:
+/// a parent's full rebuild destroys and recreates its stateful children's
+/// hosts, and the new host takes over the old one's lifecycle, so its views
+/// don't appear again.
+final class GTKLifecycle {
+    /// Replaced when the views' appearance ends but their state stays
+    /// (`endAppearance()`), so the next pass sees every view as new.
+    private(set) var recorder = ViewPassRecorder()
+    let appearance = ViewAppearanceTracker()
+    /// UI-only widget state kept across passes (#175).
+    let restorable = RestorableStateStore()
+    /// This view's own @State / @StateObject, carried across its parent's
+    /// rebuilds (RFC #37). Used when this lifecycle belongs to a stateful
+    /// child.
+    let childState = ChildStateSlot()
+    /// Lifecycles of the stateful children rendered in this host's passes.
+    var children: [ViewIdentity: GTKLifecycle] = [:]
+    /// For a lazy row (#198): how many of its widgets are mapped, and
+    /// whether its views' appearance ended when it scrolled out of view.
+    var mappedRowWidgets = 0
+    var appearanceEnded = false
+    /// The rows of the lazy containers rendered in this host's passes, by
+    /// the container's identity (#192).
+    private var lazyContainers: [ViewIdentity: GTKLazyRows] = [:]
+
+    /// The rows of the lazy container being rendered now, in this
+    /// lifecycle's pass; nil outside it. The container records an identity
+    /// of its own at its path, so its rows go when it disappears.
+    func lazyRows() -> GTKLazyRows? {
+        guard let identity = recorder.record(GTKLazyContainerMarker.self) else { return nil }
+        if let existing = lazyContainers[identity] { return existing }
+        let created = GTKLazyRows()
+        lazyContainers[identity] = created
+        return created
+    }
+
+    private func lifecycle(for identity: ViewIdentity) -> GTKLifecycle {
+        if let existing = children[identity] { return existing }
+        let created = GTKLifecycle()
+        children[identity] = created
+        return created
+    }
+
+    /// The lifecycle for the stateful child `view` at the current path, with
+    /// its state restored from the child this pass replaces (RFC #37); nil
+    /// outside this host's pass. A second child claiming the same identity
+    /// in one pass restores nothing.
+    func adoptChild<V: View>(_ view: V) -> GTKLifecycle? {
+        guard let identity = recorder.record(V.self) else { return nil }
+        let child = lifecycle(for: identity)
+        if recorder.timesRecorded(identity) == 1 {
+            child.childState.adopt(view)
+        }
+        return child
+    }
+
+    /// Finish a pass: this host's actions, plus every view of a stateful
+    /// child that went away.
+    func commit(_ result: ViewPassResult) -> ViewAppearanceActions {
+        restorable.commit(result)
+        // Two children claimed one identity: neither restores next time.
+        for identity in result.collisions {
+            children[identity]?.childState.reset()
+        }
+        var actions = appearance.commit(result)
+        for identity in result.disappeared {
+            if let gone = children.removeValue(forKey: identity) {
+                actions.disappear += gone.teardown().disappear
+            }
+            if let gone = lazyContainers.removeValue(forKey: identity) {
+                actions.disappear += gone.teardown().disappear
+            }
+        }
+        return actions
+    }
+
+    /// Everything in this host and its stateful children disappears, but
+    /// keeps its state: a lazy row scrolled out of view (#198). The next
+    /// pass sees every view as new, so they appear again. State, restorable
+    /// state and the children's lifecycles stay.
+    func endAppearance() -> ViewAppearanceActions {
+        var actions = appearance.teardown()
+        recorder = ViewPassRecorder()
+        for child in children.values {
+            actions.disappear += child.endAppearance().disappear
+        }
+        for container in lazyContainers.values {
+            actions.disappear += container.endAppearance().disappear
+        }
+        return actions
+    }
+
+    /// Everything in this host and its stateful children disappears.
+    func teardown() -> ViewAppearanceActions {
+        restorable.removeAll()
+        var actions = appearance.teardown()
+        for child in children.values {
+            actions.disappear += child.teardown().disappear
+        }
+        children = [:]
+        for container in lazyContainers.values {
+            actions.disappear += container.teardown().disappear
+        }
+        lazyContainers = [:]
+        return actions
+    }
+}
+
+/// The type a lazy container records its identity with.
+private enum GTKLazyContainerMarker {}
+
+/// A lazy container's rows across its parent's passes (#192).
+///
+/// A lazy row is built when it scrolls into view, after the parent's pass
+/// has finished. Each row gets a lifecycle of its own, like a small host: a
+/// row's build is a pass of that lifecycle, so the stateful views in the
+/// row restore their state by identity, relative to the row. A row is
+/// identified as it would be in an eager container: `.element(id)` for a
+/// data row, `.child(index)` for a plain child. So its state follows its
+/// data when rows are inserted or reordered.
+///
+/// Each render of the container (a parent pass) starts a generation:
+/// rows whose path the new data no longer has are dropped, and rows not
+/// built yet are kept while the container exists.
+final class GTKLazyRows {
+    private var rows: [ViewPath: GTKLifecycle] = [:]
+    /// The row index that claimed each path in this generation.
+    private var claims: [ViewPath: Int] = [:]
+
+    /// Start a generation: the container now has the rows at `present`.
+    func beginGeneration(rows present: [ViewPath]) -> ViewAppearanceActions {
+        claims = [:]
+        let keep = Set(present)
+        var actions = gtkNoAppearanceActions()
+        for path in rows.keys where !keep.contains(path) {
+            if let gone = rows.removeValue(forKey: path) {
+                actions.disappear += gone.teardown().disappear
+            }
+        }
+        return actions
+    }
+
+    /// The lifecycle of row `index` at `path`, or nil when another row of
+    /// this generation already claimed the path (duplicate data ids): that
+    /// row is built as before, with no state carried.
+    func row(at path: ViewPath, index: Int) -> GTKLifecycle? {
+        if let owner = claims[path], owner != index { return nil }
+        claims[path] = index
+        if let existing = rows[path] { return existing }
+        let created = GTKLifecycle()
+        rows[path] = created
+        return created
+    }
+
+    func teardown() -> ViewAppearanceActions {
+        var actions = gtkNoAppearanceActions()
+        for row in rows.values {
+            actions.disappear += row.teardown().disappear
+        }
+        rows = [:]
+        claims = [:]
+        return actions
+    }
+
+    /// The container's rows disappear but keep their state (#198).
+    func endAppearance() -> ViewAppearanceActions {
+        var actions = gtkNoAppearanceActions()
+        for row in rows.values where !row.appearanceEnded {
+            row.appearanceEnded = true
+            actions.disappear += row.endAppearance().disappear
+        }
+        return actions
+    }
+}
+
+/// Watch `widget`, a lazy row's widget, for the row scrolling out of view
+/// and back (#198).
+///
+/// A row's widget is mapped while the row is in view. GtkListView binds and
+/// unbinds list items far more often than rows scroll in and out, so
+/// mapping is the signal, not binding. When no widget of the row is mapped
+/// any more, and that is still so once the main loop is idle, the row's
+/// views disappear, keeping their state (`GTKLifecycle.endAppearance`).
+/// When a widget built before that is mapped again, the hosts in it rebuild
+/// fully, and their passes see every view as new, so the views appear
+/// again. A widget built after it appears in its own build.
+///
+/// An unmap during a host's full rebuild is the list being replaced or
+/// removed, not a scroll: the new list binds the row again with no change,
+/// or the container's rows are torn down with it.
+func gtkWatchLazyRowWidget(_ widget: UnsafeMutablePointer<GtkWidget>, row: GTKLifecycle) {
+    let watch = Unmanaged.passRetained(GTKLazyRowWatch(row: row, widget: widget)).toOpaque()
+    let release: GClosureNotify = { userData, _ in
+        Unmanaged<GTKLazyRowWatch>.fromOpaque(userData!).release()
+    }
+    let onMap: @convention(c) (gpointer?, gpointer?) -> Void = { _, userData in
+        Unmanaged<GTKLazyRowWatch>.fromOpaque(userData!).takeUnretainedValue().mapped()
+    }
+    let onUnmap: @convention(c) (gpointer?, gpointer?) -> Void = { _, userData in
+        Unmanaged<GTKLazyRowWatch>.fromOpaque(userData!).takeUnretainedValue().unmapped()
+    }
+    g_signal_connect_data(gpointer(widget), "map", unsafeBitCast(onMap, to: GCallback.self),
+                          watch, release, GConnectFlags(rawValue: 0))
+    let watch2 = Unmanaged.passRetained(Unmanaged<GTKLazyRowWatch>.fromOpaque(watch).takeUnretainedValue()).toOpaque()
+    g_signal_connect_data(gpointer(widget), "unmap", unsafeBitCast(onUnmap, to: GCallback.self),
+                          watch2, release, GConnectFlags(rawValue: 0))
+    if gtk_widget_get_mapped(widget) != 0 { row.mappedRowWidgets += 1 }
+}
+
+private final class GTKLazyRowWatch {
+    let row: GTKLifecycle
+    /// Unowned: the signal handlers holding this go with the widget.
+    let widget: UnsafeMutablePointer<GtkWidget>
+
+    init(row: GTKLifecycle, widget: UnsafeMutablePointer<GtkWidget>) {
+        self.row = row
+        self.widget = widget
+    }
+
+    func mapped() {
+        row.mappedRowWidgets += 1
+        guard row.appearanceEnded else { return }
+        // Shown again without being rebuilt: rebuild the hosts in it, whose
+        // passes make the views appear.
+        row.appearanceEnded = false
+        for host in gtkOutermostHosts(in: widget) {
+            host.scheduleFullRebuild()
+        }
+    }
+
+    func unmapped() {
+        row.mappedRowWidgets = max(0, row.mappedRowWidgets - 1)
+        guard row.mappedRowWidgets == 0, !row.appearanceEnded, GTKViewHost.fullRebuildDepth == 0 else { return }
+        let row = self.row
+        gtkOnIdle {
+            guard row.mappedRowWidgets == 0, !row.appearanceEnded else { return }
+            row.appearanceEnded = true
+            row.endAppearance().disappear.forEach { $0() }
+        }
+    }
+}
+
+/// The hosts whose containers are in `widget`, not counting those inside
+/// another of them.
+private func gtkOutermostHosts(in widget: UnsafeMutablePointer<GtkWidget>) -> [GTKViewHost] {
+    if let host = GTKViewHost.owner(ofContainer: widget) { return [host] }
+    var hosts: [GTKViewHost] = []
+    var child = gtk_widget_get_first_child(widget)
+    while let c = child {
+        hosts += gtkOutermostHosts(in: c)
+        child = gtk_widget_get_next_sibling(c)
+    }
+    return hosts
+}
+
+/// Run `work` from the main loop when it is idle.
+private func gtkOnIdle(_ work: @escaping () -> Void) {
+    let box = Unmanaged.passRetained(ClosureBox(work)).toOpaque()
+    g_idle_add({ userData -> gboolean in
+        Unmanaged<ClosureBox>.fromOpaque(userData!).takeRetainedValue().closure()
+        return 0 // G_SOURCE_REMOVE
+    }, box)
+}
+
+/// No actions. (`ViewAppearanceActions` has no public initializer; a new
+/// tracker has nothing to tear down.)
+private func gtkNoAppearanceActions() -> ViewAppearanceActions {
+    ViewAppearanceTracker().teardown()
+}
+
+/// The lazy rows being built, innermost last. Render thread only.
+private var gtkLazyRowStack: [GTKLifecycle] = []
+
+/// The lifecycle of the lazy row being built, if any.
+func gtkCurrentLazyRow() -> GTKLifecycle? { gtkLazyRowStack.last }
+
+/// Build a lazy row as a pass of its lifecycle.
+func gtkBuildLazyRow(_ row: GTKLifecycle, _ build: () -> OpaquePointer) -> OpaquePointer {
+    // A row built after its appearance ended appears in this build (#198).
+    row.appearanceEnded = false
+    row.recorder.beginPass()
+    gtkLazyRowStack.append(row)
+    let widget = build()
+    gtkLazyRowStack.removeLast()
+    gtkRunAppearanceActionsOnIdle(row.commit(row.recorder.endPass()))
+    return widget
+}
+
+/// The rows of a lazy container rendered now: in the pass of the current
+/// host, or of the lazy row being built (a lazy container in a lazy row).
+func gtkCurrentLazyRows() -> GTKLazyRows? {
+    GTKViewHost.getCurrentRebuilding()?.lifecycle.lazyRows() ?? gtkCurrentLazyRow()?.lazyRows()
+}
+
+/// Run `actions` from the main loop, after the current build has finished
+/// and its widgets are in place.
+func gtkRunAppearanceActionsOnIdle(_ actions: ViewAppearanceActions) {
+    guard !actions.isEmpty else { return }
+    let retained = Unmanaged.passRetained(AppearanceActionsBox(actions)).toOpaque()
+    g_idle_add({ userData -> gboolean in
+        Unmanaged<AppearanceActionsBox>.fromOpaque(userData!).takeRetainedValue().actions.run()
+        return 0 // G_SOURCE_REMOVE
+    }, retained)
+}
+
+private final class AppearanceActionsBox {
+    let actions: ViewAppearanceActions
+    init(_ actions: ViewAppearanceActions) { self.actions = actions }
+}
+
 /// GTK4-specific ViewHost that manages a stable GtkBox container.
 /// On state change, rebuilds the body and swaps children.
 /// Preserves focus and cursor position across rebuilds.
@@ -20,6 +331,10 @@ public class GTKViewHost: AnyViewHost, DependencyTrackingHost {
     public var lastReadSet: Set<ObjectIdentifier>?
     public var lastInputSnapshot: [StorageSnapshot]?
     public let container: UnsafeMutablePointer<GtkWidget>
+    let lifecycle: GTKLifecycle
+    /// True when the lifecycle belongs to the parent host's pass, which
+    /// then decides when its views disappear.
+    private let lifecycleOwnedByParent: Bool
     let buildBody: () -> OpaquePointer
     /// Describes the body as a descriptor tree without creating widgets.
     var describeBody: (() -> GTK4DescriptorNode)?
@@ -42,28 +357,12 @@ public class GTKViewHost: AnyViewHost, DependencyTrackingHost {
     /// and can't see @Observable mutations, so it would wrongly declare the inputs
     /// unchanged and leave observation permanently unsubscribed.
     private var observationDidFire = false
+    /// The next rebuild must rebuild the body: no narrow update, no
+    /// unchanged-inputs skip (#193).
+    private var fullRebuildRequested = false
+    /// True when this host's view owns `@State`-like storage.
+    var holdsState = false
     var capturedEnvironment: EnvironmentValues
-
-    /// Positional cache of nested stateful children's @State storages.
-    /// When this host rebuilds, body re-evaluation constructs child view
-    /// structs fresh — including brand-new StateStorage boxes. Without
-    /// reconciliation, a nested stateful view (e.g. TaskModifierView's
-    /// `hasStarted` guard) loses all state on every parent rebuild, which
-    /// can re-fire `.task`/`.onAppear` work in a rebuild→refire loop.
-    /// Keyed by "<render-order index>:<view type>" within one body pass —
-    /// positional identity, the same approximation SwiftUI uses for
-    /// unnamed structural state (and the same scheme AndroidRenderer's
-    /// state cache uses). Mismatched type or storage count skips restore.
-    var childStateCache: [String: [AnyStateStorage]] = [:]
-    private var childStatefulCounter = 0
-
-    /// Next positional key for a nested stateful child encountered during
-    /// the current body pass. Called by `gtkRenderStatefulView` in render
-    /// order; the counter resets at the start of each body evaluation.
-    func nextChildStateKey(type: String) -> String {
-        defer { childStatefulCounter += 1 }
-        return "\(childStatefulCounter):\(type)"
-    }
 
     /// Objects read by body via `@Environment(Type.self)` during the
     /// last successful render. Re-pushed into the environment before
@@ -88,7 +387,15 @@ public class GTKViewHost: AnyViewHost, DependencyTrackingHost {
         setCurrentEnvironment(env)
     }
 
-    public init(buildBody: @escaping () -> OpaquePointer) {
+    public convenience init(buildBody: @escaping () -> OpaquePointer) {
+        self.init(buildBody: buildBody, lifecycle: nil)
+    }
+
+    /// `lifecycle` is the parent pass's lifecycle for this view, so it
+    /// survives the parent rebuilding this host; nil for a host of its own.
+    init(buildBody: @escaping () -> OpaquePointer, lifecycle: GTKLifecycle?) {
+        self.lifecycle = lifecycle ?? GTKLifecycle()
+        self.lifecycleOwnedByParent = lifecycle != nil
         self.buildBody = buildBody
         self.capturedEnvironment = getCurrentEnvironment()
         let box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0)!
@@ -97,6 +404,9 @@ public class GTKViewHost: AnyViewHost, DependencyTrackingHost {
         gtk_widget_set_vexpand(box, 0)
         // Transparent so content backgrounds fill edge-to-edge
         applyCSSToWidget(box, properties: "background: transparent;")
+        // A custom view's .layoutPriority and frame cap belong to the view
+        // itself, so a stack reads them through its host (#142).
+        gtkMarkLayoutTraitsPassthrough(box)
 
         // Attach self to the GTK widget for lifetime management.
         let retained = Unmanaged.passRetained(self).toOpaque()
@@ -114,10 +424,52 @@ public class GTKViewHost: AnyViewHost, DependencyTrackingHost {
     }
 
     private func markContainerDestroyed() {
+        // A parent's pass decides when a parent-owned lifecycle's views
+        // disappear (usually: a rebuild recreates this host and reuses it).
+        // A host of its own is gone for good. This runs while the container
+        // is finalized, so the actions wait for the main loop.
+        if !lifecycleOwnedByParent {
+            gtkRunAppearanceActionsOnIdle(lifecycle.teardown())
+        }
         lock.lock()
         isContainerAlive = false
         scheduled = false
         lock.unlock()
+    }
+
+    /// False once the host's container is destroyed.
+    var isAlive: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return isContainerAlive
+    }
+
+    /// Schedule a rebuild that rebuilds the body even though no state it
+    /// read changed: for state kept outside the body's inputs, such as the
+    /// pages a NavigationStack remembers (#193).
+    func scheduleFullRebuild() {
+        lock.lock()
+        fullRebuildRequested = true
+        lock.unlock()
+        scheduleRebuild()
+    }
+
+    /// True between `scheduleRebuild()` and the rebuild running.
+    var isRebuildScheduled: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return scheduled
+    }
+
+    /// The hosts whose containers hold `widget`, innermost first.
+    static func containingHosts(of widget: UnsafeMutablePointer<GtkWidget>) -> [GTKViewHost] {
+        var hosts: [GTKViewHost] = []
+        var current = gtk_widget_get_parent(widget)
+        while let w = current {
+            if let host = owner(ofContainer: w) { hosts.append(host) }
+            current = gtk_widget_get_parent(w)
+        }
+        return hosts
     }
 
     public func scheduleRebuild() {
@@ -182,13 +534,23 @@ public class GTKViewHost: AnyViewHost, DependencyTrackingHost {
         lock.unlock()
     }
 
+    /// Build the body as one pass (#173): views rendered in it register
+    /// their lifecycle actions, which run from the main loop once the new
+    /// widgets are in place. Every full build (initial render and rebuild)
+    /// comes through here; the narrow update path doesn't, so it fires
+    /// nothing.
+    func buildBodyWithTracking() -> OpaquePointer {
+        lifecycle.recorder.beginPass()
+        let result = buildBodyObserved()
+        let actions = lifecycle.commit(lifecycle.recorder.endPass())
+        gtkRunAppearanceActionsOnIdle(actions)
+        return result
+    }
+
     /// Build the body with observation tracking.  Any @Observable properties
     /// accessed during rendering are automatically tracked; when they change,
     /// scheduleRebuild() fires and the next rebuild re-registers tracking.
-    func buildBodyWithTracking() -> OpaquePointer {
-        // Positional keys for nested stateful children restart each pass.
-        childStatefulCounter = 0
-
+    private func buildBodyObserved() -> OpaquePointer {
         // Track `@Environment(Type.self)` reads so we can re-push the
         // same objects into env on rebuild even if the pushing
         // modifier lives below us in the render tree. Pairs with
@@ -221,7 +583,128 @@ public class GTKViewHost: AnyViewHost, DependencyTrackingHost {
         return result
     }
 
+    /// Render a child of this host's body that is realized after the body
+    /// pass has finished: a row of a virtualized list, bound when it
+    /// scrolls into view. Its reads would otherwise be tracked by no one,
+    /// so a change to state that only the row reads (a selection the row
+    /// highlights, say) would never rebuild the list. Credit them to this
+    /// host, as if the row had been built during the body pass.
+    ///
+    /// Snapshots are only added to an existing non-empty snapshot: an
+    /// empty one means "rebuild on every change", and adding entries to it
+    /// would start skipping rebuilds that run today.
+    func trackDeferredChildRender(_ render: () -> OpaquePointer) -> OpaquePointer {
+        beginDependencyTracking()
+        var result: OpaquePointer!
+        #if canImport(Observation)
+        if #available(macOS 14.0, iOS 17.0, *) {
+            withObservationTracking {
+                result = render()
+            } onChange: { [weak self] in
+                guard let self else { return }
+                self.lock.lock()
+                self.observationDidFire = true
+                self.lock.unlock()
+                self.scheduleRebuild()
+            }
+        } else {
+            result = render()
+        }
+        #else
+        result = render()
+        #endif
+        if let tracking = endDependencyTracking() {
+            lastReadSet?.formUnion(tracking.readSet)
+            if let snapshot = lastInputSnapshot, !snapshot.isEmpty {
+                lastInputSnapshot = snapshot + tracking.snapshots
+            }
+        }
+        return result
+    }
+
+    // MARK: - Drags in flight
+
+    /// Widgets whose drag gesture is between begin and end, by gesture state.
+    /// Main thread only, like the rest of the rebuild path.
+    private static var activeDrags: [ObjectIdentifier: UnsafeMutablePointer<GtkWidget>] = [:]
+    /// Hosts updated by the narrow path during a drag; fully rebuilt after it.
+    private static var hostsToReconcile: [ObjectIdentifier: GTKViewHost] = [:]
+
+    static func beginDrag(_ id: ObjectIdentifier, widget: UnsafeMutablePointer<GtkWidget>) {
+        activeDrags[id] = widget
+    }
+
+    /// Safe to call more than once for the same drag (end, cancel, teardown).
+    /// A recorded host that still has a drag inside takes the narrow path
+    /// again and is recorded again; every other one gets its full rebuild now.
+    static func endDrag(_ id: ObjectIdentifier) {
+        guard activeDrags.removeValue(forKey: id) != nil else { return }
+        let hosts = hostsToReconcile
+        hostsToReconcile = [:]
+        for host in hosts.values {
+            host.lock.lock()
+            // Forces the full rebuild: an observation-triggered one is never
+            // skipped as "inputs unchanged".
+            host.observationDidFire = true
+            host.lock.unlock()
+            host.scheduleRebuild()
+        }
+    }
+
+    private func hasDragInFlight() -> Bool {
+        GTKViewHost.activeDrags.values.contains {
+            $0 == container || gtk_widget_is_ancestor($0, container) != 0
+        }
+    }
+
+    /// A drag is in flight inside this host, and no nested host owns state.
+    /// Describing a nested view builds it fresh, with its initial `@State`,
+    /// so its canvases and text could be overwritten with the wrong values.
+    private func canNarrowDuringDrag() -> Bool {
+        guard hasDragInFlight() else { return false }
+        return !GTKViewHost.containsStatefulHost(below: container)
+    }
+
+    /// The host whose container is `widget`, if there is one.
+    static func owner(ofContainer widget: UnsafeMutablePointer<GtkWidget>) -> GTKViewHost? {
+        let gobject = UnsafeMutableRawPointer(widget).assumingMemoryBound(to: GObject.self)
+        guard let raw = g_object_get_data(gobject, "gtk-swift-view-host") else { return nil }
+        return Unmanaged<GTKViewHost>.fromOpaque(raw).takeUnretainedValue()
+    }
+
+    private static func containsStatefulHost(below widget: UnsafeMutablePointer<GtkWidget>) -> Bool {
+        var child = gtk_widget_get_first_child(widget)
+        while let c = child {
+            if owner(ofContainer: c)?.holdsState == true { return true }
+            if containsStatefulHost(below: c) { return true }
+            child = gtk_widget_get_next_sibling(c)
+        }
+        return false
+    }
+
+    /// Run `work` with its @Observable reads tracked; a change to any of them
+    /// schedules an observation-triggered rebuild of this host.
+    private func withObservationRebuild<T>(_ work: () -> T) -> T {
+        #if canImport(Observation)
+        if #available(macOS 14.0, iOS 17.0, *) {
+            return withObservationTracking(work) { [weak self] in
+                guard let self else { return }
+                self.lock.lock()
+                self.observationDidFire = true
+                self.lock.unlock()
+                self.scheduleRebuild()
+            }
+        }
+        #endif
+        return work()
+    }
+
+    /// How many hosts are in `rebuild()`. Render thread only.
+    static var fullRebuildDepth = 0
+
     func rebuild() {
+        GTKViewHost.fullRebuildDepth += 1
+        defer { GTKViewHost.fullRebuildDepth -= 1 }
         lock.lock()
         scheduled = false
         guard isContainerAlive else {
@@ -234,21 +717,30 @@ public class GTKViewHost: AnyViewHost, DependencyTrackingHost {
         suppressFocusRestoreOnce = false
         let fromObservation = observationDidFire
         observationDidFire = false
+        let forceFull = fullRebuildRequested
+        fullRebuildRequested = false
         lock.unlock()
 
         // --- Narrow mutation path: try text/color in-place update ---
-        // Skipped when withObservationTracking's onChange fired — the narrow
-        // path returns without re-running body under withObservationTracking,
-        // which would leave @Observable subscriptions dead after the first
-        // change. Fall through to the full rebuild so observation re-registers.
-        if !fromObservation,
+        // An @Observable change normally skips it and takes the full rebuild:
+        // the descriptor doesn't cover everything the render reads (a Button's
+        // label, action closures), so an accepted narrow pass could leave the
+        // widget stale and the one-shot observation without some dependencies.
+        // The exception is a drag in flight inside this host: a full rebuild
+        // would destroy the dragged widget and cancel the gesture. Then the
+        // describe pass runs under observation tracking, and a full rebuild
+        // when the drag ends picks up whatever the narrow passes missed.
+        let duringDrag = fromObservation && canNarrowDuringDrag()
+        if !forceFull, !fromObservation || duringDrag,
            let describeBody = describeBody,
            let oldRetained = lastRetainedDescriptor,
            let oldExecutor = retainedExecutor {
 
             let previousEnv = getCurrentEnvironment()
             installRebuildEnvironment()
-            let described = gtkDescribeCapturingCanvasPayloads(describeBody)
+            let described = duringDrag
+                ? withObservationRebuild { gtkDescribeCapturingCanvasPayloads(describeBody) }
+                : gtkDescribeCapturingCanvasPayloads(describeBody)
             setCurrentEnvironment(previousEnv)
 
             let newIdentified = gtkIdentifyDescriptorTree(described.descriptor)
@@ -273,6 +765,9 @@ public class GTKViewHost: AnyViewHost, DependencyTrackingHost {
                         // Success — update retained state, skip full rebuild
                         lastRetainedDescriptor = gtkRetainDescriptorTree(newIdentified)
                         retainedExecutor = action.resultingNode
+                        if duringDrag {
+                            GTKViewHost.hostsToReconcile[ObjectIdentifier(self)] = self
+                        }
                         return
                     }
                 }
@@ -286,7 +781,7 @@ public class GTKViewHost: AnyViewHost, DependencyTrackingHost {
         // buildBodyWithTracking again. inputsUnchanged only tracks @State /
         // @Published generations, so it can't detect @Observable mutations and
         // would wrongly report "unchanged" here, leaving observation dead.
-        if !fromObservation,
+        if !fromObservation, !forceFull,
            let snapshot = lastInputSnapshot,
            inputsUnchanged(snapshot: snapshot) {
             return

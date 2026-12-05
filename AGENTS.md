@@ -48,6 +48,37 @@ Coordinator owns:
 - parity matrix updates
 - repo-level status docs
 
+## Concurrent Sessions
+
+Several agent sessions may run against this repo at once. They share one working
+directory unless told otherwise, which collides in two ways: a branch switch moves the
+checkout under another session, and two `swift build` / `swift test` runs race in the
+same build directory.
+
+- One session owns the main checkout. Every other concurrent session works in its own
+  git worktree, with its own build directory. Prefer moving the session that has no
+  in-flight branches.
+- Checkout ownership must be explicit — stated by the user, or agreed between sessions.
+  Do not infer it from an agent or session listing, which may omit independent
+  sessions. `git worktree list` shows which checkouts exist, not who is working in one.
+  Until ownership is established, treat the main checkout as unavailable for changes or
+  builds. A handoff may record ownership; it does not silently transfer it.
+- Never switch, reset, or delete a branch in a checkout another session owns. Ask that
+  session to move itself.
+- Never push another session's branch. An unpushed branch is usually waiting on its own
+  user's approval, not an oversight.
+- Hand work between sessions as a cherry-pickable commit, reported in the
+  `Required Handoff Format` above. Worktrees share the object store, so
+  `git cherry-pick <sha>` needs no fetch or push.
+- Before removing a worktree, confirm it is clean and preserve its exact HEAD with a
+  branch or tag outside the cleanup tool's deletion scope; afterwards, verify that ref
+  still resolves to the recorded commit. `git worktree remove` keeps the worktree's
+  branch, but tooling that deletes the branch along with the worktree — the harness
+  `ExitWorktree` does — or a tip left detached can leave those commits without a
+  durable reference. Matching file contents (an empty `git diff`) is not evidence that
+  commits are reachable. A clean status does not cover ignored or untracked files, so
+  copy out any build output or local files you still need first.
+
 ## Shared Docs Workers Must Not Edit As Final Truth
 
 - `docs/api/implementation-tracker/**`
@@ -79,3 +110,12 @@ Workers may mention expected doc impacts in the handoff, but coordinator decides
 If a branch contains valid backend work but is based on an older batch base and also carries stale state from other files, do not merge the branch head.
 
 Cherry-pick the focused fix commit onto `develop` instead.
+
+## Next Suggested Actions
+
+When a response finishes a piece of work or a report, and there are clear follow-ups, end it with a short **Next suggested actions** list:
+
+- 1–3 concrete actions, most useful first (for example: push and open a PR, file an issue for a bug found along the way, run a check that was skipped).
+- Name what each one acts on (branch, issue, file, command), so the user can answer "do 1".
+- Mark any that are outward-facing or hard to undo (push, merge, close an issue, delete).
+- Skip the list for quick answers, mid-task updates, or when nothing obvious follows. Don't pad it.

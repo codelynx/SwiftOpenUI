@@ -8,7 +8,11 @@ import CWin32
 public enum Win32DescriptorKind: Equatable {
     case background
     case border
+    case button
+    case buttonStyle
+    case childHost
     case composite
+    case disabled
     case divider
     case font
     case spacer
@@ -27,6 +31,32 @@ public struct Win32TextDescriptor: Equatable {
     public let content: String
 }
 
+/// A `Button`. `title` is set for a plain `Text` label (a flat button). A
+/// custom label is described as the node's children if it is fully
+/// described, or else by `labelSignature` when it can be compared by value.
+public struct Win32ButtonDescriptor: Equatable {
+    public let title: String?
+    /// The structure and recorded values of a custom label that isn't fully
+    /// described (`winStructure`); empty otherwise. The label can't be
+    /// updated in place, so a different signature rebuilds the host, and an
+    /// equal one keeps the button with its action refreshed.
+    public let labelSignature: [String]
+    /// The action, bound to the environment it was described in. Not
+    /// compared: closures have no identity, so every narrow pass installs
+    /// the latest one on the kept button (#72).
+    public let action: () -> Void
+
+    public init(title: String?, labelSignature: [String] = [], action: @escaping () -> Void) {
+        self.title = title
+        self.labelSignature = labelSignature
+        self.action = action
+    }
+
+    public static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.title == rhs.title && lhs.labelSignature == rhs.labelSignature
+    }
+}
+
 public struct Win32ColorDescriptor: Equatable {
     public let red: Double
     public let green: Double
@@ -38,6 +68,21 @@ public struct Win32SliderDescriptor: Equatable {
     public let value: Double
     public let range: ClosedRange<Double>
     public let step: Double
+    /// The binding, installed on a kept slider by every narrow pass. Not
+    /// compared: bindings have no identity.
+    public let binding: Binding<Double>?
+
+    public init(value: Double, range: ClosedRange<Double>, step: Double,
+                binding: Binding<Double>? = nil) {
+        self.value = value
+        self.range = range
+        self.step = step
+        self.binding = binding
+    }
+
+    public static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.value == rhs.value && lhs.range == rhs.range && lhs.step == rhs.step
+    }
 }
 
 public enum Win32AlignmentDescriptor: String, Equatable {
@@ -108,6 +153,13 @@ public enum Win32DescriptorProps: Equatable {
     case none
     case background(Win32ColorDescriptor)
     case border(Win32BorderDescriptor)
+    case button(Win32ButtonDescriptor)
+    /// `.buttonStyle()`: a change rebuilds, as styles are applied at creation.
+    case buttonStyle(ButtonStyleType)
+    /// A view with its own host: the signature of what its parent passes in.
+    case childHost(String)
+    /// `.disabled()`: a change rebuilds, as the subtree is disabled at creation.
+    case disabled(Bool)
     case font(Win32FontDescriptor)
     case text(Win32TextDescriptor)
     case color(Win32ColorDescriptor)
@@ -125,6 +177,9 @@ public struct Win32DescriptorNode: Equatable {
     public let typeName: String
     public let props: Win32DescriptorProps
     public let children: [Win32DescriptorNode]
+    /// Everything an undescribed leaf shows, as a value, where that is known
+    /// (an `Image`'s source, a `Label`'s title and icon). See `winLeafValue`.
+    public var leafValue: String?
 
     public init(kind: Win32DescriptorKind,
                 typeName: String,
@@ -135,6 +190,130 @@ public struct Win32DescriptorNode: Equatable {
         self.props = props
         self.children = children
     }
+}
+
+// MARK: - Child host boundaries
+
+/// A view with its own host is described as one `.childHost` node, not by
+/// its body: describing evaluates a fresh copy whose `@State` is detached
+/// from the live one, so anything taken from it (a text, a button's
+/// action, a slider's binding) would be wrong to apply to the child's
+/// widgets. The child host updates itself when its own state changes.
+///
+/// What the parent passes in is compared instead (`winInputSignature`): a
+/// different input has no update intent, so the parent takes a full
+/// rebuild, which recreates the child with it. Inputs that can't be
+/// compared make the node an opaque leaf, which rejects the narrow path.
+func winDescribeChildHost<V: View>(_ view: V) -> Win32DescriptorNode {
+    let typeName = String(reflecting: V.self)
+    guard let inputs = winInputSignature(view) else {
+        return Win32DescriptorNode(kind: .composite, typeName: typeName)
+    }
+    return Win32DescriptorNode(kind: .childHost, typeName: typeName, props: .childHost(inputs))
+}
+
+/// The stored properties a parent passes to a view, as a value, or nil if
+/// one can't be compared: a closure (anywhere inside it), or an
+/// `ObservedObject`. The view's own state is left out; an object is
+/// recorded by identity.
+func winInputSignature<V>(_ view: V) -> String? {
+    var parts: [String] = []
+    for child in Mirror(reflecting: view).children {
+        let value = child.value
+        // Its own state, and environment lookups, aren't inputs. A binding
+        // reads and writes the parent's storage, which a narrow pass of the
+        // parent keeps.
+        if value is AnyStateStorageProvider || value is AnyObjectInjectionEnvironment { continue }
+        let valueType = String(describing: type(of: value))
+        if ["State<", "StateObject<", "FocusState<", "Environment<", "EnvironmentObject<", "Binding<"]
+            .contains(where: valueType.hasPrefix) { continue }
+        if valueType.hasPrefix("ObservedObject<") { return nil }
+        if type(of: value) is AnyObject.Type {
+            parts.append("\(child.label ?? "") \(valueType) @\(ObjectIdentifier(value as AnyObject))")
+            continue
+        }
+        let described = String(reflecting: value)
+        if valueType.contains("->") || described.contains("(Function)") { return nil }
+        parts.append("\(child.label ?? "") \(described)")
+    }
+    return parts.joined(separator: "\n")
+}
+
+// MARK: - Button labels compared by value
+
+/// Type names of a description's nodes, in order, with their child counts,
+/// properties and recorded leaf values. A view with its own host is one
+/// node (`.childHost`).
+func winStructure(of node: Win32DescriptorNode) -> [String] {
+    ["\(node.kind) \(node.typeName) \(node.children.count) \(node.props) \(node.leafValue ?? "")"]
+        + node.children.flatMap(winStructure)
+}
+
+/// Whether every node can be updated in place or compared: no undescribed
+/// leaf. Such a label stays a child of its button.
+func winIsFullyDescribed(_ node: Win32DescriptorNode) -> Bool {
+    if node.kind == .composite && node.children.isEmpty { return false }
+    return node.children.allSatisfy(winIsFullyDescribed)
+}
+
+/// Whether everything a label shows is captured by `winStructure`, so it can
+/// be compared by value and its HWNDs left out of slot capture. Not when it
+/// contains a slider's binding or a button's action (not values), or an
+/// undescribed leaf without a recorded value.
+///
+/// A view with its own host (`.childHost`) is compared by its inputs, which
+/// its props record: what it shows also depends on its live state, but it
+/// keeps that current itself (#78).
+func winLabelIsComparedByValue(_ node: Win32DescriptorNode) -> Bool {
+    if node.kind == .childHost { return true }
+    if node.kind == .composite && node.children.isEmpty && node.leafValue == nil { return false }
+    switch node.kind {
+    case .slider, .button: return false
+    default: return node.children.allSatisfy(winLabelIsComparedByValue)
+    }
+}
+
+/// Everything an undescribed leaf shows, as a value, for the views where
+/// that is known. A file is recorded by its path, so one changed on disk
+/// under the same path isn't noticed.
+func winLeafValue(_ view: some View) -> String? {
+    if let label = view as? Label {
+        return String(reflecting: (label.title, label.systemImage, label.imagePath))
+    }
+    guard let image = view as? Image else { return nil }
+    switch image.source {
+    case .systemName, .materialSymbol, .filePath:
+        return String(reflecting: (image.source, image.scale, image.isResizable))
+    case let .decoded(pixels, width, height, format):
+        // Pixels by a hash of every byte: `Data.hashValue` covers only a
+        // prefix. About 1 ms per 4 MB, on every describe (#78).
+        var hasher = Hasher()
+        pixels.withUnsafeBytes { hasher.combine(bytes: $0) }
+        return String(reflecting: ("decoded", width, height, format, pixels.count,
+                                   hasher.finalize(), image.scale, image.isResizable))
+    }
+}
+
+/// Marks a custom-label button whose label is described by signature: its
+/// HWNDs are left out of slot capture.
+let buttonLabelBySignaturePropName: UnsafePointer<WCHAR> = {
+    "SwiftUIButtonLabelBySignature".withCString(encodedAs: UTF16.self) { ptr in
+        let len = wcslen(ptr) + 1
+        let buf = UnsafeMutablePointer<WCHAR>.allocate(capacity: len)
+        buf.initialize(from: ptr, count: len)
+        return UnsafePointer(buf)
+    }
+}()
+
+/// How a custom button label is described: as children when fully
+/// described, by signature when it can be compared by value, else as
+/// children anyway, so an undescribed leaf rejects the narrow path.
+func winDescribeButtonLabel<L: View>(_ label: L) -> (children: [Win32DescriptorNode], signature: [String]) {
+    let described = winDescribeView(label)
+    if !winIsFullyDescribed(described), winLabelIsComparedByValue(described) {
+        return ([], winStructure(of: described))
+    }
+    return ([described], [])
 }
 
 /// Structural identity for the current descriptor-first scaffold.
@@ -231,6 +410,7 @@ public enum Win32DescriptorUpdateIntent: Equatable {
     case none
     case backgroundColor
     case borderStyle
+    case buttonTitle
     case colorFill
     case fontStyle
     case frameLayout
@@ -355,13 +535,18 @@ public func winDescribeView<V: View>(_ view: V) -> Win32DescriptorNode {
     }
 
     if V.Body.self != Never.self {
+        if hasReactiveProperties(view) {
+            return winDescribeChildHost(view)
+        }
         return winDescribeAnyView(view.body)
     }
 
-    return Win32DescriptorNode(
+    var leaf = Win32DescriptorNode(
         kind: .composite,
         typeName: String(describing: type(of: view))
     )
+    leaf.leafValue = winLeafValue(view)
+    return leaf
 }
 
 public func winDescribeAnyView(_ view: any View) -> Win32DescriptorNode {
@@ -426,11 +611,13 @@ public func winCanApplyTextColorHostMutation(plan: Win32DescriptorPlan) -> Bool 
         }
         return plan.children.allSatisfy(winCanApplyTextColorHostMutation)
     case .update:
-        // Host gate stays narrow: textContent + colorFill only.
-        // Other intents (sliderValue, paddingLayout, fontStyle) are recognized
-        // by the descriptor layer but NOT eligible for the narrow mutation path
-        // until real Win32 mutation hooks exist for them.
-        guard plan.updateIntent == .textContent || plan.updateIntent == .colorFill else {
+        // Host gate stays narrow: textContent, colorFill, buttonTitle and
+        // sliderValue only. Other intents (sliderConfiguration, paddingLayout,
+        // fontStyle) are recognized by the descriptor layer but NOT eligible
+        // for the narrow mutation path until real Win32 mutation hooks exist
+        // for them.
+        guard plan.updateIntent == .textContent || plan.updateIntent == .colorFill
+                || plan.updateIntent == .buttonTitle || plan.updateIntent == .sliderValue else {
             return false
         }
         return plan.children.allSatisfy(winCanApplyTextColorHostMutation)
@@ -585,17 +772,27 @@ public func winApplyHook(action: Win32ExecutorAction) -> Win32HookResult {
 /// Validate that all update actions have live native HWNDs before mutation.
 /// Mirrors GTK4's gtkAllSlotsValid — prevents writing to destroyed HWNDs.
 public func winAllSlotsValid(action: Win32ExecutorAction) -> Bool {
+    // A kept button or slider always needs its slot: its action or binding
+    // is refreshed on every narrow pass, and without the slot it would keep
+    // a stale one.
+    let refreshesInPlace = action.currentDescriptor.kind == .button
+        || action.currentDescriptor.kind == .slider
+    let needsSlot: Bool
     switch action.kind {
     case .update:
-        if action.updateIntent == .textContent || action.updateIntent == .colorFill {
-            guard let slotID = action.resultingNode.nativeSlotID ?? action.previousNode?.nativeSlotID,
-                  let hwnd = HWND(bitPattern: slotID),
-                  IsWindow(hwnd) else {
-                return false
-            }
+        needsSlot = action.updateIntent == .textContent || action.updateIntent == .colorFill
+            || refreshesInPlace
+    case .keep:
+        needsSlot = refreshesInPlace
+    case .create, .replace:
+        needsSlot = false
+    }
+    if needsSlot {
+        guard let slotID = action.resultingNode.nativeSlotID ?? action.previousNode?.nativeSlotID,
+              let hwnd = HWND(bitPattern: slotID),
+              IsWindow(hwnd) else {
+            return false
         }
-    case .keep, .create, .replace:
-        break
     }
     return action.children.allSatisfy(winAllSlotsValid)
 }
@@ -623,6 +820,24 @@ public func winSetTextContent(hwnd: HWND, text: String) -> Bool {
 public func winSetTextContent(nativeSlotID: Int, text: String) -> Bool {
     guard let hwnd = HWND(bitPattern: nativeSlotID) else { return false }
     return winSetTextContent(hwnd: hwnd, text: text)
+}
+
+/// Set a `Text` control's content in place and, when that changes its
+/// natural size, resize it and lay out the containers above it again (#71).
+func winUpdateTextContent(nativeSlotID: Int, text: String) -> Bool {
+    guard let hwnd = HWND(bitPattern: nativeSlotID) else { return false }
+    guard hostedNodeKind(of: hwnd) == .text else {
+        return winSetTextContent(hwnd: hwnd, text: text)
+    }
+    var buffer = [WCHAR](repeating: 0, count: 512)
+    GetWindowTextW(hwnd, &buffer, Int32(buffer.count))
+    let oldNatural = winTextControlNaturalSize(hwnd, text: String(decodingCString: buffer, as: UTF16.self))
+    guard winSetTextContent(hwnd: hwnd, text: text) else { return false }
+    let newNatural = winTextControlNaturalSize(hwnd, text: text)
+    if newNatural != oldNatural {
+        winPropagateNaturalSize(of: hwnd, to: newNatural)
+    }
+    return true
 }
 
 private func winApplyHook(action: Win32ExecutorAction,
@@ -654,6 +869,8 @@ private func winApplyHook(action: Win32ExecutorAction,
             return winApplySliderValueHook(action: action, performMutation: performMutation)
         case .textContent:
             return winApplyTextContentHook(action: action, performMutation: performMutation)
+        case .buttonTitle:
+            return winApplyKeepHook(action: action, performMutation: performMutation)
         case .vStackLayout:
             return winApplyVStackLayoutHook(action: action, performMutation: performMutation)
         case .zStackLayout:
@@ -735,6 +952,10 @@ private func winCollectSupportedHostedWindows(from hwnd: HWND, into result: inou
     if winSupportsNativeSlotCapture(hostedNodeKind(of: hwnd)) {
         result.append(hwnd)
     }
+    // A label described by signature has no descriptors for its HWNDs, and
+    // neither does a child host (`.childHost`), which updates itself.
+    if GetPropW(hwnd, buttonLabelBySignaturePropName) != nil { return }
+    if hostedNodeKind(of: hwnd) == .hostContainer { return }
 
     var child = GetWindow(hwnd, UINT(GW_CHILD))
     while let current = child {
@@ -760,6 +981,10 @@ private func winHostedNodeKind(for descriptorKind: Win32DescriptorKind) -> Win32
         return .text
     case .color:
         return .color
+    case .button:
+        return .button
+    case .slider:
+        return .slider
     default:
         return nil
     }
@@ -767,7 +992,7 @@ private func winHostedNodeKind(for descriptorKind: Win32DescriptorKind) -> Win32
 
 private func winSupportsNativeSlotCapture(_ kind: Win32HostedNodeKind) -> Bool {
     switch kind {
-    case .text, .color:
+    case .text, .color, .button, .slider:
         return true
     default:
         return false
@@ -791,6 +1016,20 @@ private func winUpdateIntent(old: Win32DescriptorNode,
         return .backgroundColor
     case .border:
         return .borderStyle
+    case .button:
+        // A label described by signature can't be updated in place: a
+        // different one has no intent, which the host gate rejects.
+        guard case let .button(oldButton) = old.props,
+              case let .button(newButton) = new.props,
+              oldButton.labelSignature == newButton.labelSignature else { return .none }
+        return .buttonTitle
+    case .buttonStyle, .disabled:
+        // Applied when the content is created; no in-place update yet.
+        return .none
+    case .childHost:
+        // New inputs can't be handed to the live child host; the parent
+        // rebuilds, recreating it with them.
+        return .none
     case .color:
         return .colorFill
     case .frame:
@@ -840,13 +1079,25 @@ private func winApplyCreateHook(action: Win32ExecutorAction,
 
 private func winApplyKeepHook(action: Win32ExecutorAction,
                               performMutation: Bool) -> Win32HookResult {
+    // A kept button gets its current title and action (#72); a kept slider
+    // its binding and, unless it's being dragged, its value.
+    var refreshed = true
+    let slot = action.resultingNode.nativeSlotID.flatMap { HWND(bitPattern: $0) }
+    if performMutation, case let .button(button) = action.currentDescriptor.props {
+        refreshed = slot.map { winRefreshButton($0, title: button.title, action: button.action) } ?? false
+    }
+    if performMutation, case let .slider(slider) = action.currentDescriptor.props {
+        refreshed = slot.map { winRefreshSlider($0, value: slider.value, binding: slider.binding) } ?? false
+    }
     let childResults = action.children.map { winApplyHook(action: $0, performMutation: performMutation) }
+    let isButtonTitleUpdate = action.kind == .update && action.updateIntent == .buttonTitle
     return Win32HookResult(
         identity: action.identity,
-        kind: .noOp,
+        kind: isButtonTitleUpdate ? .updated : .noOp,
+        updateIntent: isButtonTitleUpdate ? .buttonTitle : .none,
         currentDescriptor: action.currentDescriptor,
         previousDescriptor: action.previousDescriptor,
-        mutationSucceeded: childResults.allSatisfy(winHookMutationSucceeded),
+        mutationSucceeded: refreshed && childResults.allSatisfy(winHookMutationSucceeded),
         children: childResults
     )
 }
@@ -870,7 +1121,7 @@ private func winApplyTextContentHook(action: Win32ExecutorAction,
     if performMutation,
        case let .text(textDescriptor) = action.currentDescriptor.props,
        let nativeSlotID = action.resultingNode.nativeSlotID ?? action.previousNode?.nativeSlotID {
-        mutationSucceeded = winSetTextContent(nativeSlotID: nativeSlotID, text: textDescriptor.content)
+        mutationSucceeded = winUpdateTextContent(nativeSlotID: nativeSlotID, text: textDescriptor.content)
     } else if performMutation {
         mutationSucceeded = false
     }
@@ -902,7 +1153,22 @@ private func winApplyColorFillHook(action: Win32ExecutorAction,
 
 private func winApplySliderValueHook(action: Win32ExecutorAction,
                                      performMutation: Bool) -> Win32HookResult {
-    winUpdatedHookResult(action: action, intent: .sliderValue, performMutation: performMutation)
+    var mutationSucceeded = true
+    if performMutation {
+        if case let .slider(slider) = action.currentDescriptor.props,
+           let slotID = action.resultingNode.nativeSlotID ?? action.previousNode?.nativeSlotID,
+           let hwnd = HWND(bitPattern: slotID) {
+            mutationSucceeded = winRefreshSlider(hwnd, value: slider.value, binding: slider.binding)
+        } else {
+            mutationSucceeded = false
+        }
+    }
+    return winUpdatedHookResult(
+        action: action,
+        intent: .sliderValue,
+        performMutation: performMutation,
+        mutationSucceeded: mutationSucceeded
+    )
 }
 
 private func winApplySliderConfigurationHook(action: Win32ExecutorAction,

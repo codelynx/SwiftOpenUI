@@ -115,6 +115,13 @@ final class Win32LayoutParityTests: XCTestCase {
     ///   origin. Same pattern as GTK's known residual for this scenario.
     /// - `toolbar-content-layout`: HStack toolbar height differs by 7pt
     ///   (one text height delta), shifting the Divider below by 7pt.
+    /// - `scrollview-vertical-hstack-sibling`: a vertical ScrollView of
+    ///   one Text beside a flexible Color. The ScrollView hugs the text as in
+    ///   SwiftUI, so the Color starts at the text's width: DirectWrite's 35pt
+    ///   "Row" against SF's 26pt moves it 9pt right and 9pt narrower.
+    /// - `scrollview-vertical-fixed-frame`: a vertical ScrollView of one
+    ///   Text, hugging it inside a 120pt frame. Its background is as wide as
+    ///   the text: 35pt in DirectWrite against SF's 26pt.
     ///
     /// **Spacer flex distribution affected by text height:**
     /// - `unequal-flex-spacers`: 3 texts + 3 spacers. Text height diff
@@ -140,9 +147,10 @@ final class Win32LayoutParityTests: XCTestCase {
         "complex-nested",
         "sidebar-detail-split",
         "toolbar-content-layout",
-        // Spacer flex affected by text height
-        "unequal-flex-spacers",
-        // Flex algorithm mismatch
+        "scrollview-vertical-hstack-sibling",
+        "scrollview-vertical-fixed-frame",
+        // Sizes match since #131; the leaves are normalized to the "Fixed"
+        // label, which DirectWrite draws wider, so x is 5pt off.
         "mixed-fixed-flexible-hstack",
     ]
 
@@ -375,6 +383,16 @@ func captureWin32WidgetTree(
 
     // Identify the node
     let kind = hostedNodeKind(of: hwnd)
+
+    // A solid `.background(Color)` is painted by its container rather than
+    // drawn by a child window (see `solidFillBackground`), so it has no HWND
+    // of its own. Record the fill as a color leaf covering the container, as
+    // the macOS capture records its fill layer. Such a container has only
+    // the content as a child; other backgrounds are a child window already.
+    if kind == .background && children.count == 1 {
+        children.insert(LayoutNode(tag: "color:background", viewType: "Color",
+                                   x: x, y: y, width: width, height: height), at: 0)
+    }
     let isSpacer = isSpacerHwnd(hwnd)
     let tag = win32IdentifyHwnd(hwnd, kind: kind, isSpacer: isSpacer)
 

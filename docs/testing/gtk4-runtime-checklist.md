@@ -150,9 +150,9 @@ full rebuild) is viable.
 
 ## Win32 / Web (when those runtimes are available)
 
-- [ ] **Win32:** the merge badge shows the **label trigger**, but **no
-      popup opens** (known regression — view items can't use `TrackPopupMenu`;
-      the view-shaped popup is the deferred Windows rework).
+- [ ] **Win32:** clicking the merge badge opens a native popup directly
+      below it, and picking an item runs its action (PR #53; item titles are
+      text only). Checked with `ParityMenu` on Windows 11, not with the badge.
 - [ ] **Web:** the label trigger renders and the dropdown shows the item
       views with working actions.
 

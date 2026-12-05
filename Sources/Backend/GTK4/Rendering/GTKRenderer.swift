@@ -11,6 +11,10 @@ let gtkSwiftDividerMarker = "gtk-swift-divider"
 /// Marker string for backend-only layout helpers that should not be
 /// considered rendered SwiftOpenUI content by snapshot capture.
 let gtkSwiftLayoutHelperMarker = "gtk-swift-layout-helper"
+/// Marker for a widget painting a solid `.background(Color)` as its own CSS
+/// `background-color`. The fill has no widget of its own, so snapshot capture
+/// uses this to record it as a color leaf covering the widget.
+let gtkSwiftSolidBackgroundMarker = "gtk-swift-solid-background"
 
 private func gtkMarkLayoutHelper(_ widget: UnsafeMutablePointer<GtkWidget>) {
     let gobject = UnsafeMutableRawPointer(widget).assumingMemoryBound(to: GObject.self)
@@ -87,11 +91,11 @@ public func gtkRenderView<V: View>(_ view: V) -> OpaquePointer {
     // MultiChildView (TupleView4-12, Group, ForEach, etc.) — render children
     // into a vertical box.  This must come before the reactive/body checks
     // because these types have Body = Never.
-    if let multi = view as? MultiChildView {
+    if view is MultiChildView {
         let box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0)!
         gtkAppendChildrenPropagatingExpand(
             to: box,
-            widgets: multi.children.map { widgetFromOpaque(gtkRenderAnyView($0)) }
+            widgets: gtkRenderChildren(view).map(widgetFromOpaque)
         )
         return opaqueFromWidget(box)
     }
@@ -110,10 +114,11 @@ public func gtkRenderChildren<V: View>(_ view: V) -> [OpaquePointer] {
     if let multi = view as? GTKMultiChildRenderable {
         return multi.gtkRenderChildren()
     }
-    if let multi = view as? MultiChildView {
-        return multi.children.map { child in
-            func render<C: View>(_ c: C) -> OpaquePointer { gtkRenderView(c) }
-            return render(child)
+    if view is MultiChildView {
+        // Each child inside its path, so its identity survives an `if`
+        // above it showing or hiding (#173).
+        return identifiedChildren(of: view).map { child in
+            withViewPath(child.path) { gtkRenderAnyView(child.view) }
         }
     }
     return [gtkRenderView(view)]
@@ -200,14 +205,18 @@ extension EmptyView: GTKRenderable {
 
 extension Spacer: GTKRenderable, GTKDescribable {
     public func gtkDescribeNode() -> GTK4DescriptorNode {
-        GTK4DescriptorNode(kind: .spacer, typeName: "Spacer")
+        // minLength is in the props so a change to it isn't reused in place.
+        GTK4DescriptorNode(kind: .spacer, typeName: "Spacer",
+                           props: minLength.map { .spacer(GTK4SpacerDescriptor(minLength: $0)) } ?? .none)
     }
 
     public func gtkCreateWidget() -> OpaquePointer {
-        let label = gtk_label_new(nil)!
-        let gobject = UnsafeMutableRawPointer(label).assumingMemoryBound(to: GObject.self)
+        // An empty box measures 0 x 0, so the stack alone decides its length.
+        let spacer = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0)!
+        let gobject = UnsafeMutableRawPointer(spacer).assumingMemoryBound(to: GObject.self)
         g_object_set_data(gobject, gtkSwiftSpacerMarker, UnsafeMutableRawPointer(bitPattern: 1))
-        return opaqueFromWidget(label)
+        gtkSetSpacerMinLength(spacer, minLength)
+        return opaqueFromWidget(spacer)
     }
 }
 
@@ -429,14 +438,89 @@ extension Color: GTKRenderable, GTKDescribable {
     }
 }
 
+/// A button's current action. The narrow path replaces the action and title
+/// without recreating the widget; the environment stays the one the button was
+/// created in, because describing a view doesn't install its environment.
+/// Buttons are looked up by a never-reused id, so one that has been destroyed
+/// is never touched. Main thread only.
+final class GTKButtonBox {
+    /// Slot of a button that a nested stateful host owns and refreshes itself.
+    static let foreignSlotID = -1
+    private static var registry: [Int: GTKButtonBox] = [:]
+    private static var nextID = 1
+    private static let idKey = "gtk-swift-button-id"
+
+    let id: Int
+    var action: () -> Void
+    private let environment = getCurrentEnvironment()
+    private let button: UnsafeMutablePointer<GtkWidget>
+
+    init(button: UnsafeMutablePointer<GtkWidget>, action: @escaping () -> Void) {
+        id = GTKButtonBox.nextID
+        GTKButtonBox.nextID += 1
+        self.button = button
+        self.action = action
+        GTKButtonBox.registry[id] = self
+        let gobject = UnsafeMutableRawPointer(button).assumingMemoryBound(to: GObject.self)
+        g_object_set_data(gobject, GTKButtonBox.idKey, UnsafeMutableRawPointer(bitPattern: id))
+    }
+
+    static func live(_ id: Int) -> GTKButtonBox? { registry[id] }
+
+    static func id(of widget: UnsafeMutablePointer<GtkWidget>) -> Int? {
+        let gobject = UnsafeMutableRawPointer(widget).assumingMemoryBound(to: GObject.self)
+        return g_object_get_data(gobject, idKey).map { Int(bitPattern: $0) }
+    }
+
+    func widgetDestroyed() { GTKButtonBox.registry[id] = nil }
+
+    func perform() {
+        let previous = getCurrentEnvironment()
+        setCurrentEnvironment(environment)
+        defer { setCurrentEnvironment(previous) }
+        action()
+    }
+
+    func setTitle(_ title: String) {
+        let pointer = UnsafeMutableRawPointer(button).assumingMemoryBound(to: GtkButton.self)
+        if gtk_button_get_label(pointer).map({ String(cString: $0) }) != title {
+            gtk_button_set_label(pointer, title)
+        }
+    }
+}
+
 extension Button: GTKRenderable, GTKDescribable {
     public func gtkDescribeNode() -> GTK4DescriptorNode {
-        // Opaque stable leaf — Button action closures are captured at widget
-        // creation and do not need descriptor-level mutation.  Declaring a
-        // dedicated kind prevents the narrow-mutation guard from rejecting
-        // the entire tree when a Button appears alongside mutable nodes
-        // (Canvas, Text, Slider, etc.).
-        GTK4DescriptorNode(kind: .button, typeName: "Button")
+        // The title and action are refreshed in place (GTKButtonBox), so a
+        // Button never forces a full rebuild of the Text or Canvas beside it.
+        let title = (label as? Text)?.content
+        var children: [GTK4DescriptorNode] = []
+        var omittedLabel: [String] = []
+        var skipsLabelWidgets = title != nil
+        var labelHostedKinds: [GTK4HostedNodeKind] = []
+        if title == nil {
+            // A label that isn't completely described can't be updated in
+            // place. Its structure and described values are compared instead:
+            // a change rebuilds the button, and an unchanged label is kept with
+            // its action refreshed. Parts described only by structure (an icon)
+            // stay as they are. Its canvas payloads are dropped with it, as they
+            // must match descriptors.
+            let described = gtkDescribeCapturingCanvasPayloads { gtkDescribeView(label) }.descriptor
+            if described.isComplete {
+                children = [described]
+            } else {
+                omittedLabel = gtkStructure(of: described)
+                skipsLabelWidgets = gtkLabelIsComparedByValue(described)
+                labelHostedKinds = gtkHostedKinds(of: described)
+            }
+        }
+        return GTK4DescriptorNode(
+            kind: .button, typeName: "Button",
+            props: .button(GTK4ButtonDescriptor(
+                title: title, omittedLabel: omittedLabel,
+                skipsLabelWidgets: skipsLabelWidgets, labelHostedKinds: labelHostedKinds,
+                action: action)),
+            children: children)
     }
 
     public func gtkCreateWidget() -> OpaquePointer {
@@ -524,25 +608,25 @@ extension Button: GTKRenderable, GTKDescribable {
             break // default GTK button styling
         }
 
-        let boundAction = bindActionToCurrentEnvironment(action)
-        let box = Unmanaged.passRetained(ClosureBox(boundAction)).toOpaque()
+        let buttonBox = GTKButtonBox(button: button, action: action)
+        gtkMarkHostedNodeKind(button, kind: .button)
         g_signal_connect_data(
             gpointer(button),
             "clicked",
             unsafeBitCast({ (_: gpointer?, userData: gpointer?) in
-                let box = Unmanaged<ClosureBox>.fromOpaque(userData!).takeUnretainedValue()
-                box.closure()
+                Unmanaged<GTKButtonBox>.fromOpaque(userData!).takeUnretainedValue().perform()
             } as @convention(c) (gpointer?, gpointer?) -> Void, to: GCallback.self),
-            box,
+            Unmanaged.passRetained(buttonBox).toOpaque(),
             { (userData: gpointer?, _: UnsafeMutablePointer<GClosure>?) in
-                Unmanaged<ClosureBox>.fromOpaque(userData!).release()
+                let box = Unmanaged<GTKButtonBox>.fromOpaque(userData!).takeRetainedValue()
+                box.widgetDestroyed()
             },
             GConnectFlags(rawValue: 0)
         )
         // Register keyboard shortcut if present in environment
         if let ks = getCurrentEnvironment().keyboardShortcut {
             let windowID = getCurrentEnvironment().windowID
-            let actionClosure = bindActionToCurrentEnvironment(action)
+            let actionClosure = { buttonBox.perform() }
             let regID = KeyboardShortcutRegistry.shared.register(ks, windowID: windowID, action: actionClosure)
 
             // Unregister by registration ID when the button widget is destroyed
@@ -863,6 +947,10 @@ private func gtkRenderFallbackVStack(
     }
     if needsHExpand { gtk_widget_set_hexpand(box, 1) }
     if needsVExpand { gtk_widget_set_vexpand(box, 1) }
+    // SwiftUI's split (#131), as in the HStack.
+    if gtkStackNeedsSpaceDistribution(children, horizontal: false) {
+        gtkInstallStackSpaceLayout(box, horizontal: false, spacing: spacing)
+    }
     return opaqueFromWidget(box)
 }
 
@@ -911,27 +999,15 @@ private func gtkRenderSharedHStack(
     spacing: Int,
     alignment: VerticalAlignment
 ) -> OpaquePointer {
-    let wrapper = gtk_swift_fixed_new()!
-    let context = GTKLayoutMeasureContext(widgets: children)
-    let layout = computeHStackLayout(
-        subviews: children.indices.map(LayoutSubview.init(index:)),
-        context: context,
-        spacing: Double(spacing),
-        alignment: alignment
-    )
-
-    gtk_widget_set_size_request(
-        wrapper,
-        gint(layout.containerSize.width),
-        gint(layout.containerSize.height)
-    )
-
-    for (widget, placement) in zip(children, layout.childPlacements) {
+    for widget in children {
         gtk_widget_set_halign(widget, GTK_ALIGN_START)
         gtk_widget_set_valign(widget, GTK_ALIGN_START)
-        gtk_swift_fixed_put(wrapper, widget, placement.origin.x, placement.origin.y)
     }
-
+    let wrapper = gtkComputedLayoutContainer(children) { sizes in
+        let layout = computeHStackLayout(
+            childSizes: sizes, spacing: Double(spacing), alignment: alignment)
+        return (layout.containerSize, layout.childPlacements)
+    }
     return opaqueFromWidget(wrapper)
 }
 
@@ -943,12 +1019,6 @@ private func gtkRenderFallbackHStack(
     let box = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, gint(spacing))!
     var needsHExpand = false
     var needsVExpand = false
-    let hasNonSpacerHExpand = children.contains { widget in
-        let gobject = UnsafeMutableRawPointer(widget).assumingMemoryBound(to: GObject.self)
-        return g_object_get_data(gobject, gtkSwiftSpacerMarker) == nil
-            && gtk_widget_get_hexpand(widget) != 0
-    }
-
     let gtkAlign: GtkAlign
     switch alignment {
     case .top:    gtkAlign = GTK_ALIGN_START
@@ -959,12 +1029,9 @@ private func gtkRenderFallbackHStack(
     for widget in children {
         let gobject = UnsafeMutableRawPointer(widget).assumingMemoryBound(to: GObject.self)
         if g_object_get_data(gobject, gtkSwiftSpacerMarker) != nil {
-            if hasNonSpacerHExpand {
-                gtk_widget_set_size_request(widget, 8, -1)
-                gtk_widget_set_hexpand(widget, 0)
-            } else {
-                gtk_widget_set_hexpand(widget, 1)
-            }
+            // Expands, so the stack does; its length comes from the stack
+            // space layout installed below.
+            gtk_widget_set_hexpand(widget, 1)
             gtk_widget_set_vexpand(widget, 0)
         }
         if g_object_get_data(gobject, gtkSwiftDividerMarker) != nil {
@@ -984,288 +1051,15 @@ private func gtkRenderFallbackHStack(
     if needsHExpand { gtk_widget_set_hexpand(box, 1) }
     if needsVExpand { gtk_widget_set_vexpand(box, 1) }
 
-    // SwiftUI parity: 2+ flexible (hexpand, non-marker) children must split
-    // the remaining width EQUALLY. A plain GtkBox gives each child
-    // natural + equal-extra, so unequal content naturals → unequal widths.
-    // Install a custom layout that splits the remainder equally for that
-    // case; single-flexible / spacer-only layouts stay on the proven
-    // GtkBox path. See docs/proposals/gtk4-flexible-hstack-layout.md.
-    // Count only real flexible frames (non-marker hexpand), among VISIBLE
-    // children — matching the visible-child set the layout callbacks use.
-    // Spacers are deliberately excluded here (a spacer-only / single-real-
-    // flex row stays on GtkBox), even though the distribution treats a
-    // spacer as flexible once the custom layout is engaged.
-    let flexibleCount = children.filter { widget in
-        guard gtk_widget_get_visible(widget) != 0 else { return false }
-        let gobject = UnsafeMutableRawPointer(widget).assumingMemoryBound(to: GObject.self)
-        let isMarker = g_object_get_data(gobject, gtkSwiftSpacerMarker) != nil
-            || g_object_get_data(gobject, gtkSwiftDividerMarker) != nil
-        return !isMarker && gtk_widget_get_hexpand(widget) != 0
-    }.count
-    if flexibleCount >= 2 {
-        gtkInstallFlexibleHStackLayout(box, spacing: spacing, alignment: alignment)
+    // SwiftUI's split (#131): a Spacer keeps its minLength until the other
+    // flexible children are served, and there's no spacing beside it. A row
+    // with one flexible child and no Spacer stays on GtkBox, which already
+    // gives that child all the extra.
+    if gtkStackNeedsSpaceDistribution(children, horizontal: true) {
+        gtkInstallStackSpaceLayout(box, horizontal: true, spacing: spacing)
     }
 
     return opaqueFromWidget(box)
-}
-
-// MARK: - Flexible HStack equal-division layout (GtkCustomLayout)
-//
-// GtkBox distributes each child natural + equal-extra, so two
-// `.frame(maxWidth:.infinity)` children with different content widths end
-// up unequal — unlike SwiftUI, which splits the remainder equally. This
-// custom layout implements the SwiftUI split for the fallback HStack when
-// 2+ flexible children are present. See the proposal doc for the full
-// spec, the review corrections, and the test matrix.
-
-private final class HStackFlexContext {
-    let spacing: Int
-    let alignment: VerticalAlignment
-    init(spacing: Int, alignment: VerticalAlignment) {
-        self.spacing = spacing
-        self.alignment = alignment
-    }
-}
-
-private let flexHStackContextKey = "swiftopenui-flex-hstack-context"
-
-private func flexHStackContext(_ box: UnsafeMutablePointer<GtkWidget>) -> HStackFlexContext? {
-    let gobject = UnsafeMutableRawPointer(box).assumingMemoryBound(to: GObject.self)
-    guard let ptr = g_object_get_data(gobject, flexHStackContextKey) else { return nil }
-    return Unmanaged<HStackFlexContext>.fromOpaque(ptr).takeUnretainedValue()
-}
-
-private func gtkInstallFlexibleHStackLayout(
-    _ box: UnsafeMutablePointer<GtkWidget>,
-    spacing: Int,
-    alignment: VerticalAlignment
-) {
-    let ctx = HStackFlexContext(spacing: spacing, alignment: alignment)
-    let ptr = Unmanaged.passRetained(ctx).toOpaque()
-    let gobject = UnsafeMutableRawPointer(box).assumingMemoryBound(to: GObject.self)
-    g_object_set_data_full(gobject, flexHStackContextKey, ptr) { userData in
-        Unmanaged<HStackFlexContext>.fromOpaque(userData!).release()
-    }
-    let manager = gtk_swift_custom_layout_new(
-        flexHStackRequestModeCallback,
-        flexHStackMeasureCallback,
-        flexHStackAllocateCallback
-    )!
-    gtk_swift_widget_set_layout_manager(box, manager)
-}
-
-/// Visible children of `box`, in order.
-private func gtkFlexHStackVisibleChildren(
-    _ box: UnsafeMutablePointer<GtkWidget>
-) -> [UnsafeMutablePointer<GtkWidget>] {
-    var out: [UnsafeMutablePointer<GtkWidget>] = []
-    var cur = gtk_widget_get_first_child(box)
-    while let child = cur {
-        if gtk_widget_get_visible(child) != 0 { out.append(child) }
-        cur = gtk_widget_get_next_sibling(child)
-    }
-    return out
-}
-
-struct HStackAssignment {
-    let child: UnsafeMutablePointer<GtkWidget>
-    let width: Int
-}
-
-/// Splits `remainder` into equal slices across `k = mins.count` flexible
-/// children with an iterative waterfall: a child whose minimum exceeds its
-/// slice is clamped to its minimum and removed from the pool, then the rest
-/// re-divide. Never returns a negative width (terminal over-constrained
-/// case → each remaining child clamps to its minimum, may overflow/clip).
-func gtkHStackWaterfall(remainder: Int, mins: [Int]) -> [Int] {
-    let k = mins.count
-    guard k > 0 else { return [] }
-    var result = [Int](repeating: 0, count: k)
-    var active = Array(0..<k)
-    var pool = remainder
-    while !active.isEmpty {
-        let slice = pool / active.count
-        let over = active.filter { mins[$0] > slice }
-        if over.isEmpty {
-            var extra = pool - slice * active.count // >= 0
-            for i in active {
-                result[i] = slice + (extra > 0 ? 1 : 0)
-                if extra > 0 { extra -= 1 }
-            }
-            break
-        }
-        for i in over {
-            result[i] = mins[i]
-            pool -= mins[i]
-        }
-        active.removeAll { over.contains($0) }
-        if pool < 0 {
-            for i in active { result[i] = mins[i] }
-            break
-        }
-    }
-    for i in 0..<k where result[i] < 0 { result[i] = 0 }
-    return result
-}
-
-/// Assigns each visible child a width for a container width `W`. Shared by
-/// the allocate callback and `measure(VERTICAL, for_size ≥ 0)` so the two
-/// can't diverge (height-for-width correctness).
-func gtkHStackAssignWidths(
-    box: UnsafeMutablePointer<GtkWidget>,
-    totalWidth W: Int,
-    spacing s: Int
-) -> [HStackAssignment] {
-    let children = gtkFlexHStackVisibleChildren(box)
-    let n = children.count
-    guard n > 0 else { return [] }
-
-    var isFlex = [Bool](repeating: false, count: n)
-    var minW = [Int](repeating: 0, count: n)
-    var natW = [Int](repeating: 0, count: n)
-    for (i, child) in children.enumerated() {
-        var mn: gint = 0, nt: gint = 0
-        gtk_widget_measure(child, GTK_ORIENTATION_HORIZONTAL, -1, &mn, &nt, nil, nil)
-        minW[i] = Int(mn); natW[i] = Int(nt)
-        let gobject = UnsafeMutableRawPointer(child).assumingMemoryBound(to: GObject.self)
-        let isSpacer = g_object_get_data(gobject, gtkSwiftSpacerMarker) != nil
-        let isDivider = g_object_get_data(gobject, gtkSwiftDividerMarker) != nil
-        // A Spacer is *maximally* flexible (SwiftUI) — it joins the equal-
-        // split pool (its measured minimum honors any minLength). A Divider
-        // stays fixed. Otherwise flexible iff it wants to expand. (The
-        // install-time gate, separately, does NOT count spacers, so a
-        // spacer-only / single-real-flex row stays on the GtkBox path.)
-        isFlex[i] = isSpacer || (!isDivider && gtk_widget_get_hexpand(child) != 0)
-    }
-
-    let available = max(0, W - s * (n - 1))
-    let fixedIdx = (0..<n).filter { !isFlex[$0] }
-    let flexIdx = (0..<n).filter { isFlex[$0] }
-    let fixedNat = fixedIdx.reduce(0) { $0 + natW[$1] }
-    let flexMin = flexIdx.reduce(0) { $0 + minW[$1] }
-
-    var widths = [Int](repeating: 0, count: n)
-    // Normal case needs room for fixed at natural AND every flexible child's
-    // minimum; otherwise fixed children must shrink or the row overflows.
-    if available >= fixedNat + flexMin {
-        // Fixed children take natural; flexible split the remainder equally.
-        for i in fixedIdx { widths[i] = natW[i] }
-        let remainder = available - fixedNat
-        let flexWidths = gtkHStackWaterfall(remainder: remainder, mins: flexIdx.map { minW[$0] })
-        for (k, i) in flexIdx.enumerated() { widths[i] = flexWidths[k] }
-    } else {
-        // Over-constrained: shrink fixed children proportionally between
-        // their min and natural (GtkBox parity); flexible clamp to minimum.
-        for i in flexIdx { widths[i] = minW[i] }
-        let fixedMin = fixedIdx.reduce(0) { $0 + minW[$1] }
-        let fixedTarget = max(fixedMin, available - flexMin)
-        let shrinkRoom = fixedNat - fixedMin
-        let shrinkNeeded = max(0, min(shrinkRoom, fixedNat - fixedTarget))
-        // Integer largest-remainder distribution so the shrinks sum exactly
-        // to shrinkNeeded (no per-child rounding drift).
-        var shrinks = [Int](repeating: 0, count: fixedIdx.count)
-        if shrinkRoom > 0 && shrinkNeeded > 0 {
-            var fracs: [(j: Int, frac: Double)] = []
-            var assigned = 0
-            for (j, i) in fixedIdx.enumerated() {
-                let exact = Double(shrinkNeeded) * Double(natW[i] - minW[i]) / Double(shrinkRoom)
-                shrinks[j] = Int(exact)
-                assigned += shrinks[j]
-                fracs.append((j, exact - Double(shrinks[j])))
-            }
-            var residual = shrinkNeeded - assigned
-            for (j, _) in fracs.sorted(by: { $0.frac > $1.frac }) where residual > 0 {
-                if shrinks[j] < natW[fixedIdx[j]] - minW[fixedIdx[j]] {
-                    shrinks[j] += 1; residual -= 1
-                }
-            }
-        }
-        for (j, i) in fixedIdx.enumerated() { widths[i] = max(minW[i], natW[i] - shrinks[j]) }
-    }
-    return (0..<n).map { HStackAssignment(child: children[$0], width: widths[$0]) }
-}
-
-private let flexHStackRequestModeCallback: @convention(c) (
-    UnsafeMutablePointer<GtkWidget>?
-) -> GtkSizeRequestMode = { _ in GTK_SIZE_REQUEST_HEIGHT_FOR_WIDTH }
-
-private let flexHStackMeasureCallback: @convention(c) (
-    UnsafeMutablePointer<GtkWidget>?, GtkOrientation, gint,
-    UnsafeMutablePointer<gint>?, UnsafeMutablePointer<gint>?,
-    UnsafeMutablePointer<gint>?, UnsafeMutablePointer<gint>?
-) -> Void = { widget, orientation, forSize, minOut, natOut, minBase, natBase in
-    minBase?.pointee = -1
-    natBase?.pointee = -1
-    guard let box = widget else { return }
-    let spacing = flexHStackContext(box)?.spacing ?? 0
-    let children = gtkFlexHStackVisibleChildren(box)
-    let n = children.count
-
-    if orientation == GTK_ORIENTATION_HORIZONTAL {
-        var minSum = 0, natSum = 0
-        for child in children {
-            var mn: gint = 0, nt: gint = 0
-            gtk_widget_measure(child, GTK_ORIENTATION_HORIZONTAL, -1, &mn, &nt, nil, nil)
-            minSum += Int(mn); natSum += Int(nt)
-        }
-        if n > 1 { minSum += spacing * (n - 1); natSum += spacing * (n - 1) }
-        minOut?.pointee = gint(minSum)
-        natOut?.pointee = gint(natSum)
-        return
-    }
-
-    // Vertical is height-for-width: measure each child's height at its
-    // ASSIGNED width (not natural) when for_size is known, else at natural.
-    var maxMin = 0, maxNat = 0
-    if forSize < 0 {
-        for child in children {
-            var mn: gint = 0, nt: gint = 0
-            gtk_widget_measure(child, GTK_ORIENTATION_VERTICAL, -1, &mn, &nt, nil, nil)
-            maxMin = max(maxMin, Int(mn)); maxNat = max(maxNat, Int(nt))
-        }
-    } else {
-        for a in gtkHStackAssignWidths(box: box, totalWidth: Int(forSize), spacing: spacing) {
-            var mn: gint = 0, nt: gint = 0
-            gtk_widget_measure(a.child, GTK_ORIENTATION_VERTICAL, gint(a.width), &mn, &nt, nil, nil)
-            maxMin = max(maxMin, Int(mn)); maxNat = max(maxNat, Int(nt))
-        }
-    }
-    minOut?.pointee = gint(maxMin)
-    natOut?.pointee = gint(maxNat)
-}
-
-private let flexHStackAllocateCallback: @convention(c) (
-    UnsafeMutablePointer<GtkWidget>?, gint, gint, gint
-) -> Void = { widget, width, height, _ in
-    guard let box = widget else { return }
-    let ctx = flexHStackContext(box)
-    let spacing = ctx?.spacing ?? 0
-    let alignment = ctx?.alignment ?? .center
-    let W = Int(width), H = Int(height)
-    let assignments = gtkHStackAssignWidths(box: box, totalWidth: W, spacing: spacing)
-    guard !assignments.isEmpty else { return }
-    let rtl = gtk_widget_get_direction(box) == GTK_TEXT_DIR_RTL
-
-    var x = 0
-    for a in assignments {
-        var mnH: gint = 0, ntH: gint = 0
-        gtk_widget_measure(a.child, GTK_ORIENTATION_VERTICAL, gint(a.width), &mnH, &ntH, nil, nil)
-        let vexpand = gtk_widget_get_vexpand(a.child) != 0
-        let childH = vexpand ? H : min(Int(ntH), H)
-        let y: Int
-        if vexpand {
-            y = 0
-        } else {
-            switch alignment {
-            case .top: y = 0
-            case .center: y = max(0, (H - childH) / 2)
-            case .bottom: y = max(0, H - childH)
-            }
-        }
-        let ax = rtl ? (W - x - a.width) : x
-        gtk_swift_allocate_child(a.child, gint(ax), gint(y), gint(a.width), gint(childH), -1)
-        x += a.width + spacing
-    }
 }
 
 extension ZStack: GTKRenderable, GTKDescribable {
@@ -1310,26 +1104,14 @@ private func gtkRenderSharedZStack(
     _ children: [UnsafeMutablePointer<GtkWidget>],
     alignment: Alignment
 ) -> OpaquePointer {
-    let wrapper = gtk_swift_fixed_new()!
-    let context = GTKLayoutMeasureContext(widgets: children)
-    let layout = computeZStackLayout(
-        subviews: children.indices.map(LayoutSubview.init(index:)),
-        context: context,
-        alignment: alignment
-    )
-
-    gtk_widget_set_size_request(
-        wrapper,
-        gint(layout.containerSize.width),
-        gint(layout.containerSize.height)
-    )
-
-    for (widget, placement) in zip(children, layout.childPlacements) {
+    for widget in children {
         gtk_widget_set_halign(widget, GTK_ALIGN_START)
         gtk_widget_set_valign(widget, GTK_ALIGN_START)
-        gtk_swift_fixed_put(wrapper, widget, placement.origin.x, placement.origin.y)
     }
-
+    let wrapper = gtkComputedLayoutContainer(children) { sizes in
+        let layout = computeZStackLayout(childSizes: sizes, alignment: alignment)
+        return (layout.containerSize, layout.childPlacements)
+    }
     return opaqueFromWidget(wrapper)
 }
 
@@ -1385,7 +1167,11 @@ extension ForEach: GTKRenderable {
         let box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0)!
         gtkAppendChildrenPropagatingExpand(
             to: box,
-            widgets: data.map { widgetFromOpaque(gtkRenderView(content($0))) }
+            widgets: data.map { item in
+                withViewPathComponent(.element(AnyHashable(item[keyPath: id]))) {
+                    widgetFromOpaque(gtkRenderView(content(item)))
+                }
+            }
         )
         return opaqueFromWidget(box)
     }
@@ -1400,8 +1186,10 @@ extension AnyView: GTKRenderable {
 extension _ConditionalView: GTKRenderable {
     public func gtkCreateWidget() -> OpaquePointer {
         switch self {
-        case .trueContent(let view): return gtkRenderView(view)
-        case .falseContent(let view): return gtkRenderView(view)
+        case .trueContent(let view):
+            return withViewPathComponent(.branch(0)) { gtkRenderView(view) }
+        case .falseContent(let view):
+            return withViewPathComponent(.branch(1)) { gtkRenderView(view) }
         }
     }
 }
@@ -1409,7 +1197,8 @@ extension _ConditionalView: GTKRenderable {
 extension Optional: GTKRenderable where Wrapped: View {
     public func gtkCreateWidget() -> OpaquePointer {
         switch self {
-        case .some(let view): return gtkRenderView(view)
+        case .some(let view):
+            return withViewPathComponent(.branch(0)) { gtkRenderView(view) }
         case .none: return opaqueFromWidget(gtk_box_new(GTK_ORIENTATION_VERTICAL, 0)!)
         }
     }
@@ -1443,6 +1232,7 @@ extension PaddedView: GTKRenderable, GTKDescribable {
         if gtk_widget_get_hexpand(child) != 0 { gtk_widget_set_hexpand(wrapper, 1) }
         if gtk_widget_get_vexpand(child) != 0 { gtk_widget_set_vexpand(wrapper, 1) }
         gtkMarkHostedNodeKind(wrapper, kind: .padding)
+        gtkMarkLayoutTraitsPassthrough(wrapper)
         gtk_box_append(boxPointer(wrapper), child)
         return opaqueFromWidget(wrapper)
     }
@@ -1526,13 +1316,23 @@ extension FrameView: GTKRenderable, GTKDescribable {
 
     public func gtkCreateWidget() -> OpaquePointer {
         let child = widgetFromOpaque(gtkRenderView(content))
+        let widget = gtkFrameWidget(around: child)
+        // A frame sets its own size, so only the content's priority passes
+        // through it to a stack (#142).
+        if widgetFromOpaque(widget) != child {
+            gtkMarkLayoutTraitsPassthrough(widgetFromOpaque(widget), .priority)
+        }
+        return widget
+    }
+
+    private func gtkFrameWidget(around child: UnsafeMutablePointer<GtkWidget>) -> OpaquePointer {
         let childExpH = gtk_widget_get_hexpand(child) != 0
         let childExpV = gtk_widget_get_vexpand(child) != 0
 
         // Detect when the frame constrains one axis but the child wants to
-        // expand on the unconstrained axis.  GtkFixed positions children at
-        // fixed coordinates computed at creation time, so it can't propagate
-        // the parent's allocation to the child.  Use a plain GtkBox wrapper
+        // expand on the unconstrained axis.  The general-case wrapper places
+        // its child by the frame's own size, so it can't pass on extra space
+        // the parent allocates.  Use a plain GtkBox wrapper
         // in these cases so GTK's expand/fill system handles the flexible axis.
         let heightFree = height == nil && minHeight == nil && maxHeight == nil
         let widthFree  = width == nil && minWidth == nil && (maxWidth == nil || maxWidth == .infinity)
@@ -1546,6 +1346,22 @@ extension FrameView: GTKRenderable, GTKDescribable {
                 (maxHeight != nil && maxHeight == .infinity)
                 || (maxHeight == nil && childExpV)
             )
+
+        // A finite maxWidth/maxHeight around expanding content, with nothing
+        // else set: flexible up to the cap, as in SwiftUI (#131).
+        let capsWidth = width == nil && minWidth == nil && childExpH
+            && maxWidth.map { $0.isFinite } == true
+        let capsHeight = height == nil && minHeight == nil && childExpV
+            && maxHeight.map { $0.isFinite } == true
+        let widthUnset = width == nil && minWidth == nil && maxWidth == nil
+        let heightUnset = height == nil && minHeight == nil && maxHeight == nil
+        if (capsWidth || capsHeight) && (capsWidth || widthUnset) && (capsHeight || heightUnset) {
+            return opaqueFromWidget(gtkCappedFlexibleFrame(
+                child: child,
+                maxWidth: capsWidth ? maxWidth.map { Int(gtkPixelSize($0)) } : nil,
+                maxHeight: capsHeight ? maxHeight.map { Int(gtkPixelSize($0)) } : nil,
+                alignment: alignment))
+        }
 
         if widthMayGrowWithParent || heightMayGrowWithParent {
             return gtkFrameParentFlexibleAxes(
@@ -1567,60 +1383,45 @@ extension FrameView: GTKRenderable, GTKDescribable {
                                         constrainedWidth: false)
         }
 
-        // General case: use GtkFixed for alignment positioning.
-        let wrapper = gtk_swift_fixed_new()!
-        let naturalSize = gtkMeasureWidgetNaturalSize(child)
-        let layout = computeFrameLayout(
-            childNaturalSize: naturalSize,
-            width: width,
-            height: height,
-            minWidth: minWidth,
-            minHeight: minHeight,
-            maxWidth: maxWidth,
-            maxHeight: maxHeight,
-            alignment: alignment,
-            expandsToFillWidth: childExpH,
-            expandsToFillHeight: childExpV
-        )
-        let clampsChild =
-            layout.childPlacement.size.width < naturalSize.width
-            || layout.childPlacement.size.height < naturalSize.height
-        let slot: UnsafeMutablePointer<GtkWidget> = clampsChild
-            ? gtk_swift_scrolled_window_new()!
-            : gtk_box_new(GTK_ORIENTATION_VERTICAL, 0)!
-
+        // General case: place the child by the frame's alignment. A child
+        // larger than the frame keeps at least its minimum size in a slot of
+        // the frame's size, and is clipped; whether it is, is decided on
+        // every allocation (see gtkScheduleFrameSlotChange).
         // Expanding children should fill the slot; non-expanding ones
-        // are positioned by GtkFixed placement math.
+        // are positioned by the frame's placement. The slot fills the size it
+        // is allocated, which is the placement's.
         gtk_widget_set_halign(child, childExpH ? GTK_ALIGN_FILL : GTK_ALIGN_START)
         gtk_widget_set_valign(child, childExpV ? GTK_ALIGN_FILL : GTK_ALIGN_START)
-        gtk_widget_set_halign(slot, GTK_ALIGN_START)
-        gtk_widget_set_valign(slot, GTK_ALIGN_START)
-        if clampsChild {
-            gtk_widget_set_overflow(wrapper, GTK_OVERFLOW_HIDDEN)
-            if childExpH || childExpV {
-                gtk_widget_set_size_request(
-                    child,
-                    childExpH ? gint(layout.childPlacement.size.width) : -1,
-                    childExpV ? gint(layout.childPlacement.size.height) : -1
-                )
-            }
-            gtk_swift_scrolled_window_configure_clip(
-                slot,
-                gint(layout.childPlacement.size.width),
-                gint(layout.childPlacement.size.height)
-            )
-            gtk_swift_scrolled_window_set_child(slot, child)
+        let place: ([ViewSize]) -> GTKComputedPlacement = { [width, height, minWidth, minHeight,
+                                                             maxWidth, maxHeight, alignment] sizes in
+            let layout = computeFrameLayout(
+                childNaturalSize: sizes[0],
+                width: width, height: height,
+                minWidth: minWidth, minHeight: minHeight,
+                maxWidth: maxWidth, maxHeight: maxHeight,
+                alignment: alignment,
+                expandsToFillWidth: childExpH, expandsToFillHeight: childExpV)
+            return (layout.containerSize, [layout.childPlacement])
         }
-        gtk_widget_set_size_request(
-            slot,
-            gtkPixelSize(layout.childPlacement.size.width),
-            gtkPixelSize(layout.childPlacement.size.height)
-        )
-        gtk_widget_set_size_request(
-            wrapper,
-            gtkPixelSize(layout.containerSize.width),
-            gtkPixelSize(layout.containerSize.height)
-        )
+        let naturalSize = [gtkMeasureWidgetNaturalSize(child)]
+        let initial = place(naturalSize)
+        let clipSize = [gtkPixelSize(initial.placements[0].size.width),
+                        gtkPixelSize(initial.placements[0].size.height)]
+        let clips = zip(clipSize, [gtkPixelSize(naturalSize[0].width),
+                                   gtkPixelSize(naturalSize[0].height)]).contains { $0 < $1 }
+        let slot: UnsafeMutablePointer<GtkWidget>
+        if clips {
+            slot = gtk_swift_clip_window_new(child, clipSize[0], clipSize[1])
+        } else {
+            slot = gtkFrameSlot()
+            gtk_box_append(boxPointer(slot), child)
+        }
+        let wrapper = gtkComputedLayoutContainer(
+            [slot], pixelSize: gtkPixelSize, frameContent: child,
+            clipSize: clips ? clipSize : nil, place: place)
+        if clips {
+            gtk_widget_set_overflow(wrapper, GTK_OVERFLOW_HIDDEN)
+        }
 
         if width != nil {
             gtk_widget_set_hexpand(wrapper, 0)
@@ -1643,49 +1444,20 @@ extension FrameView: GTKRenderable, GTKDescribable {
         if height == nil && maxHeight == nil && gtk_widget_get_vexpand(child) != 0 {
             gtk_widget_set_vexpand(wrapper, 1)
         }
-        if !clampsChild {
-            gtk_box_append(boxPointer(slot), child)
-        }
-        gtk_swift_fixed_put(
-            wrapper,
-            slot,
-            layout.childPlacement.origin.x,
-            layout.childPlacement.origin.y
-        )
-        gtk_swift_fixed_move(
-            wrapper,
-            slot,
-            layout.childPlacement.origin.x,
-            layout.childPlacement.origin.y
-        )
         return opaqueFromWidget(wrapper)
     }
 
     /// Build a frame wrapper for cases where the parent may later allocate
     /// extra space on one or both axes (`maxWidth/maxHeight == .infinity`),
-    /// but the child itself does not expand on that axis. GtkFixed computes
-    /// placement once at creation time, so it cannot recenter/realign the
-    /// child when the wrapper grows later. A GtkBox-based wrapper keeps the
+    /// but the child itself does not expand on that axis. The general-case
+    /// wrapper places its child by the frame's own size, so it cannot
+    /// realign the child when the wrapper grows. A GtkBox-based wrapper keeps the
     /// child aligned inside the live parent allocation.
     private func gtkFrameParentFlexibleAxes(
         child: UnsafeMutablePointer<GtkWidget>,
         childExpH: Bool,
         childExpV: Bool
     ) -> OpaquePointer {
-        let naturalSize = gtkMeasureWidgetNaturalSize(child)
-        let layout = computeFrameLayout(
-            childNaturalSize: naturalSize,
-            width: width,
-            height: height,
-            minWidth: minWidth,
-            minHeight: minHeight,
-            maxWidth: maxWidth,
-            maxHeight: maxHeight,
-            alignment: alignment,
-            expandsToFillWidth: childExpH,
-            expandsToFillHeight: childExpV
-        )
-
         let wrapper = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0)!
         gtkMarkLayoutTransparent(wrapper, content: child)
 
@@ -1700,8 +1472,21 @@ extension FrameView: GTKRenderable, GTKDescribable {
                 || (maxHeight == nil && childExpV)
             )
 
-        let requestWidth = widthMayGrowWithParent ? -1 : gtkPixelSize(layout.containerSize.width)
-        let requestHeight = heightMayGrowWithParent ? -1 : gtkPixelSize(layout.containerSize.height)
+        // Only the size the frame itself sets is requested: its layout for
+        // an empty child. The box measures the child, and a request that
+        // included it would keep the child's old size after it changes (#62).
+        let frameOnly = computeFrameLayout(
+            childNaturalSize: ViewSize(width: 0, height: 0),
+            width: width, height: height,
+            minWidth: minWidth, minHeight: minHeight,
+            maxWidth: maxWidth, maxHeight: maxHeight,
+            alignment: alignment,
+            expandsToFillWidth: false, expandsToFillHeight: false
+        ).containerSize
+        let requestWidth = widthMayGrowWithParent || frameOnly.width <= 0
+            ? -1 : gtkPixelSize(frameOnly.width)
+        let requestHeight = heightMayGrowWithParent || frameOnly.height <= 0
+            ? -1 : gtkPixelSize(frameOnly.height)
         gtk_widget_set_size_request(wrapper, requestWidth, requestHeight)
         if widthMayGrowWithParent {
             gtk_widget_set_hexpand(wrapper, 1)
@@ -1739,6 +1524,23 @@ extension FrameView: GTKRenderable, GTKDescribable {
         if childExpH || childFillsWidthAsLabel {
             horizontalAlign = GTK_ALIGN_FILL
             gtk_widget_set_hexpand(child, 1)
+            if childFillsWidthAsLabel {
+                // The label now spans the whole frame, so the frame's
+                // alignment has to move into the label's own xalign —
+                // otherwise Text's default xalign 0 left-aligns it where
+                // SwiftUI would place the single line per `alignment`
+                // (`.center` by default).
+                let xalign: Float
+                switch alignment {
+                case .topLeading, .leading, .bottomLeading:
+                    xalign = 0
+                case .top, .center, .bottom:
+                    xalign = 0.5
+                case .topTrailing, .trailing, .bottomTrailing:
+                    xalign = 1
+                }
+                gtk_swift_label_set_xalign(child, xalign)
+            }
         } else {
             switch alignment {
             case .topLeading, .leading, .bottomLeading:
@@ -1815,9 +1617,9 @@ extension FrameView: GTKRenderable, GTKDescribable {
         return opaqueFromWidget(wrapper)
     }
 
-    /// Build a frame wrapper using GtkBox instead of GtkFixed, for frames
-    /// that constrain one axis while the child expands on the other.
-    /// GtkFixed can't propagate allocation to children, so we let GTK's
+    /// Build a frame wrapper using GtkBox instead of the general-case wrapper,
+    /// for frames that constrain one axis while the child expands on the
+    /// other. That wrapper doesn't pass on the parent's allocation, so we let GTK's
     /// expand/fill system handle the flexible axis naturally.
     private func gtkFrameFlexibleAxis(
         child: UnsafeMutablePointer<GtkWidget>,
@@ -1863,6 +1665,235 @@ extension FrameView: GTKRenderable, GTKDescribable {
 
         return opaqueFromWidget(wrapper)
     }
+}
+
+// MARK: - Computed layout container
+//
+// HStack, ZStack and frames place their children with the shared layout
+// functions. The placement is recomputed whenever GTK measures or allocates
+// the container, so it follows a child whose size changes in place (#62).
+// It reproduces GtkFixed, which these containers used before: fractional
+// origins, and each child allocated at its minimum size.
+
+typealias GTKComputedPlacement = (container: ViewSize, placements: [LayoutPlacement])
+
+private final class GTKComputedLayoutContext {
+    let place: ([ViewSize]) -> GTKComputedPlacement
+    let pixelSize: (Double) -> gint
+    /// A frame's content. The frame's one child is a slot holding it, which
+    /// is allocated at least at its placement's size, not only at its
+    /// minimum. Content larger than the placement is clipped.
+    let frameContent: UnsafeMutablePointer<GtkWidget>?
+    /// The size a frame's slot clips its content to; nil while it doesn't.
+    var clipSize: [gint]?
+    var slotChangePending = false
+    init(place: @escaping ([ViewSize]) -> GTKComputedPlacement,
+         pixelSize: @escaping (Double) -> gint,
+         frameContent: UnsafeMutablePointer<GtkWidget>?,
+         clipSize: [gint]?) {
+        self.place = place
+        self.pixelSize = pixelSize
+        self.frameContent = frameContent
+        self.clipSize = clipSize
+    }
+
+    /// The clip size a frame needs for `sizes` and `result`; nil if none.
+    func neededClipSize(_ sizes: [ViewSize], _ result: GTKComputedPlacement) -> [gint]? {
+        guard let size = sizes.first, let placement = result.placements.first else { return nil }
+        let placed = [pixelSize(placement.size.width), pixelSize(placement.size.height)]
+        let natural = [pixelSize(size.width), pixelSize(size.height)]
+        return zip(placed, natural).contains { $0 < $1 } ? placed : nil
+    }
+}
+
+private let gtkComputedLayoutContextKey = "swiftopenui-computed-layout"
+
+/// A container for `children` laid out by `place`, which gets each child's
+/// natural size, in order.
+private func gtkComputedLayoutContainer(
+    _ children: [UnsafeMutablePointer<GtkWidget>],
+    pixelSize: @escaping (Double) -> gint = { gint($0) },
+    frameContent: UnsafeMutablePointer<GtkWidget>? = nil,
+    clipSize: [gint]? = nil,
+    place: @escaping ([ViewSize]) -> GTKComputedPlacement
+) -> UnsafeMutablePointer<GtkWidget> {
+    let wrapper = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0)!
+    for child in children { gtk_box_append(boxPointer(wrapper), child) }
+    let context = GTKComputedLayoutContext(
+        place: place, pixelSize: pixelSize, frameContent: frameContent, clipSize: clipSize)
+    let gobject = UnsafeMutableRawPointer(wrapper).assumingMemoryBound(to: GObject.self)
+    g_object_set_data_full(gobject, gtkComputedLayoutContextKey,
+                           Unmanaged.passRetained(context).toOpaque()) { data in
+        Unmanaged<GTKComputedLayoutContext>.fromOpaque(data!).release()
+    }
+    let manager = gtk_swift_custom_layout_new(
+        gtkConstantSizeRequestMode, gtkComputedLayoutMeasure, gtkComputedLayoutAllocate)!
+    gtk_swift_widget_set_layout_manager(wrapper, manager)
+    return wrapper
+}
+
+/// Sizes don't depend on the other axis, as with GtkFixed.
+private let gtkConstantSizeRequestMode: @convention(c) (
+    UnsafeMutablePointer<GtkWidget>?
+) -> GtkSizeRequestMode = { _ in GTK_SIZE_REQUEST_CONSTANT_SIZE }
+
+/// A frame's slot: it can be allocated any size, and gives its child at least
+/// the child's minimum size.
+private func gtkFrameSlot() -> UnsafeMutablePointer<GtkWidget> {
+    let slot = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0)!
+    let manager = gtk_swift_custom_layout_new(
+        gtkConstantSizeRequestMode, gtkFrameSlotMeasure, gtkFrameSlotAllocate)!
+    gtk_swift_widget_set_layout_manager(slot, manager)
+    return slot
+}
+
+private let gtkFrameSlotMeasure: @convention(c) (
+    UnsafeMutablePointer<GtkWidget>?, GtkOrientation, gint,
+    UnsafeMutablePointer<gint>?, UnsafeMutablePointer<gint>?,
+    UnsafeMutablePointer<gint>?, UnsafeMutablePointer<gint>?
+) -> Void = { widget, orientation, _, minimum, natural, minimumBaseline, naturalBaseline in
+    minimumBaseline?.pointee = -1
+    naturalBaseline?.pointee = -1
+    minimum?.pointee = 0
+    natural?.pointee = 0
+    guard let child = widget.flatMap(gtk_widget_get_first_child) else { return }
+    var childMinimum: gint = 0, childNatural: gint = 0
+    gtk_widget_measure(child, orientation, -1, &childMinimum, &childNatural, nil, nil)
+    natural?.pointee = max(childMinimum, childNatural)
+}
+
+private let gtkFrameSlotAllocate: @convention(c) (
+    UnsafeMutablePointer<GtkWidget>?, gint, gint, gint
+) -> Void = { widget, width, height, _ in
+    guard let child = widget.flatMap(gtk_widget_get_first_child) else { return }
+    var minimumWidth: gint = 0, minimumHeight: gint = 0
+    gtk_swift_widget_get_minimum_size(child, &minimumWidth, &minimumHeight)
+    gtk_swift_allocate_child(child, 0, 0, max(width, minimumWidth), max(height, minimumHeight), -1)
+}
+
+private func gtkComputedLayoutChildren(
+    _ widget: UnsafeMutablePointer<GtkWidget>
+) -> [UnsafeMutablePointer<GtkWidget>] {
+    var children: [UnsafeMutablePointer<GtkWidget>] = []
+    var child = gtk_widget_get_first_child(widget)
+    while let current = child {
+        // As GtkFixed and GtkBox do: hidden children and popovers (a context
+        // menu's, attached to the container) aren't laid out.
+        if gtk_widget_should_layout(current) != 0 { children.append(current) }
+        child = gtk_widget_get_next_sibling(current)
+    }
+    return children
+}
+
+private func gtkComputedLayout(
+    _ widget: UnsafeMutablePointer<GtkWidget>
+) -> (context: GTKComputedLayoutContext, children: [UnsafeMutablePointer<GtkWidget>],
+      sizes: [ViewSize], result: GTKComputedPlacement)? {
+    let gobject = UnsafeMutableRawPointer(widget).assumingMemoryBound(to: GObject.self)
+    guard let data = g_object_get_data(gobject, gtkComputedLayoutContextKey) else { return nil }
+    let context = Unmanaged<GTKComputedLayoutContext>.fromOpaque(data).takeUnretainedValue()
+    let children = gtkComputedLayoutChildren(widget)
+    // A frame is laid out from its content, not from the slot, whose own size
+    // is the clip size while it clips.
+    let sizes = context.frameContent.map { [gtkMeasureWidgetNaturalSize($0)] }
+        ?? children.map(gtkMeasureWidgetNaturalSize)
+    return (context, children, sizes, context.place(sizes))
+}
+
+private let gtkComputedLayoutMeasure: @convention(c) (
+    UnsafeMutablePointer<GtkWidget>?, GtkOrientation, gint,
+    UnsafeMutablePointer<gint>?, UnsafeMutablePointer<gint>?,
+    UnsafeMutablePointer<gint>?, UnsafeMutablePointer<gint>?
+) -> Void = { widget, orientation, _, minimum, natural, minimumBaseline, naturalBaseline in
+    minimumBaseline?.pointee = -1
+    naturalBaseline?.pointee = -1
+    guard let widget, let (context, _, _, result) = gtkComputedLayout(widget) else { return }
+    let size = context.pixelSize(orientation == GTK_ORIENTATION_HORIZONTAL
+        ? result.container.width : result.container.height)
+    minimum?.pointee = size
+    natural?.pointee = size
+}
+
+private let gtkComputedLayoutAllocate: @convention(c) (
+    UnsafeMutablePointer<GtkWidget>?, gint, gint, gint
+) -> Void = { widget, _, _, _ in
+    guard let widget, let (context, children, sizes, result) = gtkComputedLayout(widget) else { return }
+    if context.frameContent != nil {
+        let clipSize = context.neededClipSize(sizes, result)
+        let overflow = clipSize != nil ? GTK_OVERFLOW_HIDDEN : GTK_OVERFLOW_VISIBLE
+        if gtk_widget_get_overflow(widget) != overflow { gtk_widget_set_overflow(widget, overflow) }
+        if clipSize != context.clipSize { gtkScheduleFrameSlotChange(widget, context) }
+    }
+    for (child, placement) in zip(children, result.placements) {
+        var width: gint = 0, height: gint = 0
+        gtk_swift_widget_get_minimum_size(child, &width, &height)
+        if context.frameContent != nil {
+            width = max(width, context.pixelSize(placement.size.width))
+            height = max(height, context.pixelSize(placement.size.height))
+        }
+        gtk_swift_allocate_child_at(child, placement.origin.x, placement.origin.y, width, height)
+    }
+}
+
+/// A frame's slot is a scrolled window while it clips, so keyboard focus
+/// moving to a clipped control scrolls it into view, and a plain slot
+/// otherwise, which doesn't clip drawing past it (a stroke, an offset).
+/// Widgets can't be moved during allocation, so the change waits for idle;
+/// the wrapper's clipping already changed.
+private func gtkScheduleFrameSlotChange(
+    _ wrapper: UnsafeMutablePointer<GtkWidget>,
+    _ context: GTKComputedLayoutContext
+) {
+    guard !context.slotChangePending else { return }
+    context.slotChangePending = true
+    g_object_ref(gpointer(wrapper))
+    g_idle_add({ data -> gboolean in
+        guard let data else { return 0 }
+        let wrapper = data.assumingMemoryBound(to: GtkWidget.self)
+        gtkChangeFrameSlot(wrapper)
+        g_object_unref(data)
+        return 0  // G_SOURCE_REMOVE
+    }, UnsafeMutableRawPointer(wrapper))
+}
+
+private func gtkChangeFrameSlot(_ wrapper: UnsafeMutablePointer<GtkWidget>) {
+    guard let (context, children, sizes, result) = gtkComputedLayout(wrapper),
+          let content = context.frameContent,
+          let oldSlot = children.first else { return }
+    context.slotChangePending = false
+    let clipSize = context.neededClipSize(sizes, result)
+    guard clipSize != context.clipSize else { return }
+    if let clipSize, context.clipSize != nil {
+        // Still clipping, at another size: resize the scrolled window in
+        // place, which keeps its scroll position and its content.
+        gtk_swift_scrolled_window_configure_clip(oldSlot, clipSize[0], clipSize[1])
+        context.clipSize = clipSize
+        gtk_widget_queue_resize(wrapper)
+        return
+    }
+    let focus = gtk_swift_root_focus(wrapper)
+    let focusInContent = focus.map { $0 == content || gtk_widget_is_ancestor($0, content) != 0 } ?? false
+    g_object_ref(gpointer(content))
+    gtk_swift_detach_child(content)
+    // The new slot takes the old one's place among the wrapper's children,
+    // which can include a popover.
+    let previous = gtk_widget_get_prev_sibling(oldSlot)
+    gtk_box_remove(boxPointer(wrapper), oldSlot)
+    let slot: UnsafeMutablePointer<GtkWidget>
+    if let clipSize {
+        slot = gtk_swift_clip_window_new(content, clipSize[0], clipSize[1])
+    } else {
+        slot = gtkFrameSlot()
+        gtk_box_append(boxPointer(slot), content)
+    }
+    gtk_box_insert_child_after(boxPointer(wrapper), slot, previous)
+    g_object_unref(gpointer(content))
+    context.clipSize = clipSize
+    gtk_widget_queue_resize(wrapper)
+    if focusInContent, let focus { _ = gtk_widget_grab_focus(focus) }
+    // A viewport scrolls to a control focused inside it, but only once it
+    // has been laid out: reveal whatever has focus then.
+    if clipSize != nil { gtk_swift_clip_window_reveal_focus(slot) }
 }
 
 private func gtkMeasureWidgetNaturalSize(_ widget: UnsafeMutablePointer<GtkWidget>) -> ViewSize {
@@ -1925,6 +1956,12 @@ extension BackgroundView: GTKRenderable, GTKDescribable {
         if let color = background as? Color {
             let widget = widgetFromOpaque(gtkRenderView(content))
             applyCSSToWidget(widget, properties: "background-color: \(color.hex);")
+            // A color change takes the full rebuild (`.backgroundColor` isn't
+            // a narrow intent), so this marker is never left stale.
+            if color.alpha > 0 {
+                let gobject = UnsafeMutableRawPointer(widget).assumingMemoryBound(to: GObject.self)
+                g_object_set_data(gobject, gtkSwiftSolidBackgroundMarker, UnsafeMutableRawPointer(bitPattern: 1))
+            }
             return opaqueFromWidget(widget)
         }
 
@@ -2011,6 +2048,7 @@ private func gtkRenderFilledShapeBackground(
         )
     }
     applyCSSToWidget(wrapper, properties: css)
+    gtkMarkLayoutTraitsPassthrough(wrapper)
     gtk_box_append(boxPointer(wrapper), contentWidget)
     return opaqueFromWidget(wrapper)
 }
@@ -2500,7 +2538,9 @@ extension TextCaseView: GTKRenderable {
 
 extension IdView: GTKRenderable {
     public func gtkCreateWidget() -> OpaquePointer {
-        let widget = widgetFromOpaque(gtkRenderView(content))
+        let widget = widgetFromOpaque(withViewPathComponent(.explicit(AnyHashable(id))) {
+            gtkRenderView(content)
+        })
         registerViewID(id, element: widget)
         return opaqueFromWidget(widget)
     }
@@ -2622,11 +2662,22 @@ extension PositionView: GTKRenderable {
     }
 }
 
-extension LayoutPriorityView: GTKRenderable {
+extension LayoutPriorityView: GTKRenderable, GTKDescribable {
+    public func gtkDescribeNode() -> GTK4DescriptorNode {
+        // Described, so the content's own updates can still take the narrow
+        // path; a changed priority plans an .update, which the narrow-path
+        // gate refuses, so the full rebuild records the new value.
+        GTK4DescriptorNode(
+            kind: .widgetProperty, typeName: "LayoutPriorityView",
+            props: .widgetProperty(GTK4WidgetPropertyDescriptor(value: .layoutPriority(priority))),
+            children: [gtkDescribeView(content)])
+    }
+
     public func gtkCreateWidget() -> OpaquePointer {
-        // Priority value stored on the modifier — backends can read it
-        // during stack layout. For now, pass through content unchanged.
-        gtkRenderView(content)
+        // Recorded on the content's widget for the stack's split (#131).
+        let widget = widgetFromOpaque(gtkRenderView(content))
+        gtkSetLayoutPriority(widget, priority)
+        return opaqueFromWidget(widget)
     }
 }
 
@@ -2888,6 +2939,39 @@ extension LongPressGestureView: GTKRenderable {
     }
 }
 
+/// Tell the view hosts when `gesture` starts and stops dragging.
+/// "end" and "cancel" both stop it, and so does the gesture's destruction, so
+/// a drag whose widget goes away mid-sequence can't stay registered.
+private func gtkTrackDrag(_ gesture: OpaquePointer, state: GTKDragState) {
+    typealias Handler = @convention(c) (gpointer?, gpointer?, gpointer?) -> Void
+    let begin: Handler = { gesture, _, _ in
+        guard let gesture, let id = gtkDragID(gesture),
+              let widget = gtk_event_controller_get_widget(OpaquePointer(gesture)) else { return }
+        GTKViewHost.beginDrag(id, widget: widget)
+    }
+    let end: Handler = { gesture, _, _ in
+        guard let gesture, let id = gtkDragID(gesture) else { return }
+        GTKViewHost.endDrag(id)
+    }
+    let gobject = UnsafeMutableRawPointer(gesture).assumingMemoryBound(to: GObject.self)
+    g_object_set_data_full(gobject, gtkSwiftDragStateKey, Unmanaged.passRetained(state).toOpaque()) { raw in
+        let state = Unmanaged<GTKDragState>.fromOpaque(raw!).takeRetainedValue()
+        GTKViewHost.endDrag(ObjectIdentifier(state))
+    }
+    for (signal, handler) in [("begin", begin), ("end", end), ("cancel", end)] {
+        g_signal_connect_data(gpointer(gesture), signal,
+                              unsafeBitCast(handler, to: GCallback.self),
+                              nil, nil, GConnectFlags(rawValue: 0))
+    }
+}
+
+private let gtkSwiftDragStateKey = "gtk-swift-drag-state"
+
+private func gtkDragID(_ gesture: gpointer) -> ObjectIdentifier? {
+    g_object_get_data(gesture.assumingMemoryBound(to: GObject.self), gtkSwiftDragStateKey)
+        .map { ObjectIdentifier(Unmanaged<GTKDragState>.fromOpaque($0).takeUnretainedValue()) }
+}
+
 /// Mutable state for tracking drag start location across GTK signal callbacks.
 private class GTKDragState {
     var startX: Double = 0
@@ -2914,6 +2998,7 @@ extension DragGestureView: GTKRenderable, GTKDescribable {
         let gesture = gtk_gesture_drag_new()!
 
         let dragState = GTKDragState()
+        gtkTrackDrag(gesture, state: dragState)
 
         if let onChanged = onChanged {
             let boundOnChanged = bindActionToCurrentEnvironment(onChanged)
@@ -3167,11 +3252,67 @@ extension AnimatedView: GTKRenderable, GTKDescribable {
 
 // MARK: - OnAppear / OnDisappear GTK extensions
 
+/// An `onAppear` that a host's pass decided to run (#173): it runs once the
+/// view's widget is on screen, so a view rendered into a page that isn't
+/// shown yet (an unselected tab) waits until it is. Holds the widget until
+/// then.
+private final class GTKAppearWhenMapped {
+    let widget: UnsafeMutablePointer<GtkWidget>
+    let action: () -> Void
+    private var fired = false
+
+    init(widget: UnsafeMutablePointer<GtkWidget>, action: @escaping () -> Void) {
+        self.widget = widget
+        self.action = action
+        g_object_ref(gpointer(widget))
+    }
+
+    deinit { g_object_unref(gpointer(widget)) }
+
+    func run() {
+        if gtk_widget_get_mapped(widget) != 0 {
+            fire()
+            return
+        }
+        // Replaced before it was ever shown: nothing appears.
+        guard gtk_widget_get_parent(widget) != nil else { return }
+        let box = Unmanaged.passRetained(self).toOpaque()
+        g_signal_connect_data(
+            gpointer(widget),
+            "map",
+            unsafeBitCast({ (_: gpointer?, userData: gpointer?) in
+                Unmanaged<GTKAppearWhenMapped>.fromOpaque(userData!).takeUnretainedValue().fire()
+            } as @convention(c) (gpointer?, gpointer?) -> Void, to: GCallback.self),
+            box,
+            { (userData: gpointer?, _: UnsafeMutablePointer<GClosure>?) in
+                Unmanaged<GTKAppearWhenMapped>.fromOpaque(userData!).release()
+            },
+            GConnectFlags(rawValue: 0)
+        )
+    }
+
+    private func fire() {
+        guard !fired else { return }
+        fired = true
+        action()
+    }
+}
+
 extension OnAppearView: GTKRenderable {
     public func gtkCreateWidget() -> OpaquePointer {
         let widget = widgetFromOpaque(gtkRenderView(content))
 
-        // During a rebuild, the ViewHost container is already mapped.
+        // Inside a host's pass, fire only when this view's identity is new
+        // (#173); the host runs it once the pass's widgets are in place.
+        if let lifecycle = GTKViewHost.getCurrentRebuilding()?.lifecycle {
+            let appear = GTKAppearWhenMapped(widget: widget, action: bindActionToCurrentEnvironment(action))
+            if lifecycle.appearance.registerAppear(appear.run, for: lifecycle.recorder.record(Self.self)) {
+                return opaqueFromWidget(widget)
+            }
+        }
+
+        // Outside a pass (a lazy row bound later, say): the previous
+        // behavior. During a rebuild, the ViewHost container is already mapped.
         // Skip attaching the signal since the appear already happened.
         let isRebuild: Bool
         if let host = GTKViewHost.getCurrentRebuilding() {
@@ -3216,6 +3357,17 @@ private class DisappearBox {
 extension OnDisappearView: GTKRenderable {
     public func gtkCreateWidget() -> OpaquePointer {
         let widget = widgetFromOpaque(gtkRenderView(content))
+
+        // Inside a host's pass, fire when this view's identity goes away or
+        // its host does (#173), not when a rebuild unmaps the widget.
+        if let lifecycle = GTKViewHost.getCurrentRebuilding()?.lifecycle,
+           lifecycle.appearance.registerDisappear(
+               bindActionToCurrentEnvironment(action),
+               for: lifecycle.recorder.record(Self.self)) {
+            return opaqueFromWidget(widget)
+        }
+
+        // Outside a pass: the previous behavior, on unmap.
 
         let hostContainer: UnsafeMutablePointer<GtkWidget>?
         if let host = GTKViewHost.getCurrentRebuilding() {
@@ -3963,50 +4115,67 @@ extension ProgressView: GTKRenderable {
 // MARK: - Stepper GTK extension
 
 extension Stepper: GTKRenderable {
+    /// SwiftUI's `Stepper(_:value:in:step:)`: the label and a −/+ pair, with
+    /// no value readout (RFC `docs/proposals/stepper-value-display.md`,
+    /// option C). The pair is two buttons in a `linked` box, GNOME's usual
+    /// −/+ control. The button that can't move the value is insensitive.
     public func gtkCreateWidget() -> OpaquePointer {
-        let spin = gtk_swift_spin_button_new_with_range(
-            range.lowerBound,
-            range.upperBound,
-            step
-        )!
-
-        gtk_swift_spin_button_set_value(spin, value.wrappedValue)
+        let pair = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0)!
+        gtk_widget_add_css_class(pair, "linked")
+        let minus = gtk_button_new_from_icon_name("list-remove-symbolic")!
+        let plus = gtk_button_new_from_icon_name("list-add-symbolic")!
+        gtk_box_append(boxPointer(pair), minus)
+        gtk_box_append(boxPointer(pair), plus)
 
         let binding = value
         let stepVal = step
-        let box = Unmanaged.passRetained(DoubleClosureBox { newValue in
-            if abs(newValue - binding.wrappedValue) > stepVal * 0.01 {
-                binding.wrappedValue = newValue
-            }
-        }).toOpaque()
-        g_signal_connect_data(
-            gpointer(spin),
-            "value-changed",
-            unsafeBitCast({ (widget: gpointer?, userData: gpointer?) in
-                let box = Unmanaged<DoubleClosureBox>.fromOpaque(userData!).takeUnretainedValue()
-                let val = gtk_swift_spin_button_get_value(
-                    UnsafeMutableRawPointer(widget!).assumingMemoryBound(to: GtkWidget.self)
-                )
-                box.closure(val)
-            } as @convention(c) (gpointer?, gpointer?) -> Void, to: GCallback.self),
-            box,
-            { (userData: gpointer?, _: UnsafeMutablePointer<GClosure>?) in
-                Unmanaged<DoubleClosureBox>.fromOpaque(userData!).release()
-            },
-            GConnectFlags(rawValue: 0)
-        )
+        let lo = range.lowerBound
+        let hi = range.upperBound
+        // `.disabled` makes the whole row insensitive (gtkApplyEnabledState
+        // below); a child set sensitive here stays insensitive under it.
+        let updateEnabled = {
+            let v = binding.wrappedValue
+            gtk_widget_set_sensitive(minus, v > lo ? 1 : 0)
+            gtk_widget_set_sensitive(plus, v < hi ? 1 : 0)
+        }
+        updateEnabled()
 
-        if !label.isEmpty {
-            let hbox = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8)!
-            let lbl = gtk_label_new(label)!
-            gtk_box_append(boxPointer(hbox), lbl)
-            gtk_box_append(boxPointer(hbox), spin)
-            gtkApplyEnabledState(to: spin)
-            return opaqueFromWidget(hbox)
+        func connectClicked(_ button: UnsafeMutablePointer<GtkWidget>, _ action: @escaping () -> Void) {
+            let box = Unmanaged.passRetained(ClosureBox(action)).toOpaque()
+            g_signal_connect_data(
+                gpointer(button),
+                "clicked",
+                unsafeBitCast({ (_: gpointer?, userData: gpointer?) in
+                    Unmanaged<ClosureBox>.fromOpaque(userData!).takeUnretainedValue().closure()
+                } as @convention(c) (gpointer?, gpointer?) -> Void, to: GCallback.self),
+                box,
+                { (userData: gpointer?, _: UnsafeMutablePointer<GClosure>?) in
+                    Unmanaged<ClosureBox>.fromOpaque(userData!).release()
+                },
+                GConnectFlags(rawValue: 0)
+            )
+        }
+        connectClicked(minus) {
+            let newVal = max(binding.wrappedValue - stepVal, lo)
+            if newVal != binding.wrappedValue { binding.wrappedValue = newVal }
+            updateEnabled()
+        }
+        connectClicked(plus) {
+            let newVal = min(binding.wrappedValue + stepVal, hi)
+            if newVal != binding.wrappedValue { binding.wrappedValue = newVal }
+            updateEnabled()
         }
 
-        gtkApplyEnabledState(to: spin)
-        return opaqueFromWidget(spin)
+        let row: UnsafeMutablePointer<GtkWidget>
+        if label.isEmpty {
+            row = pair
+        } else {
+            row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8)!
+            gtk_box_append(boxPointer(row), gtk_label_new(label)!)
+            gtk_box_append(boxPointer(row), pair)
+        }
+        gtkApplyEnabledState(to: row)
+        return opaqueFromWidget(row)
     }
 }
 
@@ -4188,6 +4357,7 @@ extension OverlayView: GTKRenderable {
         gtk_widget_set_halign(overlayWidget, overlayWantsHExpand ? GTK_ALIGN_FILL : hAlign)
         gtk_widget_set_valign(overlayWidget, overlayWantsVExpand ? GTK_ALIGN_FILL : vAlign)
         gtk_overlay_add_overlay(OpaquePointer(container), overlayWidget)
+        gtkMarkLayoutTraitsPassthrough(container)
 
         return opaqueFromWidget(container)
     }
@@ -4459,16 +4629,35 @@ extension ScrollView: GTKRenderable, GTKDescribable {
         }
 
         let child = widgetFromOpaque(gtkRenderView(content))
+        // Read the content's expand flags before clearing them on the
+        // scroll axes below: they decide the cross-axis sizing.
+        let childHExpand = gtk_widget_get_hexpand(child) != 0
+        let childVExpand = gtk_widget_get_vexpand(child) != 0
+        // Along a scroll axis, content shorter than the viewport sits at
+        // the start (top / leading), as in SwiftUI. GTK's default FILL
+        // would let GtkViewport stretch it over the whole viewport, and a
+        // stretched GtkLabel then centers its text (#107). The cross axis
+        // keeps its alignment.
         if axes.contains(.vertical) {
             gtk_widget_set_vexpand(child, 0)
+            gtk_widget_set_valign(child, GTK_ALIGN_START)
         }
         if axes.contains(.horizontal) {
             gtk_widget_set_hexpand(child, 0)
+            gtk_widget_set_halign(child, GTK_ALIGN_START)
         }
         gtk_scrolled_window_set_child(scrolledOp, child)
+        // Keep the offset across a parent rebuild (#216).
+        gtkKeepScrollPosition(scrolled)
 
-        gtk_widget_set_vexpand(scrolled, 1)
-        gtk_widget_set_hexpand(scrolled, 1)
+        // SwiftUI: a ScrollView is flexible only along its scroll axes. On
+        // the other axis it sizes like its content, so it expands there
+        // only if the content does. E.g. a vertical ScrollView of a short
+        // Text in an HStack hugs the text instead of splitting the row.
+        let expandsH = axes.contains(.horizontal) || childHExpand
+        let expandsV = axes.contains(.vertical) || childVExpand
+        gtk_widget_set_hexpand(scrolled, expandsH ? 1 : 0)
+        gtk_widget_set_vexpand(scrolled, expandsV ? 1 : 0)
 
         return opaqueFromWidget(scrolled)
     }
@@ -4673,6 +4862,69 @@ protocol GTKSelfScrollingContent {
     func gtkSelfScrollingWidget() -> OpaquePointer
 }
 
+/// Lists with more rows than this are virtualized. Below it, `List` keeps
+/// the eager GtkListBox it has always used, so small lists look and behave
+/// exactly as before. Rows of a virtualized list are rebuilt when they
+/// scroll back into view; `@State` inside a row is kept by the row's
+/// identity (#192).
+let gtkLazyListRowThreshold = 200
+
+/// One `List` row, not built yet: its path below the list (as the eager
+/// list renders it) and its builder.
+struct GTKListRow {
+    let path: ViewPath
+    let build: () -> OpaquePointer
+}
+
+/// Content that can hand `List` one builder per row without building them.
+protocol GTKListRowSource {
+    func gtkListRowBuilders() -> [GTKListRow]
+}
+
+extension ForEach: GTKListRowSource {
+    func gtkListRowBuilders() -> [GTKListRow] {
+        let content = self.content
+        let id = self.id
+        return data.map { item in
+            GTKListRow(path: ViewPath([.element(AnyHashable(item[keyPath: id]))])) { gtkRenderView(content(item)) }
+        }
+    }
+}
+
+/// One builder per `List` row, without building any row view or widget.
+/// Transparent containers (tuples, `Group`, conditionals, `ForEach`) are
+/// flattened into their rows, as in SwiftUI; anything else is one row.
+/// Each row's path is the one the eager list gives it.
+func gtkListRowBuilders<V: View>(_ view: V) -> [GTKListRow] {
+    if let source = view as? GTKListRowSource {
+        return source.gtkListRowBuilders()
+    }
+    if view is any TransparentMultiChildView, view is any MultiChildView {
+        return identifiedChildren(of: view).flatMap { child in
+            func builders<C: View>(_ c: C) -> [GTKListRow] { gtkListRowBuilders(c) }
+            return builders(child.view).map { GTKListRow(path: child.path + $0.path, build: $0.build) }
+        }
+    }
+    return [GTKListRow(path: .root) { gtkRenderView(view) }]
+}
+
+/// The path of each lazy stack or grid item below its container, as an
+/// eager container would give it: the item's id when it is `Identifiable`,
+/// the item itself when it is `Hashable` (as `ForEach(data, id: \.self)`),
+/// else its index.
+func gtkLazyRowPaths<Data>(_ items: [Data]) -> [ViewPath] {
+    items.enumerated().map { index, item in
+        func id<T: Identifiable>(_ value: T) -> AnyHashable { AnyHashable(value.id) }
+        if let identifiable = item as? any Identifiable {
+            return ViewPath([.element(id(identifiable))])
+        }
+        if let hashable = item as? AnyHashable {
+            return ViewPath([.element(hashable)])
+        }
+        return ViewPath([.child(index)])
+    }
+}
+
 extension List: GTKRenderable {
     public func gtkCreateWidget() -> OpaquePointer {
         // If the list's content is itself a self-scrolling widget (a
@@ -4680,6 +4932,18 @@ extension List: GTKRenderable {
         // list's body rather than nesting it in a one-row-tall listbox.
         if let selfScrolling = content as? GTKSelfScrollingContent {
             return selfScrolling.gtkSelfScrollingWidget()
+        }
+
+        // Past a few hundred rows, building every row up front freezes the
+        // main loop (issue #47). Hand the rows to a GtkListView, which only
+        // builds the ones on screen.
+        let rows = gtkListRowBuilders(content)
+        if rows.count > gtkLazyListRowThreshold {
+            return gtkCreateLazyListWidget(
+                context: LazyListContext(rows: rows),
+                orientation: GTK_ORIENTATION_VERTICAL,
+                style: .list
+            )
         }
 
         let listBox = gtk_list_box_new()!
@@ -4716,6 +4980,8 @@ extension List: GTKRenderable {
         gtk_scrolled_window_set_child(scrolledOp, listBox)
         gtk_widget_set_vexpand(scrolled, 1)
         gtk_widget_set_hexpand(scrolled, 1)
+        // Keep the offset across a parent rebuild (#216).
+        gtkKeepScrollPosition(scrolled)
 
         return opaqueFromWidget(scrolled)
     }
@@ -4759,7 +5025,13 @@ extension EnvironmentModifierView: GTKRenderable {
 
 extension DisabledView: GTKRenderable, GTKDescribable {
     public func gtkDescribeNode() -> GTK4DescriptorNode {
-        GTK4DescriptorNode(
+        // Describe the content in the environment it is rendered in.
+        let previous = getCurrentEnvironment()
+        var env = previous
+        env.isEnabled = env.isEnabled && !isDisabled
+        setCurrentEnvironment(env)
+        defer { setCurrentEnvironment(previous) }
+        return GTK4DescriptorNode(
             kind: .disabled, typeName: "DisabledView",
             props: .disabled(GTK4DisabledDescriptor(isDisabled: isDisabled)),
             children: [gtkDescribeView(content)])
@@ -4797,8 +5069,8 @@ extension _ViewModifierContent: GTKRenderable {
 extension TupleView: GTKRenderable {
     public func gtkCreateWidget() -> OpaquePointer {
         let box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0)!
-        for child in children {
-            let widget = gtkRenderAnyView(child)
+        for (path, child) in identifiedChildren(of: self) {
+            let widget = withViewPath(path) { gtkRenderAnyView(child) }
             gtk_box_append(boxPointer(box), widgetFromOpaque(widget))
         }
         return opaqueFromWidget(box)
@@ -4819,7 +5091,7 @@ extension TabView: GTKRenderable {
 
         var usedIds = Set<String>()
         var orderedIds: [String] = []
-        for tab in tabs {
+        for (index, tab) in tabs.enumerated() {
             var id = tab.id
             if usedIds.contains(id) {
                 var suffix = 2
@@ -4828,7 +5100,11 @@ extension TabView: GTKRenderable {
             }
             usedIds.insert(id)
             orderedIds.append(id)
-            let childWidget = widgetFromOpaque(gtkRenderAnyView(tab.wrapped))
+            // Each tab at its own path, so tabs of one type are distinct
+            // views with their own state (RFC #37).
+            let childWidget = widgetFromOpaque(withViewPathComponent(.child(index)) {
+                gtkRenderAnyView(tab.wrapped)
+            })
             gtk_swift_stack_add_titled(stack, childWidget, id, tab.title)
         }
 
@@ -5047,12 +5323,16 @@ private func gtkCollectGridRows<V: View>(_ view: V) -> [[GTKGridCell]] {
     let topLevel = gtkFlattenChildren(view)
     var rows: [[GTKGridCell]] = []
 
-    for child in topLevel {
-        if let rowCells = gtkExtractRowCells(child) {
-            rows.append(rowCells)
-        } else {
-            func render<C: View>(_ c: C) -> OpaquePointer { gtkRenderView(c) }
-            rows.append([GTKGridCell(widget: render(child), columnSpan: 1)])
+    // Each row and cell at its own path, so same-type cells don't share an
+    // identity (RFC #37). The rows are flattened, so the path is positional.
+    for (rowIndex, child) in topLevel.enumerated() {
+        withViewPathComponent(.child(rowIndex)) {
+            if let rowCells = gtkExtractRowCells(child) {
+                rows.append(rowCells)
+            } else {
+                func render<C: View>(_ c: C) -> OpaquePointer { gtkRenderView(c) }
+                rows.append([GTKGridCell(widget: render(child), columnSpan: 1)])
+            }
         }
     }
 
@@ -5070,8 +5350,8 @@ private func gtkExtractRowCells(_ view: any View) -> [GTKGridCell]? {
 
     // GridRow conforms to MultiChildView — use its children for cell extraction
     if let multi = view as? MultiChildView {
-        return multi.children.map { child in
-            gtkMakeCell(from: child)
+        return multi.children.enumerated().map { index, child in
+            withViewPathComponent(.child(index)) { gtkMakeCell(from: child) }
         }
     }
 
@@ -5138,14 +5418,29 @@ extension DisclosureGroup: GTKRenderable {
         } else {
             expander = gtk_swift_expander_new(title)!
         }
-        gtk_swift_expander_set_expanded(expander, isExpanded ? 1 : 0)
+
+        // Expansion. With a binding, the app owns it. Without one, the group
+        // keeps its own (#175): stored by identity in the host's pass, so a
+        // rebuild keeps it. GtkExpander toggles itself and already holds its
+        // child, so a toggle only writes the new value through; no rebuild.
+        // Outside a pass (no identity) it stays as built.
+        var expanded = isExpanded
+        var writeThrough: ((Bool) -> Void)?
+        if onExpandedChange == nil,
+           let lifecycle = GTKViewHost.getCurrentRebuilding()?.lifecycle,
+           let identity = lifecycle.recorder.record(Self.self) {
+            let store = lifecycle.restorable
+            expanded = store.value(Bool.self, for: identity) ?? isExpanded
+            writeThrough = { store.set($0, for: identity) }
+        }
+        gtk_swift_expander_set_expanded(expander, expanded ? 1 : 0)
 
         let childWidget = widgetFromOpaque(gtkRenderView(content))
         gtk_widget_set_margin_start(childWidget, 16)
         gtk_swift_expander_set_child(expander, childWidget)
 
-        if let onChange = onExpandedChange {
-            let boundOnChange = bindActionToCurrentEnvironment(onChange)
+        if let onChange = onExpandedChange.map(bindActionToCurrentEnvironment) ?? writeThrough {
+            let boundOnChange = onChange
             let box = Unmanaged.passRetained(ExpandedClosureBox(boundOnChange)).toOpaque()
             g_signal_connect_data(
                 gpointer(expander),
@@ -5336,17 +5631,90 @@ extension Section: GTKRenderable {
 
 // MARK: - LazyVStack / LazyHStack GTK extensions
 
+/// The render-time state a lazily realized row needs, captured when the
+/// lazy container itself is rendered.
+///
+/// Virtualized containers build a row when it scrolls into view, long after
+/// the body pass that created the container has returned. By then the
+/// environment, foreground color and navigation context are whatever the
+/// main loop happens to hold, and no host is tracking reads. Without this, a
+/// lazily built row loses `.environmentObject` / `.environment` values set
+/// above the container, a `NavigationLink` row has no stack to push onto,
+/// and state read only by rows never rebuilds the container.
+final class GTKDeferredRenderContext {
+    private let environment: EnvironmentValues
+    private let foregroundColor: Color?
+    private weak var navigationContext: GTKNavigationContext?
+    private weak var host: GTKViewHost?
+    /// The container's rows, kept in the parent's lifecycle (#192); nil
+    /// when the container isn't rendered in a pass.
+    private let rows: GTKLazyRows?
+
+    /// `rowPaths` is every row's path below the container, by row index.
+    init(rowPaths: [ViewPath]) {
+        environment = getCurrentEnvironment()
+        foregroundColor = _gtkCurrentForegroundColor
+        navigationContext = getCurrentNavigationContext()
+        host = GTKViewHost.getCurrentRebuilding()
+        rows = gtkCurrentLazyRows()
+        if let rows {
+            gtkRunAppearanceActionsOnIdle(rows.beginGeneration(rows: rowPaths))
+        }
+    }
+
+    /// Build row `index`, whose path below the container is `path`. Its
+    /// stateful views keep their state across the parent's rebuilds (#192).
+    func render(row index: Int, at path: ViewPath, _ makeRow: () -> OpaquePointer) -> UnsafeMutablePointer<GtkWidget> {
+        guard let lifecycle = rows?.row(at: path, index: index) else { return render(makeRow) }
+        let widget = render { gtkBuildLazyRow(lifecycle, makeRow) }
+        gtkWatchLazyRowWidget(widget, row: lifecycle)
+        return widget
+    }
+
+    private func render(_ makeRow: () -> OpaquePointer) -> UnsafeMutablePointer<GtkWidget> {
+        let previousEnvironment = getCurrentEnvironment()
+        let previousForeground = _gtkCurrentForegroundColor
+        let previousNavigation = getCurrentNavigationContext()
+        setCurrentEnvironment(environment)
+        gtkSetCurrentForegroundColor(foregroundColor)
+        setCurrentNavigationContext(navigationContext)
+        defer {
+            setCurrentEnvironment(previousEnvironment)
+            gtkSetCurrentForegroundColor(previousForeground)
+            setCurrentNavigationContext(previousNavigation)
+        }
+        let row = host.map { $0.trackDeferredChildRender(makeRow) } ?? makeRow()
+        return widgetFromOpaque(row)
+    }
+}
+
 /// Context holding item count and render closure for factory callbacks.
 private class LazyListContext {
     let itemCount: Int
     let renderItem: (Int) -> UnsafeMutablePointer<GtkWidget>
 
     init<Data, Content: View>(items: [Data], contentBuilder: @escaping (Data) -> Content) {
+        let paths = gtkLazyRowPaths(items)
+        let renderContext = GTKDeferredRenderContext(rowPaths: paths)
         self.itemCount = items.count
         self.renderItem = { index in
-            widgetFromOpaque(gtkRenderView(contentBuilder(items[index])))
+            renderContext.render(row: index, at: paths[index]) { gtkRenderView(contentBuilder(items[index])) }
         }
     }
+
+    init(rows: [GTKListRow]) {
+        let paths = rows.map(\.path)
+        let renderContext = GTKDeferredRenderContext(rowPaths: paths)
+        self.itemCount = rows.count
+        self.renderItem = { index in renderContext.render(row: index, at: paths[index], rows[index].build) }
+    }
+}
+
+/// How a lazy list looks: transparent (LazyVStack / LazyHStack), or styled
+/// like the eager `List` (rounded view background, row separators).
+private enum LazyListStyle {
+    case transparent
+    case list
 }
 
 /// Create a GtkListView-based lazy list widget.
@@ -5355,15 +5723,26 @@ private func gtkCreateLazyListWidget<Data, Content: View>(
     contentBuilder: @escaping (Data) -> Content,
     orientation: GtkOrientation
 ) -> OpaquePointer {
+    gtkCreateLazyListWidget(
+        context: LazyListContext(items: items, contentBuilder: contentBuilder),
+        orientation: orientation,
+        style: .transparent
+    )
+}
+
+private func gtkCreateLazyListWidget(
+    context: LazyListContext,
+    orientation: GtkOrientation,
+    style: LazyListStyle
+) -> OpaquePointer {
     let stringList = gtk_swift_string_list_new()!
-    for i in 0..<items.count {
+    for i in 0..<context.itemCount {
         gtk_swift_string_list_append(stringList, "\(i)")
     }
 
     let noSelection = gtk_swift_no_selection_new(stringList)
     let factory = gtk_swift_signal_list_item_factory_new()!
 
-    let context = LazyListContext(items: items, contentBuilder: contentBuilder)
     let contextPtr = Unmanaged.passRetained(context).toOpaque()
     g_object_set_data_full(
         factory.assumingMemoryBound(to: GObject.self),
@@ -5385,27 +5764,39 @@ private func gtkCreateLazyListWidget<Data, Content: View>(
     let listView = gtk_swift_list_view_new(noSelection, factory)!
     gtk_swift_orientable_set_orientation(listView, orientation)
 
-    // Transparent background so parent shows through
-    applyCSSToWidget(listView, properties: "background-color: transparent;")
-    let rowCSS = "listview.gtk-swift-lazy-transparent row { background-color: transparent; }"
-    let rowProvider = gtk_css_provider_new()!
-    gtk_css_provider_load_from_string(rowProvider, rowCSS)
-    gtk_swift_add_css_provider_to_display(
-        gtk_widget_get_display(listView),
-        rowProvider,
-        UInt32(GTK_STYLE_PROVIDER_PRIORITY_USER)
-    )
-    g_object_unref(gpointer(rowProvider))
-    gtk_widget_add_css_class(listView, "gtk-swift-lazy-transparent")
-
-    // Wrap in scrolled window
     let scrolled = gtk_scrolled_window_new()!
     gtk_scrolled_window_set_policy(OpaquePointer(scrolled),
         GTK_POLICY_AUTOMATIC, GTK_POLICY_AUTOMATIC)
     gtk_scrolled_window_set_child(OpaquePointer(scrolled), listView)
     gtk_widget_set_vexpand(scrolled, 1)
     gtk_widget_set_hexpand(scrolled, 1)
-    applyCSSToWidget(scrolled, properties: "background-color: transparent;")
+
+    switch style {
+    case .transparent:
+        // Transparent background so parent shows through
+        applyCSSToWidget(listView, properties: "background-color: transparent;")
+        let rowCSS = "listview.gtk-swift-lazy-transparent row { background-color: transparent; }"
+        let rowProvider = gtk_css_provider_new()!
+        gtk_css_provider_load_from_string(rowProvider, rowCSS)
+        gtk_swift_add_css_provider_to_display(
+            gtk_widget_get_display(listView),
+            rowProvider,
+            UInt32(GTK_STYLE_PROVIDER_PRIORITY_USER)
+        )
+        g_object_unref(gpointer(rowProvider))
+        gtk_widget_add_css_class(listView, "gtk-swift-lazy-transparent")
+        applyCSSToWidget(scrolled, properties: "background-color: transparent;")
+    case .list:
+        // Same look as the eager GtkListBox List; `.swiftopenui-list row`
+        // matches GtkListView's row nodes too.
+        ensureListCSS(listView)
+        gtk_widget_add_css_class(listView, "swiftopenui-list")
+        // Same sizing as the eager List's scrolled window.
+        gtk_scrolled_window_set_propagate_natural_width(OpaquePointer(scrolled), 1)
+        gtk_scrolled_window_set_propagate_natural_height(OpaquePointer(scrolled), 0)
+    }
+    // Keep the offset across a parent rebuild (#216).
+    gtkKeepScrollPosition(scrolled)
 
     return opaqueFromWidget(scrolled)
 }
@@ -5500,42 +5891,145 @@ private final class LazyTreeContext {
     private let childKeysByKey: [String: [String]]
     /// key → freshly-rendered row widget (built lazily, on bind).
     private let renderRow: (String) -> UnsafeMutablePointer<GtkWidget>
+    /// key → the node's ancestor-ID path (root → node, via the id key
+    /// path): its identity across rebuilds, unlike the positional key.
+    private let idPathByKey: [String: [AnyHashable]]
+    /// Which nodes are expanded, kept in the host's restorable store when
+    /// the OutlineGroup was rendered in a pass (#175); nil otherwise.
+    var expansion: GTKTreeExpansion?
 
-    init<Coll: RandomAccessCollection, Row: View>(
+    init<Coll: RandomAccessCollection, ID: Hashable, Row: View>(
         items: [Coll.Element],
+        idKeyPath: KeyPath<Coll.Element, ID>,
         childrenKeyPath: KeyPath<Coll.Element, Coll?>,
         rowContent: @escaping (Coll.Element) -> Row
     ) {
         var nodesByKey: [String: Coll.Element] = [:]
         var childKeys: [String: [String]] = [:]
+        var idPaths: [String: [AnyHashable]] = [:]
         var counter = 0
 
         // Positional (not id-based) keying: each node — root or
         // descendant — gets a unique, stable "N" key in a depth-first
         // walk. Keying positionally means two nodes that happen to
         // share an ID in different subtrees can never collide.
-        func assign(_ element: Coll.Element) -> String {
+        func assign(_ element: Coll.Element, parentPath: [AnyHashable]) -> String {
             let key = String(counter)
             counter += 1
             nodesByKey[key] = element
+            let path = parentPath + [AnyHashable(element[keyPath: idKeyPath])]
+            idPaths[key] = path
             if let kids = element[keyPath: childrenKeyPath], !kids.isEmpty {
-                childKeys[key] = kids.map { assign($0) }
+                childKeys[key] = kids.map { assign($0, parentPath: path) }
             }
             return key
         }
-        self.rootKeys = items.map { assign($0) }
+        self.rootKeys = items.map { assign($0, parentPath: []) }
         self.childKeysByKey = childKeys
+        self.idPathByKey = idPaths
+        // A node is identified by its ids from the root, so its row state
+        // follows the node (#192).
+        func rowPath(_ ids: [AnyHashable]) -> ViewPath { ViewPath(ids.map { .element($0) }) }
+        let renderContext = GTKDeferredRenderContext(rowPaths: idPaths.values.map(rowPath))
         self.renderRow = { key in
-            guard let element = nodesByKey[key] else {
+            guard let element = nodesByKey[key], let ids = idPaths[key], let index = Int(key) else {
                 return widgetFromOpaque(
                     opaqueFromWidget(gtk_box_new(GTK_ORIENTATION_VERTICAL, 0)!))
             }
-            return widgetFromOpaque(gtkRenderView(rowContent(element)))
+            return renderContext.render(row: index, at: rowPath(ids)) { gtkRenderView(rowContent(element)) }
         }
     }
 
     func childKeys(of key: String) -> [String]? { childKeysByKey[key] }
     func render(_ key: String) -> UnsafeMutablePointer<GtkWidget> { renderRow(key) }
+    func idPath(of key: String) -> [AnyHashable]? { idPathByKey[key] }
+
+    /// A row was expanded or collapsed: write it through. Collapsing a row
+    /// drops its descendants' expansion too, as GtkTreeListModel does.
+    func expansionChanged(key: String, expanded: Bool) {
+        guard let expansion, let path = idPath(of: key) else { return }
+        if expanded {
+            expansion.expanded.insert(path)
+        } else {
+            expansion.expanded = expansion.expanded.filter { !$0.starts(with: path) }
+        }
+        expansion.write()
+    }
+}
+
+/// An OutlineGroup's expanded nodes, by ancestor-ID path, written through
+/// to its host's `RestorableStateStore` (#175).
+final class GTKTreeExpansion {
+    var expanded: Set<[AnyHashable]>
+    private let store: RestorableStateStore
+    private let identity: ViewIdentity
+
+    init(store: RestorableStateStore, identity: ViewIdentity) {
+        self.store = store
+        self.identity = identity
+        self.expanded = store.value(Set<[AnyHashable]>.self, for: identity) ?? []
+    }
+
+    func write() { store.set(expanded, for: identity) }
+}
+
+/// The positional key of a GtkTreeListRow's item.
+private func treeRowKey(_ row: gpointer) -> String? {
+    guard let stringObject = gtk_swift_tree_list_row_get_item(row) else { return nil }
+    defer { g_object_unref(stringObject) }
+    guard let cStr = gtk_swift_string_object_get_string(stringObject) else { return nil }
+    return String(cString: cStr)
+}
+
+/// Re-expand the stored nodes, top down: expanding a row inserts its
+/// children right after it, so one scan reaches every level. Nodes that no
+/// longer exist (or whose parent isn't expanded) are dropped.
+private func treeRestoreExpansion(_ treeModel: gpointer, context: LazyTreeContext) {
+    guard let expansion = context.expansion, !expansion.expanded.isEmpty else { return }
+    let model = OpaquePointer(treeModel)
+    var restored = Set<[AnyHashable]>()
+    var position: UInt32 = 0
+    while position < g_list_model_get_n_items(model) {
+        if let row = g_list_model_get_item(model, position) {
+            if let key = treeRowKey(row), let path = context.idPath(of: key),
+               expansion.expanded.contains(path) {
+                gtk_tree_list_row_set_expanded(OpaquePointer(row), 1)
+                if gtk_tree_list_row_get_expanded(OpaquePointer(row)) != 0 {
+                    restored.insert(path)
+                }
+            }
+            g_object_unref(row)
+        }
+        position += 1
+    }
+    if restored != expansion.expanded {
+        expansion.expanded = restored
+        expansion.write()
+    }
+}
+
+/// Write a row's expansion through when the user toggles it. Connected once
+/// per row, when it is bound: only a bound (visible) row can be toggled.
+private func treeTrackExpansion(_ row: gpointer, context: LazyTreeContext) {
+    guard context.expansion != nil else { return }
+    let object = row.assumingMemoryBound(to: GObject.self)
+    guard g_object_get_data(object, "gtk-swift-expansion-tracked") == nil else { return }
+    g_object_set_data(object, "gtk-swift-expansion-tracked", row)
+    g_signal_connect_data(
+        row,
+        "notify::expanded",
+        unsafeBitCast({ (row: gpointer?, _: gpointer?, userData: gpointer?) in
+            guard let row, let userData, let key = treeRowKey(row) else { return }
+            let context = Unmanaged<LazyTreeContext>.fromOpaque(userData).takeUnretainedValue()
+            context.expansionChanged(
+                key: key, expanded: gtk_tree_list_row_get_expanded(OpaquePointer(row)) != 0)
+        } as @convention(c) (gpointer?, gpointer?, gpointer?) -> Void, to: GCallback.self),
+        Unmanaged.passRetained(context).toOpaque(),
+        { (userData: gpointer?, _: UnsafeMutablePointer<GClosure>?) in
+            Unmanaged<LazyTreeContext>.fromOpaque(userData!).release()
+        },
+        GConnectFlags(rawValue: 0)
+    )
 }
 
 /// Builds a `GtkStringList` of the given positional keys. Used for both
@@ -5611,6 +6105,7 @@ private let treeBindCallback: @convention(c) (
         "gtk-swift-lazy-tree-context"
     ) else { return }
     let context = Unmanaged<LazyTreeContext>.fromOpaque(contextPtr).takeUnretainedValue()
+    treeTrackExpansion(treeRow, context: context)
 
     guard let box = gtk_swift_tree_expander_get_child(expander) else { return }
     while let child = gtk_widget_get_first_child(box) {
@@ -5658,6 +6153,8 @@ private func gtkCreateLazyTreeWidget(_ context: LazyTreeContext) -> OpaquePointe
         lazyTreeContextRelease
     )!
 
+    treeRestoreExpansion(treeModel, context: context)
+
     let noSelection = gtk_swift_no_selection_new(treeModel)
     let factory = gtk_swift_signal_list_item_factory_new()!
 
@@ -5701,6 +6198,8 @@ private func gtkCreateLazyTreeWidget(_ context: LazyTreeContext) -> OpaquePointe
     gtk_widget_set_vexpand(scrolled, 1)
     gtk_widget_set_hexpand(scrolled, 1)
     applyCSSToWidget(scrolled, properties: "background-color: transparent;")
+    // Keep the offset across a parent rebuild (#216).
+    gtkKeepScrollPosition(scrolled)
 
     return opaqueFromWidget(scrolled)
 }
@@ -5709,9 +6208,16 @@ extension OutlineGroup: GTKRenderable {
     public func gtkCreateWidget() -> OpaquePointer {
         let context = LazyTreeContext(
             items: items,
+            idKeyPath: idKeyPath,
             childrenKeyPath: childrenKeyPath,
             rowContent: rowContent
         )
+        // Inside a host's pass, the expanded nodes survive its rebuilds
+        // (#175), keyed by ancestor-ID path, never by position.
+        if let lifecycle = GTKViewHost.getCurrentRebuilding()?.lifecycle,
+           let identity = lifecycle.recorder.record(Self.self) {
+            context.expansion = GTKTreeExpansion(store: lifecycle.restorable, identity: identity)
+        }
         return gtkCreateLazyTreeWidget(context)
     }
 }
@@ -5730,10 +6236,12 @@ private class LazyGridContext {
 
     init<Data, Content: View>(items: [Data], contentBuilder: @escaping (Data) -> Content,
                               cellMinWidth: Int) {
+        let paths = gtkLazyRowPaths(items)
+        let renderContext = GTKDeferredRenderContext(rowPaths: paths)
         self.itemCount = items.count
         self.cellMinWidth = cellMinWidth
         self.renderItem = { index in
-            widgetFromOpaque(gtkRenderView(contentBuilder(items[index])))
+            renderContext.render(row: index, at: paths[index]) { gtkRenderView(contentBuilder(items[index])) }
         }
     }
 }
@@ -7016,10 +7524,15 @@ private class ShapeDrawBox {
     }
     let pathGenerator: (CGRect) -> Path
     let mode: Mode
+    /// Device-independent pixels the drawing area extends past the shape's
+    /// frame on every side (see `gtkWrapShapeWithOutset`). The path is
+    /// generated in the frame's rect, inset by this much from the area.
+    let outset: Int
 
-    init(pathGenerator: @escaping (CGRect) -> Path, mode: Mode) {
+    init(pathGenerator: @escaping (CGRect) -> Path, mode: Mode, outset: Int = 0) {
         self.pathGenerator = pathGenerator
         self.mode = mode
+        self.outset = outset
     }
 }
 
@@ -7053,7 +7566,8 @@ private func gtkCreateShapeWidget(box: ShapeDrawBox) -> OpaquePointer {
            userData: gpointer?) in
             guard let cr = cr, let userData = userData else { return }
             let box = Unmanaged<ShapeDrawBox>.fromOpaque(userData).takeUnretainedValue()
-            let rect = CGRect(x: 0, y: 0, width: CGFloat(w), height: CGFloat(h))
+            let o = CGFloat(box.outset)
+            let rect = CGRect(x: o, y: o, width: CGFloat(w) - 2 * o, height: CGFloat(h) - 2 * o)
             let path = box.pathGenerator(rect)
             let context = DrawingContext(cr: cr)
 
@@ -7071,7 +7585,77 @@ private func gtkCreateShapeWidget(box: ShapeDrawBox) -> OpaquePointer {
         }
     )
 
+    if box.outset > 0 {
+        return gtkWrapShapeWithOutset(area, outset: box.outset)
+    }
     return opaqueFromWidget(area)
+}
+
+// MARK: Stroke outset
+//
+// `.stroke()` centers the line on the shape's outline, so half of it lies
+// outside the frame. SwiftUI draws that half; a GtkDrawingArea can only
+// draw inside its own allocation. The area is therefore wrapped in a
+// widget that reports the area's own size to layout but allocates it
+// `outset` px larger on every side. GtkSwift layout containers don't clip
+// (`gtk_swift_fixed_new`), so the overhang is drawn.
+
+private let gtkSwiftShapeOutsetKey = "swiftopenui-shape-outset"
+
+/// Px a stroke can reach past the outline: half the line width, times √2
+/// for a miter or square cap at a right angle, plus 1px of antialiasing.
+/// Sharper custom-path angles can still lose the tip of a miter.
+private func gtkStrokeOutset(_ style: StrokeStyle) -> Int {
+    Int((style.lineWidth / 2 * 2.0.squareRoot()).rounded(.up)) + 1
+}
+
+private func gtkWrapShapeWithOutset(
+    _ area: UnsafeMutablePointer<GtkWidget>,
+    outset: Int
+) -> OpaquePointer {
+    let wrapper = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0)!
+    gtk_box_append(boxPointer(wrapper), area)
+    setWidgetDouble(wrapper, key: gtkSwiftShapeOutsetKey, value: Double(outset))
+    gtk_widget_set_overflow(wrapper, GTK_OVERFLOW_VISIBLE)
+    gtk_widget_set_hexpand(wrapper, gtk_widget_get_hexpand(area))
+    gtk_widget_set_vexpand(wrapper, gtk_widget_get_vexpand(area))
+    // Same hit rule as the bare area: a stroke is not a pointer target
+    // unless a gesture modifier marks the returned widget interactive.
+    gtk_widget_set_can_target(wrapper, gtk_widget_get_can_target(area))
+    let manager = gtk_swift_custom_layout_new(
+        shapeOutsetRequestModeCallback,
+        shapeOutsetMeasureCallback,
+        shapeOutsetAllocateCallback
+    )!
+    gtk_swift_widget_set_layout_manager(wrapper, manager)
+    return opaqueFromWidget(wrapper)
+}
+
+private let shapeOutsetRequestModeCallback: @convention(c) (
+    UnsafeMutablePointer<GtkWidget>?
+) -> GtkSizeRequestMode = { _ in GTK_SIZE_REQUEST_CONSTANT_SIZE }
+
+private let shapeOutsetMeasureCallback: @convention(c) (
+    UnsafeMutablePointer<GtkWidget>?, GtkOrientation, gint,
+    UnsafeMutablePointer<gint>?, UnsafeMutablePointer<gint>?,
+    UnsafeMutablePointer<gint>?, UnsafeMutablePointer<gint>?
+) -> Void = { widget, orientation, forSize, minOut, natOut, minBase, natBase in
+    minBase?.pointee = -1
+    natBase?.pointee = -1
+    var mn: gint = 0, nt: gint = 0
+    if let wrapper = widget, let area = gtk_widget_get_first_child(wrapper) {
+        gtk_swift_widget_measure(area, orientation, forSize, &mn, &nt)
+    }
+    minOut?.pointee = mn
+    natOut?.pointee = nt
+}
+
+private let shapeOutsetAllocateCallback: @convention(c) (
+    UnsafeMutablePointer<GtkWidget>?, gint, gint, gint
+) -> Void = { widget, width, height, _ in
+    guard let wrapper = widget, let area = gtk_widget_get_first_child(wrapper) else { return }
+    let o = Int32(getWidgetDouble(wrapper, key: gtkSwiftShapeOutsetKey) ?? 0)
+    gtk_swift_allocate_child(area, -o, -o, width + 2 * o, height + 2 * o, -1)
 }
 
 /// Render a bare shape (no .fill() or .stroke()) filled with the current
@@ -7115,9 +7699,20 @@ extension FilledShape: GTKRenderable {
 
 extension StrokedShape: GTKRenderable {
     public func gtkCreateWidget() -> OpaquePointer {
-        let box = ShapeDrawBox(
-            pathGenerator: { rect in self.shape.path(in: rect) },
-            mode: .stroke(r: color.red, g: color.green, b: color.blue, a: color.alpha, style: style))
+        let mode = ShapeDrawBox.Mode.stroke(
+            r: color.red, g: color.green, b: color.blue, a: color.alpha, style: style)
+        let box: ShapeDrawBox
+        if isBorder {
+            // strokeBorder: inset the outline so the whole line is inside.
+            let inset = style.lineWidth / 2
+            box = ShapeDrawBox(
+                pathGenerator: { rect in self.shape.path(in: rect.insetBy(dx: inset, dy: inset)) },
+                mode: mode)
+        } else {
+            box = ShapeDrawBox(
+                pathGenerator: { rect in self.shape.path(in: rect) },
+                mode: mode, outset: gtkStrokeOutset(style))
+        }
         return gtkCreateShapeWidget(box: box)
     }
 }
@@ -7125,30 +7720,25 @@ extension StrokedShape: GTKRenderable {
 // MARK: - Stateful view rendering
 
 private func gtkRenderStatefulView<V: View>(_ view: V) -> OpaquePointer {
-    // Positional state reconciliation: when a parent host's rebuild
-    // re-constructs this view, its @State storages are brand new. Restore
-    // the previous pass's values (matched by render position + type) so
-    // nested state survives parent rebuilds — SwiftUI structural-identity
-    // semantics. Without this, e.g. TaskModifierView's `hasStarted` guard
-    // resets on every parent rebuild and `.task` re-fires in a loop.
-    if let parentHost = GTKViewHost.getCurrentRebuilding() {
-        let key = parentHost.nextChildStateKey(type: String(describing: V.self))
-        let providers = Mirror(reflecting: view).children.compactMap {
-            $0.value as? AnyStateStorageProvider
-        }
-        if let cached = parentHost.childStateCache[key], cached.count == providers.count {
-            for (provider, old) in zip(providers, cached) {
-                provider.anyStorage.restoreValue(from: old)
-            }
-        }
-        parentHost.childStateCache[key] = providers.map { $0.anyStorage }
-    }
-
+    // Inside a parent's pass, take over this view's lifecycle from the host
+    // the parent's last pass built, so a parent rebuild doesn't make this
+    // view's contents appear again (#173), and restore this view's @State /
+    // @StateObject from the view it replaces, by identity (RFC #37). This
+    // keeps e.g. TaskModifierView's run-once state, so `.task` doesn't re-fire
+    // on every parent rebuild. A parent host is current only during its
+    // pass; a lazy row, built after it, has a pass of its own (#192).
+    let lifecycle = GTKViewHost.getCurrentRebuilding()?.lifecycle.adoptChild(view)
+        // A lazy row built after the parent's pass: adopt in the row's own
+        // pass (#192).
+        ?? gtkCurrentLazyRow()?.adoptChild(view)
     let host = GTKViewHost(buildBody: {
         gtkRenderView(view.body)
-    })
+    }, lifecycle: lifecycle)
     host.describeBody = {
         gtkDescribeView(view.body)
+    }
+    host.holdsState = Mirror(reflecting: view).children.contains {
+        $0.value is AnyStateStorageProvider
     }
 
     installState(view, host: host)
@@ -7416,7 +8006,9 @@ extension ViewThatFits: GTKRenderable {
 
         var childWidgets: [UnsafeMutablePointer<GtkWidget>] = []
         for (i, child) in children.enumerated() {
-            let widget = widgetFromOpaque(gtkRenderAnyView(child))
+            // Each candidate at its own path, so same-type candidates don't
+            // share an identity (RFC #37).
+            let widget = widgetFromOpaque(withViewPathComponent(.child(i)) { gtkRenderAnyView(child) })
             gtk_stack_add_named(stackOp, widget, "vtf-\(i)")
             childWidgets.append(widget)
         }

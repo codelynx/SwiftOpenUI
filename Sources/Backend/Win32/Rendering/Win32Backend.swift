@@ -33,19 +33,30 @@ private func win32RegisterBundledIconFont() {
 }
 
 private final class MainWindowState {
-    let contentHwnd: HWND
+    var contentHwnd: HWND
     let style: DWORD
-    let minClientWidth: Int32?
-    let minClientHeight: Int32?
-    let maxClientWidth: Int32?
-    let maxClientHeight: Int32?
+    var minClientWidth: Int32?
+    var minClientHeight: Int32?
+    var maxClientWidth: Int32?
+    var maxClientHeight: Int32?
     /// Whether the root content wants to expand on each axis.
     /// When false, the content is centered at its natural size (SwiftUI behavior).
-    let expandsWidth: Bool
-    let expandsHeight: Bool
+    var expandsWidth: Bool
+    var expandsHeight: Bool
     /// Natural (intrinsic) size of the root content, used for centering.
-    let naturalContentW: Int32
-    let naturalContentH: Int32
+    var naturalContentW: Int32
+    var naturalContentH: Int32
+
+    // MARK: DPI change (RFC #16 D4)
+    /// Re-renders the window's root view value at the window's current DPI.
+    /// Uses the same view value as the first render, so @State storage it
+    /// holds carries over.
+    var rerenderContent: (() -> HWND?)?
+    /// Window size constraints in logical points, re-converted on DPI change.
+    var constraintPoints: (minW: Double?, minH: Double?, maxW: Double?, maxH: Double?) = (nil, nil, nil, nil)
+    /// Main windows size and center by the content's natural size and
+    /// expansion; Window scenes always fill.
+    var tracksContentSizing = false
 
     init(
         contentHwnd: HWND,
@@ -164,31 +175,42 @@ extension WindowGroup: Win32WindowRenderable {
             let desiredClientSize: (Int32, Int32) = {
                 switch windowSizing ?? .automatic {
                 case .automatic, .content, .contentFixed:
-                    return (naturalContentW + 20, naturalContentH + 20)
+                    return (naturalContentW + px(20, for: hwnd), naturalContentH + px(20, for: hwnd))
                 case .size(let width, let height):
-                    return (Int32(width), Int32(height))
+                    return (px(width, for: hwnd), px(height, for: hwnd))
                 }
             }()
 
             let screenW = GetSystemMetrics(SM_CXSCREEN)
             let screenH = GetSystemMetrics(SM_CYSCREEN)
+            // Shared cross-backend constants (800x600 automatic default, 300x200
+            // fallback minimum) are expressed in logical points; scale them by
+            // this window's DPI so they land at the intended physical size.
+            let dpiScale = dpiScaleFactor(for: hwnd)
+            let scaledFallbackMinW = Int32((300.0 * dpiScale).rounded())
+            let scaledFallbackMinH = Int32((200.0 * dpiScale).rounded())
             // When explicit sizing is provided (defaultWindowSize or windowSizing(.size)),
-            // don't enforce 300x200 minimum — the developer chose the size.
+            // don't enforce the 300x200 minimum — the developer chose the size.
             let hasExplicitSize = defaultWindowWidth != nil || defaultWindowHeight != nil || {
                 if case .size = windowSizing ?? .automatic { return true }
                 if case .contentFixed = windowSizing ?? .automatic { return true }
                 return false
             }()
-            let minClientW = minWindowWidth.map { Int32($0) } ?? (hasExplicitSize ? 1 : 300)
-            let minClientH = minWindowHeight.map { Int32($0) } ?? (hasExplicitSize ? 1 : 200)
-            let maxClientW = maxWindowWidth.map { Int32($0) } ?? (screenW * 3 / 4)
-            let maxClientH = maxWindowHeight.map { Int32($0) } ?? (screenH * 3 / 4)
+            let minClientW = minWindowWidth.map { px($0, for: hwnd) } ?? (hasExplicitSize ? 1 : scaledFallbackMinW)
+            let minClientH = minWindowHeight.map { px($0, for: hwnd) } ?? (hasExplicitSize ? 1 : scaledFallbackMinH)
+            let maxClientW = maxWindowWidth.map { px($0, for: hwnd) } ?? (screenW * 3 / 4)
+            let maxClientH = maxWindowHeight.map { px($0, for: hwnd) } ?? (screenH * 3 / 4)
 
-            let defaultClientW = defaultWindowWidth.map { Int32($0) }
-            let defaultClientH = defaultWindowHeight.map { Int32($0) }
+            let defaultClientW = defaultWindowWidth.map { px($0, for: hwnd) }
+            let defaultClientH = defaultWindowHeight.map { px($0, for: hwnd) }
             let automaticDefaultClientSize: (Int32?, Int32?) = {
                 if case .automatic = windowSizing ?? .automatic {
-                    return (Int32(defaultAutomaticWindowWidth), Int32(defaultAutomaticWindowHeight))
+                    // Grow past the default when content is larger, like SwiftUI's
+                    // WindowGroup, so tall content isn't clipped at first launch.
+                    // The max clamp below still caps it to the screen.
+                    let scaledW = Int32((defaultAutomaticWindowWidth * dpiScale).rounded())
+                    let scaledH = Int32((defaultAutomaticWindowHeight * dpiScale).rounded())
+                    return (max(scaledW, naturalContentW), max(scaledH, naturalContentH))
                 }
                 return (nil, nil)
             }()
@@ -213,10 +235,12 @@ extension WindowGroup: Win32WindowRenderable {
             GetClientRect(hwnd, &actualClientRect)
             let actualW = Int32(actualClientRect.right - actualClientRect.left)
             let actualH = Int32(actualClientRect.bottom - actualClientRect.top)
-            let contentW: Int32 = wantsFillW ? actualW : min(naturalContentW, actualW)
-            let contentH: Int32 = wantsFillH ? actualH : min(naturalContentH, actualH)
-            let contentX: Int32 = wantsFillW ? 0 : (actualW - contentW) / 2
-            let contentY: Int32 = wantsFillH ? 0 : (actualH - contentH) / 2
+            let contentW: Int32 = wantsFillW
+                ? min(actualW, expandMaxWidth(contentHwnd) ?? actualW) : min(naturalContentW, actualW)
+            let contentH: Int32 = wantsFillH
+                ? min(actualH, expandMaxHeight(contentHwnd) ?? actualH) : min(naturalContentH, actualH)
+            let contentX: Int32 = (actualW - contentW) / 2
+            let contentY: Int32 = (actualH - contentH) / 2
             SetWindowPos(
                 contentHwnd, nil,
                 contentX, contentY,
@@ -226,15 +250,24 @@ extension WindowGroup: Win32WindowRenderable {
             let state = MainWindowState(
                 contentHwnd: contentHwnd,
                 style: style,
-                minClientWidth: minWindowWidth.map { Int32($0) },
-                minClientHeight: minWindowHeight.map { Int32($0) },
-                maxClientWidth: maxWindowWidth.map { Int32($0) },
-                maxClientHeight: maxWindowHeight.map { Int32($0) },
+                minClientWidth: minWindowWidth.map { px($0, for: hwnd) },
+                minClientHeight: minWindowHeight.map { px($0, for: hwnd) },
+                maxClientWidth: maxWindowWidth.map { px($0, for: hwnd) },
+                maxClientHeight: maxWindowHeight.map { px($0, for: hwnd) },
                 expandsWidth: wantsFillW,
                 expandsHeight: wantsFillH,
                 naturalContentW: naturalContentW,
                 naturalContentH: naturalContentH
             )
+            state.tracksContentSizing = true
+            state.constraintPoints = (minWindowWidth, minWindowHeight, maxWindowWidth, maxWindowHeight)
+            let rootContent = content
+            state.rerenderContent = {
+                var env = getCurrentEnvironment()
+                env.windowID = Int(bitPattern: hwnd)
+                setCurrentEnvironment(env)
+                return winRenderView(rootContent, in: RenderContext(parent: hwnd, hInstance: hInstance))
+            }
             let retained = Unmanaged.passRetained(state).toOpaque()
             win32_SetWindowLongPtrW(hwnd, GWLP_USERDATA, LONG_PTR(Int(bitPattern: retained)))
         }
@@ -258,9 +291,70 @@ extension WindowGroup: Win32WindowRenderable {
     }
 }
 
+/// WM_DPICHANGED (RFC #16 D4): the window moved to a monitor with a
+/// different scale, or the scale changed. Everything was converted from
+/// points at creation, so re-derive the pixel constraints, take the size
+/// Windows suggests for the new monitor, then re-render the root content
+/// at the new DPI.
+private func handleDpiChanged(_ hwnd: HWND, lParam: LPARAM) {
+    invalidateInheritedBackgrounds()
+    let userData = win32_GetWindowLongPtrW(hwnd, GWLP_USERDATA)
+    let state = userData == 0 ? nil
+        : Unmanaged<MainWindowState>.fromOpaque(UnsafeMutableRawPointer(bitPattern: Int(userData))!).takeUnretainedValue()
+    // Re-derive constraints BEFORE resizing: SetWindowPos queries
+    // WM_GETMINMAXINFO, and old-DPI pixel limits would clamp the
+    // suggested rect.
+    if let state {
+        let c = state.constraintPoints
+        state.minClientWidth = c.minW.map { px($0, for: hwnd) } ?? state.minClientWidth
+        state.minClientHeight = c.minH.map { px($0, for: hwnd) } ?? state.minClientHeight
+        state.maxClientWidth = c.maxW.map { px($0, for: hwnd) } ?? state.maxClientWidth
+        state.maxClientHeight = c.maxH.map { px($0, for: hwnd) } ?? state.maxClientHeight
+    }
+    // Resize to the suggested rect before re-rendering: views that read
+    // their parent's size while rendering (GeometryReader) must see the
+    // new client area.
+    if let suggested = UnsafePointer<RECT>(bitPattern: Int(lParam))?.pointee {
+        SetWindowPos(hwnd, nil, suggested.left, suggested.top,
+                     suggested.right - suggested.left, suggested.bottom - suggested.top,
+                     UINT(SWP_NOZORDER | SWP_NOACTIVATE))
+    }
+    if let state, let rerender = state.rerenderContent {
+        // Outline trees keep expansion in a retained model, not @State;
+        // carry it over like a host rebuild does.
+        let outlineStates = saveOutlineTreeStates(in: state.contentHwnd)
+        DestroyWindow(state.contentHwnd)
+        if let newContent = rerender() {
+            state.contentHwnd = newContent
+            restoreOutlineTreeStates(outlineStates, in: newContent)
+            if state.tracksContentSizing {
+                var r = RECT()
+                GetWindowRect(newContent, &r)
+                state.naturalContentW = r.right - r.left
+                state.naturalContentH = r.bottom - r.top
+                state.expandsWidth = shouldExpandWidth(newContent)
+                state.expandsHeight = shouldExpandHeight(newContent)
+            }
+        }
+    }
+    // Lay the new content out in the (already resized) client area.
+    SendMessageW(hwnd, UINT(WM_SIZE), 0, 0)
+    RedrawWindow(hwnd, nil, nil, UINT(RDW_ERASE | RDW_INVALIDATE | RDW_ALLCHILDREN))
+}
+
 /// WndProc for the main application window.
 private let mainWindowProc: WNDPROC = { (hwnd, uMsg, wParam, lParam) in
     switch uMsg {
+    case UINT(WM_DPICHANGED):
+        handleDpiChanged(hwnd!, lParam: lParam)
+        return 0
+
+    case UINT(WM_SYSCOLORCHANGE), UINT(WM_SETTINGCHANGE), UINT(WM_THEMECHANGED):
+        // COLOR_WINDOW (the inherited-background fallback) may have changed.
+        invalidateInheritedBackgrounds()
+        RedrawWindow(hwnd, nil, nil, UINT(RDW_INVALIDATE | RDW_ALLCHILDREN))
+        return DefWindowProcW(hwnd, uMsg, wParam, lParam)
+
     case UINT(WM_SIZE):
         let userData = win32_GetWindowLongPtrW(hwnd!, GWLP_USERDATA)
         if userData != 0 {
@@ -271,10 +365,14 @@ private let mainWindowProc: WNDPROC = { (hwnd, uMsg, wParam, lParam) in
             let clientH = clientRect.bottom - clientRect.top
 
             // Center intrinsic content; fill expanding content.
-            let cw = state.expandsWidth ? clientW : min(state.naturalContentW, clientW)
-            let ch = state.expandsHeight ? clientH : min(state.naturalContentH, clientH)
-            let cx = state.expandsWidth ? Int32(0) : (clientW - cw) / 2
-            let cy = state.expandsHeight ? Int32(0) : (clientH - ch) / 2
+            // Bounded expanders (finite maxWidth/maxHeight) stop at their cap.
+            let content = state.contentHwnd
+            let cw = state.expandsWidth
+                ? min(clientW, expandMaxWidth(content) ?? clientW) : min(state.naturalContentW, clientW)
+            let ch = state.expandsHeight
+                ? min(clientH, expandMaxHeight(content) ?? clientH) : min(state.naturalContentH, clientH)
+            let cx = (clientW - cw) / 2
+            let cy = (clientH - ch) / 2
             SetWindowPos(state.contentHwnd, nil, cx, cy, cw, ch, UINT(SWP_NOZORDER))
         }
         return 0
@@ -768,8 +866,8 @@ extension Window: Win32WindowRenderable {
         }
 
         let style = DWORD(WS_OVERLAPPEDWINDOW)
-        let clientW = defaultWindowWidth.map { Int32($0) } ?? 400
-        let clientH = defaultWindowHeight.map { Int32($0) } ?? 300
+        let clientW = pxForNewWindow(defaultWindowWidth ?? 400)
+        let clientH = pxForNewWindow(defaultWindowHeight ?? 300)
         let windowSize = adjustedWindowSize(
             clientWidth: clientW, clientHeight: clientH, style: style)
 
@@ -809,11 +907,19 @@ extension Window: Win32WindowRenderable {
             let state = MainWindowState(
                 contentHwnd: contentHwnd,
                 style: style,
-                minClientWidth: minWindowWidth.map { Int32($0) },
-                minClientHeight: minWindowHeight.map { Int32($0) },
+                minClientWidth: minWindowWidth.map { px($0, for: hwnd) },
+                minClientHeight: minWindowHeight.map { px($0, for: hwnd) },
                 maxClientWidth: nil,
                 maxClientHeight: nil
             )
+            state.constraintPoints = (minWindowWidth, minWindowHeight, nil, nil)
+            let rootContent = content
+            state.rerenderContent = {
+                var env = getCurrentEnvironment()
+                env.windowID = Int(bitPattern: hwnd)
+                setCurrentEnvironment(env)
+                return winRenderView(rootContent, in: RenderContext(parent: hwnd, hInstance: hInstance))
+            }
             let retained = Unmanaged.passRetained(state).toOpaque()
             win32_SetWindowLongPtrW(hwnd, GWLP_USERDATA, LONG_PTR(Int(bitPattern: retained)))
         }
@@ -843,6 +949,16 @@ extension Window: Win32WindowRenderable {
 /// only the main window's destruction should quit the app.
 private let windowSceneWndProc: WNDPROC = { (hwnd, uMsg, wParam, lParam) in
     switch uMsg {
+    case UINT(WM_DPICHANGED):
+        handleDpiChanged(hwnd!, lParam: lParam)
+        return 0
+
+    case UINT(WM_SYSCOLORCHANGE), UINT(WM_SETTINGCHANGE), UINT(WM_THEMECHANGED):
+        // COLOR_WINDOW (the inherited-background fallback) may have changed.
+        invalidateInheritedBackgrounds()
+        RedrawWindow(hwnd, nil, nil, UINT(RDW_INVALIDATE | RDW_ALLCHILDREN))
+        return DefWindowProcW(hwnd, uMsg, wParam, lParam)
+
     case UINT(WM_SIZE):
         let userData = win32_GetWindowLongPtrW(hwnd!, GWLP_USERDATA)
         if userData != 0 {

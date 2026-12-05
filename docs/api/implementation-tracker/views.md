@@ -27,14 +27,14 @@ Summary: 89 total, 54 implemented, 0 partial, 35 missing.
 | `DatePicker` | Both | iOS, macOS 10.15, watchOS 10, visionOS 1 | Current | Implemented | `Sources/SwiftOpenUI/Views/DatePicker.swift` | GTK: GtkCalendar; Win32: SysDateTimePick32; Web: date input |
 | `EditButton` | Both | iOS, visionOS 1 | Current | Missing | `-` | - |
 | `Link` | Both | iOS, macOS 11, watchOS 7, tvOS 14, visionOS 1 | Current | Implemented | `Sources/SwiftOpenUI/Views/Link.swift` | GTK: LinkButton; Win32: ShellExecuteW; Web: anchor tag |
-| `Menu` | Both | iOS, macOS 11, tvOS 17, visionOS 1 | Current | Implemented | `Sources/SwiftOpenUI/Views/Menu.swift` | SwiftUI-shaped generic `Menu<Label,Content>`. GTK4: GtkMenuButton(view label)+popover(view items). Win32/Web: minimal (label trigger). Reconcile of dynamic label: see gtk4-win32-menu-menustyle |
+| `Menu` | Both | iOS, macOS 11, tvOS 17, visionOS 1 | Current | Implemented | `Sources/SwiftOpenUI/Views/Menu.swift` | SwiftUI-shaped generic `Menu<Label,Content>`. GTK4: GtkMenuButton(view label)+popover(view items). Win32: native popup (TrackPopupMenu) built from the content views, text-only items. Web: button trigger + dropdown of the rendered items. Reconcile of dynamic label: see gtk4-win32-menu-menustyle |
 | `MultiDatePicker` | Both | iOS, visionOS 1 | Current | Missing | `-` | - |
 | `PasteButton` | Both | iOS, macOS 10.15, visionOS 1 | Current | Missing | `-` | - |
 | `Picker` | Both | iOS, macOS 10.15, watchOS 6, tvOS 13, visionOS 1 | Current | Implemented | `Sources/SwiftOpenUI/Views/Picker.swift` | GTK: dropdown/segmented; Win32: ComboBox; Web: select |
 | `RenameButton` | Both | iOS, macOS 13, tvOS 16, visionOS 1 | Current | Missing | `-` | - |
 | `ShareLink` | Both | iOS, macOS 13, watchOS 9, visionOS 1 | Current | Missing | `-` | - |
 | `Slider` | Both | iOS, macOS 10.15, watchOS 6, visionOS 1 | Current | Implemented | `Sources/SwiftOpenUI/Views/Slider.swift` | Debounced on GTK4; container subclass on Win32; Web range input |
-| `Stepper` | Both | iOS, macOS 10.15, watchOS 9, visionOS 1 | Current | Implemented | `Sources/SwiftOpenUI/Views/Stepper.swift` | GTK: SpinButton; Win32: label+buttons; Web: -/+ buttons |
+| `Stepper` | Both | iOS, macOS 10.15, watchOS 9, visionOS 1 | Current | Implemented | `Sources/SwiftOpenUI/Views/Stepper.swift` | Label and −/+ only, no value readout (as in SwiftUI); the button that can't move the value is disabled at a range end. GTK: linked buttons; Win32: native BUTTONs; Web: buttons. `format:` initializers not yet (RFC `docs/proposals/stepper-value-display.md`) |
 | `Toggle` | Both | iOS, macOS 10.15, watchOS 6, tvOS 13, visionOS 1 | Current | Implemented | `Sources/SwiftOpenUI/Views/Toggle.swift` | GtkCheckButton / Win32 checkbox / Web checkbox |
 
 ## Indicators

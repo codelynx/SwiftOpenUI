@@ -30,9 +30,7 @@ public func jniCreateSession(
     // Reuse existing session if it matches — preserves @State across Activity recreation
     if let existing = currentSession, existing.exampleName == name {
         // Re-render current state (e.g. after Activity recreation)
-        androidCurrentHost = existing.host
-        androidBeginRenderPass()
-        let json = existing.host.buildBody()
+        let json = existing.host.render()
         existing.host.pendingJSON = nil
         return jniNewString(env: env, string: json)
     }
@@ -41,10 +39,8 @@ public func jniCreateSession(
     let host = createSessionForExample(name: name)
     currentSession = AndroidSession(host: host, exampleName: name)
 
-    // Initial render
-    androidCurrentHost = host
-    androidBeginRenderPass()
-    let json = host.buildBody()
+    // Initial render, as the host's first pass
+    let json = host.render()
     host.pendingJSON = nil  // consumed immediately
 
     return jniNewString(env: env, string: json)

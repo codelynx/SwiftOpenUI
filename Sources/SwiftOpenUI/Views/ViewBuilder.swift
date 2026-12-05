@@ -1,13 +1,6 @@
 /// Result builder for composing child views declaratively.
 @resultBuilder
 public struct ViewBuilder {
-    private static func childViews(from view: any View) -> [any View] {
-        if let multi = view as? any TransparentMultiChildView {
-            return multi.children
-        }
-        return [view]
-    }
-
     public static func buildBlock() -> EmptyView {
         EmptyView()
     }
@@ -32,11 +25,34 @@ public struct ViewBuilder {
         first
     }
 
+    /// Splices transparent statements into one flat list (layout is
+    /// unchanged), but records each child's path: its statement index, then
+    /// the branch or `ForEach` element it came from. Statement counts are
+    /// fixed by the code, so these paths are stable across renders, and an
+    /// `if` that hides a sibling doesn't shift the statements after it.
     public static func buildPartialBlock<Accumulated: View, Next: View>(
         accumulated: Accumulated,
         next: Next
     ) -> ViewList {
-        ViewList(childViews(from: accumulated) + childViews(from: next))
+        let head: [(path: ViewPath, view: any View)]
+        let count: Int
+        if let list = accumulated as? ViewList, let n = list.statementCount {
+            head = Array(zip(list.childPaths, list.children))
+            count = n
+        } else {
+            head = statementChildren(accumulated, statement: 0)
+            count = 1
+        }
+        return ViewList(identified: head + statementChildren(next, statement: count),
+                        statementCount: count + 1)
+    }
+
+    /// A statement's contribution to a block: its children, spliced, if
+    /// it's transparent, else itself.
+    private static func statementChildren(_ view: any View, statement: Int) -> [(path: ViewPath, view: any View)] {
+        let prefix = ViewPath([.child(statement)])
+        guard view is any TransparentMultiChildView else { return [(prefix, view)] }
+        return identifiedChildren(of: view).map { (prefix + $0.path, $0.view) }
     }
 }
 

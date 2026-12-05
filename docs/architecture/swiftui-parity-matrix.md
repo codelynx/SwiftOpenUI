@@ -2,7 +2,7 @@
 
 Comparison of SwiftUI features and their SwiftOpenUI implementation status across backends.
 
-Last updated: 2026-04-28
+Last updated: 2026-12-04
 
 ## Legend
 
@@ -21,7 +21,7 @@ Last updated: 2026-04-28
 | TextField | Y | Y | Y | Y | Y | Y | Single-line; Binding<String> |
 | Toggle | Y | Y | Y | Y | Y | Y | GtkCheckButton / Win32 checkbox / Web checkbox |
 | Slider | Y | Y | Y | Y | Y | Y | Debounced on GTK4; container subclass on Win32; Web range input |
-| Image | Y | Y | Y | Y | ~ | - | GTK icon theme + file; Win32: WIC; Web: img tag (systemName as text placeholder) |
+| Image | Y | Y | Y | Y | Y | - | GTK icon theme + file; Win32: WIC; Web: img tag. `Image(systemName:)` / `Image(material:)` draw Material Symbols glyphs on GTK4/Win32/Web (Web #164). `Image(resource:)` on Wasm resolves under `Resources/` (#166) |
 | Color | Y | Y | Y | Y | Y | Y | RGBA, hex, HSB constructors |
 | Spacer | Y | Y | Y | Y | Y | Y | |
 | Divider | Y | Y | Y | Y | Y | Y | |
@@ -30,11 +30,11 @@ Last updated: 2026-04-28
 | ZStack | Y | Y | Y | Y | Y | Y | |
 | Group | Y | Y | Y | Y | Y | Y | |
 | ForEach | Y | Y | Y | Y | Y | Y | Identifiable, keyPath, Range |
-| List | Y | Y | Y | Y | Y | Y | Content-based; no selection yet |
+| List | Y | Y | Y | Y | Y | Y | Content-based; no selection yet. Takes the space offered (Web: #149) |
 | ScrollView | Y | Y | Y | Y | Y | Y | Axis OptionSet; Web: CSS overflow |
 | ScrollViewReader | Y | Y | Y | Y | Y | - | ScrollViewProxy + .id() modifier; GTK: grab_focus; Win32: WM_VSCROLL; Web: scrollIntoView |
-| LinearGradient | Y | Y | Y | ~ | Y | - | GTK4: CSS linear-gradient; Web: CSS; Win32: solid first-stop (D2D deferred) |
-| RadialGradient | Y | Y | Y | ~ | Y | - | GTK4: CSS radial-gradient; Web: CSS (radii ignored); Win32: solid first-stop |
+| LinearGradient | Y | Y | Y | ~ | Y | - | GTK4: CSS linear-gradient; Web: CSS, takes the space offered (#153); Win32: solid first-stop (D2D deferred) |
+| RadialGradient | Y | Y | Y | ~ | Y | - | GTK4: CSS radial-gradient; Web: CSS (radii ignored), takes the space offered (#153); Win32: solid first-stop |
 | AnyView | Y | Y | Y | Y | Y | Y | |
 | EmptyView | Y | Y | Y | Y | Y | Y | |
 | NavigationStack | Y | Y | Y | Y | Y | Y | GtkStack / Win32 HWND stack / DOM stack |
@@ -42,8 +42,8 @@ Last updated: 2026-04-28
 | SecureField | Y | Y | Y | Y | Y | Y | GTK: PasswordEntry; Win32: EDIT+ES_PASSWORD; Web: password input |
 | TextEditor | Y | Y | Y | Y | Y | Y | GTK: TextView+ScrolledWindow; Win32: EDIT+ES_MULTILINE; Web: textarea |
 | ProgressView | Y | Y | Y | Y | Y | Y | GTK: GtkProgressBar; Win32: msctls_progress32; Web: progress element |
-| Stepper | Y | Y | Y | Y | Y | - | GTK: SpinButton; Win32: label+buttons; Web: -/+ buttons |
-| Label | Y | Y | Y | Y | Y | - | GTK: icon+text; Win32/Web: text with icon placeholder |
+| Stepper | Y | Y | Y | Y | Y | - | Label and −/+ only, no value readout (as in SwiftUI); the button that can't move the value is disabled at a range end. GTK: linked buttons; Win32: native BUTTONs; Web: buttons. `format:` initializers not yet (RFC `docs/proposals/stepper-value-display.md`) |
+| Label | Y | Y | Y | Y | Y | - | Icon + text; the icon is a Material Symbols glyph on GTK4/Win32/Web |
 | Link | Y | Y | Y | Y | Y | - | GTK: LinkButton; Win32: ShellExecuteW; Web: anchor tag |
 | TabView | Y | Y | Y | Y | Y | - | GTK: Stack+Switcher; Win32: button bar; Web: tab bar+panels |
 | Grid | Y | Y | Y | Y | Y | - | GTK: GtkGrid; Win32: VStack of HStacks; Web: CSS grid |
@@ -58,11 +58,11 @@ Last updated: 2026-04-28
 | LazyHGrid | Y | Y | Y | Y | Y | - | GTK: horizontal; Win32/Web: CSS grid |
 | Picker | Y | Y | Y | Y | Y | - | GTK: dropdown/segmented; Win32: ComboBox; Web: select |
 | DatePicker | Y | Y | Y | Y | Y | - | GTK: GtkCalendar; Win32: SysDateTimePick32; Web: date input |
-| GeometryReader | Y | Y | Y | Y | Y | - | GTK: map+tick; Win32: parent rect; Web: ResizeObserver |
+| GeometryReader | Y | Y | Y | Y | Y | - | GTK: map+tick; Win32: parent rect; Web: ResizeObserver (real size since #149) |
 | ViewThatFits | Y | Y | Y | Y | ~ | - | Batch A fallback on Web: initial-mount first-fit selection with fallback-to-last, but no resize reevaluation yet. GTK: GtkStack + tick-driven remeasurement; Win32: WM_SIZE remeasurement. |
 | Menu | Y | Y | Y | Y | Y | - | GTK: GMenu+PopoverMenu; Win32: TrackPopupMenu; Web: dropdown div |
 | ConfirmationDialog | Y | Y | Y | Y | Y | - | GTK: vertical modal; Win32: MessageBoxW; Web: inline overlay |
-| Canvas | Y | Y | Y | ~ | Y | - | GTK: Cairo; Win32: D2D subset; Web: Canvas 2D API |
+| Canvas | Y | Y | Y | ~ | Y | - | GTK: Cairo; Win32: D2D subset; Web: Canvas 2D API. `Canvas { context, size in }` takes the space offered on Web (#149); fill/stroke consume the path on every backend (Web: #150) |
 | Circle | Y | Y | Y | Y | Y | Y | Shape protocol + path(in:); GTK: Cairo; Win32: D2D; Web: SVG |
 | Rectangle | Y | Y | Y | Y | Y | Y | |
 | RoundedRectangle | Y | Y | Y | Y | Y | Y | cornerRadius + RoundedCornerStyle |
@@ -173,8 +173,8 @@ Last updated: 2026-04-28
 |---------|---------|------|------|-------|-----|---------|-------|
 | NavigationStack | Y | Y | Y | Y | Y | Y | |
 | NavigationLink | Y | Y | Y | Y | Y | Y | String and custom ViewBuilder labels |
-| NavigationPath | Y | Y | Y | Y | Y | ~ | Bidirectional on GTK4/Win32/Web; Android is one-way rebuild |
-| .navigationTitle() | Y | Y | Y | Y | Y | ~ | Header bar / title bar; Android falls back to path value |
+| NavigationPath | Y | Y | Y | Y | Y | ~ | Bidirectional on GTK4/Win32/Web; a recreated stack pushes the values already in its path (Win32: #157); value links append to a bound path. Android is one-way rebuild |
+| .navigationTitle() | Y | Y | Y | Y | Y | ~ | Header bar / title bar. A page pushed by value shows its destination's title, including one set inside a custom view's `body`; without one, the root page's title, as SwiftUI on macOS (#155). Never the value. Android falls back to path value |
 | .navigationDestination() | Y | Y | Y | Y | Y | Y | Type-based |
 | NavigateAction (env) | Y | Y | Y | Y | Y | Y | push/pop/popToRoot |
 | NavigationSplitView | Y | Y | Y | Y | Y | - | GTK: GtkPaned; Win32: draggable divider; Web: flexbox columns |
@@ -188,8 +188,8 @@ Last updated: 2026-04-28
 | App protocol | Y | Y | |
 | Scene protocol | Y | Y | |
 | Window | Y | Y | Single-instance identified scene; GTK4 + Win32 support `openWindow(id:)` |
-| WindowGroup | Y | Y | Title + content |
-| @SceneBuilder | Y | Y | Two-scene overload (TupleScene) |
+| WindowGroup | Y | Y | Title + content. Centers its root view on each axis where the view doesn't expand (Win32; GTK4 #137; Web #147) |
+| @SceneBuilder | Y | Y | Two-scene overload (TupleScene). Web shows the first WindowGroup; a `Window(id:)` isn't shown at launch, a second WindowGroup is skipped with a warning (#152) |
 | @ViewBuilder | Y | Y | Up to 12 children |
 | .defaultWindowSize() | Y | ~ | GTK4 + Win32 implemented; maps to native initial size |
 | .windowSizeConstraints() | Y | ~ | Win32 min/max; GTK4 min only in first pass |
@@ -202,8 +202,8 @@ Last updated: 2026-04-28
 | @FocusedValue / .focusedValue() | Y | Y | Active-window-scoped state. GTK4 + Win32. M2.1 |
 | .keyboardShortcut() | Y | Y | Window-scoped registry. GTK4: GtkEventControllerKey; Win32: ACCEL. M1 |
 | .dropDestination(for:) | Y | Y | URL payloads. GTK4: GtkDropTarget; Win32: OLE IDropTarget. M3 |
-| Image(systemName:) | Y | ~ | macOS: native SF Symbols via SwiftUI. GTK4: bundled Material Symbols font loads process-locally (M-Symbols-1, packaging only); SF→Material name mapping phased (M-Symbols-3). Win32/Web/Android packaging deferred. See `docs/architecture/icon-symbols.md` |
-| Image(material:) | N/A (SwiftOpenUI-specific) | ~ | Direct Material Symbols name rendering on non-macOS. API shipped; GTK4 renders glyphs via Pango + SwiftOpenUISymbols font. Win32/Web/Android render text placeholder pending per-backend font adoption. macOS renders placeholder — use `Image(systemName:)` instead. M-Symbols-2 |
+| Image(systemName:) | Y | ~ | macOS: native SF Symbols via SwiftUI. GTK4: bundled Material Symbols font loads process-locally (M-Symbols-1, packaging only); SF→Material name mapping phased (M-Symbols-3). Win32 and Web (#164) use the same font and map; unmapped names draw `help_outline`. Android packaging deferred. See `docs/architecture/icon-symbols.md` |
+| Image(material:) | N/A (SwiftOpenUI-specific) | ~ | Direct Material Symbols name rendering on non-macOS. API shipped; GTK4 renders glyphs via Pango + SwiftOpenUISymbols font. Win32 and Web (#164) render glyphs with the same font; Android renders a text placeholder. macOS renders placeholder — use `Image(systemName:)` instead. M-Symbols-2 |
 | Image(decoded:) | - (use SwiftUI `Image(decorative: cgImage)`) | ~ | In-memory pixel buffer (rgba8/bgra8, straight + premultiplied variants), for runtime-rendered content (PDF pages, generated bitmaps). **GTK4: implemented + runtime-verified** (GdkMemoryTexture → GtkPicture; honors `.resizable()`). Win32/Web: API present but **placeholder glyph** pending a platform pass (Win32: WIC/DIB bitmap; Web: `<canvas>` + ImageData). macOS: not bridged (real SwiftUI has its own CGImage init). |
 
 ## Layout System
