@@ -28,6 +28,9 @@ public struct ViewAppearanceActions {
     /// `onAppear` of views that are new in this pass.
     public var appear: [() -> Void] = []
 
+    /// No actions.
+    public init() {}
+
     public var isEmpty: Bool { disappear.isEmpty && appear.isEmpty }
 
     /// Run disappear actions, then appear actions.
