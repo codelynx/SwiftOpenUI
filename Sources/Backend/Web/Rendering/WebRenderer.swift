@@ -4268,14 +4268,39 @@ extension GridCellSpanView: WebRenderable {
     }
 }
 
+/// The path of each lazy stack or grid item below its container, as an
+/// eager container would give it (the rule GTK4's gtkLazyRowPaths uses):
+/// the item's id when it is `Identifiable`, the item itself when it is
+/// `Hashable` (as `ForEach(data, id: \.self)`), else its index.
+func webLazyItemPaths<Data>(_ items: [Data]) -> [ViewPath] {
+    items.enumerated().map { index, item in
+        func id<T: Identifiable>(_ value: T) -> AnyHashable { AnyHashable(value.id) }
+        if let identifiable = item as? any Identifiable {
+            return ViewPath([.element(id(identifiable))])
+        }
+        if let hashable = item as? AnyHashable {
+            return ViewPath([.element(hashable)])
+        }
+        return ViewPath([.child(index)])
+    }
+}
+
+/// Render a lazy container's items, each at its own path (#192). Web's lazy
+/// stacks and grids build every item in the parent's pass, so a row keeps
+/// its identity, and its state, across the parent's rebuilds.
+private func webRenderLazyItems<Data, Content: View>(
+    _ items: [Data], _ contentBuilder: (Data) -> Content, _ body: (JSValue) -> Void
+) {
+    for (item, path) in zip(items, webLazyItemPaths(items)) {
+        body(withViewPath(path) { webRenderView(contentBuilder(item)) })
+    }
+}
+
 extension LazyVStack: WebRenderable {
     public func webCreateElement() -> JSValue {
         let div = document.createElement("div")
         div.style = "display: flex; flex-direction: column;"
-        for item in items {
-            let child = webRenderView(contentBuilder(item))
-            _ = div.appendChild(child)
-        }
+        webRenderLazyItems(items, contentBuilder) { _ = div.appendChild($0) }
         return div
     }
 }
@@ -4284,10 +4309,7 @@ extension LazyHStack: WebRenderable {
     public func webCreateElement() -> JSValue {
         let div = document.createElement("div")
         div.style = "display: flex; flex-direction: row;"
-        for item in items {
-            let child = webRenderView(contentBuilder(item))
-            _ = div.appendChild(child)
-        }
+        webRenderLazyItems(items, contentBuilder) { _ = div.appendChild($0) }
         return div
     }
 }
@@ -4297,10 +4319,7 @@ extension LazyVGrid: WebRenderable {
         let colCount = max(1, gridItems.count)
         let div = document.createElement("div")
         div.style = .string("display: grid; grid-template-columns: repeat(\(colCount), 1fr); gap: 4px;")
-        for item in items {
-            let child = webRenderView(contentBuilder(item))
-            _ = div.appendChild(child)
-        }
+        webRenderLazyItems(items, contentBuilder) { _ = div.appendChild($0) }
         return div
     }
 }
@@ -4310,10 +4329,7 @@ extension LazyHGrid: WebRenderable {
         let rowCount = max(1, gridItems.count)
         let div = document.createElement("div")
         div.style = .string("display: grid; grid-template-rows: repeat(\(rowCount), 1fr); grid-auto-flow: column; gap: 4px;")
-        for item in items {
-            let child = webRenderView(contentBuilder(item))
-            _ = div.appendChild(child)
-        }
+        webRenderLazyItems(items, contentBuilder) { _ = div.appendChild($0) }
         return div
     }
 }
