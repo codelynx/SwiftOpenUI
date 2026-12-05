@@ -1281,8 +1281,12 @@ final class GTK4RenderTests: XCTestCase {
         let child = widgetFromOpaque(widget)
         gtk_box_append(boxPointer(host.container), child)
 
+        // The sheet's state is kept by its identity in the host's pass, on
+        // an object the anchor points to (#230).
         let anchor = host.container
-        let gobject = UnsafeMutableRawPointer(anchor).assumingMemoryBound(to: GObject.self)
+        let anchorObject = UnsafeMutableRawPointer(anchor).assumingMemoryBound(to: GObject.self)
+        let gobject = try XCTUnwrap(g_object_get_data(anchorObject, gtkPresentationStateKey))
+            .assumingMemoryBound(to: GObject.self)
 
         // After first render with item id=1, active flag and item-id should be set
         XCTAssertNotNil(g_object_get_data(gobject, "swift-sheet-active"),
@@ -1303,6 +1307,9 @@ final class GTK4RenderTests: XCTestCase {
         GTKViewHost.setCurrentRebuilding(host)
         _ = host.buildBodyWithTracking()
         GTKViewHost.setCurrentRebuilding(previousHost)
+
+        // The same kept state after the rebuild.
+        XCTAssertEqual(g_object_get_data(anchorObject, gtkPresentationStateKey), UnsafeMutableRawPointer(gobject))
 
         // After rebuild, active flag should still be set (new sheet) but item-id should change
         XCTAssertNotNil(g_object_get_data(gobject, "swift-sheet-active"),

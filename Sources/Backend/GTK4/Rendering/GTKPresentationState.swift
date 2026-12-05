@@ -1,0 +1,200 @@
+import CGTK
+import CGTKBridge
+import SwiftOpenUI
+import Foundation
+
+// MARK: - Open presentations across rebuilds (#230)
+//
+// A presentation (sheet, sheet(item:), popover, fullScreenCover, alert,
+// confirmationDialog) records that it is open, and its window, as data on
+// an object. That object was its anchor widget: the host's container, or
+// the view's own widget. A rebuild that recreates the anchor (a parent
+// rebuild recreating a lazy row's widgets, or any rebuild for a popover,
+// whose anchor is the view's own widget) made the rebuilt view open another
+// presentation. The object is now kept by the presenting view's identity in
+// the innermost pass, so the rebuilt view finds its presentation open.
+
+/// The object a presentation keeps its open state on. Closures that clear
+/// that state hold this, so it outlives the view.
+final class GTKPresentationState {
+    let object: UnsafeMutablePointer<GObject>
+    /// A popover being moved to the rebuilt view's widget: its "closed"
+    /// isn't the user's.
+    var movingPopover = false
+    /// The open popover, held while it has no widget: the one it was on
+    /// went, and the rebuilt view's hasn't been rendered yet.
+    fileprivate(set) var parkedPopover: UnsafeMutablePointer<GtkWidget>?
+
+    /// Take `popover` off its widget, which is going, and hold it.
+    fileprivate func park(_ popover: UnsafeMutablePointer<GtkWidget>) {
+        movingPopover = true
+        g_object_ref(gpointer(popover))
+        gtk_widget_unparent(popover)
+        movingPopover = false
+        parkedPopover = popover
+    }
+
+    /// Drop a held popover (dismissed while it had no widget).
+    func dropParkedPopover() {
+        guard let popover = parkedPopover else { return }
+        parkedPopover = nil
+        g_object_unref(gpointer(popover))
+    }
+
+    /// A new object, kept by identity.
+    fileprivate init() {
+        object = g_object_new_with_properties(g_object_get_type(), 0, nil, nil)!
+    }
+
+    /// `widget`'s own: outside a pass, as before.
+    fileprivate init(widget: UnsafeMutablePointer<GtkWidget>) {
+        object = UnsafeMutableRawPointer(widget).assumingMemoryBound(to: GObject.self)
+        g_object_ref(gpointer(object))
+    }
+
+    deinit {
+        dropParkedPopover()
+        g_object_unref(gpointer(object))
+    }
+}
+
+/// The presentation state of the view of type `type` rendered now: kept by
+/// its identity in the innermost pass, so it survives rebuilds; outside a
+/// pass, `anchor`'s own.
+func gtkPresentationState(_ type: Any.Type, anchor: UnsafeMutablePointer<GtkWidget>) -> GTKPresentationState {
+    guard let lifecycle = gtkCurrentPassLifecycle(),
+          let identity = lifecycle.recorder.record(type) else {
+        return GTKPresentationState(widget: anchor)
+    }
+    let store = lifecycle.restorable
+    let state = store.value(GTKPresentationState.self, for: identity) ?? GTKPresentationState()
+    store.set(state, for: identity)
+    // Where to find it from the anchor (not owned): for inspection.
+    g_object_set_data(UnsafeMutableRawPointer(anchor).assumingMemoryBound(to: GObject.self),
+                      gtkPresentationStateKey, gpointer(state.object))
+    return state
+}
+
+/// The anchor's data key for the object its presentation state is on.
+let gtkPresentationStateKey = "swift-presentation-state"
+
+/// Put `popover` on `anchor`, a view's widget. A widget doesn't let go of
+/// a popover when it goes (GTK warns, and the popover keeps a freed
+/// parent), so the popover leaves it then: kept, while it is the open
+/// popover, for the rebuilt view's widget; else destroyed.
+func gtkAttachPopover(_ popover: UnsafeMutablePointer<GtkWidget>, to anchor: UnsafeMutablePointer<GtkWidget>,
+                      state: GTKPresentationState) {
+    gtk_widget_set_parent(popover, anchor)
+    let box = Unmanaged.passRetained(GTKPopoverOnAnchor(popover: popover, anchor: anchor, state: state)).toOpaque()
+    g_signal_connect_data(
+        gpointer(anchor), "destroy",
+        unsafeBitCast({ (_: gpointer?, ud: gpointer?) in
+            Unmanaged<GTKPopoverOnAnchor>.fromOpaque(ud!).takeUnretainedValue().anchorDestroyed()
+        } as @convention(c) (gpointer?, gpointer?) -> Void, to: GCallback.self),
+        box,
+        { (data: gpointer?, _: UnsafeMutablePointer<GClosure>?) in
+            Unmanaged<GTKPopoverOnAnchor>.fromOpaque(data!).release()
+        },
+        GConnectFlags(rawValue: 0))
+}
+
+/// A popover on a widget, until the widget goes. Holds the popover.
+private final class GTKPopoverOnAnchor {
+    let popover: UnsafeMutablePointer<GtkWidget>
+    let anchor: UnsafeMutablePointer<GtkWidget>
+    let state: GTKPresentationState
+
+    init(popover: UnsafeMutablePointer<GtkWidget>, anchor: UnsafeMutablePointer<GtkWidget>,
+         state: GTKPresentationState) {
+        self.popover = popover
+        self.anchor = anchor
+        self.state = state
+        g_object_ref(gpointer(popover))
+    }
+
+    deinit { g_object_unref(gpointer(popover)) }
+
+    func anchorDestroyed() {
+        // Moved to another widget since: not this one's to let go.
+        guard gtk_widget_get_parent(popover) == anchor else { return }
+        if g_object_get_data(state.object, "swift-popover-widget") == UnsafeMutableRawPointer(popover) {
+            state.park(popover)
+        } else {
+            gtk_widget_unparent(popover)
+        }
+    }
+}
+
+/// Move the open popover to `anchor`, the rebuilt view's widget, and show
+/// it there.
+func gtkMovePopover(_ popover: UnsafeMutablePointer<GtkWidget>, to anchor: UnsafeMutablePointer<GtkWidget>,
+                    state: GTKPresentationState) {
+    if state.parkedPopover == popover {
+        state.parkedPopover = nil
+        gtkAttachPopover(popover, to: anchor, state: state)
+        g_object_unref(gpointer(popover))
+    } else {
+        state.movingPopover = true
+        g_object_ref(gpointer(popover))
+        gtk_widget_unparent(popover)
+        gtkAttachPopover(popover, to: anchor, state: state)
+        g_object_unref(gpointer(popover))
+        state.movingPopover = false
+    }
+    gtkPopupWhenShown(popover, anchor: anchor, state: state)
+}
+
+/// Pop `popover` up once `anchor` is on screen, from the main loop: popping
+/// up a popover whose widget isn't in a window crashes in GTK, and one
+/// popped up while its widget maps closes again at once.
+func gtkPopupWhenShown(_ popover: UnsafeMutablePointer<GtkWidget>, anchor: UnsafeMutablePointer<GtkWidget>,
+                       state: GTKPresentationState) {
+    let waiter = GTKPopupOnMap(popover: popover, state: state)
+    if gtk_widget_get_mapped(anchor) != 0 {
+        waiter.popupOnIdle()
+        return
+    }
+    let box = Unmanaged.passRetained(waiter).toOpaque()
+    waiter.handler = g_signal_connect_data(
+        gpointer(anchor), "map",
+        unsafeBitCast({ (anchor: gpointer?, userData: gpointer?) in
+            let waiter = Unmanaged<GTKPopupOnMap>.fromOpaque(userData!).takeUnretainedValue()
+            g_signal_handler_disconnect(anchor, waiter.handler)
+            waiter.popupOnIdle()
+        } as @convention(c) (gpointer?, gpointer?) -> Void, to: GCallback.self),
+        box,
+        { (userData: gpointer?, _: UnsafeMutablePointer<GClosure>?) in
+            Unmanaged<GTKPopupOnMap>.fromOpaque(userData!).release()
+        },
+        GConnectFlags(rawValue: 0))
+}
+
+private final class GTKPopupOnMap {
+    let popover: UnsafeMutablePointer<GtkWidget>
+    let state: GTKPresentationState
+    var handler: gulong = 0
+
+    init(popover: UnsafeMutablePointer<GtkWidget>, state: GTKPresentationState) {
+        self.popover = popover
+        self.state = state
+        g_object_ref(gpointer(popover))
+    }
+
+    deinit { g_object_unref(gpointer(popover)) }
+
+    func popupOnIdle() {
+        let box = Unmanaged.passRetained(self).toOpaque()
+        g_idle_add({ userData -> gboolean in
+            Unmanaged<GTKPopupOnMap>.fromOpaque(userData!).takeRetainedValue().popup()
+            return 0 // G_SOURCE_REMOVE
+        }, box)
+    }
+
+    private func popup() {
+        // Still the open popover (not dismissed or replaced meanwhile), and
+        // its widget still on screen: show it.
+        guard g_object_get_data(state.object, "swift-popover-widget") == UnsafeMutableRawPointer(popover),
+              let parent = gtk_widget_get_parent(popover), gtk_widget_get_mapped(parent) != 0 else { return }
+        gtk_swift_popover_popup(popover)
+    }
+}

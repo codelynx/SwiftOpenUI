@@ -2237,7 +2237,10 @@ extension FullScreenCoverView: GTKRenderable {
         } else {
             anchor = widget
         }
-        let gobject = UnsafeMutableRawPointer(anchor).assumingMemoryBound(to: GObject.self)
+        // Whether it is open is kept by this view's identity, not on the
+        // anchor, which a rebuild can recreate (#230).
+        let presentation = gtkPresentationState(Self.self, anchor: anchor)
+        let gobject = presentation.object
 
         if isPresented.wrappedValue {
             // Prevent duplicate fullscreen window
@@ -2274,17 +2277,10 @@ extension FullScreenCoverView: GTKRenderable {
             g_object_set_data(gobject, "swift-fullscreen-window",
                               UnsafeMutableRawPointer(window))
 
-            // Ref anchor for safe access in close callback
-            g_object_ref(gpointer(anchor))
-            let anchorWidget = anchor
             // Handle close-request (Escape, window close button)
             let closeBox = Unmanaged.passRetained(ClosureBox {
                 binding.wrappedValue = false
-                if gtk_swift_is_widget(anchorWidget) != 0 {
-                    let obj = UnsafeMutableRawPointer(anchorWidget).assumingMemoryBound(to: GObject.self)
-                    g_object_set_data(obj, "swift-fullscreen-window", nil)
-                }
-                g_object_unref(gpointer(anchorWidget))
+                g_object_set_data(presentation.object, "swift-fullscreen-window", nil)
                 dismiss?()
             }).toOpaque()
             g_signal_connect_data(
@@ -2578,39 +2574,39 @@ extension ScrollViewReader: GTKRenderable {
 extension PopoverView: GTKRenderable {
     public func gtkCreateWidget() -> OpaquePointer {
         let anchor = widgetFromOpaque(gtkRenderView(content))
-        let gobject = UnsafeMutableRawPointer(anchor).assumingMemoryBound(to: GObject.self)
+        // The open popover is kept by this view's identity, not on the
+        // anchor: every rebuild recreates the anchor, and the popover goes
+        // with it (#230).
+        let presentation = gtkPresentationState(Self.self, anchor: anchor)
+        let gobject = presentation.object
 
         if isPresented.wrappedValue {
-            // Prevent duplicate popover
-            guard g_object_get_data(gobject, "swift-popover-widget") == nil else {
+            if let raw = g_object_get_data(gobject, "swift-popover-widget") {
+                // Already open: move it to this view's widget.
+                let popover = raw.assumingMemoryBound(to: GtkWidget.self)
+                if gtk_widget_get_parent(popover) != anchor {
+                    gtkMovePopover(popover, to: anchor, state: presentation)
+                }
                 return opaqueFromWidget(anchor)
             }
 
             let popover = gtk_popover_new()!
             let popChild = widgetFromOpaque(gtkRenderView(popoverContent))
             gtk_swift_popover_set_child(popover, popChild)
-            gtk_widget_set_parent(popover, anchor)
+            gtkAttachPopover(popover, to: anchor, state: presentation)
 
-            // Store the popover widget on the anchor so a rebuild with
-            // isPresented=false can find and dismiss it programmatically.
+            // Store the popover widget so a rebuild with isPresented=false
+            // can find and dismiss it programmatically.
             g_object_set_data(gobject, "swift-popover-widget",
                               UnsafeMutableRawPointer(popover))
 
             let binding = isPresented
-            // Ref the anchor so the closed callback can safely write back
-            // even if the anchor widget is destroyed before the popover closes.
-            g_object_ref(gpointer(anchor))
-            let anchorWidget = anchor
-            // Dismiss on close — update binding and clear stored popover
+            // Dismiss on close: update binding and clear stored popover. Not
+            // while it is moved to a rebuilt view's widget.
             let dismissBox = Unmanaged.passRetained(ClosureBox {
+                guard !presentation.movingPopover else { return }
+                g_object_set_data(presentation.object, "swift-popover-widget", nil)
                 binding.wrappedValue = false
-                // Check liveness before writing GObject data — the anchor
-                // may have been finalized if this fires during teardown.
-                if gtk_swift_is_widget(anchorWidget) != 0 {
-                    let obj = UnsafeMutableRawPointer(anchorWidget).assumingMemoryBound(to: GObject.self)
-                    g_object_set_data(obj, "swift-popover-widget", nil)
-                }
-                g_object_unref(gpointer(anchorWidget))
             }).toOpaque()
             g_signal_connect_data(
                 gpointer(popover), "closed",
@@ -2626,15 +2622,38 @@ extension PopoverView: GTKRenderable {
                 },
                 GConnectFlags(rawValue: 0)
             )
+            // Gone (its widget destroyed without closing it): not open any
+            // more, so the stored pointer isn't used again.
+            let destroyBox = Unmanaged.passRetained(ClosureBox { [popover] in
+                if g_object_get_data(presentation.object, "swift-popover-widget") == UnsafeMutableRawPointer(popover) {
+                    g_object_set_data(presentation.object, "swift-popover-widget", nil)
+                }
+            }).toOpaque()
+            g_signal_connect_data(
+                gpointer(popover), "destroy",
+                unsafeBitCast({ (_: gpointer?, ud: gpointer?) in
+                    Unmanaged<ClosureBox>.fromOpaque(ud!).takeUnretainedValue().closure()
+                } as @convention(c) (gpointer?, gpointer?) -> Void,
+                to: GCallback.self),
+                destroyBox,
+                { (data: gpointer?, _: UnsafeMutablePointer<GClosure>?) in
+                    Unmanaged<ClosureBox>.fromOpaque(data!).release()
+                },
+                GConnectFlags(rawValue: 0)
+            )
 
-            gtk_swift_popover_popup(popover)
+            gtkPopupWhenShown(popover, anchor: anchor, state: presentation)
         } else {
             // Programmatic dismissal: if a popover was previously shown,
             // close it when the binding becomes false.
             if let raw = g_object_get_data(gobject, "swift-popover-widget") {
                 let popover = raw.assumingMemoryBound(to: GtkWidget.self)
-                gtk_swift_popover_popdown(popover)
                 g_object_set_data(gobject, "swift-popover-widget", nil)
+                if presentation.parkedPopover == popover {
+                    presentation.dropParkedPopover()
+                } else {
+                    gtk_swift_popover_popdown(popover)
+                }
             }
         }
 
@@ -3529,16 +3548,20 @@ private func gtkPresentConfirmationDialog(
 
 private class SheetInfo {
     let anchor: UnsafeMutablePointer<GtkWidget>
+    /// Where the sheet's open state is kept (#230).
+    let presentation: GTKPresentationState
     let render: () -> OpaquePointer
     let onDismiss: () -> Void
     /// Dismissal config from sheet content, used to present confirmation dialog on intercept.
     let dismissalConfig: DismissalConfirmationConfiguration?
 
     init(anchor: UnsafeMutablePointer<GtkWidget>,
+         presentation: GTKPresentationState,
          render: @escaping () -> OpaquePointer,
          onDismiss: @escaping () -> Void,
          dismissalConfig: DismissalConfirmationConfiguration? = nil) {
         self.anchor = anchor
+        self.presentation = presentation
         self.render = render
         self.onDismiss = onDismiss
         self.dismissalConfig = dismissalConfig
@@ -3555,7 +3578,10 @@ extension SheetModifierView: GTKRenderable {
         } else {
             anchor = widget
         }
-        let gobject = UnsafeMutableRawPointer(anchor).assumingMemoryBound(to: GObject.self)
+        // Whether it is open is kept by this view's identity, not on the
+        // anchor, which a rebuild can recreate (#230).
+        let presentation = gtkPresentationState(Self.self, anchor: anchor)
+        let gobject = presentation.object
 
         if !isPresented.wrappedValue {
             // Dismiss active sheet if binding turned false
@@ -3582,9 +3608,10 @@ extension SheetModifierView: GTKRenderable {
         let dismissalConfig = gtkExtractDismissalConfig(from: sheetView)
         let info = Unmanaged.passRetained(SheetInfo(
             anchor: anchor,
+            presentation: presentation,
             render: { gtkRenderView(sheetView) },
             onDismiss: {
-                let obj = UnsafeMutableRawPointer(anchor).assumingMemoryBound(to: GObject.self)
+                let obj = presentation.object
                 // Idempotent: guard against double-dismiss from both programmatic and signal paths
                 guard g_object_get_data(obj, "swift-sheet-active") != nil else { return }
                 g_object_set_data(obj, "swift-sheet-active", nil)
@@ -3630,7 +3657,7 @@ extension SheetModifierView: GTKRenderable {
             setCurrentEnvironment(previous)
             gtk_window_set_child(dialogWin, sheetWidget)
 
-            let anchorObj = UnsafeMutableRawPointer(info.anchor).assumingMemoryBound(to: GObject.self)
+            let anchorObj = info.presentation.object
             g_object_set_data(anchorObj, "swift-sheet-window", gpointer(dialogWin))
 
             if let config = info.dismissalConfig {
@@ -3689,7 +3716,10 @@ extension ItemSheetModifierView: GTKRenderable {
         } else {
             anchor = widget
         }
-        let gobject = UnsafeMutableRawPointer(anchor).assumingMemoryBound(to: GObject.self)
+        // Whether it is open is kept by this view's identity, not on the
+        // anchor, which a rebuild can recreate (#230).
+        let presentation = gtkPresentationState(Self.self, anchor: anchor)
+        let gobject = presentation.object
 
         guard let currentItem = item.wrappedValue else {
             // Dismiss active sheet if item became nil
@@ -3732,9 +3762,10 @@ extension ItemSheetModifierView: GTKRenderable {
         let itemDismissalConfig = gtkExtractDismissalConfig(from: sheetBuilder(currentItem))
         let info = Unmanaged.passRetained(SheetInfo(
             anchor: anchor,
+            presentation: presentation,
             render: { gtkRenderView(sheetBuilder(currentItem)) },
             onDismiss: {
-                let obj = UnsafeMutableRawPointer(anchor).assumingMemoryBound(to: GObject.self)
+                let obj = presentation.object
                 // Idempotent: guard against double-dismiss from both programmatic and signal paths
                 guard g_object_get_data(obj, "swift-sheet-active") != nil else { return }
                 g_object_set_data(obj, "swift-sheet-active", nil)
@@ -3779,7 +3810,7 @@ extension ItemSheetModifierView: GTKRenderable {
             setCurrentEnvironment(previous)
             gtk_window_set_child(dialogWin, sheetWidget)
 
-            let anchorObj = UnsafeMutableRawPointer(info.anchor).assumingMemoryBound(to: GObject.self)
+            let anchorObj = info.presentation.object
             g_object_set_data(anchorObj, "swift-sheet-window", gpointer(dialogWin))
 
             if let config = info.dismissalConfig {
@@ -3849,7 +3880,10 @@ extension AlertModifierView: GTKRenderable {
         } else {
             anchor = widget
         }
-        let gobject = UnsafeMutableRawPointer(anchor).assumingMemoryBound(to: GObject.self)
+        // Whether it is open is kept by this view's identity, not on the
+        // anchor, which a rebuild can recreate (#230).
+        let presentation = gtkPresentationState(Self.self, anchor: anchor)
+        let gobject = presentation.object
 
         if !isPresented.wrappedValue {
             if let dialogPtr = g_object_get_data(gobject, "swift-alert-window") {
@@ -3872,7 +3906,7 @@ extension AlertModifierView: GTKRenderable {
         let binding = isPresented
 
         let onDismiss: () -> Void = {
-            let obj = UnsafeMutableRawPointer(anchor).assumingMemoryBound(to: GObject.self)
+            let obj = presentation.object
             g_object_set_data(obj, "swift-alert-active", nil)
             g_object_set_data(obj, "swift-alert-window", nil)
             binding.wrappedValue = false
@@ -3883,7 +3917,7 @@ extension AlertModifierView: GTKRenderable {
             // Re-read captured values from the enclosing scope via the closure
             box.closure()
             return 0
-        }, Unmanaged.passRetained(ClosureBox { [anchor, alertTitle, alertMessage, alertButtons, onDismiss] in
+        }, Unmanaged.passRetained(ClosureBox { [anchor, presentation, alertTitle, alertMessage, alertButtons, onDismiss] in
             guard let root = gtk_widget_get_root(anchor) else {
                 onDismiss()
                 g_object_unref(gpointer(anchor))
@@ -3944,7 +3978,7 @@ extension AlertModifierView: GTKRenderable {
             gtk_box_append(boxPointer(vbox), buttonBox)
             gtk_window_set_child(dialogWin, vbox)
 
-            let anchorObj = UnsafeMutableRawPointer(anchor).assumingMemoryBound(to: GObject.self)
+            let anchorObj = presentation.object
             g_object_set_data(anchorObj, "swift-alert-window", gpointer(dialogWin))
 
             let closeDismiss = Unmanaged.passRetained(ClosureBox(onDismiss)).toOpaque()
@@ -7198,7 +7232,10 @@ extension ConfirmationDialogView: GTKRenderable {
         } else {
             anchor = widget
         }
-        let gobject = UnsafeMutableRawPointer(anchor).assumingMemoryBound(to: GObject.self)
+        // Whether it is open is kept by this view's identity, not on the
+        // anchor, which a rebuild can recreate (#230).
+        let presentation = gtkPresentationState(Self.self, anchor: anchor)
+        let gobject = presentation.object
 
         if !isPresented.wrappedValue {
             if let dialogPtr = g_object_get_data(gobject, "swift-dialog-window") {
@@ -7222,7 +7259,7 @@ extension ConfirmationDialogView: GTKRenderable {
         let binding = isPresented
 
         let onDismiss: () -> Void = {
-            let obj = UnsafeMutableRawPointer(anchor).assumingMemoryBound(to: GObject.self)
+            let obj = presentation.object
             g_object_set_data(obj, "swift-dialog-active", nil)
             g_object_set_data(obj, "swift-dialog-window", nil)
             binding.wrappedValue = false
@@ -7232,7 +7269,7 @@ extension ConfirmationDialogView: GTKRenderable {
             let box = Unmanaged<ClosureBox>.fromOpaque(userData!).takeRetainedValue()
             box.closure()
             return 0
-        }, Unmanaged.passRetained(ClosureBox { [anchor, dialogTitle, dialogTitleVisibility, dialogMessage, dialogButtons, onDismiss] in
+        }, Unmanaged.passRetained(ClosureBox { [anchor, presentation, dialogTitle, dialogTitleVisibility, dialogMessage, dialogButtons, onDismiss] in
             guard let root = gtk_widget_get_root(anchor) else {
                 onDismiss()
                 g_object_unref(gpointer(anchor))
@@ -7307,7 +7344,7 @@ extension ConfirmationDialogView: GTKRenderable {
                 gtk_box_append(boxPointer(vbox), btn)
             }
 
-            let anchorObj = UnsafeMutableRawPointer(anchor).assumingMemoryBound(to: GObject.self)
+            let anchorObj = presentation.object
             g_object_set_data(anchorObj, "swift-dialog-window", gpointer(dialogWin))
 
             let closeDismiss = Unmanaged.passRetained(ClosureBox(onDismiss)).toOpaque()
