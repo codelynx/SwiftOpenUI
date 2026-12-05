@@ -17,7 +17,9 @@ public func webMakeClosure(_ handler: @escaping ([JSValue]) -> JSValue) -> JSClo
     // action reading @Environment (navigate, dismiss, an injected object)
     // sees its view's values. See deferred-callback-environment-binding.md.
     let handler = webBindingRenderEnvironment(handler)
-    let closure = JSClosure { args in
+    // The host weakly: a released host's closures (on detached elements)
+    // mustn't keep it alive. A live host is retained by its owner.
+    let closure = JSClosure { [weak host] args in
         if let host = host {
             return WebViewHost.withHost(host) { handler(args) }
         } else {
@@ -78,9 +80,9 @@ func webEnsureListRowStyles() {
     _ = document.head.appendChild(style)
 }
 
-/// Retains WebViewHost instances so they survive for the lifetime of the app.
-/// Without this, WebViewHost is deallocated after webRenderStatefulView returns,
-/// and scheduleRebuild's requestAnimationFrame callback finds a nil weak self.
+/// Retains the hosts built outside any pass (the app's root, content an event
+/// handler builds) for the life of the page. A host built in a parent's pass
+/// is owned by its parent instead (`WebViewHost.ownedChildren`).
 var _webRetainedHosts: [WebViewHost] = []
 
 // MARK: - Hosted-node tagging
@@ -2343,10 +2345,12 @@ extension ViewThatFits: WebRenderable {
 
         // Render all children into hidden wrappers inside the container
         var wrappers: [JSValue] = []
-        for child in children {
+        for (index, child) in children.enumerated() {
             let wrapper = document.createElement("div")
             wrapper.style = "display: none; width: max-content;"
-            let el = webRenderAnyView(child)
+            // Each candidate at its own path, so same-type candidates don't
+            // share an identity (RFC #37).
+            let el = withViewPathComponent(.child(index)) { webRenderAnyView(child) }
             _ = wrapper.appendChild(el)
             _ = container.appendChild(wrapper)
             wrappers.append(wrapper)
@@ -4125,7 +4129,9 @@ extension TabView: WebRenderable {
             // Panel
             let panel = document.createElement("div")
             panel.style = .string(webTabPanelCSS(active: isActive))
-            let rendered = webRenderAnyView(tab.wrapped)
+            // Each tab at its own path, so tabs of one type are distinct
+            // views with their own state (RFC #37).
+            let rendered = withViewPathComponent(.child(i)) { webRenderAnyView(tab.wrapped) }
             _ = webAdoptFlexChild(rendered, mainAxis: .vertical)
             _ = panel.appendChild(rendered)
             panels.append(panel)
@@ -4199,23 +4205,28 @@ extension Grid: WebRenderable {
 
             div.style = .string("display: grid; grid-template-columns: repeat(\(maxCols), 1fr); gap: \(vSpacing)px \(hSpacing)px;")
 
-            // Second pass: render each row's children as grid cells
-            for child in children {
-                if let gridRow = child as? (any MultiChildView) {
-                    for rc in gridRow.children {
-                        let cell = webRenderAnyView(rc)
-                        if let span = rc as? GridCellSpanProvider, span.gridColumnSpan > 1 {
-                            let wrapper = document.createElement("div")
-                            wrapper.style = .string("grid-column: span \(span.gridColumnSpan);")
-                            _ = wrapper.appendChild(cell)
-                            _ = div.appendChild(wrapper)
-                        } else {
-                            _ = div.appendChild(cell)
+            // Second pass: render each row's children as grid cells. Each
+            // row and cell at its own path, so same-type cells don't share
+            // an identity (RFC #37). The rows are flattened, so the path is
+            // positional.
+            for (rowIndex, child) in children.enumerated() {
+                withViewPathComponent(.child(rowIndex)) {
+                    if let gridRow = child as? (any MultiChildView) {
+                        for (cellIndex, rc) in gridRow.children.enumerated() {
+                            let cell = withViewPathComponent(.child(cellIndex)) { webRenderAnyView(rc) }
+                            if let span = rc as? GridCellSpanProvider, span.gridColumnSpan > 1 {
+                                let wrapper = document.createElement("div")
+                                wrapper.style = .string("grid-column: span \(span.gridColumnSpan);")
+                                _ = wrapper.appendChild(cell)
+                                _ = div.appendChild(wrapper)
+                            } else {
+                                _ = div.appendChild(cell)
+                            }
                         }
+                    } else {
+                        let cell = webRenderAnyView(child)
+                        _ = div.appendChild(cell)
                     }
-                } else {
-                    let cell = webRenderAnyView(child)
-                    _ = div.appendChild(cell)
                 }
             }
         } else {
