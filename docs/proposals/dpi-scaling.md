@@ -1,6 +1,6 @@
 # Proposal: Logical-Coordinate Contract and DPI Scaling
 
-**Status:** Draft / RFC
+**Status:** Adopted and implemented (2026-12-05). The normative contract is [`docs/architecture/logical-coordinates.md`](../architecture/logical-coordinates.md) (D7); per-unit status is in [`docs/plans/dpi-scaling-breakdown.md`](../plans/dpi-scaling-breakdown.md). This document is kept as the design record.
 **Scope:** Core coordinate semantics + Win32 backend (primary); GTK4, Web, macOS (confirming they already comply)
 **Related:** PRs #8 and #11 (Win32 DPI changes, both with changes requested). A DPI-baseline capture script and its screenshots currently live outside version control (see "Open questions" for a proposed tracked home).
 

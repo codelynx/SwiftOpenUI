@@ -13,15 +13,15 @@ automatically (logical-pixel primitives); Linux's only task is D8
 
 | Unit | Tracked by | Status |
 |------|-----------|--------|
-| D0 — adopt RFC | PR #16 (this) | draft |
+| D0 — adopt RFC | PR #16 (this) | **done** — merged 2026-12-05 as the design record |
 | D1 — revised #8 | PR #8 | **done** (merged 2026-10-15 via `fix/win32-dpi-defaults`) |
 | D2 — revised #11 | PR #11 | **done** (merged 2026-10-15 as rebased `fix/win32-nav-dpi-truncation`; #11 closed) |
 | D3 — scale chokepoint | #17 | **done** — D3a (API geometry) #35, D3b (control constants) #36, chevron follow-up #38 |
-| D4 — WM_DPICHANGED | #18 | **in review** — PR #39; synthetic tests pass, live two-monitor test pending |
-| D5 — 150%/200% captures | #19 | 150% captured 2026-10-15 — hypothesis confirmed (see below); 200% pending |
-| D6 — tracked capture tooling | #20 | partial — `capture-windows.ps1` made DPI-aware (#35); evidence under `docs/evidence/dpi/` |
+| D4 — WM_DPICHANGED | #18 | **done** — PR #39; synthetic tests pass. A live drag between monitors at different scales is still unchecked (no two-monitor setup) |
+| D5 — 150%/200% captures | #19 | **done** — 150% (`150-d3a/`, `150-d3b/`) and 200% (`win32-200/`) captured |
+| D6 — tracked capture tooling | #20 | **done** — `Scripts/capture-dpi-baseline.ps1`; evidence under `docs/evidence/dpi/` |
 | D7 — document the contract | _unfiled_ (coordinator) | **done** — #40 (`docs/architecture/logical-coordinates.md` + API doc notes) |
-| D8 — GTK4 fractional scaling | #21 | open |
+| D8 — GTK4 fractional scaling | #21 | **done** — PR #44; confirmed on GNOME Wayland at 150% |
 
 - [ ] D0 adopt RFC (#16)
 - [x] D1 revised #8 — contributor
