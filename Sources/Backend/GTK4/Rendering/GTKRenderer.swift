@@ -5378,14 +5378,29 @@ extension DisclosureGroup: GTKRenderable {
         } else {
             expander = gtk_swift_expander_new(title)!
         }
-        gtk_swift_expander_set_expanded(expander, isExpanded ? 1 : 0)
+
+        // Expansion. With a binding, the app owns it. Without one, the group
+        // keeps its own (#175): stored by identity in the host's pass, so a
+        // rebuild keeps it. GtkExpander toggles itself and already holds its
+        // child, so a toggle only writes the new value through; no rebuild.
+        // Outside a pass (no identity) it stays as built.
+        var expanded = isExpanded
+        var writeThrough: ((Bool) -> Void)?
+        if onExpandedChange == nil,
+           let lifecycle = GTKViewHost.getCurrentRebuilding()?.lifecycle,
+           let identity = lifecycle.recorder.record(Self.self) {
+            let store = lifecycle.restorable
+            expanded = store.value(Bool.self, for: identity) ?? isExpanded
+            writeThrough = { store.set($0, for: identity) }
+        }
+        gtk_swift_expander_set_expanded(expander, expanded ? 1 : 0)
 
         let childWidget = widgetFromOpaque(gtkRenderView(content))
         gtk_widget_set_margin_start(childWidget, 16)
         gtk_swift_expander_set_child(expander, childWidget)
 
-        if let onChange = onExpandedChange {
-            let boundOnChange = bindActionToCurrentEnvironment(onChange)
+        if let onChange = onExpandedChange.map(bindActionToCurrentEnvironment) ?? writeThrough {
+            let boundOnChange = onChange
             let box = Unmanaged.passRetained(ExpandedClosureBox(boundOnChange)).toOpaque()
             g_signal_connect_data(
                 gpointer(expander),
@@ -5815,31 +5830,42 @@ private final class LazyTreeContext {
     private let childKeysByKey: [String: [String]]
     /// key → freshly-rendered row widget (built lazily, on bind).
     private let renderRow: (String) -> UnsafeMutablePointer<GtkWidget>
+    /// key → the node's ancestor-ID path (root → node, via the id key
+    /// path): its identity across rebuilds, unlike the positional key.
+    private let idPathByKey: [String: [AnyHashable]]
+    /// Which nodes are expanded, kept in the host's restorable store when
+    /// the OutlineGroup was rendered in a pass (#175); nil otherwise.
+    var expansion: GTKTreeExpansion?
 
-    init<Coll: RandomAccessCollection, Row: View>(
+    init<Coll: RandomAccessCollection, ID: Hashable, Row: View>(
         items: [Coll.Element],
+        idKeyPath: KeyPath<Coll.Element, ID>,
         childrenKeyPath: KeyPath<Coll.Element, Coll?>,
         rowContent: @escaping (Coll.Element) -> Row
     ) {
         var nodesByKey: [String: Coll.Element] = [:]
         var childKeys: [String: [String]] = [:]
+        var idPaths: [String: [AnyHashable]] = [:]
         var counter = 0
 
         // Positional (not id-based) keying: each node — root or
         // descendant — gets a unique, stable "N" key in a depth-first
         // walk. Keying positionally means two nodes that happen to
         // share an ID in different subtrees can never collide.
-        func assign(_ element: Coll.Element) -> String {
+        func assign(_ element: Coll.Element, parentPath: [AnyHashable]) -> String {
             let key = String(counter)
             counter += 1
             nodesByKey[key] = element
+            let path = parentPath + [AnyHashable(element[keyPath: idKeyPath])]
+            idPaths[key] = path
             if let kids = element[keyPath: childrenKeyPath], !kids.isEmpty {
-                childKeys[key] = kids.map { assign($0) }
+                childKeys[key] = kids.map { assign($0, parentPath: path) }
             }
             return key
         }
-        self.rootKeys = items.map { assign($0) }
+        self.rootKeys = items.map { assign($0, parentPath: []) }
         self.childKeysByKey = childKeys
+        self.idPathByKey = idPaths
         let renderContext = GTKDeferredRenderContext()
         self.renderRow = { key in
             guard let element = nodesByKey[key] else {
@@ -5852,6 +5878,94 @@ private final class LazyTreeContext {
 
     func childKeys(of key: String) -> [String]? { childKeysByKey[key] }
     func render(_ key: String) -> UnsafeMutablePointer<GtkWidget> { renderRow(key) }
+    func idPath(of key: String) -> [AnyHashable]? { idPathByKey[key] }
+
+    /// A row was expanded or collapsed: write it through. Collapsing a row
+    /// drops its descendants' expansion too, as GtkTreeListModel does.
+    func expansionChanged(key: String, expanded: Bool) {
+        guard let expansion, let path = idPath(of: key) else { return }
+        if expanded {
+            expansion.expanded.insert(path)
+        } else {
+            expansion.expanded = expansion.expanded.filter { !$0.starts(with: path) }
+        }
+        expansion.write()
+    }
+}
+
+/// An OutlineGroup's expanded nodes, by ancestor-ID path, written through
+/// to its host's `RestorableStateStore` (#175).
+final class GTKTreeExpansion {
+    var expanded: Set<[AnyHashable]>
+    private let store: RestorableStateStore
+    private let identity: ViewIdentity
+
+    init(store: RestorableStateStore, identity: ViewIdentity) {
+        self.store = store
+        self.identity = identity
+        self.expanded = store.value(Set<[AnyHashable]>.self, for: identity) ?? []
+    }
+
+    func write() { store.set(expanded, for: identity) }
+}
+
+/// The positional key of a GtkTreeListRow's item.
+private func treeRowKey(_ row: gpointer) -> String? {
+    guard let stringObject = gtk_swift_tree_list_row_get_item(row) else { return nil }
+    defer { g_object_unref(stringObject) }
+    guard let cStr = gtk_swift_string_object_get_string(stringObject) else { return nil }
+    return String(cString: cStr)
+}
+
+/// Re-expand the stored nodes, top down: expanding a row inserts its
+/// children right after it, so one scan reaches every level. Nodes that no
+/// longer exist (or whose parent isn't expanded) are dropped.
+private func treeRestoreExpansion(_ treeModel: gpointer, context: LazyTreeContext) {
+    guard let expansion = context.expansion, !expansion.expanded.isEmpty else { return }
+    let model = OpaquePointer(treeModel)
+    var restored = Set<[AnyHashable]>()
+    var position: UInt32 = 0
+    while position < g_list_model_get_n_items(model) {
+        if let row = g_list_model_get_item(model, position) {
+            if let key = treeRowKey(row), let path = context.idPath(of: key),
+               expansion.expanded.contains(path) {
+                gtk_tree_list_row_set_expanded(OpaquePointer(row), 1)
+                if gtk_tree_list_row_get_expanded(OpaquePointer(row)) != 0 {
+                    restored.insert(path)
+                }
+            }
+            g_object_unref(row)
+        }
+        position += 1
+    }
+    if restored != expansion.expanded {
+        expansion.expanded = restored
+        expansion.write()
+    }
+}
+
+/// Write a row's expansion through when the user toggles it. Connected once
+/// per row, when it is bound: only a bound (visible) row can be toggled.
+private func treeTrackExpansion(_ row: gpointer, context: LazyTreeContext) {
+    guard context.expansion != nil else { return }
+    let object = row.assumingMemoryBound(to: GObject.self)
+    guard g_object_get_data(object, "gtk-swift-expansion-tracked") == nil else { return }
+    g_object_set_data(object, "gtk-swift-expansion-tracked", row)
+    g_signal_connect_data(
+        row,
+        "notify::expanded",
+        unsafeBitCast({ (row: gpointer?, _: gpointer?, userData: gpointer?) in
+            guard let row, let userData, let key = treeRowKey(row) else { return }
+            let context = Unmanaged<LazyTreeContext>.fromOpaque(userData).takeUnretainedValue()
+            context.expansionChanged(
+                key: key, expanded: gtk_tree_list_row_get_expanded(OpaquePointer(row)) != 0)
+        } as @convention(c) (gpointer?, gpointer?, gpointer?) -> Void, to: GCallback.self),
+        Unmanaged.passRetained(context).toOpaque(),
+        { (userData: gpointer?, _: UnsafeMutablePointer<GClosure>?) in
+            Unmanaged<LazyTreeContext>.fromOpaque(userData!).release()
+        },
+        GConnectFlags(rawValue: 0)
+    )
 }
 
 /// Builds a `GtkStringList` of the given positional keys. Used for both
@@ -5927,6 +6041,7 @@ private let treeBindCallback: @convention(c) (
         "gtk-swift-lazy-tree-context"
     ) else { return }
     let context = Unmanaged<LazyTreeContext>.fromOpaque(contextPtr).takeUnretainedValue()
+    treeTrackExpansion(treeRow, context: context)
 
     guard let box = gtk_swift_tree_expander_get_child(expander) else { return }
     while let child = gtk_widget_get_first_child(box) {
@@ -5973,6 +6088,8 @@ private func gtkCreateLazyTreeWidget(_ context: LazyTreeContext) -> OpaquePointe
         modelContextPtr,
         lazyTreeContextRelease
     )!
+
+    treeRestoreExpansion(treeModel, context: context)
 
     let noSelection = gtk_swift_no_selection_new(treeModel)
     let factory = gtk_swift_signal_list_item_factory_new()!
@@ -6025,9 +6142,16 @@ extension OutlineGroup: GTKRenderable {
     public func gtkCreateWidget() -> OpaquePointer {
         let context = LazyTreeContext(
             items: items,
+            idKeyPath: idKeyPath,
             childrenKeyPath: childrenKeyPath,
             rowContent: rowContent
         )
+        // Inside a host's pass, the expanded nodes survive its rebuilds
+        // (#175), keyed by ancestor-ID path, never by position.
+        if let lifecycle = GTKViewHost.getCurrentRebuilding()?.lifecycle,
+           let identity = lifecycle.recorder.record(Self.self) {
+            context.expansion = GTKTreeExpansion(store: lifecycle.restorable, identity: identity)
+        }
         return gtkCreateLazyTreeWidget(context)
     }
 }

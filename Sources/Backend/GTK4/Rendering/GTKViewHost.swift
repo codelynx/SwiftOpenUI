@@ -21,6 +21,8 @@ private var rebuildingViewHostKey: pthread_key_t = {
 final class GTKLifecycle {
     let recorder = ViewPassRecorder()
     let appearance = ViewAppearanceTracker()
+    /// UI-only widget state kept across passes (#175).
+    let restorable = RestorableStateStore()
     /// Lifecycles of the stateful children rendered in this host's passes.
     var children: [ViewIdentity: GTKLifecycle] = [:]
 
@@ -37,6 +39,7 @@ final class GTKLifecycle {
     /// Finish a pass: this host's actions, plus every view of a stateful
     /// child that went away.
     func commit(_ result: ViewPassResult) -> ViewAppearanceActions {
+        restorable.commit(result)
         var actions = appearance.commit(result)
         for identity in result.disappeared {
             if let gone = children.removeValue(forKey: identity) {
@@ -48,6 +51,7 @@ final class GTKLifecycle {
 
     /// Everything in this host and its stateful children disappears.
     func teardown() -> ViewAppearanceActions {
+        restorable.removeAll()
         var actions = appearance.teardown()
         for child in children.values {
             actions.disappear += child.teardown().disappear
