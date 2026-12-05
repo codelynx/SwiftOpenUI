@@ -202,6 +202,7 @@ public class WebViewHost: AnyViewHost, DependencyTrackingHost {
         guard !isReleased else { return }
         isReleased = true
         scheduled = false
+        fullRebuildRequested = false
         rebuildDeferredDuringInteraction = false
         clear()
         releaseOwnedChildren()
@@ -251,6 +252,19 @@ public class WebViewHost: AnyViewHost, DependencyTrackingHost {
             return .undefined
         }
         _ = JSObject.global.requestAnimationFrame!(callback)
+    }
+
+    /// Set by `scheduleFullRebuild()`: the next rebuild builds the body even
+    /// if no state it read changed.
+    private var fullRebuildRequested = false
+
+    /// Rebuild the whole body on the next frame, even if no state it read
+    /// changed: for a change kept outside tracked state, such as a
+    /// NavigationStack's remembered pages (#193).
+    func scheduleFullRebuild() {
+        guard !isReleased else { return }
+        fullRebuildRequested = true
+        scheduleRebuild()
     }
 
     public func beginInteractiveUpdate() {
@@ -381,9 +395,12 @@ public class WebViewHost: AnyViewHost, DependencyTrackingHost {
         pendingAnimation = nil
         let suppressFocus = suppressFocusRestoreOnce
         suppressFocusRestoreOnce = false
+        let forceFull = fullRebuildRequested
+        fullRebuildRequested = false
 
-        // Phase 7: skip body evaluation if no storage was mutated since last render
-        if let snapshot = lastInputSnapshot,
+        // Phase 7: skip body evaluation if no storage was mutated since last
+        // render, unless a full rebuild was asked for.
+        if !forceFull, let snapshot = lastInputSnapshot,
            inputsUnchanged(snapshot: snapshot) {
             return
         }
