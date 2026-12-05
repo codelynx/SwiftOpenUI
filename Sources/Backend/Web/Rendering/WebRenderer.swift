@@ -843,17 +843,18 @@ extension FullScreenCoverView: WebRenderable {
         wrapper.style = .string("display: inline-block;")
         _ = wrapper.appendChild(child)
 
+        // Tracked as a sheet is: onDismiss runs once when the cover goes
+        // away, by its dismiss action or by isPresented set to false.
+        let host = WebViewHost.currentRebuilding
+        let sheetKey = host?.sheetKey(for: Self.self)
         if isPresented.wrappedValue {
+            if let sheetKey { host?.currentSheetState[sheetKey] = onDismiss }
             let overlay = document.createElement("div")
             overlay.style = .string("position: fixed; top: 0; left: 0; width: 100%; height: 100%; background: white; z-index: 10001; overflow: auto;")
 
             let binding = isPresented
-            let dismiss = onDismiss
             var env = getCurrentEnvironment()
-            env.dismiss = DismissAction {
-                binding.wrappedValue = false
-                dismiss?()
-            }
+            env.dismiss = DismissAction { binding.wrappedValue = false }
             let prevEnv = getCurrentEnvironment()
             setCurrentEnvironment(env)
             let coverChild = webRenderView(coverContent)
@@ -1108,25 +1109,34 @@ extension PopoverView: WebRenderable {
 
             // Dismiss on outside click — deferred to next frame so the
             // presenting click doesn't immediately trigger dismissal.
-            // Store the handler reference on the overlay for cleanup.
-            let overlayRef = overlay
+            // A rebuild replaces this popover: the replaced one's listener
+            // must neither stay nor dismiss (it saw every click, even one
+            // inside the new popover, as outside its detached wrapper).
+            // The listener is kept on the wrapper, to remove it from inside.
+            let stopListening = {
+                _ = JSObject.global.document.removeEventListener("click", wrapper.object?[webPopoverListenerKey] ?? .undefined)
+            }
             let dismissHandler = webMakeClosure { args in
-                let e = args[0]
-                let inside = wrapper.contains(e.target)
-                if inside.boolean != true {
+                let action = webPopoverClickAction(
+                    connected: wrapper.isConnected.boolean == true,
+                    inside: wrapper.contains(args[0].target).boolean == true)
+                switch action {
+                case .ignore:
+                    break
+                case .dismiss:
                     binding.wrappedValue = false
-                    // Remove listener to prevent leak on dismiss
-                    if let handler = overlayRef.object?["_dismissHandler"] {
-                        _ = JSObject.global.document.removeEventListener("click", handler)
-                    }
+                    stopListening()
+                case .detach:
+                    stopListening()
                 }
                 return .undefined
             }
-            // Store handler on overlay so it can be cleaned up
-            overlayRef.object?["_dismissHandler"] = .object(dismissHandler)
+            wrapper.object?[webPopoverListenerKey] = .object(dismissHandler)
             // Defer registration to avoid immediate dismiss from the presenting click
             let deferredSetup = webMakeClosure { _ in
-                _ = JSObject.global.document.addEventListener("click", dismissHandler)
+                if wrapper.isConnected.boolean == true {
+                    _ = JSObject.global.document.addEventListener("click", dismissHandler)
+                }
                 return .undefined
             }
             _ = JSObject.global.requestAnimationFrame!(deferredSetup)
@@ -1134,6 +1144,25 @@ extension PopoverView: WebRenderable {
 
         return wrapper
     }
+}
+
+/// Where a popover's wrapper keeps its document click listener.
+let webPopoverListenerKey = "_swiftOpenUIPopoverListener"
+
+/// What a popover's document click listener does with a click.
+enum WebPopoverClickAction: Equatable {
+    /// A click inside the popover or its anchor: nothing.
+    case ignore
+    /// A click outside: close the popover and stop listening.
+    case dismiss
+    /// The popover left the page (closed, or replaced by a rebuild): stop
+    /// listening, and leave isPresented alone.
+    case detach
+}
+
+func webPopoverClickAction(connected: Bool, inside: Bool) -> WebPopoverClickAction {
+    guard connected else { return .detach }
+    return inside ? .ignore : .dismiss
 }
 
 // MARK: - Layout modifier Web extensions
@@ -4786,11 +4815,11 @@ extension SheetModifierView: WebRenderable {
     public func webCreateElement() -> JSValue {
         let child = webRenderView(content)
         let host = WebViewHost.currentRebuilding
-        let sheetKey = host?.nextSheetKey() ?? -1
+        let sheetKey = host?.sheetKey(for: Self.self)
 
         if isPresented.wrappedValue {
             // Register this sheet as active for transition detection
-            host?.currentSheetState[sheetKey] = onDismiss
+            if let sheetKey { host?.currentSheetState[sheetKey] = onDismiss }
 
             // Check for dismissal-confirmation interception in sheet content
             let dismissalConfig = webFindDismissalConfig(sheetContent)
@@ -4844,11 +4873,11 @@ extension ItemSheetModifierView: WebRenderable {
     public func webCreateElement() -> JSValue {
         let child = webRenderView(content)
         let host = WebViewHost.currentRebuilding
-        let sheetKey = host?.nextSheetKey() ?? -1
+        let sheetKey = host?.sheetKey(for: Self.self)
 
         if let currentItem = item.wrappedValue {
             // Register this item sheet as active for transition detection
-            host?.currentSheetState[sheetKey] = onDismiss
+            if let sheetKey { host?.currentSheetState[sheetKey] = onDismiss }
 
             let sheetContentView = sheetContent(currentItem)
 
