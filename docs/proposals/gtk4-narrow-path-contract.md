@@ -1,8 +1,11 @@
 # RFC: When GTK4 may update widgets in place
 
-> **Status: Request for Comment (draft, revision 6, 2026-12-01).** Comments
-> wanted from the GTK4 owner and coordinator first; Win32 and Web owners on
-> question 5. Suggested path: `docs/proposals/gtk4-narrow-path-contract.md`
+> **Status: Accepted; partly implemented (merged 2026-12-05 as the design
+> record).** Rollout steps 1 and 2 are done. Descriptor nodes already carry a
+> completeness flag (`isComplete` in `GTK4DescriptorTree.swift`), part of
+> step 4. RFC #37, which step 5 builds on, is implemented (#190). Steps 3–6
+> stay open here until each lands. Win32's counterpart is
+> `docs/proposals/win32-narrow-path-contract.md`.
 >
 > **Revision 6:** file-backed labels are compared by path (#69, closing #67).
 > A file edited on disk under the same path isn't noticed.
@@ -271,6 +274,8 @@ also be read where describing does not run code:
    without RFC #37's store?
 4. Is requirement B provable by construction, or is a conservative fallback
    needed (for example, only nodes whose content is fully evaluated)?
-5. Do Win32 and Web have the same bug? They have their own descriptor trees and
-   narrow paths. Not checked.
+5. ~~Do Win32 and Web have the same bug?~~ **Win32:** checked and handled
+   under its own contract, `docs/proposals/win32-narrow-path-contract.md`
+   (see `docs/issues/win32-narrow-path-checks-from-gtk4.md`). **Web:** not
+   checked.
 6. Should paint-time Canvas reads become reactive? If so, in which RFC?

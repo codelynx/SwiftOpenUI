@@ -135,5 +135,4 @@ have this bug; check B's slider row would show it.
 ## References
 - Issues: #58, #62, #63, #65, #67.
 - PRs: #60, #61, #64, #66, #68, #69.
-- RFC #59: `docs/proposals/gtk4-narrow-path-contract.md` (on its branch until
-  merged).
+- RFC #59: `docs/proposals/gtk4-narrow-path-contract.md`.
