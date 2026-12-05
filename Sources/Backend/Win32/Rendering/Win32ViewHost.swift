@@ -22,6 +22,10 @@ final class Win32Lifecycle {
     let appearance = ViewAppearanceTracker()
     /// UI-only widget state kept across passes (#175).
     let restorable = RestorableStateStore()
+    /// This view's own @State / @StateObject, carried across its parent's
+    /// rebuilds (RFC #37). Used when this lifecycle belongs to a stateful
+    /// child.
+    let childState = ChildStateSlot()
     /// Lifecycles of the stateful children rendered in this host's passes.
     var children: [ViewIdentity: Win32Lifecycle] = [:]
 
@@ -29,16 +33,37 @@ final class Win32Lifecycle {
     /// nil outside this host's pass.
     func child(_ type: Any.Type) -> Win32Lifecycle? {
         guard let identity = recorder.record(type) else { return nil }
+        return lifecycle(for: identity)
+    }
+
+    private func lifecycle(for identity: ViewIdentity) -> Win32Lifecycle {
         if let existing = children[identity] { return existing }
         let created = Win32Lifecycle()
         children[identity] = created
         return created
     }
 
+    /// The lifecycle for the stateful child `view` at the current path, with
+    /// its state restored from the child this pass replaces (RFC #37); nil
+    /// outside this host's pass. A second child claiming the same identity
+    /// in one pass restores nothing.
+    func adoptChild<V: View>(_ view: V) -> Win32Lifecycle? {
+        guard let identity = recorder.record(V.self) else { return nil }
+        let child = lifecycle(for: identity)
+        if recorder.timesRecorded(identity) == 1 {
+            child.childState.adopt(view)
+        }
+        return child
+    }
+
     /// Finish a pass: this host's actions, plus every view of a stateful
     /// child that went away.
     func commit(_ result: ViewPassResult) -> ViewAppearanceActions {
         restorable.commit(result)
+        // Two children claimed one identity: neither restores next time.
+        for identity in result.collisions {
+            children[identity]?.childState.reset()
+        }
         var actions = appearance.commit(result)
         for identity in result.disappeared {
             if let gone = children.removeValue(forKey: identity) {

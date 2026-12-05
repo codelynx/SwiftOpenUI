@@ -74,8 +74,9 @@ public func winRenderAnyView(_ view: any View, in context: RenderContext) -> HWN
 private func winRenderStatefulView<V: View>(_ view: V, in context: RenderContext) -> HWND? {
     // Inside a parent's pass, take over this view's lifecycle from the
     // host the parent's last pass built, so a parent rebuild doesn't make
-    // this view's contents appear again (#173).
-    let lifecycle = Win32ViewHost.current?.lifecycle.child(V.self)
+    // this view's contents appear again (#173), and restore this view's
+    // @State / @StateObject from the view it replaces (RFC #37).
+    let lifecycle = Win32ViewHost.current?.lifecycle.adoptChild(view)
     let host = Win32ViewHost(
         context: context,
         buildBody: { ctx in
@@ -5524,8 +5525,11 @@ extension TabView: WinRenderable {
 
         let childContext = RenderContext(parent: container, hInstance: context.hInstance)
         var tabPages: [(label: String, hwnd: HWND)] = []
-        for tab in tabs {
-            if let pageHwnd = winRenderAnyView(tab.wrapped, in: childContext) {
+        // Each tab at its own path, so tabs of one type are distinct views.
+        for (index, tab) in tabs.enumerated() {
+            if let pageHwnd = withViewPathComponent(.child(index), {
+                winRenderAnyView(tab.wrapped, in: childContext)
+            }) {
                 tabPages.append((label: tab.title, hwnd: pageHwnd))
             }
         }
