@@ -177,7 +177,7 @@ private final class GTKScrollKeeper {
     private func restore(_ adjustment: UnsafeMutablePointer<GtkAdjustment>, to target: Double) -> Bool {
         let page = gtk_adjustment_get_page_size(adjustment)
         guard page > 0 else { return false }
-        if abs(gtk_adjustment_get_value(adjustment) - target) < 0.5 { return true }
+        if abs(gtk_adjustment_get_value(adjustment) - target) < 0.01 { return true }
         if gtk_adjustment_get_upper(adjustment) - page >= target - 0.5 {
             gtk_adjustment_set_value(adjustment, target)
         }

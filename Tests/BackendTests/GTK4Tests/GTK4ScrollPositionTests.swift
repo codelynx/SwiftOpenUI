@@ -70,18 +70,32 @@ final class GTK4ScrollPositionTests: XCTestCase {
     /// rows in view were never out of view, so they don't appear again (nor
     /// disappear); rows above the restored viewport aren't shown, so they
     /// don't appear.
+    ///
+    /// The rebuild adds a label above the container, so the viewport gets
+    /// shorter (by a font-dependent height): the rows compared are those
+    /// fully inside the part of the viewport kept, before and after.
     func testRowLifecycleAcrossParentRebuildWhileScrolledDeep() throws {
         let probe = Probe()
         let (window, root) = try presented(Scroller(probe: probe, kind: .lazyVStack))
         defer { close(window) }
         _ = try scroll(root, kind: .lazyVStack, toFraction: 0.6)
-        let inView = rowsInView(root)
-        XCTAssertGreaterThan(inView.min() ?? 0, 250)
+        let offsetBefore = try offset(root, kind: .lazyVStack)
+        let heightBefore = viewportHeight(root)
+        let boundsBefore = rowBounds(root)
         let before = probe.counts
         probe.parent.wrappedValue = 1
         spin()
         let after = probe.counts
-        XCTAssertEqual(rowsInView(root), inView)
+        let offsetAfter = try offset(root, kind: .lazyVStack)
+        let heightAfter = viewportHeight(root)
+        let kept = min(heightBefore, heightAfter)
+        let inView = rowsFullyInView(boundsBefore, height: kept)
+        let inViewAfter = rowsFullyInView(rowBounds(root), height: kept)
+        print("SCROLLKEEP lifecycle offset before=\(offsetBefore) after=\(offsetAfter) viewport before=\(heightBefore) after=\(heightAfter)")
+        XCTAssertEqual(offsetAfter, offsetBefore, accuracy: 0.01, "offset not restored exactly")
+        XCTAssertGreaterThan(inView.min() ?? 0, 250)
+        XCTAssertGreaterThanOrEqual(inView.count, 3)
+        XCTAssertEqual(inViewAfter, inView)
         let appeared = after.filter { $0.value.appear != before[$0.key, default: Counts()].appear }
         let changedInView = inView.filter { after[$0] != before[$0] }
         let disappeared = after.filter { $0.value.disappear != before[$0.key, default: Counts()].disappear }
@@ -263,16 +277,22 @@ private func scroll(_ root: Widget, kind: Kind, toFraction fraction: Double) thr
     return gtk_adjustment_get_value(adj)
 }
 
-/// The rows whose label is mapped and inside the scrolled window's
-/// viewport.
-private func rowsInView(_ root: Widget) -> Set<Int> {
+private func scrolledWindow(_ root: Widget) -> Widget? {
     var scrolled: Widget?
     walk(root) { w in
         if scrolled == nil, typeName(w) == "GtkScrolledWindow" { scrolled = w }
     }
-    guard let scrolled else { return [] }
-    let height = Float(gtk_widget_get_height(scrolled))
-    var rows: Set<Int> = []
+    return scrolled
+}
+
+private func viewportHeight(_ root: Widget) -> Float {
+    scrolledWindow(root).map { Float(gtk_widget_get_height($0)) } ?? 0
+}
+
+/// Each mapped row label's vertical extent in the scrolled window.
+private func rowBounds(_ root: Widget) -> [Int: ClosedRange<Float>] {
+    guard let scrolled = scrolledWindow(root) else { return [:] }
+    var rows: [Int: ClosedRange<Float>] = [:]
     walk(scrolled) { w in
         guard gtk_widget_get_mapped(w) != 0, gtk_swift_is_label(w) != 0,
               let text = gtk_label_get_text(OpaquePointer(w)),
@@ -280,9 +300,14 @@ private func rowsInView(_ root: Widget) -> Set<Int> {
               let n = Int(label.dropFirst(4)) else { return }
         var bounds = graphene_rect_t()
         guard gtk_widget_compute_bounds(w, scrolled, &bounds) != 0 else { return }
-        if bounds.origin.y < height, bounds.origin.y + bounds.size.height > 0 { rows.insert(n) }
+        rows[n] = bounds.origin.y...(bounds.origin.y + bounds.size.height)
     }
     return rows
+}
+
+/// The rows wholly inside the top `height` of the viewport.
+private func rowsFullyInView(_ bounds: [Int: ClosedRange<Float>], height: Float) -> Set<Int> {
+    Set(bounds.filter { $0.value.lowerBound >= 0 && $0.value.upperBound <= height }.keys)
 }
 
 /// The text of every mapped label.
