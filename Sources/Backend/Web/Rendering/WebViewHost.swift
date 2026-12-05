@@ -138,17 +138,26 @@ public class WebViewHost: AnyViewHost, DependencyTrackingHost {
     /// Per-host slot table — isolates slot ownership so rebuilding
     /// one host does not invalidate slots for unrelated hosts.
     let slotTable = WebSlotTable()
-    /// Per-host sheet dismiss tracking for detecting programmatic dismissal.
-    /// Keyed by render-order counter — stable as long as the view tree structure
-    /// is deterministic (same as SwiftUI's structural identity model).
-    var previousSheetState: [Int: (() -> Void)?] = [:]
-    var currentSheetState: [Int: (() -> Void)?] = [:]
+    /// Per-host dismiss tracking for sheets and full-screen covers: each one
+    /// presenting registers its onDismiss under its key; one that presented
+    /// in the last build and doesn't now is dismissed (`webDismissedSheets`).
+    var previousSheetState: [AnyHashable: (() -> Void)?] = [:]
+    var currentSheetState: [AnyHashable: (() -> Void)?] = [:]
     var sheetCounter: Int = 0
 
     func nextSheetKey() -> Int {
         let key = sheetCounter
         sheetCounter += 1
         return key
+    }
+
+    /// The key a sheet or cover of type `V` registers under: its identity in
+    /// this host's pass, so a view or sheet inserted before it doesn't move
+    /// it (keyed by order, inserting a `.sheet` above a presented one fired
+    /// its onDismiss while it stayed open). Outside a pass, its order.
+    func sheetKey<V>(for type: V.Type) -> AnyHashable {
+        webSheetKey(recorder: WebViewHost.currentBuilding === self ? lifecycle.recorder : nil,
+                    type: type, fallback: nextSheetKey)
     }
 
     private var scheduled = false {
@@ -531,10 +540,8 @@ public class WebViewHost: AnyViewHost, DependencyTrackingHost {
 
         // Detect sheet transitions: fire onDismiss for sheets that were
         // presenting last render but are not presenting now.
-        for (key, callback) in previousSheetState {
-            if currentSheetState[key] == nil, let dismiss = callback {
-                dismiss()
-            }
+        for dismiss in webDismissedSheets(previous: previousSheetState, current: currentSheetState) {
+            dismiss()
         }
 
         // Capture descriptor state for next rebuild's narrow mutation path
@@ -573,6 +580,23 @@ public class WebViewHost: AnyViewHost, DependencyTrackingHost {
         defer { hostStack.removeLast() }
         return body()
     }
+}
+
+// MARK: - Sheet dismiss tracking
+
+/// A sheet's key: its identity when rendered in a pass (`recorder`), else
+/// `fallback()` (its order among the host's sheets).
+func webSheetKey<V>(recorder: ViewPassRecorder?, type: V.Type,
+                    fallback: () -> Int) -> AnyHashable {
+    if let identity = recorder?.record(type) { return identity }
+    return fallback()
+}
+
+/// The onDismiss of each sheet or cover presenting in `previous` and not in
+/// `current`.
+func webDismissedSheets(previous: [AnyHashable: (() -> Void)?],
+                        current: [AnyHashable: (() -> Void)?]) -> [() -> Void] {
+    previous.compactMap { key, callback in current[key] == nil ? callback : nil }
 }
 
 // MARK: - Animation helpers
