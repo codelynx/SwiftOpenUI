@@ -490,13 +490,121 @@ extension TruncationModeView: WebRenderable {
             // CSS hack: rtl direction places ellipsis at start
             css = "display: inline-block; direction: rtl; text-overflow: ellipsis; overflow: hidden; white-space: nowrap;"
         case .middle:
-            // No native CSS support — fall back to tail
-            css = "display: inline-block; text-overflow: ellipsis; overflow: hidden; white-space: nowrap;"
+            // CSS can't cut in the middle: fit "prefix…suffix" by measuring.
+            return webMiddleTruncation(child)
         }
         wrapper.style = .string(css)
         _ = wrapper.appendChild(child)
         return wrapper
     }
+}
+
+// MARK: - Middle truncation (#130)
+
+/// `.truncationMode(.middle)`: one line cut as "prefix…suffix", as in
+/// SwiftUI. The line keeps the width of its whole text (an invisible copy
+/// sits in the same grid cell), so it can shrink below it and grow back;
+/// a ResizeObserver fits the visible text to the width it gets. Until the
+/// first fit, and for a Text with line breaks, the cut is at the end
+/// (CSS ellipsis). The line is never wrapped (white-space: nowrap), so a
+/// `.lineLimit` above 1 also shows one line here, as with `.head`/`.tail`.
+func webMiddleTruncation(_ child: JSValue) -> JSValue {
+    let outer = document.createElement("div")
+    outer.style = .string(webShrinkableLineCSS + " " + webMiddleTruncationOuterCSS)
+
+    // Sets the width: the whole text, invisible, as tall as nothing. Not a
+    // hosted node: its kind tags are dropped so slot capture skips it.
+    let ghost = child.cloneNode(true)
+    webStripHostedNodeKinds(ghost)
+    let ghostBox = document.createElement("div")
+    ghostBox.style = .string(webMiddleTruncationGhostCSS)
+    _ = ghostBox.setAttribute("aria-hidden", "true")
+    _ = ghostBox.appendChild(ghost)
+
+    let visible = document.createElement("div")
+    visible.style = .string(webMiddleTruncationVisibleCSS)
+    _ = visible.appendChild(child)
+    _ = outer.appendChild(visible)
+    _ = outer.appendChild(ghostBox)
+
+    // The Text to cut: the one text span, without line breaks.
+    let text = child.matches("[data-hosted-kind=\"text\"]").boolean == true
+        ? child : child.querySelector("[data-hosted-kind=\"text\"]")
+    guard text.object != nil,
+          visible.querySelectorAll("[data-hosted-kind=\"text\"]").length.number == 1,
+          text.hasAttribute(webMultilineTextAttribute).boolean != true,
+          let full = text.textContent.string else { return outer }
+
+    var lastWidth = -1.0
+    var observer: JSValue = .undefined
+    let callback = webMakeClosure { _ in
+        guard outer.isConnected.boolean == true else {
+            // Removed (or replaced by a rebuild): stop observing.
+            _ = observer.disconnect()
+            return .undefined
+        }
+        let width = visible.clientWidth.number ?? 0
+        guard width != lastWidth else { return .undefined }
+        lastWidth = width
+        text.textContent = .string(webFitMiddle(full) { candidate in
+            text.textContent = .string(candidate)
+            let right = text.getBoundingClientRect().right.number ?? 0
+            let limit = (visible.getBoundingClientRect().left.number ?? 0) + width
+            return right <= limit + 0.5
+        })
+        return .undefined
+    }
+    observer = JSObject.global.ResizeObserver.function!.new(callback).jsValue
+    _ = observer.observe(visible)
+    return outer
+}
+
+let webMiddleTruncationOuterCSS = "overflow: hidden;"
+/// In the grid's one cell, over the ghost; may shrink below its text.
+let webMiddleTruncationVisibleCSS = "grid-area: 1 / 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis;"
+/// In the same cell: gives the column its whole-text width, shows nothing.
+let webMiddleTruncationGhostCSS = "grid-area: 1 / 1; min-width: 0; height: 0; overflow: hidden; visibility: hidden; white-space: nowrap;"
+
+/// Drop the hosted-kind tags of `element` and everything inside it.
+func webStripHostedNodeKinds(_ element: JSValue) {
+    _ = element.removeAttribute("data-hosted-kind")
+    let tagged = element.querySelectorAll("[data-hosted-kind]")
+    for i in 0..<Int(tagged.length.number ?? 0) {
+        _ = tagged[i].removeAttribute("data-hosted-kind")
+    }
+}
+
+/// `text` cut in the middle to `kept` characters plus "…": the first half
+/// (rounded down) and the last half, without the spaces next to the "…".
+/// `text` itself when `kept` covers all of it.
+func webMiddleTruncated(_ text: String, keeping kept: Int) -> String {
+    let characters = Array(text)
+    guard kept < characters.count else { return text }
+    let kept = max(0, kept)
+    let prefix = characters[..<(kept / 2)]
+    let suffix = characters[(characters.count - (kept - kept / 2))...]
+    return String(prefix.reversed().drop(while: \.isWhitespace).reversed())
+        + "…"
+        + String(suffix.drop(while: \.isWhitespace))
+}
+
+/// The longest middle cut of `text` that `fits` (just "…" if none does);
+/// `text` itself when it fits whole. `fits` is checked O(log n) times.
+func webFitMiddle(_ text: String, fits: (String) -> Bool) -> String {
+    if fits(text) { return text }
+    var low = 0, high = text.count - 1   // keep `low` characters: fits
+    var best = webMiddleTruncated(text, keeping: 0)
+    while low <= high {
+        let mid = (low + high) / 2
+        let candidate = webMiddleTruncated(text, keeping: mid)
+        if fits(candidate) {
+            best = candidate
+            low = mid + 1
+        } else {
+            high = mid - 1
+        }
+    }
+    return best
 }
 
 extension LineSpacingView: WebRenderable {
@@ -2763,9 +2871,8 @@ extension FontModifiedView: WebRenderable, WebDescribable {
 extension BorderView: WebRenderable, WebDescribable {
     public func webCreateElement() -> JSValue {
         let child = webRenderView(content)
-        let css = "border: \(width)px solid \(color.cssColor);"
         let wrapper = document.createElement("div")
-        wrapper.style = .string(css)
+        wrapper.style = .string(webBorderCSS(width: width, color: color.cssColor))
         _ = wrapper.appendChild(child)
         webAdoptFlexRoot(wrapper, child: child)
         return wrapper
@@ -2778,6 +2885,15 @@ extension BorderView: WebRenderable, WebDescribable {
                 color: webColorDescriptor(color), width: width)),
             children: [webDescribeView(content)])
     }
+}
+
+/// `.border`: drawn over the view, inside its frame, as in SwiftUI (#118).
+/// An outline with a negative offset takes no space, so the view keeps its
+/// size and position, and paints after the content. (A CSS border grew the
+/// box and moved the content in; an inset box-shadow would paint under the
+/// content's background.)
+func webBorderCSS(width: Int, color: String) -> String {
+    "outline: \(width)px solid \(color); outline-offset: -\(width)px;"
 }
 
 // MARK: - Type-erased / conditional views
