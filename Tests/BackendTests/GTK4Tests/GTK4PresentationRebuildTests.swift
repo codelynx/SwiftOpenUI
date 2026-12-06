@@ -62,6 +62,60 @@ final class GTK4PresentationRebuildTests: XCTestCase {
         spin()
     }
 
+    /// Closed by the user (popped down), then shown again: a new popover
+    /// opens, after parent rebuilds.
+    func testPopoverReopensAfterUserClose() throws {
+        let probe = Probe()
+        let (window, root) = try presented(Parent(probe: probe, presentation: .popover, inLazyRow: true))
+        defer { close(window) }
+        let first = try XCTUnwrap(presentations(in: root).first, "not presented")
+        probe.parent.wrappedValue = 1
+        spin()
+        gtk_swift_popover_popdown(first)
+        spin()
+        XCTAssertFalse(probe.shown.wrappedValue, "isPresented not reset by the close")
+        XCTAssertEqual(presentations(in: root).count, 0)
+        probe.shown.wrappedValue = true
+        spin()
+        XCTAssertEqual(presentations(in: root).count, 1, "not shown again")
+        probe.parent.wrappedValue = 2
+        spin()
+        XCTAssertEqual(presentations(in: root).count, 1, "not kept across the rebuild")
+        probe.shown.wrappedValue = false
+        spin()
+        XCTAssertEqual(presentations(in: root).count, 0, "not dismissed")
+    }
+
+    // #236: an open popover whose presenting view is removed (with its
+    // widget) is freed, with its kept state.
+    func testPopoverFreedWhenPresenterRemoved() throws { try assertPopoverFreed(.plain) }
+    func testPopoverInLazyRowFreedWhenPresenterRemoved() throws { try assertPopoverFreed(.inLazyRow) }
+    func testPopoverFreedWhenLazyRowRemoved() throws { try assertPopoverFreed(.lazyRowRemoved) }
+
+    private func assertPopoverFreed(_ placement: RemovablePresenter.Placement, line: UInt = #line) throws {
+        let probe = RemovalProbe()
+        let (window, root) = try presented(RemovablePresenter(probe: probe, placement: placement))
+        defer { close(window) }
+        let popover = try XCTUnwrap(presentations(in: root).first, "\(placement): not presented", line: line)
+        let anchor = try XCTUnwrap(widget(in: root, showing: "anchor"), line: line)
+        let stateObject = try XCTUnwrap(g_object_get_data(UnsafeMutableRawPointer(anchor).assumingMemoryBound(to: GObject.self),
+                                                          gtkPresentationStateKey),
+                                        "\(placement): no kept presentation state", line: line)
+        let popoverFreed = FinalizeFlag(UnsafeMutableRawPointer(popover))
+        let stateFreed = FinalizeFlag(stateObject)
+        // A rebuild that keeps the presenter keeps the popover.
+        probe.parent.wrappedValue = 1
+        spin()
+        XCTAssertFalse(popoverFreed.finalized, "\(placement): freed while its presenter is shown", line: line)
+        XCTAssertEqual(presentations(in: root).count, 1, "\(placement): not kept across a rebuild", line: line)
+        probe.showRow.wrappedValue = false
+        spin()
+        XCTAssertFalse(shows(root, "anchor"), "\(placement): presenter not removed", line: line)
+        XCTAssertEqual(presentations(in: root).count, 0, "\(placement): still shown", line: line)
+        XCTAssertTrue(popoverFreed.finalized, "\(placement): popover not freed", line: line)
+        XCTAssertTrue(stateFreed.finalized, "\(placement): presentation state not freed", line: line)
+    }
+
     private func assertOnePresentation(_ presentation: Presentation, inLazyRow: Bool, line: UInt = #line) throws {
         let probe = Probe()
         let (window, root) = try presented(Parent(probe: probe, presentation: presentation, inLazyRow: inLazyRow))
@@ -182,6 +236,75 @@ private struct Parent: View {
     }
 }
 
+/// A popover presenter the parent can remove: shown directly, inside a
+/// lazy row's content, or as a lazy row the parent removes.
+private final class RemovalProbe {
+    var parent: Binding<Int>!
+    var showRow: Binding<Bool>!
+}
+
+private struct RemovablePresenter: View {
+    enum Placement: CustomStringConvertible {
+        case plain, inLazyRow, lazyRowRemoved
+        var description: String {
+            switch self {
+            case .plain: "plain"
+            case .inLazyRow: "in a lazy row"
+            case .lazyRowRemoved: "lazy row removed"
+            }
+        }
+    }
+
+    let probe: RemovalProbe
+    let placement: Placement
+    @SwiftOpenUI.State var parent = 0
+    @SwiftOpenUI.State var showRow = true
+    @SwiftOpenUI.State var shown = true
+    var body: some View {
+        probe.parent = $parent
+        probe.showRow = $showRow
+        let shownBinding = $shown
+        let showRow = showRow
+        return VStack {
+            if parent > 0 { Text("rebuild \(parent)") }
+            switch placement {
+            case .plain:
+                if showRow { Presenter(presentation: .popover, shown: shownBinding) }
+            case .inLazyRow:
+                LazyVStack(Array(0..<5)) { i in
+                    if i == 0 {
+                        if showRow { Presenter(presentation: .popover, shown: shownBinding) }
+                    } else {
+                        Text("row \(i)")
+                    }
+                }
+            case .lazyRowRemoved:
+                LazyVStack(Array((showRow ? 0 : 1)..<5)) { i in
+                    if i == 0 {
+                        Presenter(presentation: .popover, shown: shownBinding)
+                    } else {
+                        Text("row \(i)")
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Set when a GObject is finalized (a weak ref). Never freed: a leaked
+/// object keeps pointing at it.
+private final class FinalizeFlag {
+    private let flag = UnsafeMutablePointer<Bool>.allocate(capacity: 1)
+    var finalized: Bool { flag.pointee }
+
+    init(_ object: UnsafeMutableRawPointer) {
+        flag.pointee = false
+        g_object_weak_ref(object.assumingMemoryBound(to: GObject.self), { data, _ in
+            data!.assumingMemoryBound(to: Bool.self).pointee = true
+        }, gpointer(flag))
+    }
+}
+
 // MARK: - Helpers
 
 private typealias Widget = UnsafeMutablePointer<GtkWidget>
@@ -242,6 +365,13 @@ private func labelText(_ widget: Widget) -> String? {
 private func shows(_ widget: Widget, _ text: String) -> Bool {
     var found = false
     walk(widget) { w in if labelText(w) == text { found = true } }
+    return found
+}
+
+/// The first label in `root` showing `text`.
+private func widget(in root: Widget, showing text: String) -> Widget? {
+    var found: Widget?
+    walk(root) { w in if found == nil, labelText(w) == text { found = w } }
     return found
 }
 

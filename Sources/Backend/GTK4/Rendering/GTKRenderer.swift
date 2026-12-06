@@ -2602,9 +2602,13 @@ extension PopoverView: GTKRenderable {
 
             let binding = isPresented
             // Dismiss on close: update binding and clear stored popover. Not
-            // while it is moved to a rebuilt view's widget.
-            let dismissBox = Unmanaged.passRetained(ClosureBox {
-                guard !presentation.movingPopover else { return }
+            // while it is moved to a rebuilt view's widget. The popover's
+            // handlers hold the state weakly: the state holds the popover
+            // while it is parked, and a presenting view that went drops the
+            // state, which then frees the popover (#236). With the state
+            // gone, there is nothing to clear and no view to update.
+            let dismissBox = Unmanaged.passRetained(ClosureBox { [weak presentation] in
+                guard let presentation, !presentation.movingPopover else { return }
                 g_object_set_data(presentation.object, "swift-popover-widget", nil)
                 binding.wrappedValue = false
             }).toOpaque()
@@ -2624,7 +2628,8 @@ extension PopoverView: GTKRenderable {
             )
             // Gone (its widget destroyed without closing it): not open any
             // more, so the stored pointer isn't used again.
-            let destroyBox = Unmanaged.passRetained(ClosureBox { [popover] in
+            let destroyBox = Unmanaged.passRetained(ClosureBox { [weak presentation, popover] in
+                guard let presentation else { return }
                 if g_object_get_data(presentation.object, "swift-popover-widget") == UnsafeMutableRawPointer(popover) {
                     g_object_set_data(presentation.object, "swift-popover-widget", nil)
                 }
