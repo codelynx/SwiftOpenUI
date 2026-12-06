@@ -204,7 +204,7 @@ cd android/renderer
 ./build-so.sh
 ```
 
-This builds `libBackendAndroid.so` and copies it along with all Swift runtime `.so` files to the Kotlin project's `jniLibs/arm64-v8a/`.
+This builds a **release** `libBackendAndroid.so` (`-c release`) and copies it along with all Swift runtime `.so` files to the Kotlin project's `jniLibs/arm64-v8a/`.
 
 The script **never changes your global toolchain** (no `swiftly use`): it runs the snapshot
 with `swiftly run ... +<toolchain>` or from a bin dir. It prints what it chose before
@@ -235,7 +235,34 @@ The app launches with the HelloWorld example by default. To switch examples, lau
 adb shell am start -n com.example.swiftopenui/.MainActivity --es example "TextStyles"
 ```
 
-Available examples: `HelloWorld`, `TextStyles`, `Buttons`, `StateDemo`, `Layout`.
+Available examples (`JNIBridge.swift`):
+
+| Example | Has state that taps change |
+|---------|----------------------------|
+| `HelloWorld` | No (no buttons) |
+| `TextStyles` | No |
+| `Buttons` | No: its buttons do nothing (`Button("Tap Me") { }`), so a tap changes nothing and the click call returns null |
+| `Layout` | No |
+| `StateDemo` | Yes: counter, toggle, show/hide, `@Binding`, computed sum |
+| `NavigationDemo` | Yes: pushes pages |
+| `TextFieldDemo` | Yes: counter and text input, which survives rebuilds |
+
+To check that taps reach `@State`, use `StateDemo`, not `Buttons`.
+
+### Build and run from the command line
+
+Android Studio isn't needed after the first setup. A stock Mac has no Java, so use
+Android Studio's bundled JDK:
+
+```bash
+export JAVA_HOME="/Applications/Android Studio.app/Contents/jbr/Contents/Home"
+cd android/renderer/app
+./gradlew assembleDebug
+adb install -r app/build/outputs/apk/debug/app-debug.apk
+adb shell am start -n com.example.swiftopenui/.MainActivity --es example "StateDemo"
+```
+
+Run `./build-so.sh` first, so the APK includes the current Swift library.
 
 ### Capturing Screenshots
 
