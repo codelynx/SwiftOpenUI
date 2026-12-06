@@ -409,6 +409,15 @@ public protocol WebDescribable {
 
 /// Build a Web-local descriptor tree without creating DOM elements.
 public func webDescribeView<V: View>(_ view: V) -> WebDescriptorNode {
+    // A modifier over list content describes as its modified elements, as
+    // it renders (#5).
+    if isDistributedList(view), let elements = listElements(of: view) {
+        return WebDescriptorNode(
+            kind: .composite,
+            typeName: String(describing: type(of: view)),
+            children: elements.map { webDescribeAnyView($0.view) }
+        )
+    }
     if let describable = view as? WebDescribable {
         return describable.webDescribeNode()
     }
