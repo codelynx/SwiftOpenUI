@@ -125,7 +125,13 @@ If Compose handles it, no code change needed. If not, add explicit state preserv
 
 ## IME Composition — Deferred
 
-IME composition survival (CJK input mid-composition) is not preserved on any platform. This is a hard, platform-specific problem. Defer until TextField is a primary feature focus.
+IME composition survival (CJK input mid-composition) was not preserved on any platform. This is a hard, platform-specific problem. Defer until TextField is a primary feature focus.
+
+**Rule (#249):** a rebuild keeps the composition, as SwiftUI does.
+
+**Win32 — Done.** A full rebuild recreates every Edit control, which loses the composition. Each Edit (TextField, SecureField, TextEditor, the `.searchable` field) gets an IME guard subclass (`Win32IMEComposition.swift`): `WM_IME_STARTCOMPOSITION` begins an interactive update on the containing hosts, as a slider drag does, so a full rebuild is deferred; `WM_IME_ENDCOMPOSITION`, `WM_KILLFOCUS` or the Edit's destruction ends it, and the deferred rebuild runs once. Selection restore skips a composing Edit. 6 tests in `Win32IMECompositionTests.swift`. Trade-off: other state shown in the same host (a ticking timer) holds still until the composition ends. Manual check with a real Japanese IME still pending.
+
+GTK4, Web, Android: not yet checked.
 
 ---
 

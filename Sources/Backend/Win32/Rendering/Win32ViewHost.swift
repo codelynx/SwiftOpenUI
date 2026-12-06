@@ -822,6 +822,9 @@ func restoreEditStates(_ editStates: [EditControlSnapshot], in parent: HWND) {
     for editState in editStates {
         guard editState.index < editControls.count else { continue }
         let edit = editControls[editState.index]
+        // A composing Edit was kept across the rebuild (#249); moving its
+        // selection could commit or cancel the composition.
+        if winIsComposing(edit) { continue }
         SendMessageW(edit, UINT(EM_SETSEL),
                      WPARAM(editState.selStart), LPARAM(editState.selEnd))
     }
@@ -839,7 +842,7 @@ func restoreFocus(_ snapshot: FocusSnapshot, in parent: HWND) {
     if let target = findNthControlByClass(className: snapshot.className,
                                           index: snapshot.classIndex, in: parent) {
         SetFocus(target)
-        if snapshot.className == "Edit" {
+        if snapshot.className == "Edit", !winIsComposing(target) {
             SendMessageW(target, UINT(EM_SETSEL),
                          WPARAM(snapshot.selStart), LPARAM(snapshot.selEnd))
         }
