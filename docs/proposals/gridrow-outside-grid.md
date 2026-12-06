@@ -1,6 +1,6 @@
 # Proposal: A GridRow Outside a Grid Acts Like a Group
 
-> **Status: Proposed (coordinator), for issue #261, rule 2.** Rule 1 (a Grid
+> **Status: Accepted (coordinator), for issue #261, rule 2.** Rule 1 (a Grid
 > child that isn't a GridRow spans every column) is done on every backend:
 > Android #260, Win32 #262, Web #264, GTK4 #265.
 
