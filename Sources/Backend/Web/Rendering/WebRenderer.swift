@@ -4535,21 +4535,24 @@ extension Grid: WebRenderable {
             // positional.
             for (rowIndex, child) in children.enumerated() {
                 withViewPathComponent(.child(rowIndex)) {
-                    if let gridRow = child as? (any MultiChildView) {
-                        for (cellIndex, rc) in gridRow.children.enumerated() {
-                            let cell = withViewPathComponent(.child(cellIndex)) { webRenderAnyView(rc) }
-                            if let span = rc as? GridCellSpanProvider, span.gridColumnSpan > 1 {
-                                let wrapper = document.createElement("div")
-                                wrapper.style = .string("grid-column: span \(span.gridColumnSpan);")
-                                _ = wrapper.appendChild(cell)
-                                _ = div.appendChild(wrapper)
-                            } else {
-                                _ = div.appendChild(cell)
-                            }
-                        }
-                    } else {
+                    guard let cells = webGridRowCells(child) else {
+                        // Not a GridRow (a Divider, an HStack): one cell
+                        // spanning every column, as in SwiftUI (#261).
                         let cell = webRenderAnyView(child)
+                        cell.style.object?.gridColumn = .string(webGridFullWidthColumn)
                         _ = div.appendChild(cell)
+                        return
+                    }
+                    for (cellIndex, rc) in cells.enumerated() {
+                        let cell = withViewPathComponent(.child(cellIndex)) { webRenderAnyView(rc) }
+                        if let span = rc as? GridCellSpanProvider, span.gridColumnSpan > 1 {
+                            let wrapper = document.createElement("div")
+                            wrapper.style = .string("grid-column: span \(span.gridColumnSpan);")
+                            _ = wrapper.appendChild(cell)
+                            _ = div.appendChild(wrapper)
+                        } else {
+                            _ = div.appendChild(cell)
+                        }
                     }
                 }
             }
@@ -4566,13 +4569,29 @@ extension Grid: WebRenderable {
     }
 }
 
-/// The number of columns of an explicit-row Grid: its widest row, counting
-/// a spanning cell's span. At least 1.
+/// Marks a GridRow, whatever its content type.
+protocol WebGridRowMarker {}
+extension GridRow: WebGridRowMarker {}
+
+/// The cells of an explicit-row Grid's child when it's a GridRow; nil for
+/// any other child (a Divider, an HStack), which is one cell spanning every
+/// column (#261), not split into cells.
+func webGridRowCells(_ row: any View) -> [any View]? {
+    guard row is WebGridRowMarker, let gridRow = row as? (any MultiChildView) else { return nil }
+    return gridRow.children
+}
+
+/// The `grid-column` of a Grid child that isn't a GridRow: every column.
+let webGridFullWidthColumn = "1 / -1"
+
+/// The number of columns of an explicit-row Grid: its widest GridRow,
+/// counting a spanning cell's span. A child that isn't a GridRow spans the
+/// columns there are and doesn't add any. At least 1.
 func webGridColumnCount(rows: [any View]) -> Int {
     var maxCols = 1
     for row in rows {
-        guard let gridRow = row as? (any MultiChildView) else { continue }
-        let cols = gridRow.children.reduce(0) { count, cell in
+        guard let cells = webGridRowCells(row) else { continue }
+        let cols = cells.reduce(0) { count, cell in
             count + ((cell as? GridCellSpanProvider)?.gridColumnSpan ?? 1)
         }
         maxCols = max(maxCols, cols)
