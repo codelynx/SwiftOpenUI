@@ -124,6 +124,64 @@ final class GTK4GridColumnsTests: XCTestCase {
         }
     }
 
+    // MARK: A child that isn't a GridRow (#261)
+
+    /// A non-GridRow child is one row: a single cell spanning every
+    /// column, not split into cells or rows even if it has children.
+    func testNonGridRowChildIsOneFullWidthRow() throws {
+        try withWindow(Grid(horizontalSpacing: 4, verticalSpacing: 4) {
+            GridRow { Text("a"); Text("longer label") }
+            HStack(spacing: 0) { Text("p"); Text("q") }
+            GridRow { Text("b"); Text("c") }
+        }) { grid in
+            XCTAssertEqual(typeName(grid), "GtkFixed", "not the shared path")
+            let cells = try cellBounds(grid, count: 5)
+            let a = try label("a", in: grid), longer = try label("longer label", in: grid)
+            let p = try label("p", in: grid), q = try label("q", in: grid), b = try label("b", in: grid)
+            // p and q side by side, from column 0, q left of column 1.
+            XCTAssertEqual(p.y, q.y, accuracy: 0.5, "p and q aren't in one row")
+            XCTAssertEqual(p.x, cells[0].x, accuracy: 1, "the row doesn't start at column 0")
+            XCTAssertEqual(q.x, p.x + p.width, accuracy: 1, "q isn't right after p")
+            XCTAssertLessThan(q.x, longer.x, "q isn't left of column 1")
+            // The row spans both columns.
+            let gridWidth = cells[1].x + cells[1].width - cells[0].x
+            XCTAssertEqual(cells[1].x, cells[0].x + cells[0].width + 4, accuracy: 1)
+            XCTAssertEqual(cells[2].x, cells[0].x, accuracy: 0.5)
+            XCTAssertEqual(cells[2].width, gridWidth, accuracy: 1, "the row doesn't span the grid")
+            // Rows in order, and the GridRows' columns still line up.
+            XCTAssertLessThan(a.y, p.y); XCTAssertLessThan(p.y, b.y)
+            XCTAssertGreaterThanOrEqual(cells[2].y, cells[0].y + cells[0].height + 4 - 0.5, "rows overlap")
+            XCTAssertGreaterThanOrEqual(cells[3].y, cells[2].y + cells[2].height + 4 - 0.5, "rows overlap")
+            XCTAssertEqual(cells[3].x, cells[0].x, accuracy: 0.5)
+            XCTAssertEqual(cells[4].x, cells[1].x, accuracy: 0.5)
+            XCTAssertEqual(cells[3].width, cells[0].width, accuracy: 0.5)
+            XCTAssertEqual(cells[4].width, cells[1].width, accuracy: 0.5)
+        }
+    }
+
+    /// On the GtkGrid fallback, a Divider row spans the grid's width.
+    func testFallbackDividerRowSpansGrid() throws {
+        try withWindow(Grid(horizontalSpacing: 4, verticalSpacing: 4) {
+            GridRow { Text("a"); Text("fill").frame(maxWidth: .infinity) }
+            Divider()
+            GridRow { Text("b"); Text("c") }
+        }) { grid in
+            XCTAssertEqual(typeName(grid), "GtkGrid", "not the fallback")
+            let cells = try cellBounds(grid, count: 5)
+            let divider = cells[2]
+            XCTAssertEqual(divider.x, cells[0].x, accuracy: 0.5)
+            XCTAssertEqual(divider.width, cells[1].x + cells[1].width - cells[0].x, accuracy: 1,
+                           "the divider doesn't span both columns")
+            XCTAssertEqual(divider.width, Double(gtk_widget_get_width(grid)), accuracy: 1,
+                           "the divider doesn't span the grid's width")
+            XCTAssertGreaterThan(divider.y, cells[0].y, "the divider isn't below the first row")
+            XCTAssertGreaterThan(cells[3].y, divider.y, "the divider isn't above the last row")
+            // Two columns, not three: b and c line up with a and fill.
+            XCTAssertEqual(cells[3].x, cells[0].x, accuracy: 0.5)
+            XCTAssertEqual(cells[4].x, cells[1].x, accuracy: 0.5)
+        }
+    }
+
     // MARK: Auto-wrap `Grid(columns:)` (SwiftOpenUI only)
 
     /// The shared auto-wrap path (core's computeGridLayout) sizes each
@@ -217,9 +275,33 @@ private func cellBounds(_ grid: Widget, count: Int) throws -> [Bounds] {
         child = gtk_widget_get_next_sibling(c)
     }
     guard cells.count == count else {
-        throw XCTSkip("expected \(count) cells, found \(cells.count)")
+        throw GridTestError("expected \(count) cells, found \(cells.count)")
     }
     return cells
+}
+
+private struct GridTestError: Error, CustomStringConvertible {
+    let description: String
+    init(_ description: String) { self.description = description }
+}
+
+/// The border box, in the grid's coordinates, of the label showing `text`.
+private func label(_ text: String, in grid: Widget) throws -> Bounds {
+    func find(_ w: Widget) -> Widget? {
+        if gtk_swift_is_label(w) != 0, let t = gtk_label_get_text(OpaquePointer(w)),
+           String(cString: t) == text { return w }
+        var child = gtk_widget_get_first_child(w)
+        while let c = child {
+            if let found = find(c) { return found }
+            child = gtk_widget_get_next_sibling(c)
+        }
+        return nil
+    }
+    guard let w = find(grid) else { throw GridTestError("no label \"\(text)\"") }
+    var rect = graphene_rect_t()
+    XCTAssertNotEqual(gtk_widget_compute_bounds(w, grid, &rect), 0)
+    return Bounds(x: Double(rect.origin.x), y: Double(rect.origin.y),
+                  width: Double(rect.size.width), height: Double(rect.size.height))
 }
 
 private func typeName(_ widget: Widget) -> String {
