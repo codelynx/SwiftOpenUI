@@ -2676,7 +2676,11 @@ final class Win32RenderTests: XCTestCase {
         }
 
         SendMessageW(staticHwnd, UINT(WM_LBUTTONDOWN), 0, 0)
-        pumpWindowMessages(for: staticHwnd)
+        // Deliver the long-press timer directly. Pumping for it was flaky
+        // (#251): SetCapture makes Windows send a WM_MOUSEMOVE at the REAL
+        // cursor position, which cancels the press whenever the mouse is
+        // outside this label, so the result depended on where it was.
+        SendMessageW(staticHwnd, UINT(WM_TIMER), WPARAM(longPressTimerID), 0)
         XCTAssertEqual(model.count, 1,
                        "Long press gesture should run with the render-time environment installed")
     }
