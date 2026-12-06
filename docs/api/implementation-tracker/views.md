@@ -67,8 +67,8 @@ Summary: 89 total, 54 implemented, 0 partial, 35 missing.
 | `ContentUnavailableView` | Both | iOS, macOS 14, watchOS 10, tvOS 17, visionOS 1 | Current | Missing | `-` | - |
 | `Divider` | Both | iOS, macOS 10.15, watchOS 6, tvOS 13, visionOS 1 | Current | Implemented | `Sources/SwiftOpenUI/Views/Spacer.swift` | - |
 | `GeometryReader` | Both | iOS, macOS 10.15, watchOS 6, tvOS 13, visionOS 1 | Current | Implemented | `Sources/SwiftOpenUI/Views/GeometryReader.swift` | GTK: map+tick; Win32: parent rect; Web: ResizeObserver |
-| `Grid` | Both | iOS, macOS 13, watchOS 9, tvOS 16, visionOS 1 | Current | Implemented | `Sources/SwiftOpenUI/Views/Grid.swift` | GTK: GtkGrid; Win32: VStack of HStacks; Web: CSS grid |
-| `GridRow` | Both | iOS, macOS 13, watchOS 9, tvOS 16, visionOS 1 | Current | Implemented | `Sources/SwiftOpenUI/Views/GridRow.swift` | MultiChildView, .gridCellColumns() span |
+| `Grid` | Both | iOS, macOS 13, watchOS 9, tvOS 16, visionOS 1 | Current | Implemented | `Sources/SwiftOpenUI/Views/Grid.swift` | Each column as wide as its widest cell; default spacing 8 pt (#250, #257); a child that isn't a GridRow spans every column (#261). GTK: shared core layout or GtkGrid; Win32: cells placed by column; Web: CSS grid with `auto` tracks; Android: Compose grid layout (#260) |
+| `GridRow` | Both | iOS, macOS 13, watchOS 9, tvOS 16, visionOS 1 | Current | Implemented | `Sources/SwiftOpenUI/Views/GridRow.swift` | MultiChildView, .gridCellColumns() span; outside a Grid, acts like a Group (#261) |
 | `HStack` | Both | iOS, macOS 10.15, watchOS 6, tvOS 13, visionOS 1 | Current | Implemented | `Sources/SwiftOpenUI/Views/Stacks.swift` | - |
 | `LazyHGrid` | Both | iOS, macOS 11, watchOS 7, tvOS 14, visionOS 1 | Current | Implemented | `Sources/SwiftOpenUI/Views/LazyGrids.swift` | GTK: horizontal; Win32/Web: CSS grid |
 | `LazyHStack` | Both | iOS, macOS 11, watchOS 7, tvOS 14, visionOS 1 | Current | Implemented | `Sources/SwiftOpenUI/Views/LazyStacks.swift` | GTK: horizontal; Win32/Web: non-virtualized |

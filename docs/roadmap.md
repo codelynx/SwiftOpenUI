@@ -1,6 +1,6 @@
 # Roadmap
 
-_Last reviewed: 2026-12-05 against `develop` @ `da810f9`._
+_Last reviewed: 2026-12-06 against `develop` @ `00322ef`._
 
 ## Completed
 
@@ -40,7 +40,8 @@ _Last reviewed: 2026-12-05 against `develop` @ `da810f9`._
 - Lazy containers: rows keep their `@State` across parent rebuilds (GTK4 #197, Web #199); on GTK4 a row's `onAppear`/`onDisappear` and `.task` follow it scrolling out of view and back (#198), paired once per appearance, and a row without `@State` keeps its identity across parent rebuilds (#218/#219, PR #228)
 - Presentations survive parent rebuilds, inside and outside lazy rows: the same sheet, popover, cover, or dialog stays open with `isPresented` still true, and dismisses once (GTK4 #230/PR #234, Win32 popover #231/PR #232; Web PR #233 fixed a popover closing on an inside click after a rebuild, `onDismiss` firing for a sheet that stayed open, and a cover's `onDismiss` on programmatic dismiss)
 - A modifier on list content (`ForEach`, `Group`, a builder block, `if`/`else`) applies to each element, as in SwiftUI, on GTK4, Win32, Web and Android (#5; RFC `docs/proposals/modifier-distribution.md`; core #241, Win32 #242, GTK4 #244, Web/Android #243)
-- `Grid` lays out as in SwiftUI on GTK4, Win32 and Web: each column is as wide as its widest cell, and a spanning cell widens its columns only when it doesn't fit; a bare `Grid { GridRow … }` compiles; left-out spacing is 8 pt, not 0. The auto-wrap `Grid(columns:)` follows the same column rule (core #250 and #257, GTK4 #255, Web #254 and #258, Win32 #257)
+- `Grid` lays out as in SwiftUI on GTK4, Win32, Web and Android: each column is as wide as its widest cell, and a spanning cell widens its columns only when it doesn't fit; a bare `Grid { GridRow … }` compiles; left-out spacing is 8 pt, not 0. The auto-wrap `Grid(columns:)` follows the same column rule (core #250 and #257, GTK4 #255, Web #254 and #258, Win32 #257, Android #260, which also fixed a crash: #256)
+- Grid children follow SwiftUI on every backend (#261): a child that isn't a `GridRow` (a `Divider` between rows) spans every column (Android #260, Win32 #262, Web #264, GTK4 #265), and a `GridRow` outside a Grid acts like a `Group` (`docs/proposals/gridrow-outside-grid.md`; core and Win32 #268, GTK4 #269)
 - Android: a row that doesn't fit shrinks its children instead of running off the screen, by `.layoutPriority` and `.fixedSize`, and squeezed text wraps as in SwiftUI; `.layoutPriority` and `.fixedSize` render instead of crashing (#248, PR #252)
 - Web: `.border` draws over the view without moving or growing it (#118), and `.truncationMode(.middle)` cuts one line in the middle (#130) (PR #229)
 - Window sizing API — `.defaultWindowSize()`, `.windowSizeConstraints()`, `.windowSizing()`, `.windowResizability()`, `.windowResizeBehavior()`
@@ -91,7 +92,7 @@ _Last reviewed: 2026-12-05 against `develop` @ `da810f9`._
 - Web: `.truncationMode(.middle)` reads its text once per build and cuts only single-line text; multi-line text still cuts at the end
 - Win32: a window-root re-render (the D4 DPI change) has no parent lifecycle, so it doesn't keep identity-based state the way a host rebuild does
 - Win32, Web, and Android ignore `StrokedShape.isBorder`, so `strokeBorder` may draw half its line outside the frame there
-- Android: `Grid` and `GridRow` have no renderer, so any `Grid` crashes an Android app (#256)
+- Grid: a flexible child (a `Divider` row) doesn't widen the grid to the space offered, as it does in SwiftUI (#266)
 - Text input state across a rebuild: Web isn't checked in a browser, Android isn't checked, and IME composition isn't covered on any backend (#249)
 - Win32 and Web lazy containers have not been checked for the lost-row-context bugs fixed on GTK4 in PR #51
 - Modifier distribution, later phases (`docs/proposals/modifier-distribution.md`): lifecycle modifiers (`onAppear`, `.task`) on list content, and modifiers on a custom view whose `body` has several top-level views, still apply once to the whole

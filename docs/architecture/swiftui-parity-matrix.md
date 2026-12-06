@@ -46,8 +46,8 @@ Last updated: 2026-12-04
 | Label | Y | Y | Y | Y | Y | - | Icon + text; the icon is a Material Symbols glyph on GTK4/Win32/Web |
 | Link | Y | Y | Y | Y | Y | - | GTK: LinkButton; Win32: ShellExecuteW; Web: anchor tag |
 | TabView | Y | Y | Y | Y | Y | - | GTK: Stack+Switcher; Win32: button bar; Web: tab bar+panels |
-| Grid | Y | Y | Y | Y | Y | - | Each column as wide as its widest cell; default spacing 8 pt (#250, #257). GTK: shared core layout or GtkGrid; Win32: cells placed by column; Web: CSS grid with `auto` tracks. Android: no renderer, crashes (#256) |
-| GridRow | Y | Y | Y | Y | Y | - | MultiChildView, .gridCellColumns() span |
+| Grid | Y | Y | Y | Y | Y | Y | Each column as wide as its widest cell; default spacing 8 pt (#250, #257); a child that isn't a GridRow spans every column (#261). GTK: shared core layout or GtkGrid; Win32: cells placed by column; Web: CSS grid with `auto` tracks; Android: Compose grid layout (#260) |
+| GridRow | Y | Y | Y | Y | Y | Y | MultiChildView, .gridCellColumns() span; outside a Grid, acts like a Group (#261) |
 | DisclosureGroup | Y | Y | Y | Y | Y | - | GTK: GtkExpander; Win32: toggle+show/hide; Web: details/summary. Custom label support. |
 | OutlineGroup | Y | Y | Y | - | - | - | Hierarchical list view. GTK: recursive GtkExpander tree. |
 | Form | Y | Y | Y | Y | Y | - | GTK: styled GtkBox; Win32: VStack+padding; Web: styled div |
