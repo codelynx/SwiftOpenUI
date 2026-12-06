@@ -194,11 +194,24 @@ public class WebViewHost: AnyViewHost, DependencyTrackingHost {
         self.capturedEnvironment = getCurrentEnvironment()
         self.container = document.createElement("div")
         WebViewHost.liveCount += 1
+        WebViewHost.nextHostID += 1
+        hostID = WebViewHost.nextHostID
+        _ = container.setAttribute(webHostAttribute, "\(hostID)")
+        WebViewHost.byID[hostID] = WeakWebViewHost(host: self)
     }
 
     deinit {
         WebViewHost.liveCount -= 1
+        WebViewHost.byID[hostID] = nil
     }
+
+    // MARK: - Containing hosts
+
+    /// This host's key in `byID`, also on its container (`webHostAttribute`).
+    let hostID: Int
+    private static var nextHostID = 0
+    /// Every live host by `hostID`, weakly.
+    fileprivate static var byID: [Int: WeakWebViewHost] = [:]
 
     /// Adopt a host built in this host's pass.
     func own(_ child: WebViewHost) {
@@ -246,7 +259,9 @@ public class WebViewHost: AnyViewHost, DependencyTrackingHost {
             pendingAnimation = anim
         }
 
-        // Defer rebuild while interactive (e.g. slider drag)
+        // Defer rebuild while interactive (e.g. slider drag, a composing
+        // field). A composing field removed without a blur ends first.
+        if interactiveUpdateDepth > 0 { webEndDetachedCompositions() }
         if interactiveUpdateDepth > 0 {
             rebuildDeferredDuringInteraction = true
             return
@@ -798,6 +813,10 @@ func webSaveFocusState(in container: JSValue) -> WebFocusSnapshot? {
     let contains = container.contains(activeElement)
     guard contains.boolean == true else { return nil }
 
+    // A composing field isn't touched: its own hosts wait for it, and
+    // setting its selection would cancel the composition.
+    guard !webIsComposing(activeElement) else { return nil }
+
     // Read tag and type
     let tag = (activeObj.tagName.string ?? "").lowercased()
     guard tag == "input" || tag == "textarea" else { return nil }
@@ -899,6 +918,31 @@ private func webCollectElementsByTagAndType(
         result.append(nodeList[i])
     }
     return result
+}
+
+// MARK: - Containing hosts
+
+/// Marks a host's container with its `hostID`.
+let webHostAttribute = "data-swiftopenui-host"
+
+fileprivate struct WeakWebViewHost {
+    weak var host: WebViewHost?
+}
+
+/// The live hosts whose containers hold `element`, innermost first: every
+/// host whose rebuild would replace it.
+func webContainingViewHosts(of element: JSValue) -> [WebViewHost] {
+    var hosts: [WebViewHost] = []
+    var node = element
+    while node.closest.function != nil,
+          let container = node.closest("[\(webHostAttribute)]").object {
+        if let id = container.getAttribute!(webHostAttribute).string.flatMap({ Int($0) }),
+           let host = WebViewHost.byID[id]?.host, !host.isReleased {
+            hosts.append(host)
+        }
+        node = container.parentElement
+    }
+    return hosts
 }
 
 // MARK: - Stateful view rendering
