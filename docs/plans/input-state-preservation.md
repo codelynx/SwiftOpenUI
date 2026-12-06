@@ -1,6 +1,6 @@
 # Input-State Preservation — Phase 2 Item 4
 
-**Status: Done and verified on Win32, GTK4, Web and Android. IME composition: Win32 and GTK4 done, Web and Android in progress (#249).**
+**Status: Done and verified on Win32, GTK4, Web and Android. IME composition: done on Win32, GTK4 and Web; Android keeps it without a change (#249).**
 
 ## Goal
 
@@ -139,12 +139,14 @@ IME composition survival (CJK input mid-composition) was not preserved on any pl
 
 **GTK4 — Done (#274).** Same design. Each text input's IME widget (an entry's `GtkText` delegate, or the `GtkTextView`) gets a guard (`GTKIMEComposition.swift`): non-empty `preedit-changed` begins an interactive update on the containing hosts; empty preedit, focus leave or destroy ends it. The host's deferral moved from `scheduleRebuild()` into `rebuild()`, after the in-place attempt, as on Win32, so in-place updates keep applying during an interaction (drop hover included) and only a full rebuild waits. Focus restore skips a composing input. The `.searchable` field keeps its composition even without waiting, since the in-place path replaces only the content below it. 6 tests in `GTK4IMECompositionTests.swift`. Verified with ibus Cangjie: on develop the preedit 我 vanished on the next tick; with the fix it survived 8 ticks and committed.
 
-**Web, Android:** handed to the Mac agent. Web almost certainly loses the composition (each rebuild replaces the `<input>`); Android likely keeps it (`TextFieldValue` includes the composition).
+**Web — Done (#277).** Same design. Web was worse than the other platforms: each composing keystroke writes the binding and rebuilds the host, which replaces the `<input>`, so Japanese input broke even without a timer (`nihongo` came out as `nいhおngお`). Each text input (TextField, SecureField, TextEditor, the `.searchable` field) gets a guard (`WebIMEComposition.swift`): `compositionstart` begins an interactive update on the containing hosts, found by walking up from the field to each host's tagged container; `compositionend`, `blur` or removal ends it, and the deferred rebuild runs once. A field removed without a `blur` (Chrome sends none) ends its composition at the host's next rebuild request. Focus restore skips a composing field. 7 tests in `WebIMECompositionTests.swift`. Difference from Win32 and GTK4: the deferral is still in `scheduleRebuild()`, so in-place text/color updates also wait during a composition; with a text input in the host, the others already do a full rebuild, so the visible result is the same. Verified in Chrome with the macOS Japanese IME for TextField, TextEditor, `.searchable` and a nested stateful view, plus Escape (cancel) and focus moving away (commit). SecureField does not apply: macOS turns the IME off in password fields.
+
+**Android — Verified, no change.** Gboard Japanese on the emulator keeps the composition across timer rebuilds: Compose's `TextFieldValue` carries the composition range and a new JSON tree recomposes the field in place.
 
 ---
 
 ## Remaining Work
 
-1. **IME composition on Web** (`compositionstart` / `compositionend`) and **verification on Android** (#249)
-2. Android: key children so a field keeps its state when its position among siblings changes
-3. Web: `@FocusState` changes don't reach the view (found during #249 verification; separate issue)
+1. Android: key children so a field keeps its state when its position among siblings changes
+2. Web: `@FocusState` changes don't reach the view (found during #249 verification; #276)
+3. Web (optional): move the interaction deferral from `scheduleRebuild()` into `rebuild()`, after the in-place attempt, to match Win32 and GTK4
