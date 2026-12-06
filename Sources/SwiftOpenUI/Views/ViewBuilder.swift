@@ -47,12 +47,13 @@ public struct ViewBuilder {
                         statementCount: count + 1)
     }
 
-    /// A statement's contribution to a block: its children, spliced, if
-    /// it's transparent, else itself.
+    /// A statement's contribution to a block: its elements, spliced, if
+    /// it's list content (transparent, or a distributable modifier over a
+    /// list, #5), else itself.
     private static func statementChildren(_ view: any View, statement: Int) -> [(path: ViewPath, view: any View)] {
         let prefix = ViewPath([.child(statement)])
-        guard view is any TransparentMultiChildView else { return [(prefix, view)] }
-        return identifiedChildren(of: view).map { (prefix + $0.path, $0.view) }
+        guard let elements = listElements(of: view) else { return [(prefix, view)] }
+        return elements.map { (prefix + $0.path, $0.view) }
     }
 }
 
@@ -81,8 +82,8 @@ extension Optional: View where Wrapped: View {
 /// `MultiChildView`, and splicing it would dissolve its layout into the
 /// parent (round-2 review High finding).
 private func activeBranchChildren(_ view: any View) -> [any View] {
-    if let transparent = view as? any TransparentMultiChildView {
-        return transparent.children
+    if let elements = listElements(of: view) {
+        return elements.map(\.view)
     }
     return [view]
 }

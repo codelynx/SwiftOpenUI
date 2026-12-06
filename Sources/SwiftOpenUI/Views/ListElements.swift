@@ -1,0 +1,214 @@
+// MARK: - Modifiers on list content apply to each element (#5)
+//
+// `ForEach`, `Group`, a builder block and `if`/`else` aren't views in
+// layout: they're lists of views. In SwiftUI a modifier on such a list
+// applies to each element, and the result is again a list:
+// `ForEach(1..<5) { Text("\($0)") }.border(.red)` draws four borders.
+// See docs/proposals/modifier-distribution.md.
+
+/// A modifier view that applies to each element of list content
+/// (`ForEach`, `Group`, a builder block, `if`/`else`) rather than to the
+/// list as one view.
+///
+/// Adopted by layout and decoration modifiers, gestures and
+/// `ModifiedContent`. Not adopted by environment modifiers (the same
+/// either way), lifecycle modifiers (not yet), or presentations, `.id`
+/// and `.tag`, which keep applying to the list as one unit.
+public protocol _DistributableModifierView {
+    /// The modified content.
+    var _distributableContent: any View { get }
+    /// This modifier, with the same parameters, around `child`.
+    func _applied(to child: any View) -> any View
+}
+
+/// The elements `view` contributes to an enclosing container, each with
+/// its path, when `view` is list content: a transparent aggregate
+/// (`TransparentMultiChildView`), or distributable modifiers (any number)
+/// over one. Each element of a modified list is the element wrapped in the
+/// modifiers, at the element's own path: a modifier adds no path
+/// component, so identity and state are those of the unmodified element.
+///
+/// Nil when `view` is a single view, including a modifier over one.
+public func listElements(of view: any View) -> [(path: ViewPath, view: any View)]? {
+    if view is any TransparentMultiChildView {
+        return identifiedChildren(of: view)
+    }
+    if let modifier = view as? any _DistributableModifierView,
+       let elements = listElements(of: modifier._distributableContent) {
+        return elements.map { ($0.path, modifier._applied(to: $0.view)) }
+    }
+    return nil
+}
+
+/// Whether `view` is a distributable modifier over list content: a view
+/// that a backend must lay out as its elements, not render as one view.
+public func isDistributedList(_ view: any View) -> Bool {
+    view is any _DistributableModifierView && listElements(of: view) != nil
+}
+
+// MARK: - Conformances (phase 1: layout, decoration, gestures)
+
+extension BorderView: _DistributableModifierView {
+    public var _distributableContent: any View { content }
+    public func _applied(to child: any View) -> any View {
+        func wrap<C: View>(_ c: C) -> any View { BorderView<C>(content: c, color: color, width: width) }
+        return wrap(child)
+    }
+}
+
+extension PaddedView: _DistributableModifierView {
+    public var _distributableContent: any View { content }
+    public func _applied(to child: any View) -> any View {
+        func wrap<C: View>(_ c: C) -> any View {
+            PaddedView<C>(content: c, top: top, bottom: bottom, leading: leading, trailing: trailing)
+        }
+        return wrap(child)
+    }
+}
+
+extension FrameView: _DistributableModifierView {
+    public var _distributableContent: any View { content }
+    public func _applied(to child: any View) -> any View {
+        func wrap<C: View>(_ c: C) -> any View {
+            FrameView<C>(content: c, width: width, height: height, minWidth: minWidth, minHeight: minHeight,
+                         maxWidth: maxWidth, maxHeight: maxHeight, alignment: alignment)
+        }
+        return wrap(child)
+    }
+}
+
+extension BackgroundView: _DistributableModifierView {
+    public var _distributableContent: any View { content }
+    public func _applied(to child: any View) -> any View {
+        func wrap<C: View>(_ c: C) -> any View {
+            BackgroundView<C, Background>(content: c, background: background, alignment: alignment)
+        }
+        return wrap(child)
+    }
+}
+
+extension OverlayView: _DistributableModifierView {
+    public var _distributableContent: any View { content }
+    public func _applied(to child: any View) -> any View {
+        func wrap<C: View>(_ c: C) -> any View {
+            OverlayView<C, Overlay>(content: c, overlay: overlay, alignment: alignment)
+        }
+        return wrap(child)
+    }
+}
+
+extension CornerRadiusView: _DistributableModifierView {
+    public var _distributableContent: any View { content }
+    public func _applied(to child: any View) -> any View {
+        func wrap<C: View>(_ c: C) -> any View { CornerRadiusView<C>(content: c, radius: radius) }
+        return wrap(child)
+    }
+}
+
+extension ClipShapeView: _DistributableModifierView {
+    public var _distributableContent: any View { content }
+    public func _applied(to child: any View) -> any View {
+        func wrap<C: View>(_ c: C) -> any View { ClipShapeView<C, S>(content: c, shape: shape) }
+        return wrap(child)
+    }
+}
+
+extension ClippedView: _DistributableModifierView {
+    public var _distributableContent: any View { content }
+    public func _applied(to child: any View) -> any View {
+        func wrap<C: View>(_ c: C) -> any View { ClippedView<C>(content: c) }
+        return wrap(child)
+    }
+}
+
+extension OpacityView: _DistributableModifierView {
+    public var _distributableContent: any View { content }
+    public func _applied(to child: any View) -> any View {
+        func wrap<C: View>(_ c: C) -> any View { OpacityView<C>(content: c, opacity: opacity) }
+        return wrap(child)
+    }
+}
+
+extension OffsetView: _DistributableModifierView {
+    public var _distributableContent: any View { content }
+    public func _applied(to child: any View) -> any View {
+        func wrap<C: View>(_ c: C) -> any View { OffsetView<C>(content: c, x: x, y: y) }
+        return wrap(child)
+    }
+}
+
+extension ShadowView: _DistributableModifierView {
+    public var _distributableContent: any View { content }
+    public func _applied(to child: any View) -> any View {
+        func wrap<C: View>(_ c: C) -> any View { ShadowView<C>(content: c, color: color, radius: radius, x: x, y: y) }
+        return wrap(child)
+    }
+}
+
+extension ScaleEffectView: _DistributableModifierView {
+    public var _distributableContent: any View { content }
+    public func _applied(to child: any View) -> any View {
+        func wrap<C: View>(_ c: C) -> any View { ScaleEffectView<C>(content: c, scaleX: scaleX, scaleY: scaleY) }
+        return wrap(child)
+    }
+}
+
+extension RotationView: _DistributableModifierView {
+    public var _distributableContent: any View { content }
+    public func _applied(to child: any View) -> any View {
+        func wrap<C: View>(_ c: C) -> any View { RotationView<C>(content: c, angle: angle) }
+        return wrap(child)
+    }
+}
+
+extension FixedSizeView: _DistributableModifierView {
+    public var _distributableContent: any View { content }
+    public func _applied(to child: any View) -> any View {
+        func wrap<C: View>(_ c: C) -> any View { FixedSizeView<C>(content: c, horizontal: horizontal, vertical: vertical) }
+        return wrap(child)
+    }
+}
+
+extension LayoutPriorityView: _DistributableModifierView {
+    public var _distributableContent: any View { content }
+    public func _applied(to child: any View) -> any View {
+        func wrap<C: View>(_ c: C) -> any View { LayoutPriorityView<C>(content: c, priority: priority) }
+        return wrap(child)
+    }
+}
+
+extension HiddenView: _DistributableModifierView {
+    public var _distributableContent: any View { content }
+    public func _applied(to child: any View) -> any View {
+        func wrap<C: View>(_ c: C) -> any View { HiddenView<C>(content: c) }
+        return wrap(child)
+    }
+}
+
+extension TapGestureView: _DistributableModifierView {
+    public var _distributableContent: any View { content }
+    public func _applied(to child: any View) -> any View {
+        func wrap<C: View>(_ c: C) -> any View { TapGestureView<C>(content: c, count: count, action: action) }
+        return wrap(child)
+    }
+}
+
+extension LongPressGestureView: _DistributableModifierView {
+    public var _distributableContent: any View { content }
+    public func _applied(to child: any View) -> any View {
+        func wrap<C: View>(_ c: C) -> any View {
+            LongPressGestureView<C>(content: c, minimumDuration: minimumDuration, action: action)
+        }
+        return wrap(child)
+    }
+}
+
+/// A custom `ViewModifier` applies to each element: its `body` runs once
+/// per element, as in SwiftUI.
+extension ModifiedContent: _DistributableModifierView {
+    public var _distributableContent: any View { content }
+    public func _applied(to child: any View) -> any View {
+        func wrap<C: View>(_ c: C) -> any View { ModifiedContent<C, Modifier>(content: c, modifier: modifier) }
+        return wrap(child)
+    }
+}
