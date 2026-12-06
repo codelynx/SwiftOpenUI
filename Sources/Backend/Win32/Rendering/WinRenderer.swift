@@ -60,8 +60,15 @@ public func winRenderChildren<V: View>(_ view: V, in context: RenderContext) -> 
     if view is MultiChildView || isDistributedList(view) {
         // Each child inside its path, so its identity survives an `if`
         // above it showing or hiding (#173).
-        return identifiedChildren(of: view).compactMap { child in
-            withViewPath(child.path) { winRenderAnyView(child.view, in: context) }
+        return identifiedChildren(of: view).flatMap { child -> [HWND] in
+            // A GridRow outside a Grid acts like a Group: its cells join
+            // this container, each at its own path (#261).
+            if isGridRow(child.view), let cells = stackElements(of: child.view) {
+                return cells.compactMap { cell in
+                    withViewPath(child.path + cell.path) { winRenderAnyView(cell.view, in: context) }
+                }
+            }
+            return withViewPath(child.path) { winRenderAnyView(child.view, in: context) }.map { [$0] } ?? []
         }
     }
     if let hwnd = winRenderView(view, in: context) {
@@ -72,7 +79,7 @@ public func winRenderChildren<V: View>(_ view: V, in context: RenderContext) -> 
 
 /// A modifier over list content rendered on its own (not as a container's
 /// child): its modified elements in a vertical box, as a bare `ForEach` or
-/// `Group` renders (#5).
+/// `Group` renders (#5). A GridRow on its own renders this way too (#261).
 private func winRenderDistributedList<V: View>(_ view: V, in context: RenderContext) -> HWND? {
     registerStackClassIfNeeded(hInstance: context.hInstance)
     let container = CreateWindowExW(
@@ -6904,7 +6911,7 @@ extension Grid: WinRenderable {
         // computeExplicitGridLayout do. Auto-wrap used to lay out each row on
         // its own, so its columns didn't line up across rows.
         var contentChildren: [any View] = []
-        if useExplicitRows, String(describing: type(of: content)).hasPrefix("GridRow<") {
+        if useExplicitRows, isGridRow(content) {
             // A single GridRow is one row. It's a MultiChildView too, so
             // splitting it would make each of its cells a row of its own
             // (GTK4's gtkCollectGridRows stops at GridRow the same way).
@@ -6937,8 +6944,7 @@ extension Grid: WinRenderable {
             var fullWidthRows: [Int] = []
 
             for child in rowChildren {
-                let isFullWidth = useExplicitRows
-                    && !String(describing: type(of: child)).hasPrefix("GridRow<")
+                let isFullWidth = useExplicitRows && !isGridRow(child)
                 let cells = extractGridCells(from: isFullWidth ? ViewList([child]) : child,
                                              in: childContext)
                 if isFullWidth {
@@ -7033,34 +7039,12 @@ extension Grid: WinRenderable {
 }
 
 extension GridRow: WinRenderable {
+    /// Outside a Grid, a GridRow acts like a Group, as in SwiftUI (#261):
+    /// rendered on its own, its cells in a vertical box, as a bare Group's
+    /// are. In a stack, winRenderChildren splices its cells instead. A Grid
+    /// reads its rows' cells itself and never renders a GridRow.
     public func winCreateWidget(in context: RenderContext) -> HWND? {
-        // When rendered standalone (not inside Grid's explicit rows mode),
-        // render cells as an HStack with span-aware layout
-        registerStackClassIfNeeded(hInstance: context.hInstance)
-
-        let container = CreateWindowExW(
-            0, stackContainerClassName, nil,
-            DWORD(WS_CHILD | WS_VISIBLE | WS_CLIPCHILDREN),
-            0, 0, 0, 0,
-            context.parent, nil, context.hInstance, nil
-        )!
-
-        let cellContext = RenderContext(parent: container, hInstance: context.hInstance)
-        let cells = extractGridCells(from: self, in: cellContext)
-
-        var x: Int32 = 0
-        var maxH: Int32 = 0
-        for cell in cells {
-            SetWindowPos(cell.hwnd, nil, x, 0, cell.naturalWidth, cell.naturalHeight,
-                         UINT(SWP_NOZORDER))
-            x += cell.naturalWidth + px(4, for: context.parent)
-            maxH = max(maxH, cell.naturalHeight)
-        }
-
-        SetWindowPos(container, nil, 0, 0, x > 0 ? x - px(4, for: context.parent) : 0, maxH,
-                     UINT(SWP_NOZORDER | SWP_NOMOVE))
-
-        return container
+        winRenderDistributedList(self, in: context)
     }
 }
 
