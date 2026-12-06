@@ -530,11 +530,13 @@ private struct AndroidTextFieldDemo: View {
             Divider()
             VStack(spacing: 4) {
                 Text("Programmatic Focus").font(.headline)
+                // Two rows: three Material buttons don't fit one row on a
+                // phone (#246).
                 HStack(spacing: 8) {
                     Button("Focus Name") { focusedField = .name }
                     Button("Focus Email") { focusedField = .email }
-                    Button("Clear Focus") { focusedField = nil }
                 }
+                Button("Clear Focus") { focusedField = nil }
             }
             Divider()
             VStack(spacing: 4) {

@@ -20,8 +20,9 @@ private struct AndroidLayoutMeasureContext: LayoutMeasureContext {
             let content = node.props["content"] ?? ""
             size = ViewSize(width: Double(content.count) * 9.0, height: 22.0)
         case "button":
-            // Material3 button standard min size
-            size = ViewSize(width: 100.0, height: 48.0)
+            // Precision layout admits only text-label buttons (see
+            // androidCanUsePrecisionLayout), so the label is there.
+            size = androidEstimatedButtonSize(label: node.props["label"] ?? "")
         case "textfield", "securefield":
             size = ViewSize(width: proposal.width ?? 200.0, height: 56.0)
         case "toggle":
@@ -52,6 +53,41 @@ private struct AndroidLayoutMeasureContext: LayoutMeasureContext {
             expandsToFillHeight: expandsH
         )
     }
+}
+
+/// The estimated width of a Material 3 Button's label (labelLarge, 14 sp),
+/// a character: the text rule's 9 dp. Compose measured 6.1–8.8 dp a
+/// character ("A+" is the widest), so a label doesn't wrap (#246).
+let androidButtonLabelCharacterWidth = 9.0
+/// Material 3 Button's horizontal content padding, both sides (24 dp each).
+let androidButtonHorizontalPadding = 48.0
+/// Material 3 Button's minimum width.
+let androidButtonMinWidth = 58.0
+/// The height Compose gives a Material 3 Button: its minimum interactive
+/// size (48 dp) around the 40 dp visible button.
+let androidButtonHeight = 48.0
+
+/// The estimated size of a Material 3 Button with a text label: the label
+/// at 9 dp a character (twice that for a wide character), plus the
+/// button's padding, at least Material's minimum width; 48 dp high (#246).
+func androidEstimatedButtonSize(label: String) -> ViewSize {
+    let units = label.reduce(0) { $0 + (androidIsWideCharacter($1) ? 2 : 1) }
+    let width = Double(units) * androidButtonLabelCharacterWidth + androidButtonHorizontalPadding
+    return ViewSize(width: max(androidButtonMinWidth, width), height: androidButtonHeight)
+}
+
+/// Whether `character` takes about two Latin characters' width: CJK,
+/// kana, Hangul, fullwidth forms and emoji.
+func androidIsWideCharacter(_ character: Character) -> Bool {
+    guard let scalar = character.unicodeScalars.first?.value else { return false }
+    return (0x1100...0x115F).contains(scalar)      // Hangul Jamo
+        || (0x2E80...0xA4CF).contains(scalar)      // CJK, kana, Yi
+        || (0xAC00...0xD7A3).contains(scalar)      // Hangul syllables
+        || (0xF900...0xFAFF).contains(scalar)      // CJK compatibility
+        || (0xFF00...0xFF60).contains(scalar)      // fullwidth forms
+        || (0xFFE0...0xFFE6).contains(scalar)
+        || (0x1F300...0x1FAFF).contains(scalar)    // emoji
+        || (0x20000...0x3FFFD).contains(scalar)    // CJK extensions
 }
 
 /// Backend-local state for tracking foreground color during the render pass.
@@ -296,6 +332,11 @@ private func androidCanUsePrecisionLayout(_ children: [RenderNode]) -> Bool {
     let allowlist: Set<String> = ["text", "button", "divider"]
     for node in children {
         if !allowlist.contains(node.type) {
+            return false
+        }
+        // A button with a non-text label (no "label" prop) can't be
+        // estimated, so its stack falls back to Compose too (#246).
+        if node.type == "button", node.props["label"] == nil {
             return false
         }
     }
