@@ -1,10 +1,10 @@
 # Presentation Modifiers
 
-Summary: 23 total, 5 implemented, 0 partial, 18 missing.
+Summary: 23 total, 3 implemented, 2 partial, 18 missing.
 
 ## Presentation Modifiers (~97)
 
-23 total, 3 implemented, 0 partial, 20 missing.
+23 total, 3 implemented, 2 partial, 18 missing.
 
 | Feature | Seen In | SwiftUI Availability | SwiftUI Status | SwiftOpenUI | Evidence | Notes |
 |---|---|---|---|---|---|---|
@@ -17,11 +17,11 @@ Summary: 23 total, 5 implemented, 0 partial, 18 missing.
 | `fileExporter` | Both | iOS 14 / macOS 11 / visionOS 1 | Current | Missing | `-` | Multiple overloads |
 | `fileImporter` | Both | iOS 14 / macOS 11 / visionOS 1 | Current | Missing | `-` | - |
 | `fileMover` | Both | iOS 14 / macOS 11 / visionOS 1 | Current | Missing | `-` | - |
-| `fullScreenCover` | Both | iOS, watchOS 7, tvOS 14, visionOS 1 | Current | Implemented | `Sources/SwiftOpenUI/Modifiers/FullScreenCoverModifier.swift` | GTK4: fullscreen modal window; Win32: WS_POPUP + WS_EX_TOPMOST + Escape hook; Web: fixed overlay |
+| `fullScreenCover` | Both | iOS, watchOS 7, tvOS 14, visionOS 1 | Current | Partial | `Sources/SwiftOpenUI/Modifiers/FullScreenCoverModifier.swift` | Public surface exists, but only 1 overload(s) are present vs 3 in the curated reference families. \| GTK4: fullscreen modal window; Win32: WS_POPUP + WS_EX_TOPMOST + Escape hook; Web: fixed overlay. Android: no renderer |
 | `inspector` | Both | iOS, macOS 14, visionOS 1 | Current | Missing | `-` | - |
 | `inspectorColumnWidth` | Both | iOS 17 / macOS 14 / visionOS 1 | Current | Missing | `-` | - |
 | `interactiveDismissDisabled` | Both | iOS 15 / macOS 12 / watchOS 8 / tvOS 15 / visionOS 1 | Current | Missing | `-` | - |
-| `popover` | Both | iOS, macOS 10.15, visionOS 1 | Current | Implemented | `Sources/SwiftOpenUI/Modifiers/PopoverModifier.swift` | GTK4: GtkPopover; Win32: popup window; Web: absolute overlay (dismiss listener partially leaks on non-click dismiss paths) |
+| `popover` | Both | iOS, macOS 10.15, visionOS 1 | Current | Partial | `Sources/SwiftOpenUI/Modifiers/PopoverModifier.swift` | Public surface exists, but only 1 overload(s) are present vs 3 in the curated reference families. \| GTK: GtkPopover; Win32: popup window; Web: absolute overlay (dismiss listener leaks on non-click dismiss paths) |
 | `presentationBackground` | Both | iOS 16.4 / macOS 13.3 / watchOS 9.4 / tvOS 16.4 / visionOS 1 | Current | Missing | `-` | - |
 | `presentationBackgroundInteraction` | Both | iOS 16.4 / macOS 13.3 / watchOS 9.4 / tvOS 16.4 / visionOS 1 | Current | Missing | `-` | - |
 | `presentationCompactAdaptation` | Both | iOS 16.4 / macOS 13.3 / watchOS 9.4 / tvOS 16.4 / visionOS 1 | Current | Missing | `-` | - |
@@ -30,4 +30,4 @@ Summary: 23 total, 5 implemented, 0 partial, 18 missing.
 | `presentationDetents` | Both | iOS 16 / macOS 13 / watchOS 9 / tvOS 16 / visionOS 1 | Current | Missing | `-` | - |
 | `presentationDragIndicator` | Both | iOS 16 / macOS 13 / watchOS 9 / tvOS 16 / visionOS 1 | Current | Missing | `-` | - |
 | `presentationSizing` | Both | iOS 18 / macOS 15 / watchOS 11 / tvOS 18 / visionOS 2 | Current | Missing | `-` | New iOS 18 |
-| `sheet` | Both | iOS, macOS 10.15, watchOS 6, tvOS 13, visionOS 1 | Current | Implemented | `Sources/SwiftOpenUI/Modifiers/SheetModifier.swift` | Batch A: isPresented, item, and onDismiss families on GTK/Win32/Web. GTK: modal window; Win32: popup; Web: modal overlay. |
+| `sheet` | Both | iOS, macOS 10.15, watchOS 6, tvOS 13, visionOS 1 | Current | Implemented | `Sources/SwiftOpenUI/Modifiers/SheetModifier.swift` | Batch A: isPresented, item, and onDismiss families on GTK/Win32/Web. GTK: modal window; Win32: popup; Web: modal overlay. Android: ModalBottomSheet. |

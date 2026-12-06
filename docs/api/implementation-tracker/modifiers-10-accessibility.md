@@ -1,10 +1,10 @@
 # Accessibility Modifiers
 
-Summary: 25 total, 0 implemented, 0 partial, 25 missing.
+Summary: 25 total, 1 implemented, 1 partial, 23 missing.
 
 ## Accessibility Modifiers (~67)
 
-25 total, 0 implemented, 0 partial, 25 missing.
+25 total, 1 implemented, 1 partial, 23 missing.
 
 | Feature | Seen In | SwiftUI Availability | SwiftUI Status | SwiftOpenUI | Evidence | Notes |
 |---|---|---|---|---|---|---|
@@ -18,9 +18,9 @@ Summary: 25 total, 0 implemented, 0 partial, 25 missing.
 | `accessibilityFocused` | Both | iOS 15 / macOS 12 / watchOS 8 / tvOS 15 / visionOS 1 | Current | Missing | `-` | - |
 | `accessibilityHidden` | Both | iOS 14 / macOS 11 / watchOS 7 / tvOS 14 / visionOS 1 | Current | Missing | `-` | - |
 | `accessibilityHint` | Both | iOS 14 / macOS 11 / watchOS 7 / tvOS 14 / visionOS 1 | Current | Missing | `-` | - |
-| `accessibilityIdentifier` | Both | iOS 14 / macOS 11 / watchOS 7 / tvOS 14 / visionOS 1 | Current | Implemented | `Sources/SwiftOpenUI/Modifiers/AccessibilityModifiers.swift` | Pass-through (parity); no automation-id wiring yet |
+| `accessibilityIdentifier` | Both | iOS 14 / macOS 11 / watchOS 7 / tvOS 14 / visionOS 1 | Current | Implemented | `Sources/SwiftOpenUI/Modifiers/AccessibilityModifiers.swift` | Pass-through on every backend; no automation-id wiring yet |
 | `accessibilityInputLabels` | Both | iOS 14 / macOS 11 / watchOS 7 / tvOS 14 / visionOS 1 | Current | Missing | `-` | - |
-| `accessibilityLabel` | Both | iOS 14 / macOS 11 / watchOS 7 / tvOS 14 / visionOS 1 | Current | Implemented | `Sources/SwiftOpenUI/Modifiers/AccessibilityModifiers.swift` | GTK4: GTK_ACCESSIBLE_PROPERTY_LABEL (reconcile-safe: value change forces rebuild via `.widgetProperty` descriptor); Win32/Web: body pass-through (deferred) |
+| `accessibilityLabel` | Both | iOS 14 / macOS 11 / watchOS 7 / tvOS 14 / visionOS 1 | Current | Partial | `Sources/SwiftOpenUI/Modifiers/AccessibilityModifiers.swift` | Public surface exists, but only 1 overload(s) are present vs 2 in the curated reference families. \| GTK4: GTK_ACCESSIBLE_PROPERTY_LABEL (a value change forces a rebuild via the .widgetProperty descriptor); Win32/Web/Android: body pass-through (deferred) |
 | `accessibilityRemoveTraits` | Both | iOS 14 / macOS 11 / watchOS 7 / tvOS 14 / visionOS 1 | Current | Missing | `-` | - |
 | `accessibilityRepresentation` | Both | iOS 15 / macOS 12 / watchOS 8 / tvOS 15 / visionOS 1 | Current | Missing | `-` | - |
 | `accessibilityRespondsToUserInteraction` | Both | iOS 17 / macOS 14 / watchOS 10 / tvOS 17 / visionOS 1 | Current | Missing | `-` | - |

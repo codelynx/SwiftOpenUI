@@ -11,12 +11,12 @@ Items mentioned in the curated reference that do not fit cleanly into the direct
 | `ActionSheet` | Curated only | iOS, tvOS 13 | Deprecated | Missing | `-` | Yes (iOS 15) — use .confirmationDialog |
 | `DocumentGroup` | Curated only | iOS, macOS 11, visionOS 1 | Current | Missing | `-` | - |
 | `ImmersiveSpace` | Curated only | visionOS | Current | Missing | `-` | - |
-| `NavigationPath` | Curated only | iOS, macOS 13, watchOS 9, tvOS 16, visionOS 1 | Current | Implemented | `Sources/SwiftOpenUI/Navigation/NavigationPath.swift` | - |
+| `NavigationPath` | Curated only | iOS, macOS 13, watchOS 9, tvOS 16, visionOS 1 | Current | Implemented | `Sources/SwiftOpenUI/Navigation/NavigationPath.swift` | Bidirectional on GTK4/Win32/Web; a recreated stack pushes the values already in its path (Win32: #157); value links append to a bound path. Android is one-way rebuild |
 | `Path` | Curated only | iOS, macOS 10.15, watchOS 6, tvOS 13, visionOS 1 | Current | Implemented | `Sources/SwiftOpenUI/Views/Path.swift` | - |
-| `Settings` | Curated only | macOS | Current | Missing | `-` | - |
+| `Settings` | Curated only | macOS | Current | Missing | `-` | macOS only in SwiftUI |
 | `Volume` | Curated only | visionOS | Current | Missing | `-` | - |
-| `Window` | Curated only | macOS | Current | Implemented | `Sources/SwiftOpenUI/App/Window.swift` | GTK4 + Win32 backends render identified single-instance windows and wire `OpenWindowAction` |
-| `WindowGroup` | Curated only | iOS, macOS 11, watchOS 7, tvOS 14, visionOS 1 | Current | Implemented | `Sources/SwiftOpenUI/App/App.swift` | - |
+| `Window` | Curated only | macOS | Current | Implemented | `Sources/SwiftOpenUI/App/Window.swift` | Single-instance identified scene; GTK4 + Win32 render it and support openWindow(id:) (OpenWindowAction) |
+| `WindowGroup` | Curated only | iOS, macOS 11, watchOS 7, tvOS 14, visionOS 1 | Current | Implemented | `Sources/SwiftOpenUI/App/App.swift` | Title + content. Centers its root view on each axis where the view doesn't expand (Win32; GTK4 #137; Web #147) |
 
 ## Modifier-Adjacent
 
