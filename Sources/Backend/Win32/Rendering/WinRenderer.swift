@@ -330,6 +330,7 @@ extension TextField: WinRenderable {
         let state = TextFieldState(handler: handler)
         let statePtr = Unmanaged.passRetained(state).toOpaque()
         SetWindowSubclass(hwnd, textFieldCleanupProc, 41, DWORD_PTR(UInt(bitPattern: statePtr)))
+        installIMECompositionGuard(on: hwnd)
 
         return hwnd
     }
@@ -4823,6 +4824,7 @@ extension SecureField: WinRenderable {
         let state = TextFieldState(handler: handler)
         let statePtr = Unmanaged.passRetained(state).toOpaque()
         SetWindowSubclass(hwnd, textFieldCleanupProc, 41, DWORD_PTR(UInt(bitPattern: statePtr)))
+        installIMECompositionGuard(on: hwnd)
 
         return hwnd
     }
@@ -4855,6 +4857,7 @@ extension TextEditor: WinRenderable {
         let state = TextFieldState(handler: handler)
         let statePtr = Unmanaged.passRetained(state).toOpaque()
         SetWindowSubclass(hwnd, textFieldCleanupProc, 41, DWORD_PTR(UInt(bitPattern: statePtr)))
+        installIMECompositionGuard(on: hwnd)
 
         return hwnd
     }
@@ -7603,6 +7606,7 @@ extension SearchableView: WinRenderable {
                 let statePtr = Unmanaged.passRetained(state).toOpaque()
                 SetWindowSubclass(searchHwnd, textFieldCleanupProc, 41,
                                   DWORD_PTR(UInt(bitPattern: statePtr)))
+                installIMECompositionGuard(on: searchHwnd)
             }
         }
 
