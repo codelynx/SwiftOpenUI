@@ -1,6 +1,6 @@
 # Roadmap
 
-_Last reviewed: 2026-12-05 against `develop` @ `bd00448`._
+_Last reviewed: 2026-12-05 against `develop` @ `e43f04c`._
 
 ## Completed
 
@@ -39,6 +39,7 @@ _Last reviewed: 2026-12-05 against `develop` @ `bd00448`._
 - Navigation: pages pushed by a closure `NavigationLink`, or by value without a bound path, survive the rebuild that recreates their stack (#193: Win32 #207, Web #208, GTK4 #211)
 - Lazy containers: rows keep their `@State` across parent rebuilds (GTK4 #197, Web #199); on GTK4 a row's `onAppear`/`onDisappear` and `.task` follow it scrolling out of view and back (#198), paired once per appearance, and a row without `@State` keeps its identity across parent rebuilds (#218/#219, PR #228)
 - Presentations survive parent rebuilds, inside and outside lazy rows: the same sheet, popover, cover, or dialog stays open with `isPresented` still true, and dismisses once (GTK4 #230/PR #234, Win32 popover #231/PR #232; Web PR #233 fixed a popover closing on an inside click after a rebuild, `onDismiss` firing for a sheet that stayed open, and a cover's `onDismiss` on programmatic dismiss)
+- A modifier on list content (`ForEach`, `Group`, a builder block, `if`/`else`) applies to each element, as in SwiftUI, on GTK4, Win32, Web and Android (#5; RFC `docs/proposals/modifier-distribution.md`; core #241, Win32 #242, GTK4 #244, Web/Android #243)
 - Web: `.border` draws over the view without moving or growing it (#118), and `.truncationMode(.middle)` cuts one line in the middle (#130) (PR #229)
 - Window sizing API — `.defaultWindowSize()`, `.windowSizeConstraints()`, `.windowSizing()`, `.windowResizability()`, `.windowResizeBehavior()`
 - `Image` sources — `Image(resource:)` for bundle-relative files and `Image(decoded:width:height:format:)` for in-memory pixel buffers; SimplePaint ships generated PNG tool icons through the former
@@ -89,7 +90,7 @@ _Last reviewed: 2026-12-05 against `develop` @ `bd00448`._
 - Win32: a window-root re-render (the D4 DPI change) has no parent lifecycle, so it doesn't keep identity-based state the way a host rebuild does
 - Win32, Web, and Android ignore `StrokedShape.isBorder`, so `strokeBorder` may draw half its line outside the frame there
 - Win32 and Web lazy containers have not been checked for the lost-row-context bugs fixed on GTK4 in PR #51
-- Modifiers on multi-element views apply to the group rather than to each child — issue #5
+- Modifier distribution, later phases (`docs/proposals/modifier-distribution.md`): lifecycle modifiers (`onAppear`, `.task`) on list content, and modifiers on a custom view whose `body` has several top-level views, still apply once to the whole
 - GTK4: `@Observable` changes during a drag no longer cancel the gesture (PR #60, extracted from the external PR #12, which stays open for the contributor's follow-ups)
 - Win32 `OutlineGroup`/dropdown follow-ups 3 and 4 (`.font()` size on icons; wider `WinMeasurable` adoption and tests) — `docs/issues/win32-outlinegroup-dropdown-followups.md`
 - SimplePaint's generated tool icons are unverified on Win32 and Web; the opaque-white icon backgrounds exist because the Win32 file-image path uses `StretchBlt(SRCCOPY)` and does not alpha-blend
