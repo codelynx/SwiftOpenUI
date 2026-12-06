@@ -522,6 +522,15 @@ public protocol WinDescribable {
 
 /// Build a Win32-local descriptor tree without creating HWNDs.
 public func winDescribeView<V: View>(_ view: V) -> Win32DescriptorNode {
+    // A modifier over list content describes as its modified elements, as
+    // it renders (#5).
+    if isDistributedList(view) {
+        return Win32DescriptorNode(
+            kind: .composite,
+            typeName: String(describing: type(of: view)),
+            children: identifiedChildren(of: view).map { winDescribeAnyView($0.view) }
+        )
+    }
     if let describable = view as? WinDescribable {
         return describable.winDescribeNode()
     }

@@ -32,6 +32,11 @@ public protocol WinMultiChildRenderable {
 
 /// Render any SwiftOpenUI View into a Win32 HWND.
 public func winRenderView<V: View>(_ view: V, in context: RenderContext) -> HWND? {
+    // A modifier over list content (`ForEach { … }.border()`) is its
+    // modified elements, laid out as a bare list is (#5).
+    if isDistributedList(view) {
+        return winRenderDistributedList(view, in: context)
+    }
     if let renderable = view as? WinRenderable {
         return renderable.winCreateWidget(in: context)
     }
@@ -50,7 +55,9 @@ public func winRenderChildren<V: View>(_ view: V, in context: RenderContext) -> 
     if let multi = view as? WinMultiChildRenderable {
         return multi.winRenderChildren(in: context)
     }
-    if view is MultiChildView {
+    // A modifier over list content contributes its modified elements,
+    // each at the element's path (#5).
+    if view is MultiChildView || isDistributedList(view) {
         // Each child inside its path, so its identity survives an `if`
         // above it showing or hiding (#173).
         return identifiedChildren(of: view).compactMap { child in
@@ -61,6 +68,29 @@ public func winRenderChildren<V: View>(_ view: V, in context: RenderContext) -> 
         return [hwnd]
     }
     return []
+}
+
+/// A modifier over list content rendered on its own (not as a container's
+/// child): its modified elements in a vertical box, as a bare `ForEach` or
+/// `Group` renders (#5).
+private func winRenderDistributedList<V: View>(_ view: V, in context: RenderContext) -> HWND? {
+    registerStackClassIfNeeded(hInstance: context.hInstance)
+    let container = CreateWindowExW(
+        0, stackContainerClassName, nil,
+        DWORD(WS_CHILD | WS_VISIBLE | WS_CLIPCHILDREN),
+        0, 0, 0, 0,
+        context.parent, nil, context.hInstance, nil
+    )!
+    let childContext = RenderContext(parent: container, hInstance: context.hInstance)
+    let childHwnds = winRenderChildren(view, in: childContext)
+    let info = StackLayoutInfo(direction: .vertical, spacing: 0, children: childHwnds, flexibleIndices: [])
+    let infoPtr = Unmanaged.passRetained(info).toOpaque()
+    SetWindowSubclass(container, stackLayoutProc, 1, DWORD_PTR(UInt(bitPattern: infoPtr)))
+    let naturalSize = computeNaturalSize(info: info)
+    SetWindowPos(container, nil, 0, 0, naturalSize.width, naturalSize.height,
+                 UINT(SWP_NOZORDER | SWP_NOMOVE))
+    performVerticalLayout(container: container, info: info)
+    return container
 }
 
 /// Render an existential (any View).
@@ -6873,6 +6903,8 @@ extension Grid: WinRenderable {
             var rowChildren: [any View] = []
             if let multi = content as? MultiChildView {
                 rowChildren = multi.children
+            } else if let elements = listElements(of: content) {
+                rowChildren = elements.map(\.view)
             } else {
                 rowChildren = [content]
             }
@@ -6946,6 +6978,9 @@ extension Grid: WinRenderable {
             var allChildren: [any View] = []
             if let multi = content as? MultiChildView {
                 allChildren = multi.children
+            } else if let elements = listElements(of: content) {
+                // A modifier over list content: one cell per element (#5).
+                allChildren = elements.map(\.view)
             } else {
                 allChildren = [content]
             }
