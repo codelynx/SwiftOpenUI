@@ -5298,7 +5298,9 @@ extension Grid: GTKRenderable {
         let grid = gtk_grid_new()!
         gtk_swift_grid_set_row_spacing(grid, guint(vSpacing))
         gtk_swift_grid_set_column_spacing(grid, guint(hSpacing))
-        gtk_swift_grid_set_column_homogeneous(grid, 1)
+        // Not homogeneous: each column is as wide as its widest cell, as the
+        // shared paths lay it out (computeExplicitGridLayout, as in SwiftUI
+        // since #250; computeGridLayout for auto-wrap).
 
         if useExplicitRows {
             gtkLayoutExplicitRows(grid: grid)
@@ -5322,7 +5324,10 @@ extension Grid: GTKRenderable {
             var col = 0
             for cell in rowContent {
                 let widget = widgetFromOpaque(cell.widget)
-                gtk_widget_set_hexpand(widget, 1)
+                // Only a cell that expands itself (a Spacer, a
+                // `.frame(maxWidth: .infinity)`) widens its column: GtkGrid
+                // shares free width among expanding columns, so forcing
+                // every cell to expand would widen them all alike.
                 gtk_widget_set_vexpand(widget, 1)
                 gtk_widget_set_halign(widget, GTK_ALIGN_FILL)
                 gtk_widget_set_valign(widget, GTK_ALIGN_FILL)
