@@ -24,10 +24,13 @@ public struct Grid<Content: View>: View {
     }
 
     /// Explicit row initializer, as in SwiftUI: use with GridRow children.
-    public init(horizontalSpacing: Int = 0, verticalSpacing: Int = 0, @ViewBuilder content: () -> Content) {
+    /// Spacing left out (or negative) is the default spacing, 8 pt, as in
+    /// SwiftUI and as stacks resolve `stackDefaultSpacing`; it was 0.
+    public init(horizontalSpacing: Int = stackDefaultSpacing, verticalSpacing: Int = stackDefaultSpacing,
+                @ViewBuilder content: () -> Content) {
         self.columns = 0
-        self.hSpacing = max(0, horizontalSpacing)
-        self.vSpacing = max(0, verticalSpacing)
+        self.hSpacing = resolveStackSpacing(horizontalSpacing)
+        self.vSpacing = resolveStackSpacing(verticalSpacing)
         self.content = content()
         self.useExplicitRows = true
     }

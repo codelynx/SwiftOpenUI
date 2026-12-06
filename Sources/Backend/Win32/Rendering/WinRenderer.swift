@@ -6898,16 +6898,34 @@ extension Grid: WinRenderable {
 
         let childContext = RenderContext(parent: container, hInstance: context.hInstance)
 
+        // The grid's rows: each GridRow (explicit rows), or the flat children
+        // in rows of `columns` (auto-wrap). Both lay out the same way, each
+        // column as wide as its widest cell, as core's computeGridLayout and
+        // computeExplicitGridLayout do. Auto-wrap used to lay out each row on
+        // its own, so its columns didn't line up across rows.
+        var contentChildren: [any View] = []
+        if useExplicitRows, String(describing: type(of: content)).hasPrefix("GridRow<") {
+            // A single GridRow is one row. It's a MultiChildView too, so
+            // splitting it would make each of its cells a row of its own
+            // (GTK4's gtkCollectGridRows stops at GridRow the same way).
+            contentChildren = [content]
+        } else if let multi = content as? MultiChildView {
+            contentChildren = multi.children
+        } else if let elements = listElements(of: content) {
+            // A modifier over list content: one row or cell per element (#5).
+            contentChildren = elements.map(\.view)
+        } else {
+            contentChildren = [content]
+        }
+        let rowChildren: [any View]
         if useExplicitRows {
-            // Explicit rows mode: each child should be a GridRow
-            var rowChildren: [any View] = []
-            if let multi = content as? MultiChildView {
-                rowChildren = multi.children
-            } else if let elements = listElements(of: content) {
-                rowChildren = elements.map(\.view)
-            } else {
-                rowChildren = [content]
+            rowChildren = contentChildren
+        } else {
+            rowChildren = stride(from: 0, to: contentChildren.count, by: columns).map { start in
+                ViewList(Array(contentChildren[start..<min(start + columns, contentChildren.count)]))
             }
+        }
+        do {
 
             // Pass 1: Extract all cells per row to determine max column count
             //         and measure natural column widths
@@ -6936,6 +6954,27 @@ extension Grid: WinRenderable {
             // Ensure all columns have at least some minimum width
             for i in 0..<colWidths.count {
                 if colWidths[i] == 0 { colWidths[i] = px(40, for: context.parent) }
+            }
+            // A spanning cell wider than its columns widens them equally
+            // (core's computeExplicitGridLayout, #250).
+            for cells in allRowCells {
+                var col = 0
+                for cell in cells {
+                    if cell.span > 1 {
+                        let spanned = col..<min(colWidths.count, col + cell.span)
+                        let current = spanned.reduce(Int32(0)) { $0 + colWidths[$1] }
+                            + Int32(hSpacing) * Int32(max(spanned.count - 1, 0))
+                        if cell.naturalWidth > current, !spanned.isEmpty {
+                            let extra = cell.naturalWidth - current
+                            let each = extra / Int32(spanned.count)
+                            for (k, index) in spanned.enumerated() {
+                                // The remainder goes to the first columns.
+                                colWidths[index] += each + (Int32(k) < extra % Int32(spanned.count) ? 1 : 0)
+                            }
+                        }
+                    }
+                    col += cell.span
+                }
             }
 
             // Pass 3: Position each row's cells using computed column widths
@@ -6972,53 +7011,6 @@ extension Grid: WinRenderable {
             if !allRowCells.isEmpty { totalH -= Int32(vSpacing) }
 
             SetWindowPos(container, nil, 0, 0, totalW, totalH,
-                         UINT(SWP_NOZORDER | SWP_NOMOVE))
-        } else {
-            // Auto-wrap mode: group flat children into rows of `columns` items
-            var allChildren: [any View] = []
-            if let multi = content as? MultiChildView {
-                allChildren = multi.children
-            } else if let elements = listElements(of: content) {
-                // A modifier over list content: one cell per element (#5).
-                allChildren = elements.map(\.view)
-            } else {
-                allChildren = [content]
-            }
-
-            var maxW: Int32 = 0
-            var totalH: Int32 = 0
-            var i = 0
-            while i < allChildren.count {
-                let end = min(i + columns, allChildren.count)
-                let rowContainer = CreateWindowExW(
-                    0, stackContainerClassName, nil,
-                    DWORD(WS_CHILD | WS_VISIBLE | WS_CLIPCHILDREN),
-                    0, 0, 0, 0, container, nil, context.hInstance, nil
-                )!
-                let rowContext = RenderContext(parent: rowContainer, hInstance: context.hInstance)
-                var rowHwnds: [HWND] = []
-                for j in i..<end {
-                    if let h = winRenderAnyView(allChildren[j], in: rowContext) {
-                        rowHwnds.append(h)
-                    }
-                }
-                let rowInfo = StackLayoutInfo(direction: .horizontal, spacing: Int32(hSpacing),
-                                              children: rowHwnds, flexibleIndices: [])
-                rowInfo.tracksNaturalSize = false  // columns are shared across rows
-                let rowInfoPtr = Unmanaged.passRetained(rowInfo).toOpaque()
-                SetWindowSubclass(rowContainer, stackLayoutProc, 1, DWORD_PTR(UInt(bitPattern: rowInfoPtr)))
-                let rowSize = computeNaturalSize(info: rowInfo)
-                SetWindowPos(rowContainer, nil, 0, totalH, rowSize.width, rowSize.height,
-                             UINT(SWP_NOZORDER))
-                maxW = max(maxW, rowSize.width)
-                totalH += rowSize.height + Int32(vSpacing)
-                i = end
-            }
-
-            // Remove trailing vSpacing
-            if !allChildren.isEmpty && totalH > 0 { totalH -= Int32(vSpacing) }
-
-            SetWindowPos(container, nil, 0, 0, maxW, totalH,
                          UINT(SWP_NOZORDER | SWP_NOMOVE))
         }
 

@@ -77,4 +77,54 @@ final class Win32GridColumnsTests: XCTestCase {
         // Cells of one column line up.
         XCTAssertEqual(z.left, longer.left)
     }
+
+    /// Left out, the spacing is SwiftUI's default 8 pt, not 0.
+    func testBareGridUsesDefaultSpacing() throws {
+        let root = try XCTUnwrap(winRenderView(Grid {
+            GridRow { Text("x"); Text("longer label") }
+        }, in: testContext()))
+        let x = try frame(of: "x", in: root)
+        let longer = try frame(of: "longer label", in: root)
+        // One GridRow is one row: its cells sit side by side.
+        XCTAssertEqual(longer.top, x.top)
+        XCTAssertEqual(longer.left - x.right, px(8, for: testWindow))
+    }
+
+    /// Auto-wrap `Grid(columns:)`: columns line up across rows, each as wide
+    /// as its widest cell (core's computeGridLayout). Each row used to be
+    /// laid out on its own.
+    func testAutoWrapColumnsLineUpAcrossRows() throws {
+        let root = try XCTUnwrap(winRenderView(Grid(columns: 2, spacing: 4) {
+            Text("a"); Text("much longer text")
+            Text("long text here"); Text("b")
+        }, in: testContext()))
+        let a = try frame(of: "a", in: root)
+        let longText = try frame(of: "long text here", in: root)
+        let muchLonger = try frame(of: "much longer text", in: root)
+        let b = try frame(of: "b", in: root)
+        XCTAssertEqual(a.left, longText.left)
+        XCTAssertEqual(b.left, muchLonger.left, "second column doesn't line up")
+        XCTAssertGreaterThanOrEqual(muchLonger.left, longText.right, "columns overlap")
+    }
+
+    /// A spanning cell wider than its columns widens them (core's
+    /// computeExplicitGridLayout, #250) instead of being cut to their width.
+    func testWideSpanWidensItsColumns() throws {
+        let label = "a much wider spanning cell"
+        let natural = try XCTUnwrap(winRenderView(Text(label), in: testContext()))
+        var n = RECT()
+        GetWindowRect(natural, &n)
+        DestroyWindow(natural)
+
+        let root = try XCTUnwrap(winRenderView(Grid(horizontalSpacing: 4, verticalSpacing: 4) {
+            GridRow { Text("a"); Text("b") }
+            GridRow { Text(label).gridCellColumns(2) }
+        }, in: testContext()))
+        let a = try frame(of: "a", in: root)
+        let b = try frame(of: "b", in: root)
+        let wide = try frame(of: label, in: root)
+        XCTAssertGreaterThanOrEqual(wide.right - wide.left, n.right - n.left, "span cut to its columns")
+        XCTAssertEqual(b.right - a.left, wide.right - wide.left, "columns don't fill the span")
+        XCTAssertEqual(b.right - b.left, a.right - a.left, accuracy: 1, "not widened equally")
+    }
 }
