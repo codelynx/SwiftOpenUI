@@ -1,6 +1,6 @@
 # Roadmap
 
-_Last reviewed: 2026-12-05 against `develop` @ `7d28060`._
+_Last reviewed: 2026-12-05 against `develop` @ `bd00448`._
 
 ## Completed
 
@@ -84,7 +84,7 @@ _Last reviewed: 2026-12-05 against `develop` @ `7d28060`._
 - RFC #16 (`docs/proposals/dpi-scaling.md`, `docs/plans/dpi-scaling-breakdown.md`) is merged as the design record
 
 ### Cross-backend parity gaps
-- GTK4: a popover whose anchor is destroyed while it's open is held by its kept state; if the presenting view is also removed, the two are never freed (no visible effect; follow-up to PR #234)
+- GTK4: a popover rendered outside a host's pass (only seen in tests that render a view directly) keeps its anchor widget alive, and the anchor's destroy handler keeps the popover's state alive, so neither is freed. (The in-pass case was #236, fixed in PR #237)
 - Web: `.truncationMode(.middle)` reads its text once per build and cuts only single-line text; multi-line text still cuts at the end
 - Win32: a window-root re-render (the D4 DPI change) has no parent lifecycle, so it doesn't keep identity-based state the way a host rebuild does
 - Win32, Web, and Android ignore `StrokedShape.isBorder`, so `strokeBorder` may draw half its line outside the frame there
