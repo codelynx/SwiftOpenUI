@@ -217,7 +217,7 @@ final class GTK4RenderTests: XCTestCase {
         XCTAssertEqual(thirdOrigin.y, max(firstSize.height, secondSize.height) + 5, accuracy: 0.01)
     }
 
-    func testExplicitGridSharedLayoutAppliesHomogeneousSpanPlacements() throws {
+    func testExplicitGridSharedLayoutAppliesSpanPlacements() throws {
         try requireGTK()
 
         let wrapper = widgetFromOpaque(gtkRenderView(
