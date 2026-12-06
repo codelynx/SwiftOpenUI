@@ -127,4 +127,30 @@ final class Win32GridColumnsTests: XCTestCase {
         XCTAssertEqual(b.right - a.left, wide.right - wide.left, "columns don't fill the span")
         XCTAssertEqual(b.right - b.left, a.right - a.left, accuracy: 1, "not widened equally")
     }
+
+    /// A child of an explicit-row grid that isn't a GridRow spans every
+    /// column, as in SwiftUI. It's one cell, even if it has children.
+    func testNonGridRowChildSpansEveryColumn() throws {
+        let root = try XCTUnwrap(winRenderView(Grid(horizontalSpacing: 4, verticalSpacing: 4) {
+            GridRow { Text("a"); Text("longer label") }
+            HStack(spacing: 0) { Text("p"); Text("q") }
+            GridRow { Text("b"); Text("c") }
+        }, in: testContext()))
+        let a = try frame(of: "a", in: root)
+        let longer = try frame(of: "longer label", in: root)
+        let p = try frame(of: "p", in: root)
+        let q = try frame(of: "q", in: root)
+        let b = try frame(of: "b", in: root)
+        XCTAssertEqual(p.left, a.left)
+        XCTAssertEqual(q.top, p.top, "the HStack was split into cells")
+        XCTAssertGreaterThan(p.top, a.top)
+        XCTAssertGreaterThan(b.top, p.top)
+        XCTAssertLessThan(q.left, longer.left, "q was placed in column 1")
+        // The row's cell is the grid's full width.
+        let pHwnd = try XCTUnwrap(descendants(of: root).first { windowText(of: $0) == "p" })
+        let hstack = try XCTUnwrap(GetParent(pHwnd))
+        var r = RECT()
+        GetWindowRect(hstack, &r)
+        XCTAssertEqual(r.right, longer.right, "the row doesn't span every column")
+    }
 }
