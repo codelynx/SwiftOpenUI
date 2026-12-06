@@ -638,7 +638,7 @@ public func gtkDescribeView<V: View>(_ view: V) -> GTK4DescriptorNode {
         var node = GTK4DescriptorNode(
             kind: .composite,
             typeName: String(describing: type(of: view)),
-            children: multi.children.map(gtkDescribeAnyView)
+            children: gtkDescribeChildren(multi)
         )
         // A plain child list, unlike GridRow or Form, has no properties.
         node.isComplete = view is any TransparentMultiChildView

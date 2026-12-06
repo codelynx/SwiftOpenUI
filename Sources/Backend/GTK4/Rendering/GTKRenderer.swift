@@ -133,11 +133,43 @@ public func gtkRenderChildren<V: View>(_ view: V) -> [OpaquePointer] {
     if view is MultiChildView || isDistributedList(view) {
         // Each child inside its path, so its identity survives an `if`
         // above it showing or hiding (#173).
-        return identifiedChildren(of: view).map { child in
-            withViewPath(child.path) { gtkRenderAnyView(child.view) }
+        return identifiedChildren(of: view).flatMap { child -> [OpaquePointer] in
+            // A GridRow outside a Grid acts like a Group: its cells join
+            // this container, each at its own path (#261). A Grid collects
+            // its rows itself and never gets here.
+            if isGridRow(child.view), let cells = stackElements(of: child.view) {
+                return cells.map { cell in
+                    withViewPath(child.path + cell.path) { gtkRenderAnyView(cell.view) }
+                }
+            }
+            return [withViewPath(child.path) { gtkRenderAnyView(child.view) }]
         }
     }
     return [gtkRenderView(view)]
+}
+
+/// The descriptors of a stack's children, matching the widgets
+/// gtkRenderChildren makes: a modifier over list content as its modified
+/// elements (#5), a loose GridRow as its cells (#261).
+private func gtkDescribeStackChildren(_ content: any View) -> [GTK4DescriptorNode] {
+    if isDistributedList(content) {
+        return identifiedChildren(of: content).map { gtkDescribeAnyView($0.view) }
+    }
+    if let multi = content as? MultiChildView {
+        return gtkDescribeChildren(multi)
+    }
+    return [gtkDescribeAnyView(content)]
+}
+
+/// A multi-child view's children's descriptors, a loose GridRow as its
+/// cells, as gtkRenderChildren renders them (#261).
+func gtkDescribeChildren(_ multi: MultiChildView) -> [GTK4DescriptorNode] {
+    multi.children.flatMap { child -> [GTK4DescriptorNode] in
+        if isGridRow(child), let cells = stackElements(of: child) {
+            return cells.map { gtkDescribeAnyView($0.view) }
+        }
+        return [gtkDescribeAnyView(child)]
+    }
 }
 
 /// Render an existential (any View).
@@ -893,15 +925,7 @@ extension DropDestinationView: GTKRenderable {
 
 extension VStack: GTKRenderable, GTKDescribable {
     public func gtkDescribeNode() -> GTK4DescriptorNode {
-        let childDescs: [GTK4DescriptorNode]
-        if isDistributedList(content) {
-            // Its modified elements, as it renders (#5).
-            childDescs = identifiedChildren(of: content).map { gtkDescribeAnyView($0.view) }
-        } else if let multi = content as? MultiChildView {
-            childDescs = multi.children.map(gtkDescribeAnyView)
-        } else {
-            childDescs = [gtkDescribeView(content)]
-        }
+        let childDescs = gtkDescribeStackChildren(content)
         return GTK4DescriptorNode(
             kind: .vStack, typeName: "VStack",
             props: .vStack(GTK4VStackDescriptor(
@@ -975,15 +999,7 @@ private func gtkRenderFallbackVStack(
 
 extension HStack: GTKRenderable, GTKDescribable {
     public func gtkDescribeNode() -> GTK4DescriptorNode {
-        let childDescs: [GTK4DescriptorNode]
-        if isDistributedList(content) {
-            // Its modified elements, as it renders (#5).
-            childDescs = identifiedChildren(of: content).map { gtkDescribeAnyView($0.view) }
-        } else if let multi = content as? MultiChildView {
-            childDescs = multi.children.map(gtkDescribeAnyView)
-        } else {
-            childDescs = [gtkDescribeView(content)]
-        }
+        let childDescs = gtkDescribeStackChildren(content)
         return GTK4DescriptorNode(
             kind: .hStack, typeName: "HStack",
             props: .hStack(GTK4HStackDescriptor(
@@ -1086,15 +1102,7 @@ private func gtkRenderFallbackHStack(
 
 extension ZStack: GTKRenderable, GTKDescribable {
     public func gtkDescribeNode() -> GTK4DescriptorNode {
-        let childDescs: [GTK4DescriptorNode]
-        if isDistributedList(content) {
-            // Its modified elements, as it renders (#5).
-            childDescs = identifiedChildren(of: content).map { gtkDescribeAnyView($0.view) }
-        } else if let multi = content as? MultiChildView {
-            childDescs = multi.children.map(gtkDescribeAnyView)
-        } else {
-            childDescs = [gtkDescribeView(content)]
-        }
+        let childDescs = gtkDescribeStackChildren(content)
         return GTK4DescriptorNode(
             kind: .zStack, typeName: "ZStack",
             props: .zStack(GTK4ZStackDescriptor(
@@ -5458,7 +5466,7 @@ private struct GTKGridCell {
 /// A GridRow stays whole, its children are its cells; any other view,
 /// even a stack with children of its own, is one row (#261).
 private func gtkFlattenChildren(_ view: any View) -> [any View] {
-    if gtkIsGridRow(view) {
+    if isGridRow(view) {
         return [view]
     }
     if let multi = view as? any TransparentMultiChildView {
@@ -5507,13 +5515,10 @@ private func gtkCollectGridRows<V: View>(_ view: V) -> [[GTKGridCell]] {
     return rows
 }
 
-private func gtkIsGridRow(_ view: any View) -> Bool {
-    String(describing: type(of: view)).hasPrefix("GridRow<")
-}
 
 /// Try to extract cells from a GridRow view.
 private func gtkExtractRowCells(_ view: any View) -> [GTKGridCell]? {
-    guard gtkIsGridRow(view) else { return nil }
+    guard isGridRow(view) else { return nil }
 
     // GridRow conforms to MultiChildView — use its children for cell extraction
     if let multi = view as? MultiChildView {
@@ -5549,13 +5554,13 @@ private func gtkFindColumnSpan(in view: Any) -> Int {
 }
 
 extension GridRow: GTKRenderable {
+    /// Outside a Grid, a GridRow acts like a Group, as in SwiftUI (#261):
+    /// rendered on its own, its cells in a vertical box, as a bare Group's
+    /// are. In a stack, gtkRenderChildren puts its cells in the stack
+    /// instead. A Grid reads its rows' cells itself and never renders a
+    /// GridRow.
     public func gtkCreateWidget() -> OpaquePointer {
-        // Fallback if used outside Grid — wrap in HStack
-        let box = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0)!
-        for child in gtkRenderChildren(content) {
-            gtk_box_append(boxPointer(box), widgetFromOpaque(child))
-        }
-        return opaqueFromWidget(box)
+        gtkRenderChildrenInVerticalBox(self)
     }
 }
 
