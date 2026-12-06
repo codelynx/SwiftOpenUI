@@ -20,15 +20,17 @@ Rules for this tracker:
 - This tracker is surface-first. Backend and behavioral parity still belong in `docs/architecture/swiftui-parity-matrix.md`.
 - Views are still tracked at type presence level today; view-specific surface limitations stay in row notes until the tracker grows a reliable view-family metric.
 
+These files are generated: don't edit them by hand. A row's backend notes come from the Notes column of `docs/architecture/swiftui-parity-matrix.md` (every feature table, matched by name), so change a note there and regenerate. Hand edits here are lost on the next run.
+
 Regenerate with:
 
 - `python3 tools/build_feature_tracker.py`
 
 ## Coverage
 
-- Views: 119 total, 54 implemented, 0 partial, 65 missing.
-- Modifiers: 444 total, 67 implemented, 6 partial, 371 missing.
-- Adjacent APIs: 10 total, 3 implemented, 1 partial, 6 missing.
+- Views: 119 total, 55 implemented, 0 partial, 64 missing.
+- Modifiers: 444 total, 76 implemented, 12 partial, 356 missing.
+- Adjacent APIs: 10 total, 4 implemented, 1 partial, 5 missing.
 
 ## Files
 

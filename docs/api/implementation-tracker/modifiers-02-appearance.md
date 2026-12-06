@@ -1,10 +1,10 @@
 # Appearance Modifiers
 
-Summary: 36 total, 3 implemented, 1 partial, 32 missing.
+Summary: 36 total, 5 implemented, 1 partial, 30 missing.
 
 ## Appearance Modifiers (~81)
 
-36 total, 3 implemented, 1 partial, 32 missing.
+36 total, 5 implemented, 1 partial, 30 missing.
 
 | Feature | Seen In | SwiftUI Availability | SwiftUI Status | SwiftOpenUI | Evidence | Notes |
 |---|---|---|---|---|---|---|
@@ -15,13 +15,13 @@ Summary: 36 total, 3 implemented, 1 partial, 32 missing.
 | `buttonBorderShape` | Both | iOS 15 / macOS 12 / watchOS 8 / tvOS 15 / visionOS 1 | Current | Missing | `-` | - |
 | `buttonRepeatBehavior` | Both | iOS 17 / macOS 14 / watchOS 10 / tvOS 17 / visionOS 1 | Current | Missing | `-` | New iOS 17 |
 | `containerBackground` | Both | iOS 17 / macOS 14 / watchOS 10 / tvOS 17 / visionOS 1 | Current | Missing | `-` | New iOS 17 |
-| `controlSize` | Both | iOS 15 / macOS 10.15 / watchOS 9 / visionOS 1 | Current | Missing | `-` | - |
+| `controlSize` | Both | iOS 15 / macOS 10.15 / watchOS 9 / visionOS 1 | Current | Implemented | `Sources/SwiftOpenUI/Modifiers/TypographyModifiers.swift` | - |
 | `foregroundStyle` | Both | iOS 15 / macOS 12 / watchOS 8 / tvOS 15 / visionOS 1 | Current | Partial | `Sources/SwiftOpenUI/Modifiers/StyleModifiers.swift` | Replaces deprecated foregroundColor \| Public surface exists, but only 1 overload(s) are present vs 3 in the curated reference families. \| Color only (no gradients) |
 | `glassBackgroundEffect` | Curated only | visionOS 1 | Current | Missing | `-` | visionOS-only |
 | `headerProminence` | Both | iOS 15 / macOS 12 / watchOS 8 / tvOS 15 / visionOS 1 | Current | Missing | `-` | - |
-| `hidden` | Both | iOS 13 / macOS 10.15 / watchOS 6 / tvOS 13 / visionOS 1 | Current | Implemented | `Sources/SwiftOpenUI/Modifiers/AppearanceModifiers.swift` | GTK: wrapper with opacity 0 + interaction disabled (layout preserved); Win32: ShowWindow(SW_HIDE) (layout preservation observed but not explicitly guaranteed); Web: visibility hidden + pointer-events none (layout preserved) |
+| `hidden` | Both | iOS 13 / macOS 10.15 / watchOS 6 / tvOS 13 / visionOS 1 | Current | Implemented | `Sources/SwiftOpenUI/Modifiers/AppearanceModifiers.swift` | GTK: wrapper with opacity 0 + interaction disabled (layout preserved); Win32: ShowWindow(SW_HIDE) (layout preservation observed but not explicitly guaranteed); Web: visibility hidden + pointer-events none |
 | `invalidatableContent` | Both | iOS 17 / macOS 14 / watchOS 10 / tvOS 17 / visionOS 1 | Current | Missing | `-` | New iOS 17 |
-| `labelsHidden` | Both | iOS 13 / macOS 10.15 / watchOS 6 / tvOS 13 / visionOS 1 | Current | Missing | `-` | - |
+| `labelsHidden` | Both | iOS 13 / macOS 10.15 / watchOS 6 / tvOS 13 / visionOS 1 | Current | Implemented | `Sources/SwiftOpenUI/Modifiers/LabelsHiddenModifier.swift` | - |
 | `listRowBackground` | Both | iOS 13 / macOS 10.15 / watchOS 6 / tvOS 13 / visionOS 1 | Current | Missing | `-` | - |
 | `listRowSeparator` | Both | iOS 15 / macOS 13 / visionOS 1 | Current | Missing | `-` | - |
 | `listSectionSeparator` | Both | iOS 15 / macOS 13 / visionOS 1 | Current | Missing | `-` | - |
@@ -43,4 +43,4 @@ Summary: 36 total, 3 implemented, 1 partial, 32 missing.
 | `windowDismissBehavior` | Both | macOS 15 / visionOS 2 | Current | Missing | `-` | New macOS 15 |
 | `windowFullScreenBehavior` | Both | macOS 15 | Current | Missing | `-` | New macOS 15 |
 | `windowMinimizeBehavior` | Both | macOS 15 | Current | Missing | `-` | New macOS 15 |
-| `windowResizeBehavior` | Both | macOS 15 | Current | Implemented | `Sources/SwiftOpenUI/App/WindowSizing.swift` | New macOS 15 |
+| `windowResizeBehavior` | Both | macOS 15 | Current | Implemented | `Sources/SwiftOpenUI/App/WindowSizing.swift` | New macOS 15 \| GTK4 + Win32: automatic/fixed/resizable |

@@ -8,7 +8,7 @@ Summary: 89 total, 54 implemented, 0 partial, 35 missing.
 
 | Feature | Seen In | SwiftUI Availability | SwiftUI Status | SwiftOpenUI | Evidence | Notes |
 |---|---|---|---|---|---|---|
-| `Label` | Both | iOS, macOS 11, watchOS 7, tvOS 14, visionOS 1 | Current | Implemented | `Sources/SwiftOpenUI/Views/Label.swift` | GTK: icon+text; Win32/Web: text with icon placeholder |
+| `Label` | Both | iOS, macOS 11, watchOS 7, tvOS 14, visionOS 1 | Current | Implemented | `Sources/SwiftOpenUI/Views/Label.swift` | Icon + text; the icon is a Material Symbols glyph on GTK4/Win32/Web |
 | `SecureField` | Both | iOS, macOS 10.15, watchOS 6, tvOS 13, visionOS 1 | Current | Implemented | `Sources/SwiftOpenUI/Views/SecureField.swift` | GTK: PasswordEntry; Win32: EDIT+ES_PASSWORD; Web: password input |
 | `Text` | Both | iOS, macOS 10.15, watchOS 6, tvOS 13, visionOS 1 | Current | Implemented | `Sources/SwiftOpenUI/Views/Text.swift` | - |
 | `TextEditor` | Both | iOS, macOS 11, visionOS 1 | Current | Implemented | `Sources/SwiftOpenUI/Views/TextEditor.swift` | GTK: TextView+ScrolledWindow; Win32: EDIT+ES_MULTILINE; Web: textarea |
@@ -27,14 +27,14 @@ Summary: 89 total, 54 implemented, 0 partial, 35 missing.
 | `DatePicker` | Both | iOS, macOS 10.15, watchOS 10, visionOS 1 | Current | Implemented | `Sources/SwiftOpenUI/Views/DatePicker.swift` | GTK: GtkCalendar; Win32: SysDateTimePick32; Web: date input |
 | `EditButton` | Both | iOS, visionOS 1 | Current | Missing | `-` | - |
 | `Link` | Both | iOS, macOS 11, watchOS 7, tvOS 14, visionOS 1 | Current | Implemented | `Sources/SwiftOpenUI/Views/Link.swift` | GTK: LinkButton; Win32: ShellExecuteW; Web: anchor tag |
-| `Menu` | Both | iOS, macOS 11, tvOS 17, visionOS 1 | Current | Implemented | `Sources/SwiftOpenUI/Views/Menu.swift` | SwiftUI-shaped generic `Menu<Label,Content>`. GTK4: GtkMenuButton(view label)+popover(view items). Win32: native popup (TrackPopupMenu) built from the content views, text-only items. Web: button trigger + dropdown of the rendered items. Reconcile of dynamic label: see gtk4-win32-menu-menustyle |
+| `Menu` | Both | iOS, macOS 11, tvOS 17, visionOS 1 | Current | Implemented | `Sources/SwiftOpenUI/Views/Menu.swift` | SwiftUI-shaped generic Menu<Label,Content>. GTK4: GtkMenuButton (view label) + popover (view items); Win32: native popup (TrackPopupMenu) built from the content views, text-only items; Web: button trigger + dropdown of the rendered items |
 | `MultiDatePicker` | Both | iOS, visionOS 1 | Current | Missing | `-` | - |
 | `PasteButton` | Both | iOS, macOS 10.15, visionOS 1 | Current | Missing | `-` | - |
 | `Picker` | Both | iOS, macOS 10.15, watchOS 6, tvOS 13, visionOS 1 | Current | Implemented | `Sources/SwiftOpenUI/Views/Picker.swift` | GTK: dropdown/segmented; Win32: ComboBox; Web: select |
 | `RenameButton` | Both | iOS, macOS 13, tvOS 16, visionOS 1 | Current | Missing | `-` | - |
 | `ShareLink` | Both | iOS, macOS 13, watchOS 9, visionOS 1 | Current | Missing | `-` | - |
 | `Slider` | Both | iOS, macOS 10.15, watchOS 6, visionOS 1 | Current | Implemented | `Sources/SwiftOpenUI/Views/Slider.swift` | Debounced on GTK4; container subclass on Win32; Web range input |
-| `Stepper` | Both | iOS, macOS 10.15, watchOS 9, visionOS 1 | Current | Implemented | `Sources/SwiftOpenUI/Views/Stepper.swift` | Label and −/+ only, no value readout (as in SwiftUI); the button that can't move the value is disabled at a range end. GTK: linked buttons; Win32: native BUTTONs; Web: buttons. `format:` initializers not yet (RFC `docs/proposals/stepper-value-display.md`) |
+| `Stepper` | Both | iOS, macOS 10.15, watchOS 9, visionOS 1 | Current | Implemented | `Sources/SwiftOpenUI/Views/Stepper.swift` | Label and −/+ only, no value readout (as in SwiftUI); the button that can't move the value is disabled at a range end. GTK: linked buttons; Win32: native BUTTONs; Web: buttons. format: initializers not yet (RFC docs/proposals/stepper-value-display.md) |
 | `Toggle` | Both | iOS, macOS 10.15, watchOS 6, tvOS 13, visionOS 1 | Current | Implemented | `Sources/SwiftOpenUI/Views/Toggle.swift` | GtkCheckButton / Win32 checkbox / Web checkbox |
 
 ## Indicators
@@ -53,28 +53,28 @@ Summary: 89 total, 54 implemented, 0 partial, 35 missing.
 | Feature | Seen In | SwiftUI Availability | SwiftUI Status | SwiftOpenUI | Evidence | Notes |
 |---|---|---|---|---|---|---|
 | `AsyncImage` | Both | iOS, macOS 12, watchOS 8, tvOS 15, visionOS 1 | Current | Missing | `-` | - |
-| `Image` | Both | iOS, macOS 10.15, watchOS 6, tvOS 13, visionOS 1 | Current | Implemented | `Sources/SwiftOpenUI/Views/Image.swift` | Sources: systemName / filePath / material / **decoded (in-memory pixels)**. GTK4: icon+file+decoded (GdkMemoryTexture) all functional; Win32: WIC file, decoded placeholder pending; Web: img tag, decoded placeholder pending. See `Image(decoded:)` in the parity matrix. |
+| `Image` | Both | iOS, macOS 10.15, watchOS 6, tvOS 13, visionOS 1 | Current | Implemented | `Sources/SwiftOpenUI/Views/Image.swift` | GTK icon theme + file; Win32: WIC; Web: img tag. Image(systemName:) / Image(material:) draw Material Symbols glyphs on GTK4/Win32/Web (Web #164). Image(resource:) on Wasm resolves under Resources/ (#166) |
 | `PhotosPicker` | Curated only | iOS, macOS 13, watchOS 9, visionOS 1 (PhotosUI) | Current | Missing | `-` | - |
 | `SpriteView` | Curated only | iOS, macOS 11, watchOS 7, tvOS 14, visionOS 1 (SpriteKit) | Current | Missing | `-` | - |
 | `VideoPlayer` | Curated only | iOS, macOS 11, watchOS 7, tvOS 14, visionOS 1 (AVKit) | Current | Missing | `-` | - |
 
 ## Layout Containers
 
-15 total, 13 implemented, 0 partial, 2 missing.
+15 total, 14 implemented, 0 partial, 1 missing.
 
 | Feature | Seen In | SwiftUI Availability | SwiftUI Status | SwiftOpenUI | Evidence | Notes |
 |---|---|---|---|---|---|---|
 | `ContentUnavailableView` | Both | iOS, macOS 14, watchOS 10, tvOS 17, visionOS 1 | Current | Missing | `-` | - |
 | `Divider` | Both | iOS, macOS 10.15, watchOS 6, tvOS 13, visionOS 1 | Current | Implemented | `Sources/SwiftOpenUI/Views/Spacer.swift` | - |
-| `GeometryReader` | Both | iOS, macOS 10.15, watchOS 6, tvOS 13, visionOS 1 | Current | Implemented | `Sources/SwiftOpenUI/Views/GeometryReader.swift` | GTK: map+tick; Win32: parent rect; Web: ResizeObserver |
-| `Grid` | Both | iOS, macOS 13, watchOS 9, tvOS 16, visionOS 1 | Current | Implemented | `Sources/SwiftOpenUI/Views/Grid.swift` | Each column as wide as its widest cell; default spacing 8 pt (#250, #257); a child that isn't a GridRow spans every column (#261). GTK: shared core layout or GtkGrid; Win32: cells placed by column; Web: CSS grid with `auto` tracks; Android: Compose grid layout (#260) |
+| `GeometryReader` | Both | iOS, macOS 10.15, watchOS 6, tvOS 13, visionOS 1 | Current | Implemented | `Sources/SwiftOpenUI/Views/GeometryReader.swift` | GTK: map+tick; Win32: parent rect; Web: ResizeObserver (real size since #149) |
+| `Grid` | Both | iOS, macOS 13, watchOS 9, tvOS 16, visionOS 1 | Current | Implemented | `Sources/SwiftOpenUI/Views/Grid.swift` | Each column as wide as its widest cell; default spacing 8 pt (#250, #257); a child that isn't a GridRow spans every column (#261). GTK: shared core layout or GtkGrid; Win32: cells placed by column; Web: CSS grid with auto tracks; Android: Compose grid layout (#260) |
 | `GridRow` | Both | iOS, macOS 13, watchOS 9, tvOS 16, visionOS 1 | Current | Implemented | `Sources/SwiftOpenUI/Views/GridRow.swift` | MultiChildView, .gridCellColumns() span; outside a Grid, acts like a Group (#261) |
 | `HStack` | Both | iOS, macOS 10.15, watchOS 6, tvOS 13, visionOS 1 | Current | Implemented | `Sources/SwiftOpenUI/Views/Stacks.swift` | - |
 | `LazyHGrid` | Both | iOS, macOS 11, watchOS 7, tvOS 14, visionOS 1 | Current | Implemented | `Sources/SwiftOpenUI/Views/LazyGrids.swift` | GTK: horizontal; Win32/Web: CSS grid |
 | `LazyHStack` | Both | iOS, macOS 11, watchOS 7, tvOS 14, visionOS 1 | Current | Implemented | `Sources/SwiftOpenUI/Views/LazyStacks.swift` | GTK: horizontal; Win32/Web: non-virtualized |
 | `LazyVGrid` | Both | iOS, macOS 11, watchOS 7, tvOS 14, visionOS 1 | Current | Implemented | `Sources/SwiftOpenUI/Views/LazyGrids.swift` | GTK: GtkGridView; Win32/Web: CSS grid, non-virtualized |
 | `LazyVStack` | Both | iOS, macOS 11, watchOS 7, tvOS 14, visionOS 1 | Current | Implemented | `Sources/SwiftOpenUI/Views/LazyStacks.swift` | GTK: virtualized; Win32/Web: non-virtualized |
-| `ScrollViewReader` | Both | iOS, macOS 11, watchOS 7, tvOS 14, visionOS 1 | Current | Implemented | `Sources/SwiftOpenUI/Views/ScrollViewReader.swift` | GTK: grab_focus auto-scroll; Win32: WM_VSCROLL; Web: scrollIntoView. Global ID registry with .id() modifier. |
+| `ScrollViewReader` | Both | iOS, macOS 11, watchOS 7, tvOS 14, visionOS 1 | Current | Implemented | `Sources/SwiftOpenUI/Views/ScrollViewReader.swift` | ScrollViewProxy + .id() modifier (global ID registry); GTK: grab_focus auto-scroll; Win32: WM_VSCROLL; Web: scrollIntoView |
 | `Spacer` | Both | iOS, macOS 10.15, watchOS 6, tvOS 13, visionOS 1 | Current | Implemented | `Sources/SwiftOpenUI/Views/Spacer.swift` | - |
 | `ViewThatFits` | Both | iOS, macOS 13, watchOS 9, tvOS 16, visionOS 1 | Current | Implemented | `Sources/SwiftOpenUI/Views/ViewThatFits.swift` | Batch A fallback on Web: initial-mount first-fit selection with fallback-to-last, but no resize reevaluation yet. GTK: GtkStack + tick-driven remeasurement; Win32: WM_SIZE remeasurement. |
 | `VStack` | Both | iOS, macOS 10.15, watchOS 6, tvOS 13, visionOS 1 | Current | Implemented | `Sources/SwiftOpenUI/Views/Stacks.swift` | - |
@@ -88,7 +88,7 @@ Summary: 89 total, 54 implemented, 0 partial, 35 missing.
 |---|---|---|---|---|---|---|
 | `ForEach` | Both | iOS, macOS 10.15, watchOS 6, tvOS 13, visionOS 1 | Current | Implemented | `Sources/SwiftOpenUI/Views/ForEach.swift` | Identifiable, keyPath, Range |
 | `Form` | Both | iOS, macOS 10.15, watchOS 6, tvOS 13, visionOS 1 | Current | Implemented | `Sources/SwiftOpenUI/Views/Form.swift` | GTK: styled GtkBox; Win32: VStack+padding; Web: styled div |
-| `List` | Both | iOS, macOS 10.15, watchOS 6, tvOS 13, visionOS 1 | Current | Implemented | `Sources/SwiftOpenUI/Views/ListView.swift` | Content-based; no selection yet |
+| `List` | Both | iOS, macOS 10.15, watchOS 6, tvOS 13, visionOS 1 | Current | Implemented | `Sources/SwiftOpenUI/Views/ListView.swift` | Content-based; no selection yet. Takes the space offered (Web: #149) |
 | `ScrollView` | Both | iOS, macOS 10.15, watchOS 6, tvOS 13, visionOS 1 | Current | Implemented | `Sources/SwiftOpenUI/Views/ScrollView.swift` | Axis OptionSet; Web: CSS overflow |
 | `Section` | Both | iOS, macOS 10.15, watchOS 6, tvOS 13, visionOS 1 | Current | Implemented | `Sources/SwiftOpenUI/Views/Section.swift` | GTK: Pango header; Win32: header+divider; Web: h3+content |
 | `Table` | Both | iOS, macOS 12, visionOS 1 | Current | Missing | `-` | - |
@@ -99,11 +99,11 @@ Summary: 89 total, 54 implemented, 0 partial, 35 missing.
 
 | Feature | Seen In | SwiftUI Availability | SwiftUI Status | SwiftOpenUI | Evidence | Notes |
 |---|---|---|---|---|---|---|
-| `DisclosureGroup` | Both | iOS, macOS 11, visionOS 1 | Current | Implemented | `Sources/SwiftOpenUI/Views/DisclosureGroup.swift` | GTK: GtkExpander; Win32: toggle+show/hide; Web: details/summary |
+| `DisclosureGroup` | Both | iOS, macOS 11, visionOS 1 | Current | Implemented | `Sources/SwiftOpenUI/Views/DisclosureGroup.swift` | GTK: GtkExpander; Win32: toggle+show/hide; Web: details/summary. Custom label support. |
 | `Group` | Both | iOS, macOS 10.15, watchOS 6, tvOS 13, visionOS 1 | Current | Implemented | `Sources/SwiftOpenUI/Views/Group.swift` | - |
 | `GroupBox` | Both | iOS, macOS 10.15, visionOS 1 | Current | Missing | `-` | - |
 | `LabeledContent` | Both | iOS, macOS 13, watchOS 9, tvOS 16, visionOS 1 | Current | Missing | `-` | - |
-| `OutlineGroup` | Both | iOS, macOS 11, visionOS 1 | Current | Implemented | `Sources/SwiftOpenUI/Views/OutlineGroup.swift` | Hierarchical list view; GTK: recursive GtkExpander tree |
+| `OutlineGroup` | Both | iOS, macOS 11, visionOS 1 | Current | Implemented | `Sources/SwiftOpenUI/Views/OutlineGroup.swift` | Hierarchical list view. GTK: recursive GtkExpander tree. |
 
 ## Navigation
 
@@ -112,7 +112,7 @@ Summary: 89 total, 54 implemented, 0 partial, 35 missing.
 | Feature | Seen In | SwiftUI Availability | SwiftUI Status | SwiftOpenUI | Evidence | Notes |
 |---|---|---|---|---|---|---|
 | `NavigationLink` | Both | iOS, macOS 10.15, watchOS 6, tvOS 13, visionOS 1 | Current | Implemented | `Sources/SwiftOpenUI/Navigation/NavigationLink.swift` | String and custom ViewBuilder labels |
-| `NavigationSplitView` | Both | iOS, macOS 13, watchOS 9, tvOS 16, visionOS 1 | Current | Implemented | `Sources/SwiftOpenUI/Views/NavigationSplitView.swift` | - |
+| `NavigationSplitView` | Both | iOS, macOS 13, watchOS 9, tvOS 16, visionOS 1 | Current | Implemented | `Sources/SwiftOpenUI/Views/NavigationSplitView.swift` | GTK: GtkPaned; Win32: draggable divider; Web: flexbox columns |
 | `NavigationStack` | Both | iOS, macOS 13, watchOS 9, tvOS 16, visionOS 1 | Current | Implemented | `Sources/SwiftOpenUI/Navigation/NavigationStack.swift` | GtkStack / Win32 HWND stack / DOM stack |
 | `NavigationView` | Both | iOS, macOS 10.15, watchOS 7, tvOS 13, visionOS 1 | Deprecated | Missing | `-` | Yes (iOS 16) — use NavigationStack/NavigationSplitView |
 | `Tab` | Curated only | iOS, macOS 15, watchOS 11, tvOS 18, visionOS 2 | Current | Implemented | `Sources/SwiftOpenUI/Views/TabView.swift` | - |
@@ -120,18 +120,18 @@ Summary: 89 total, 54 implemented, 0 partial, 35 missing.
 
 ## Drawing & Graphics
 
-9 total, 2 implemented, 0 partial, 7 missing.
+9 total, 4 implemented, 0 partial, 5 missing.
 
 | Feature | Seen In | SwiftUI Availability | SwiftUI Status | SwiftOpenUI | Evidence | Notes |
 |---|---|---|---|---|---|---|
 | `AngularGradient` | Both | iOS, macOS 10.15, watchOS 6, tvOS 13, visionOS 1 | Current | Missing | `-` | - |
-| `Canvas` | Both | iOS, macOS 12, watchOS 8, tvOS 15, visionOS 1 | Current | Implemented | `Sources/SwiftOpenUI/Views/Canvas.swift` | GTK: Cairo; Win32: D2D subset; Web: Canvas 2D API |
+| `Canvas` | Both | iOS, macOS 12, watchOS 8, tvOS 15, visionOS 1 | Current | Implemented | `Sources/SwiftOpenUI/Views/Canvas.swift` | GTK: Cairo; Win32: D2D subset; Web: Canvas 2D API. Canvas { context, size in } takes the space offered on Web (#149); fill/stroke consume the path on every backend (Web: #150) |
 | `Color` | Both | iOS, macOS 10.15, watchOS 6, tvOS 13, visionOS 1 | Current | Implemented | `Sources/SwiftOpenUI/Views/Color.swift` | RGBA, hex, HSB constructors |
 | `ContainerRelativeShape` | Curated only | iOS, macOS 11, watchOS 7, tvOS 14, visionOS 1 | Current | Missing | `-` | - |
 | `EllipticalGradient` | Both | iOS, macOS 12, watchOS 8, tvOS 15, visionOS 1 | Current | Missing | `-` | - |
-| `LinearGradient` | Both | iOS, macOS 10.15, watchOS 6, tvOS 13, visionOS 1 | Current | Implemented | `Sources/SwiftOpenUI/Views/Gradients.swift` | GTK4: CSS linear-gradient; Web: CSS linear-gradient; Win32: solid first-stop color (D2D gradient brush deferred) |
+| `LinearGradient` | Both | iOS, macOS 10.15, watchOS 6, tvOS 13, visionOS 1 | Current | Implemented | `Sources/SwiftOpenUI/Views/Gradients.swift` | GTK4: CSS linear-gradient; Web: CSS, takes the space offered (#153); Win32: solid first-stop (D2D deferred) |
 | `MeshGradient` | Both | iOS, macOS 15, watchOS 11, tvOS 18, visionOS 2 | Current | Missing | `-` | - |
-| `RadialGradient` | Both | iOS, macOS 10.15, watchOS 6, tvOS 13, visionOS 1 | Current | Implemented | `Sources/SwiftOpenUI/Views/Gradients.swift` | GTK4: CSS radial-gradient; Web: CSS radial-gradient (startRadius/endRadius ignored); Win32: solid first-stop color (D2D gradient brush deferred) |
+| `RadialGradient` | Both | iOS, macOS 10.15, watchOS 6, tvOS 13, visionOS 1 | Current | Implemented | `Sources/SwiftOpenUI/Views/Gradients.swift` | GTK4: CSS radial-gradient; Web: CSS (radii ignored), takes the space offered (#153); Win32: solid first-stop |
 | `TimelineView` | Both | iOS, macOS 12, watchOS 8, tvOS 15, visionOS 1 | Current | Missing | `-` | - |
 
 ## Shapes
@@ -141,11 +141,11 @@ Summary: 89 total, 54 implemented, 0 partial, 35 missing.
 | Feature | Seen In | SwiftUI Availability | SwiftUI Status | SwiftOpenUI | Evidence | Notes |
 |---|---|---|---|---|---|---|
 | `Capsule` | Curated only | iOS, macOS 10.15, watchOS 6, tvOS 13, visionOS 1 | Current | Implemented | `Sources/SwiftOpenUI/Views/Shapes.swift` | GTK4: Cairo; Win32: D2D; Web: SVG |
-| `Circle` | Curated only | iOS, macOS 10.15, watchOS 6, tvOS 13, visionOS 1 | Current | Implemented | `Sources/SwiftOpenUI/Views/Shapes.swift` | GTK4: Cairo; Win32: D2D; Web: SVG |
+| `Circle` | Curated only | iOS, macOS 10.15, watchOS 6, tvOS 13, visionOS 1 | Current | Implemented | `Sources/SwiftOpenUI/Views/Shapes.swift` | Shape protocol + path(in:); GTK: Cairo; Win32: D2D; Web: SVG |
 | `Ellipse` | Curated only | iOS, macOS 10.15, watchOS 6, tvOS 13, visionOS 1 | Current | Implemented | `Sources/SwiftOpenUI/Views/Shapes.swift` | GTK4: Cairo; Win32: D2D; Web: SVG |
 | `Rectangle` | Curated only | iOS, macOS 10.15, watchOS 6, tvOS 13, visionOS 1 | Current | Implemented | `Sources/SwiftOpenUI/Views/Shapes.swift` | GTK4: Cairo; Win32: D2D; Web: SVG |
-| `RoundedRectangle` | Curated only | iOS, macOS 10.15, watchOS 6, tvOS 13, visionOS 1 | Current | Implemented | `Sources/SwiftOpenUI/Views/Shapes.swift` | GTK4: Cairo; Win32: D2D; Web: SVG |
-| `UnevenRoundedRectangle` | Curated only | iOS, macOS 14, watchOS 10, tvOS 17, visionOS 1 | Current | Missing | `-` | iOS 17+ |
+| `RoundedRectangle` | Curated only | iOS, macOS 10.15, watchOS 6, tvOS 13, visionOS 1 | Current | Implemented | `Sources/SwiftOpenUI/Views/Shapes.swift` | cornerRadius + RoundedCornerStyle; GTK4: Cairo; Win32: D2D; Web: SVG |
+| `UnevenRoundedRectangle` | Curated only | iOS, macOS 14, watchOS 10, tvOS 17, visionOS 1 | Current | Missing | `-` | - |
 
 ## Structural / Utility Views
 

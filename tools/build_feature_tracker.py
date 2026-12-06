@@ -129,7 +129,7 @@ def parse_markdown_tables(lines: Iterable[str]) -> list[list[str]]:
 
 
 def parse_generated_views() -> dict[str, Feature]:
-    text = GENERATED_REF.read_text()
+    text = GENERATED_REF.read_text(encoding="utf-8")
     match = re.search(
         r"## Views\n\n\| View \| Availability \| Status \| Notes \|\n\|---\|---\|---\|---\|\n(.*?)\n## View Modifiers",
         text,
@@ -152,7 +152,7 @@ def parse_generated_views() -> dict[str, Feature]:
 
 
 def parse_generated_modifiers() -> dict[str, Feature]:
-    text = GENERATED_REF.read_text()
+    text = GENERATED_REF.read_text(encoding="utf-8")
     match = re.search(
         r"## View Modifiers\n\n\| Modifier \| Overloads \| Availability \| Status \| Notes \|\n\|---\|---:\|---\|---\|---\|\n(.*)",
         text,
@@ -181,7 +181,7 @@ def parse_curated_reference() -> tuple[
     dict[str, CuratedInfo],
     dict[str, CuratedInfo],
 ]:
-    text = CURATED_REF.read_text()
+    text = CURATED_REF.read_text(encoding="utf-8")
     view_groups: dict[str, set[str]] = {}
     modifier_groups: dict[str, set[str]] = {}
     view_info: dict[str, CuratedInfo] = {}
@@ -300,7 +300,7 @@ def extract_public_surface() -> tuple[
 
     for path in SOURCE_ROOT.rglob("*.swift"):
         rel = path.relative_to(ROOT).as_posix()
-        text = path.read_text()
+        text = path.read_text(encoding="utf-8")
 
         for match in type_pattern.finditer(text):
             type_paths.setdefault(match.group(1), rel)
@@ -333,20 +333,23 @@ def extract_public_surface() -> tuple[
 
 
 def parse_parity_notes() -> tuple[dict[str, str], dict[str, str]]:
-    text = PARITY_REF.read_text()
+    """Notes from every feature table in the parity matrix, by name.
+
+    The Views and Modifiers sections give view and modifier notes. The other
+    feature sections (State & Data, Navigation, App Structure, Layout System)
+    mix both: a name starting with "." is a modifier, anything else (a scene,
+    a property wrapper, a top-level function) goes with the views. Without
+    them, rows such as `Window` and `.keyboardShortcut()` lost their notes.
+    """
+    text = PARITY_REF.read_text(encoding="utf-8")
     view_notes: dict[str, str] = {}
     modifier_notes: dict[str, str] = {}
     section = None
 
     for line in text.splitlines():
-        if line.startswith("## Views"):
-            section = "views"
-            continue
-        if line.startswith("## Modifiers"):
-            section = "modifiers"
-            continue
-        if line.startswith("## ") and not line.startswith("## Views") and not line.startswith("## Modifiers"):
-            section = None
+        if line.startswith("## "):
+            title = line[3:].strip()
+            section = None if title in {"Legend", "Summary"} else title
             continue
         if section is None or not line.startswith("|"):
             continue
@@ -354,22 +357,22 @@ def parse_parity_notes() -> tuple[dict[str, str], dict[str, str]]:
         cells = [cell.strip() for cell in line.strip().strip("|").split("|")]
         if not cells or is_table_separator(cells[0]):
             continue
+        if cells[0] in {"View", "Modifier", "Feature", "Category", "Type", "API", "Scene"}:
+            continue
 
-        if section == "views":
-            if cells[0] in {"View", "Feature", "Category"}:
-                continue
-            name = clean_cell(cells[0])
-            notes = clean_cell(cells[-1]) if clean_cell(cells[-1]) else "-"
-            if notes and notes != "-":
-                view_notes[name] = notes
-        elif section == "modifiers":
-            if cells[0] in {"Modifier", "Feature", "Category"}:
-                continue
-            name = clean_cell(cells[0]).lstrip(".")
-            name = name.split("(")[0].strip()
-            notes = clean_cell(cells[-1]) if clean_cell(cells[-1]) else "-"
-            if notes and notes != "-":
-                modifier_notes[name] = notes
+        notes = clean_cell(cells[-1]) if clean_cell(cells[-1]) else "-"
+        if not notes or notes == "-":
+            continue
+        # A row can name several features: "@FocusedValue / .focusedValue()".
+        for raw in clean_cell(cells[0]).split(" / "):
+            raw = raw.strip()
+            is_modifier = section == "Modifiers" or (section != "Views" and raw.startswith("."))
+            if is_modifier:
+                name = raw.lstrip(".").split("(")[0].strip()
+                modifier_notes.setdefault(name, notes)
+            else:
+                name = raw.split("(")[0].strip() if section != "Views" else raw
+                view_notes.setdefault(name, notes)
 
     return view_notes, modifier_notes
 
@@ -584,7 +587,7 @@ def summary_line(features: list[Feature]) -> str:
 
 
 def write_file(path: Path, text: str) -> None:
-    path.write_text(text.rstrip() + "\n")
+    path.write_text(text.rstrip() + "\n", encoding="utf-8")
 
 
 def build_docs() -> None:
@@ -640,6 +643,8 @@ Rules for this tracker:
 - When curated and generated metadata disagree, the curated reference is treated as canonical for availability, status, and human notes.
 - This tracker is surface-first. Backend and behavioral parity still belong in `docs/architecture/swiftui-parity-matrix.md`.
 - Views are still tracked at type presence level today; view-specific surface limitations stay in row notes until the tracker grows a reliable view-family metric.
+
+These files are generated: don't edit them by hand. A row's backend notes come from the Notes column of `docs/architecture/swiftui-parity-matrix.md` (every feature table, matched by name), so change a note there and regenerate. Hand edits here are lost on the next run.
 
 Regenerate with:
 

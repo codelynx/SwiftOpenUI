@@ -32,7 +32,7 @@ Last updated: 2026-12-04
 | ForEach | Y | Y | Y | Y | Y | Y | Identifiable, keyPath, Range |
 | List | Y | Y | Y | Y | Y | Y | Content-based; no selection yet. Takes the space offered (Web: #149) |
 | ScrollView | Y | Y | Y | Y | Y | Y | Axis OptionSet; Web: CSS overflow |
-| ScrollViewReader | Y | Y | Y | Y | Y | - | ScrollViewProxy + .id() modifier; GTK: grab_focus; Win32: WM_VSCROLL; Web: scrollIntoView |
+| ScrollViewReader | Y | Y | Y | Y | Y | - | ScrollViewProxy + .id() modifier (global ID registry); GTK: grab_focus auto-scroll; Win32: WM_VSCROLL; Web: scrollIntoView |
 | LinearGradient | Y | Y | Y | ~ | Y | - | GTK4: CSS linear-gradient; Web: CSS, takes the space offered (#153); Win32: solid first-stop (D2D deferred) |
 | RadialGradient | Y | Y | Y | ~ | Y | - | GTK4: CSS radial-gradient; Web: CSS (radii ignored), takes the space offered (#153); Win32: solid first-stop |
 | AnyView | Y | Y | Y | Y | Y | Y | |
@@ -60,14 +60,14 @@ Last updated: 2026-12-04
 | DatePicker | Y | Y | Y | Y | Y | - | GTK: GtkCalendar; Win32: SysDateTimePick32; Web: date input |
 | GeometryReader | Y | Y | Y | Y | Y | - | GTK: map+tick; Win32: parent rect; Web: ResizeObserver (real size since #149) |
 | ViewThatFits | Y | Y | Y | Y | ~ | - | Batch A fallback on Web: initial-mount first-fit selection with fallback-to-last, but no resize reevaluation yet. GTK: GtkStack + tick-driven remeasurement; Win32: WM_SIZE remeasurement. |
-| Menu | Y | Y | Y | Y | Y | - | GTK: GMenu+PopoverMenu; Win32: TrackPopupMenu; Web: dropdown div |
+| Menu | Y | Y | Y | Y | Y | - | SwiftUI-shaped generic `Menu<Label,Content>`. GTK4: GtkMenuButton (view label) + popover (view items); Win32: native popup (TrackPopupMenu) built from the content views, text-only items; Web: button trigger + dropdown of the rendered items |
 | ConfirmationDialog | Y | Y | Y | Y | Y | - | GTK: vertical modal; Win32: MessageBoxW; Web: inline overlay |
 | Canvas | Y | Y | Y | ~ | Y | - | GTK: Cairo; Win32: D2D subset; Web: Canvas 2D API. `Canvas { context, size in }` takes the space offered on Web (#149); fill/stroke consume the path on every backend (Web: #150) |
 | Circle | Y | Y | Y | Y | Y | Y | Shape protocol + path(in:); GTK: Cairo; Win32: D2D; Web: SVG |
-| Rectangle | Y | Y | Y | Y | Y | Y | |
-| RoundedRectangle | Y | Y | Y | Y | Y | Y | cornerRadius + RoundedCornerStyle |
-| Capsule | Y | Y | Y | Y | Y | Y | |
-| Ellipse | Y | Y | Y | Y | Y | Y | |
+| Rectangle | Y | Y | Y | Y | Y | Y | GTK4: Cairo; Win32: D2D; Web: SVG |
+| RoundedRectangle | Y | Y | Y | Y | Y | Y | cornerRadius + RoundedCornerStyle; GTK4: Cairo; Win32: D2D; Web: SVG |
+| Capsule | Y | Y | Y | Y | Y | Y | GTK4: Cairo; Win32: D2D; Web: SVG |
+| Ellipse | Y | Y | Y | Y | Y | Y | GTK4: Cairo; Win32: D2D; Web: SVG |
 | Map | Y | - | - | - | - | - | No core type defined; needs external map library |
 
 ## Modifiers
@@ -85,7 +85,7 @@ Last updated: 2026-12-04
 | .opacity() | Y | Y | Y | Y | Y | Y | |
 | .offset() | Y | Y | Y | Y | Y | Y | CSS transform on GTK4 |
 | .scaleEffect() | Y | Y | Y | ~ | Y | Y | Win32: D2D surface only |
-| .animation() | Y | Y | Y | ~ | Y | Y | Win32: D2D only; Web: CSS transition with two-phase rebuild; Android: JSON node |
+| .animation() | Y | Y | Y | ~ | Y | Y | GTK4: CSS transitions + descriptors; Win32: D2D only; Web: CSS transition with two-phase rebuild; Android: JSON node |
 | .imageScale() | Y | Y | Y | ~ | - | - | Win32: no real image rendering |
 | .onTapGesture() | Y | Y | Y | Y | Y | Y | count parameter |
 | .onLongPressGesture() | Y | Y | Y | Y | Y | Y | minimumDuration |
@@ -97,16 +97,17 @@ Last updated: 2026-12-04
 | .navigationDestination() | Y | Y | Y | Y | Y | Y | Type-based registry |
 | .focused() | Y | Y | Y | Y | Y | Y | Web: DOM focus/blur + FocusState binding |
 | .modifier() | Y | Y | Y | Y | Y | Y | Custom ViewModifier |
-| withAnimation() | Y | Y | Y | Y | Y | ~ | Android: partial |
-| .clipShape() | Y | Y | Y | Y | Y | Y | GTK: CSS border-radius + overflow; Win32: SetWindowRgn; Web: CSS clip-path |
+| withAnimation() | Y | Y | Y | Y | Y | ~ | GTK4/Win32/Web: working; Android: partial |
+| .clipShape() | Y | Y | Y | Y | Y | Y | GTK: CSS border-radius + overflow; Win32: SetWindowRgn (path region fallback for custom shapes); Web: CSS clip-path. Custom shapes: GTK/Web rectangular fallback, Win32 sampled-path region |
 | .clipped() | Y | Y | Y | Y | Y | - | GTK/Web: overflow hidden; Win32: CreateRectRgn |
-| .hidden() | Y | Y | Y | Y | Y | - | GTK: wrapper with opacity 0 + interaction disabled; Win32: ShowWindow(SW_HIDE); Web: visibility hidden + pointer-events none |
+| .hidden() | Y | Y | Y | Y | Y | - | GTK: wrapper with opacity 0 + interaction disabled (layout preserved); Win32: ShowWindow(SW_HIDE) (layout preservation observed but not explicitly guaranteed); Web: visibility hidden + pointer-events none |
 | .blur() | Y | Y | Y | ~ | Y | - | GTK/Web: CSS filter blur; Win32: pass-through (known limitation) |
 | .cornerRadius() | Y | Y | Y | Y | Y | - | GTK/Web: CSS; Win32: SetWindowRgn rounded region |
 | .shadow() | Y | Y | Y | Y | Y | - | GTK/Web: CSS; Win32: layered shadow with alpha |
 | .lineLimit() | Y | Y | Y | Y | Y | - | GTK: GtkLabel wrap/lines; Win32: Static style + DrawTextW; Web: -webkit-line-clamp |
-| .truncationMode() | Y | Y | Y | ~ | Y | - | GTK: Pango ellipsize (all 3 modes); Win32: SS_ENDELLIPSIS/PATHELLIPSIS (head→tail fallback); Web: text-overflow (middle→tail fallback) |
-| .lineSpacing() | Y | Y | Y | ~ | Y | - | GTK/Web: CSS line-height; Win32: pass-through |
+| .truncationMode() | Y | Y | Y | ~ | Y | - | GTK: Pango ellipsize (all 3 modes); Win32: SS_ENDELLIPSIS/PATHELLIPSIS (head→tail fallback); Web: text-overflow ellipsis; `.middle` cuts single-line text in the middle (#130), multi-line text at the end |
+| .textSelection() | Y | Y | Y | ~ | ~ | ~ | GTK4: gtk_label_set_selectable on subtree labels; Win32/Web/Android: body pass-through (deferred) |
+| .lineSpacing() | Y | Y | Y | ~ | Y | - | GTK/Web: CSS line-height; Win32: pass-through (known limitation) |
 | .multilineTextAlignment() | Y | Y | Y | Y | Y | - | GTK: justify + xalign; Win32: SS_LEFT/CENTER/RIGHT; Web: text-align |
 | .rotationEffect() | Y | Y | Y | Y | Y | - | GTK/Web: CSS transform; Win32: D2D SetTransform |
 | .overlay() | Y | Y | Y | Y | Y | - | GTK: GtkOverlay; Win32: container; Web: absolute positioning |
@@ -122,23 +123,28 @@ Last updated: 2026-12-04
 | .toggleStyle() | Y | Y | Y | Y | Y | - | Environment-based: automatic, checkbox, switch. GTK: GtkSwitch |
 | .textFieldStyle() | Y | Y | Y | Y | Y | - | Environment-based: automatic, plain, roundedBorder |
 | .onChange() | Y | Y | Y | Y | Y | - | Render-pass counter-keyed value tracking |
-| .contextMenu() | Y | Y | Y | Y | Y | - | GTK: GtkPopoverMenu; Win32: TrackPopupMenu; Web: CSS overlay (submenus omitted) |
+| .contextMenu() | Y | Y | Y | Y | Y | - | GTK: GtkPopoverMenu (right-click); Win32: TrackPopupMenu (WM_RBUTTONUP); Web: CSS overlay (contextmenu event, submenus omitted) |
+| .menuStyle() | Y | Y | Y | Y | ~ | ~ | `.automatic`/`.borderlessButton` environment value; GTK4: menu-button has-frame; Win32: read by the menu trigger |
 | .popover() | Y | Y | Y | Y | Y | - | GTK: GtkPopover; Win32: popup window; Web: absolute overlay (dismiss listener leaks on non-click dismiss paths) |
-| .position() | Y | Y | Y | Y | Y | - | GTK: GtkFixed; Win32: SetWindowPos; Web: CSS absolute |
-| .layoutPriority() | Y | Y | Y | Y | Y | - | API surface only — layout engine integration deferred |
-| .fixedSize() | Y | Y | Y | Y | Y | - | GTK: size_request; Win32: pass-through; Web: flex-shrink 0 |
+| .fullScreenCover() | Y | Y | Y | Y | Y | - | GTK4: fullscreen modal window; Win32: WS_POPUP + WS_EX_TOPMOST + Escape hook; Web: fixed overlay. Android: no renderer |
+| .position() | Y | Y | Y | Y | Y | - | GTK: GtkFixed; Win32: SetWindowPos; Web: CSS absolute positioning |
+| .layoutPriority() | Y | Y | Y | Y | Y | - | Value stored; GTK4/Win32/Web: layout engine integration deferred. Android: a row that doesn't fit shrinks lower priorities first (#252) |
+| .fixedSize() | Y | Y | Y | Y | Y | - | GTK: size_request; Win32: pass-through; Web: flex-shrink 0; Android: a row keeps the child at its ideal width (#252) |
 | .id() | Y | Y | Y | Y | Y | - | Global ID registry for ScrollViewReader |
 | .tag() | Y | Y | Y | Y | Y | - | Thread-local tag propagation for selection controls |
-| .onSubmit() | Y | Y | Y | Y | Y | - | Environment-based SubmitAction; TextField + SecureField wired |
-| .bold() | Y | Y | Y | Y | Y | - | GTK4/Web: CSS; Win32: LOGFONTW |
-| .italic() | Y | Y | Y | Y | Y | - | GTK4/Web: CSS; Win32: LOGFONTW |
-| .fontWeight() | Y | Y | Y | Y | Y | - | GTK4/Web: CSS 100-900; Win32: LOGFONTW |
-| .underline() | Y | Y | Y | Y | Y | - | GTK4: Pango; Web: CSS; Win32: LOGFONTW |
-| .strikethrough() | Y | Y | Y | Y | Y | - | GTK4: Pango; Web: CSS; Win32: LOGFONTW |
-| .textCase() | Y | Y | Y | ~ | Y | - | GTK4: string transform; Web: CSS text-transform; Win32: pass-through |
+| .onSubmit() | Y | Y | Y | Y | Y | - | Environment-based SubmitAction. GTK4: activate signal; Win32: VK_RETURN subclass; Web: keydown Enter. TextField + SecureField wired, TextEditor excluded |
+| .onExitCommand() | Y | Y | Y | ~ | ~ | ~ | GTK4: Escape via the window KeyboardShortcutRegistry; Win32/Web/Android: body pass-through (deferred) |
+| .accessibilityLabel() | Y | Y | Y | ~ | ~ | ~ | GTK4: GTK_ACCESSIBLE_PROPERTY_LABEL (a value change forces a rebuild via the `.widgetProperty` descriptor); Win32/Web/Android: body pass-through (deferred) |
+| .accessibilityIdentifier() | Y | Y | ~ | ~ | ~ | ~ | Pass-through on every backend; no automation-id wiring yet |
+| .bold() | Y | Y | Y | Y | Y | - | GTK4/Web: CSS font-weight bold; Win32: LOGFONTW FW_BOLD |
+| .italic() | Y | Y | Y | Y | Y | - | GTK4/Web: CSS font-style italic; Win32: LOGFONTW lfItalic |
+| .fontWeight() | Y | Y | Y | Y | Y | - | GTK4/Web: CSS font-weight 100-900; Win32: LOGFONTW lfWeight |
+| .underline() | Y | Y | Y | Y | Y | - | GTK4: Pango underline; Web: CSS underline; Win32: LOGFONTW lfUnderline |
+| .strikethrough() | Y | Y | Y | Y | Y | - | GTK4: Pango strikethrough; Web: CSS line-through; Win32: LOGFONTW lfStrikeOut |
+| .textCase() | Y | Y | Y | ~ | Y | - | GTK4: string transform (markup no-op); Web: CSS text-transform; Win32: pass-through |
 | .aspectRatio() | Y | Y | Y | Y | Y | - | GTK4/Web: CSS aspect-ratio + object-fit; Win32: SetWindowPos |
-| .scaledToFit() | Y | Y | Y | Y | Y | - | Convenience for aspectRatio(nil, .fit) |
-| .scaledToFill() | Y | Y | Y | Y | Y | - | Convenience for aspectRatio(nil, .fill) |
+| .scaledToFit() | Y | Y | Y | Y | Y | - | Convenience for .aspectRatio(nil, contentMode: .fit) |
+| .scaledToFill() | Y | Y | Y | Y | Y | - | Convenience for .aspectRatio(nil, contentMode: .fill) |
 | .pickerStyle() | Y | Y | Y | Y | Y | - | .automatic (select), .segmented (button row), .palette (alias) |
 | .navigationSplitViewColumnWidth() | Y | Y | Y | Y | Y | - | min/ideal/max; Web: pass-through (consumed by NavigationSplitView) |
 | .ignoresSafeArea() | Y | Y | Y | ~ | ~ | - | GTK: passthrough; Win32/Web: passthrough pending safe-area model |
@@ -187,7 +193,7 @@ Last updated: 2026-12-04
 |---------|---------|-------------|-------|
 | App protocol | Y | Y | |
 | Scene protocol | Y | Y | |
-| Window | Y | Y | Single-instance identified scene; GTK4 + Win32 support `openWindow(id:)` |
+| Window | Y | Y | Single-instance identified scene; GTK4 + Win32 render it and support openWindow(id:) (`OpenWindowAction`) |
 | WindowGroup | Y | Y | Title + content. Centers its root view on each axis where the view doesn't expand (Win32; GTK4 #137; Web #147) |
 | @SceneBuilder | Y | Y | Two-scene overload (TupleScene). Web shows the first WindowGroup; a `Window(id:)` isn't shown at launch, a second WindowGroup is skipped with a warning (#152) |
 | @ViewBuilder | Y | Y | Up to 12 children |
@@ -200,8 +206,8 @@ Last updated: 2026-12-04
 | Settings | Y | - | macOS only in SwiftUI |
 | Commands / menus | Y | Y | GTK4: GtkPopoverMenuBar; Win32: HMENU. M2.1 |
 | @FocusedValue / .focusedValue() | Y | Y | Active-window-scoped state. GTK4 + Win32. M2.1 |
-| .keyboardShortcut() | Y | Y | Window-scoped registry. GTK4: GtkEventControllerKey; Win32: ACCEL. M1 |
-| .dropDestination(for:) | Y | Y | URL payloads. GTK4: GtkDropTarget; Win32: OLE IDropTarget. M3 |
+| .keyboardShortcut() | Y | Y | KeyEquivalent + EventModifiers + window-scoped registry. GTK4: GtkEventControllerKey; Win32: ACCEL. M1 |
+| .dropDestination(for:) | Y | Y | URL payloads only. GTK4: GtkDropTarget (GDK_TYPE_FILE_LIST); Win32: OLE IDropTarget. M3 |
 | Image(systemName:) | Y | ~ | macOS: native SF Symbols via SwiftUI. GTK4: bundled Material Symbols font loads process-locally (M-Symbols-1, packaging only); SF→Material name mapping phased (M-Symbols-3). Win32 and Web (#164) use the same font and map; unmapped names draw `help_outline`. Android packaging deferred. See `docs/architecture/icon-symbols.md` |
 | Image(material:) | N/A (SwiftOpenUI-specific) | ~ | Direct Material Symbols name rendering on non-macOS. API shipped; GTK4 renders glyphs via Pango + SwiftOpenUISymbols font. Win32 and Web (#164) render glyphs with the same font; Android renders a text placeholder. macOS renders placeholder — use `Image(systemName:)` instead. M-Symbols-2 |
 | Image(decoded:) | - (use SwiftUI `Image(decorative: cgImage)`) | ~ | In-memory pixel buffer (rgba8/bgra8, straight + premultiplied variants), for runtime-rendered content (PDF pages, generated bitmaps). **GTK4: implemented + runtime-verified** (GdkMemoryTexture → GtkPicture; honors `.resizable()`). Win32/Web: API present but **placeholder glyph** pending a platform pass (Win32: WIC/DIB bitmap; Web: `<canvas>` + ImageData). macOS: not bridged (real SwiftUI has its own CGImage init). |
@@ -223,11 +229,13 @@ Last updated: 2026-12-04
 
 ## Summary
 
-| Category | SwiftUI Total | Core Implemented | GTK4 | Win32 | Coverage |
-|----------|--------------|-----------------|------|-------|----------|
-| Views | 45 | 44 | 44 | 43 | ~98% |
-| Modifiers | 40 | 38 | 38 | 38 | ~95% |
-| State & Data | 14 | 11 | 11 | 11 | ~79% |
+Counts of `Y` per table above (a `~` doesn't count); "Rows" is the number of features each table lists, not all of SwiftUI.
+
+| Category | Rows | Core Implemented | GTK4 | Win32 | Coverage |
+|----------|------|-----------------|------|-------|----------|
+| Views | 53 | 52 | 52 | 48 | 98% |
+| Modifiers | 76 | 74 | 70 | 57 | 97% |
+| State & Data | 14 | 10 | 10 | 10 | 71% |
 | Navigation | 8 | 7 | 7 | 7 | 88% |
-| App structure | 10 | 6 | 6 | 6 | 60% |
-| Layout system | 9 | 7 | 7 | 7 | ~78% |
+| App structure | 20 | 10 | 10 | 10 | 50% |
+| Layout system | 9 | 7 | 7 | 7 | 78% |
