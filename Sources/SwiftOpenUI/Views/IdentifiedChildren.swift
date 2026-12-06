@@ -10,6 +10,10 @@ public func identifiedChildren(of view: any View) -> [(path: ViewPath, view: any
     if let provider = view as? any _IdentifiedChildrenProvider {
         return provider._identifiedChildren
     }
+    // A distributable modifier over a list: its modified elements (#5).
+    if view is any _DistributableModifierView, let elements = listElements(of: view) {
+        return elements
+    }
     guard let multi = view as? any MultiChildView else { return [] }
     return multi.children.enumerated().map { (ViewPath([.child($0.offset)]), $0.element) }
 }
@@ -23,8 +27,8 @@ public protocol _IdentifiedChildrenProvider {
 /// the branch component.
 private func branchChildren(_ view: any View, branch: Int) -> [(path: ViewPath, view: any View)] {
     let prefix = ViewPath([.branch(branch)])
-    guard view is any TransparentMultiChildView else { return [(prefix, view)] }
-    return identifiedChildren(of: view).map { (prefix + $0.path, $0.view) }
+    guard let elements = listElements(of: view) else { return [(prefix, view)] }
+    return elements.map { (prefix + $0.path, $0.view) }
 }
 
 extension ViewList: _IdentifiedChildrenProvider {
@@ -69,6 +73,9 @@ extension Group: _IdentifiedChildrenProvider {
     public var _identifiedChildren: [(path: ViewPath, view: any View)] {
         if content is any MultiChildView {
             return identifiedChildren(of: content)
+        }
+        if let elements = listElements(of: content) {
+            return elements
         }
         return [(ViewPath([.child(0)]), content)]
     }

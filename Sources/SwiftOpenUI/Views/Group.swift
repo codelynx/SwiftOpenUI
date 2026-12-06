@@ -16,6 +16,10 @@ public struct Group<Content: View>: View, TransparentMultiChildView {
         if let multi = content as? MultiChildView {
             return multi.children
         }
+        // A modifier over a list applies to each element (#5).
+        if let elements = listElements(of: content) {
+            return elements.map(\.view)
+        }
         return [content]
     }
 }

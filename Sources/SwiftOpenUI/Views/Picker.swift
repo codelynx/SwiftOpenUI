@@ -145,6 +145,13 @@ private func walkForTagsRecursive(
         }
         return
     }
+    // A modifier over a list of tagged options (#5).
+    if isDistributedList(view), let elements = listElements(of: view) {
+        for element in elements {
+            walkForTagsRecursive(element.view, into: &result)
+        }
+        return
+    }
     // Unhandled view shape — silently skip. The empty-options case
     // already has defensive handling in the renderer.
 }
