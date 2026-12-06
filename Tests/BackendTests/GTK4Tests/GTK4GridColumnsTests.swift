@@ -82,8 +82,8 @@ final class GTK4GridColumnsTests: XCTestCase {
             GridRow { Text("y"); Text("z") }
         }) { grid in
             let cells = try cellBounds(grid, count: 4)
-            // Core's default spacing: 0.
-            assertColumns(cells, columns: 2, rows: 2, spacing: 0)
+            // Core's default spacing: 8, as in SwiftUI.
+            assertColumns(cells, columns: 2, rows: 2, spacing: 8)
             XCTAssertLessThan(cells[0].width, cells[1].width)
             XCTAssertGreaterThan(cells[2].y, cells[0].y, "second GridRow isn't a second row")
         }

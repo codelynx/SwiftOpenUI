@@ -65,6 +65,14 @@ final class Phase4ViewTests: XCTestCase {
             GridRow { Text("x"); Text("longer label") }
         }
         XCTAssertTrue(grid.useExplicitRows)
+        // The default spacing, as in SwiftUI.
+        XCTAssertEqual(grid.hSpacing, 8)
+        XCTAssertEqual(grid.vSpacing, 8)
+    }
+
+    /// Explicit 0 stays 0; only a left-out spacing takes the default.
+    func testGridExplicitZeroSpacing() {
+        let grid = Grid(horizontalSpacing: 0, verticalSpacing: 0) { GridRow { Text("a") } }
         XCTAssertEqual(grid.hSpacing, 0)
         XCTAssertEqual(grid.vSpacing, 0)
     }
