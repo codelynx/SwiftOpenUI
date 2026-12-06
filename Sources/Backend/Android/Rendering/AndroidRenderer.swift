@@ -493,10 +493,6 @@ extension PaddedView: AndroidRenderable {
     }
 }
 
-/// `.layoutPriority(_:)`: the content's node, marked with its priority. A
-/// row lays it out (ComposeRenderHost's RenderSwiftRow): a lower priority
-/// shrinks first when the row doesn't fit (#248). The node keeps its type,
-/// so a stack of text and buttons keeps the Swift-side layout.
 // MARK: - Grid (#256)
 
 /// A GridRow, whatever its content, so a Grid can tell a single GridRow (one
@@ -562,6 +558,10 @@ extension GridCellSpanView: AndroidRenderable {
     }
 }
 
+/// `.layoutPriority(_:)`: the content's node, marked with its priority. A
+/// row lays it out (ComposeRenderHost's RenderSwiftRow): a lower priority
+/// shrinks first when the row doesn't fit (#248). The node keeps its type,
+/// so a stack of text and buttons keeps the Swift-side layout.
 extension LayoutPriorityView: AndroidRenderable {
     public func androidCreateNode() -> RenderNode {
         let node = androidRenderView(content)
