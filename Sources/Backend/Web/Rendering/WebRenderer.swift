@@ -4514,15 +4514,22 @@ func webTabPanelCSS(active: Bool) -> String {
 let webSplitDetailCSS = "flex: 1; overflow: auto; " + webRootContainerCSS
 
 extension Grid: WebRenderable {
+    /// The grid container's style. Both modes size each column by its widest
+    /// cell: an explicit-row grid has as many columns as its widest row, an
+    /// auto-wrap grid the `columns` it was given.
+    var webStyle: String {
+        let count = useExplicitRows ? webGridColumnCount(rows: flattenChildren(content)) : columns
+        return webGridStyle(columns: count, hSpacing: hSpacing, vSpacing: vSpacing)
+    }
+
     public func webCreateElement() -> JSValue {
         let div = document.createElement("div")
 
         if useExplicitRows {
             let children = flattenChildren(content)
-            div.style = .string(webExplicitGridStyle(
-                columns: webGridColumnCount(rows: children), hSpacing: hSpacing, vSpacing: vSpacing))
+            div.style = .string(webStyle)
 
-            // Second pass: render each row's children as grid cells. Each
+            // Render each row's children as grid cells. Each
             // row and cell at its own path, so same-type cells don't share
             // an identity (RFC #37). The rows are flattened, so the path is
             // positional.
@@ -4547,9 +4554,9 @@ extension Grid: WebRenderable {
                 }
             }
         } else {
-            // Auto-wrap mode (SwiftOpenUI's `Grid(columns:)`, not a SwiftUI
-            // API): equal columns, as before.
-            div.style = .string("display: grid; grid-template-columns: repeat(\(columns), 1fr); gap: \(vSpacing)px \(hSpacing)px;")
+            // Auto-wrap mode (SwiftOpenUI's `Grid(columns:)`): each column as
+            // wide as its widest cell, as core's computeGridLayout sizes it.
+            div.style = .string(webStyle)
             webRenderChildren(content) { child in
                 _ = div.appendChild(child)
             }
@@ -4573,12 +4580,12 @@ func webGridColumnCount(rows: [any View]) -> Int {
     return maxCols
 }
 
-/// The style of an explicit-row Grid, as SwiftUI lays one out (#250): each
-/// column as wide as its widest cell (`auto` tracks, which a spanning cell
-/// widens only when it doesn't fit, sharing the extra across its columns),
-/// packed at the start rather than stretched to fill, and each cell centered
-/// in its column and row.
-func webExplicitGridStyle(columns: Int, hSpacing: Int, vSpacing: Int) -> String {
+/// The style of a Grid, explicit-row or auto-wrap, as SwiftUI and core's
+/// computeGridLayout lay one out (#250): each column as wide as its widest
+/// cell (`auto` tracks, which a spanning cell widens only when it doesn't
+/// fit, sharing the extra across its columns), packed at the start rather
+/// than stretched to fill, and each cell centered in its column and row.
+func webGridStyle(columns: Int, hSpacing: Int, vSpacing: Int) -> String {
     "display: grid; grid-template-columns: repeat(\(columns), auto); justify-content: start; "
         + "justify-items: center; align-items: center; gap: \(vSpacing)px \(hSpacing)px;"
 }
