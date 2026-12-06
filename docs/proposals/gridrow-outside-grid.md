@@ -1,6 +1,6 @@
 # Proposal: A GridRow Outside a Grid Acts Like a Group
 
-> **Status: Accepted (coordinator), for issue #261, rule 2.** Rule 1 (a Grid
+> **Status: Implemented, for issue #261, rule 2:** core and Win32 #268, GTK4 #269; Android and Web already behaved this way. Rule 1 (a Grid
 > child that isn't a GridRow spans every column) is done on every backend:
 > Android #260, Win32 #262, Web #264, GTK4 #265.
 
