@@ -6830,7 +6830,7 @@ extension LazyHStack: WinRenderable {
 /// A rendered grid cell: its HWND, column span, and natural size.
 private struct GridCellInfo {
     let hwnd: HWND
-    let span: Int
+    var span: Int
     let naturalWidth: Int32
     let naturalHeight: Int32
 }
@@ -6931,12 +6931,26 @@ extension Grid: WinRenderable {
             //         and measure natural column widths
             var allRowCells: [[GridCellInfo]] = []
             var maxLogicalCols = 0
+            // Rows that are one view spanning every column: in an explicit-row
+            // grid, a child that isn't a GridRow (a Divider, say), as in
+            // SwiftUI. It's one cell, even if it has children of its own.
+            var fullWidthRows: [Int] = []
 
             for child in rowChildren {
-                let cells = extractGridCells(from: child, in: childContext)
-                let logicalCols = cells.reduce(0) { $0 + $1.span }
-                maxLogicalCols = max(maxLogicalCols, logicalCols)
+                let isFullWidth = useExplicitRows
+                    && !String(describing: type(of: child)).hasPrefix("GridRow<")
+                let cells = extractGridCells(from: isFullWidth ? ViewList([child]) : child,
+                                             in: childContext)
+                if isFullWidth {
+                    fullWidthRows.append(allRowCells.count)
+                } else {
+                    maxLogicalCols = max(maxLogicalCols, cells.reduce(0) { $0 + $1.span })
+                }
                 allRowCells.append(cells)
+            }
+            maxLogicalCols = max(maxLogicalCols, 1)
+            for row in fullWidthRows {
+                for i in allRowCells[row].indices { allRowCells[row][i].span = maxLogicalCols }
             }
 
             // Pass 2: Compute the natural width for each logical column
