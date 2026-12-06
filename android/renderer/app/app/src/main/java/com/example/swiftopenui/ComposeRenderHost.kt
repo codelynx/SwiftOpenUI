@@ -164,6 +164,9 @@ object ComposeRenderHost {
                 "vstack" -> RenderVStack(node, props, children, onNewJson)
                 "hstack" -> RenderHStack(node, props, children, onNewJson)
                 "zstack" -> RenderZStack(children, onNewJson)
+                "grid" -> RenderGrid(props, children, onNewJson)
+                // A GridRow outside a Grid is a Group, as in SwiftUI (#256).
+                "gridrow" -> RenderContainer(children, onNewJson)
                 "scrollview" -> RenderScrollView(props, children, onNewJson)
                 "list" -> RenderList(children, onNewJson)
                 "progressview" -> RenderProgressView(props)
@@ -751,6 +754,77 @@ object ComposeRenderHost {
                     }
                     placeable.place(x, y)
                     x += placeable.width + spacingPx
+                }
+            }
+        }
+    }
+
+    /**
+     * A Grid (#256): rows of cells, each column as wide as its widest
+     * single-column cell ([gridColumns]), each row as tall as its tallest
+     * cell, cells centered in their area, the grid as wide as its columns.
+     * A child that isn't a "gridrow" is a row of one cell spanning the grid.
+     * A grid wider than its space isn't shrunk: it's cut at the right edge.
+     */
+    @Composable
+    private fun RenderGrid(props: JSONObject, children: JSONArray, onNewJson: (String) -> Unit) {
+        val hSpacing = props.optInt("hSpacing", 0)
+        val vSpacing = props.optInt("vSpacing", 0)
+        val rowNodes = (0 until children.length()).map { children.getJSONObject(it) }
+            .filter { !isModalType(it.optString("type", "")) }
+        // Each row's cells, with their spans.
+        val rows: List<List<Pair<JSONObject, Int>>> = rowNodes.map { row ->
+            if (row.optString("type") == "gridrow") {
+                val cells = row.optJSONArray("children") ?: JSONArray()
+                (0 until cells.length()).map { cells.getJSONObject(it) }
+                    .filter { !isModalType(it.optString("type", "")) }
+                    .map { cell ->
+                        val span = cell.optJSONObject("props")?.optString("gridColumns", "1")?.toIntOrNull() ?: 1
+                        cell to span.coerceAtLeast(1)
+                    }
+            } else {
+                listOf(row to SPAN_ALL)
+            }
+        }
+        val cells = rows.flatten()
+
+        Layout(content = { for ((cell, _) in cells) RenderNode(cell, onNewJson) }) { measurables, constraints ->
+            val hPx = hSpacing.dp.roundToPx()
+            val vPx = vSpacing.dp.roundToPx()
+            val maxHeight = if (constraints.hasBoundedHeight) constraints.maxHeight else Constraints.Infinity
+            var k = 0
+            val specs = rows.map { row ->
+                row.map { (_, span) -> GridCellSpec(measurables[k++].maxIntrinsicWidth(maxHeight), span) }
+            }
+            val columns = gridColumns(specs, hPx)
+
+            // Measure each cell in its area: its column, or the columns it spans.
+            k = 0
+            val measured = specs.map { row ->
+                var column = 0
+                row.map { spec ->
+                    val span = spec.columns(columns.count)
+                    val areaWidth = columns.spanWidth(column, span)
+                    val placeable = measurables[k++].measure(Constraints(0, areaWidth, 0, maxHeight))
+                    val placed = Triple(placeable, column, areaWidth)
+                    column += span
+                    placed
+                }
+            }
+            val rowHeights = measured.map { row -> row.maxOfOrNull { it.first.height } ?: 0 }
+            val totalHeight = rowHeights.sum() + vPx * (rowHeights.size - 1).coerceAtLeast(0)
+            val width = columns.totalWidth.coerceIn(constraints.minWidth, constraints.maxWidth)
+            val height = totalHeight.coerceIn(constraints.minHeight, constraints.maxHeight)
+            layout(width, height) {
+                var y = 0
+                measured.forEachIndexed { r, row ->
+                    for ((placeable, column, areaWidth) in row) {
+                        placeable.place(
+                            columns.x(column) + (areaWidth - placeable.width) / 2,
+                            y + (rowHeights[r] - placeable.height) / 2
+                        )
+                    }
+                    y += rowHeights[r] + vPx
                 }
             }
         }

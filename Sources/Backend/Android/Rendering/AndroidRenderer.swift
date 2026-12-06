@@ -497,6 +497,71 @@ extension PaddedView: AndroidRenderable {
 /// row lays it out (ComposeRenderHost's RenderSwiftRow): a lower priority
 /// shrinks first when the row doesn't fit (#248). The node keeps its type,
 /// so a stack of text and buttons keeps the Swift-side layout.
+// MARK: - Grid (#256)
+
+/// A GridRow, whatever its content, so a Grid can tell a single GridRow (one
+/// row) from its other content: GridRow is a MultiChildView, and rendering
+/// its children would split it into one row per cell.
+protocol AndroidGridRowMarker {}
+extension GridRow: AndroidGridRowMarker {}
+
+/// Nodes with their "group" nodes (a ForEach, a modified list) replaced by
+/// their children, so each element is one row or cell.
+func androidFlattenGroups(_ nodes: [RenderNode]) -> [RenderNode] {
+    nodes.flatMap { $0.type == "group" ? androidFlattenGroups($0.children) : [$0] }
+}
+
+/// A Grid is a "grid" node of "gridrow" nodes, each a row of cells. Compose
+/// sizes and places the cells (it knows the width; Swift doesn't): each
+/// column as wide as its widest single-column cell, each row as tall as its
+/// tallest, as core's computeExplicitGridLayout does.
+///
+/// - Explicit rows (`Grid { GridRow { … } }`): each GridRow is a row. Any
+///   other child is a row of its own, one cell spanning the grid.
+/// - Auto-wrap (`Grid(columns:)`): Swift groups the cells into rows of
+///   `columns` (fewer when there are fewer cells, as in computeGridLayout),
+///   so Compose lays out both modes the same way.
+extension Grid: AndroidRenderable {
+    public func androidCreateNode() -> RenderNode {
+        let node = RenderNode(type: "grid")
+        node.props["hSpacing"] = "\(hSpacing)"
+        node.props["vSpacing"] = "\(vSpacing)"
+        if useExplicitRows {
+            node.children = content is AndroidGridRowMarker
+                ? [androidRenderView(content)]
+                : androidFlattenGroups(androidRenderChildren(content))
+        } else {
+            let cells = androidFlattenGroups(androidRenderChildren(content))
+            let perRow = max(1, min(columns, cells.count))
+            node.children = stride(from: 0, to: cells.count, by: perRow).map { start in
+                let row = RenderNode(type: "gridrow")
+                row.children = Array(cells[start..<min(start + perRow, cells.count)])
+                return row
+            }
+        }
+        return node
+    }
+}
+
+/// A row of cells, each at its own path. Outside a Grid, Compose draws it as
+/// a Group, as SwiftUI does.
+extension GridRow: AndroidRenderable {
+    public func androidCreateNode() -> RenderNode {
+        let node = RenderNode(type: "gridrow")
+        node.children = androidFlattenGroups(androidRenderChildren(content))
+        return node
+    }
+}
+
+/// `.gridCellColumns(k)`: the content's node, marked with its span.
+extension GridCellSpanView: AndroidRenderable {
+    public func androidCreateNode() -> RenderNode {
+        let node = androidRenderView(content)
+        node.props["gridColumns"] = "\(gridColumnSpan)"
+        return node
+    }
+}
+
 extension LayoutPriorityView: AndroidRenderable {
     public func androidCreateNode() -> RenderNode {
         let node = androidRenderView(content)
