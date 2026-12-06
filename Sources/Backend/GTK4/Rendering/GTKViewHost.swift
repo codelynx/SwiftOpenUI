@@ -703,11 +703,9 @@ public class GTKViewHost: AnyViewHost, DependencyTrackingHost {
         let currentAnimation = getCurrentAnimation()
         defer { lock.unlock() }
         guard isContainerAlive else { return }
-        // Defer rebuild while interactive (e.g. slider drag)
-        if interactiveUpdateDepth > 0 {
-            rebuildDeferredDuringInteraction = true
-            return
-        }
+        // Scheduled even during an interaction (an IME composition, a drop
+        // hover): `rebuild()` applies what it can in place and defers only
+        // a full rebuild, as on Win32.
         if let currentAnimation {
             pendingAnimation = currentAnimation
         }
@@ -1011,6 +1009,23 @@ public class GTKViewHost: AnyViewHost, DependencyTrackingHost {
            inputsUnchanged(snapshot: snapshot) {
             return
         }
+
+        // A full rebuild would destroy the widget being interacted with (a
+        // text input composing, #249): defer it to the end of the
+        // interaction, keeping what this one asked for, so the deferred
+        // rebuild re-runs body under observation tracking and isn't skipped
+        // as "inputs unchanged".
+        lock.lock()
+        if interactiveUpdateDepth > 0 {
+            rebuildDeferredDuringInteraction = true
+            if fromObservation { observationDidFire = true }
+            if forceFull { fullRebuildRequested = true }
+            if pendingAnimation == nil { pendingAnimation = animation }
+            if !shouldRestoreFocus { suppressFocusRestoreOnce = true }
+            lock.unlock()
+            return
+        }
+        lock.unlock()
 
         g_object_ref(gpointer(container))
         defer { g_object_unref(gpointer(container)) }
@@ -1343,6 +1358,9 @@ private func findFocusedEditable(in widget: UnsafeMutablePointer<GtkWidget>, ind
 private func restoreFocusInfo(_ info: FocusInfo, in widget: UnsafeMutablePointer<GtkWidget>, suppressFocus: Bool = false) {
     var index = 0
     if let target = findNthEditable(in: widget, targetIndex: info.editableIndex, index: &index) {
+        // A composing input was kept across the rebuild (#249); moving its
+        // cursor or focus could commit or cancel the composition.
+        if gtkIsComposing(target) { return }
         if !suppressFocus {
             gtk_widget_grab_focus(target)
         }
