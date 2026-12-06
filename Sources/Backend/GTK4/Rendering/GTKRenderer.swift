@@ -350,6 +350,7 @@ extension TextField: GTKRenderable {
             )
         }
 
+        gtkInstallIMECompositionGuard(on: entry)
         gtkApplyEnabledState(to: entry)
         return opaqueFromWidget(entry)
     }
@@ -4111,6 +4112,7 @@ extension SecureField: GTKRenderable {
             )
         }
 
+        gtkInstallIMECompositionGuard(on: entry)
         gtkApplyEnabledState(to: entry)
         return opaqueFromWidget(entry)
     }
@@ -4164,6 +4166,7 @@ extension TextEditor: GTKRenderable {
         gtk_widget_set_vexpand(scrolled, 1)
         gtk_widget_set_hexpand(scrolled, 1)
 
+        gtkInstallIMECompositionGuard(on: textView)
         gtkApplyEnabledState(to: textView)
         return opaqueFromWidget(scrolled)
     }
@@ -6972,6 +6975,7 @@ extension SearchableView: GTKRenderable, GTKDescribable {
             g_object_set_property_string(entry, "placeholder-text", prompt)
         }
         gtk_box_append(boxPtr, entry)
+        gtkInstallIMECompositionGuard(on: entry)
 
         if !text.wrappedValue.isEmpty {
             gtk_swift_editable_set_text(entry, text.wrappedValue)
