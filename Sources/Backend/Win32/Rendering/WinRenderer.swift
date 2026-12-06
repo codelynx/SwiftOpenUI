@@ -9490,7 +9490,8 @@ private let tapGestureProc: SUBCLASSPROC = { (hwnd, uMsg, wParam, lParam, uIdSub
 // --- Long press gesture ---
 
 private let longPressSubclassID: UINT_PTR = 61
-private let longPressTimerID: UINT_PTR = 9001
+/// Internal for tests: they deliver the timer directly (#251).
+let longPressTimerID: UINT_PTR = 9001
 
 extension LongPressGestureView: WinRenderable {
     public func winCreateWidget(in context: RenderContext) -> HWND? {
