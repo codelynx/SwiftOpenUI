@@ -85,4 +85,54 @@ final class WebGridColumnsTests: XCTestCase {
         XCTAssertTrue(Grid(columns: 3, spacing: 4) { Text("a") }.webStyle.contains("gap: 4px 4px;"))
         XCTAssertTrue(Grid(columns: 3, spacing: 0) { Text("a") }.webStyle.contains("gap: 0px 0px;"))
     }
+
+    // #261: in an explicit-row Grid, a child that isn't a GridRow is one cell
+    // spanning every column, as in SwiftUI. It was split into cells (an
+    // HStack) and counted as a row, or put in column 0 (a Divider).
+
+    /// The handoff's snippet: an HStack between two GridRows doesn't add
+    /// columns: the grid has the GridRows' 2.
+    func testFullWidthChildDoesNotChangeTheColumnCount() {
+        let grid = Grid(horizontalSpacing: 4, verticalSpacing: 4) {
+            GridRow { Text("a"); Text("longer label") }
+            HStack(spacing: 0) { Text("p"); Text("q"); Text("r") }
+            GridRow { Text("b"); Text("c") }
+        }
+        XCTAssertEqual(webGridColumnCount(rows: rows(of: grid)), 2)
+        XCTAssertEqual(grid.webStyle, webGridStyle(columns: 2, hSpacing: 4, vSpacing: 4))
+    }
+
+    /// The HStack is one element spanning every column, p and q in it: it
+    /// isn't split into cells; a GridRow is.
+    func testHStackIsOneCellSpanningEveryColumn() {
+        let grid = Grid {
+            GridRow { Text("a"); Text("longer label") }
+            HStack(spacing: 0) { Text("p"); Text("q") }
+        }
+        let children = rows(of: grid)
+        XCTAssertEqual(webGridRowCells(children[0])?.count, 2)
+        XCTAssertNil(webGridRowCells(children[1]))
+        XCTAssertEqual(webGridFullWidthColumn, "1 / -1")
+    }
+
+    /// A Divider between rows the same way.
+    func testDividerSpansEveryColumn() {
+        let grid = Grid {
+            GridRow { Text("a"); Text("b"); Text("c") }
+            Divider()
+            GridRow { Text("d"); Text("e"); Text("f") }
+        }
+        let children = rows(of: grid)
+        XCTAssertNil(webGridRowCells(children[1]))
+        XCTAssertEqual(webGridColumnCount(rows: children), 3)
+    }
+
+    /// A grid with only full-width children has 1 column.
+    func testOnlyFullWidthChildrenMakeOneColumn() {
+        let grid = Grid {
+            HStack { Text("p"); Text("q"); Text("r") }
+            Divider()
+        }
+        XCTAssertEqual(webGridColumnCount(rows: rows(of: grid)), 1)
+    }
 }
