@@ -1,7 +1,7 @@
 # Proposal: Modifiers on Multi-View Content Apply to Each Child
 
-> **Status: Draft (coordinator), for issue #5.** Core design and backend
-> contract. Backend sections are filled in by each platform's PR.
+> **Status: Accepted (coordinator), for issue #5.** Core: `fix/core-modifier-distribution`.
+> Backend sections are filled in by each platform's PR.
 
 ## Problem
 
@@ -113,7 +113,19 @@ statement. They switch to `listElements(of:)`:
   (a modified list inside an `if` branch).
 
 A container whose content is a single modifier over a list (the #5 snippet:
-one statement, so the builder returns it as is) then sees its elements.
+one statement, so the builder returns it as is) then sees its elements in
+its core `.children`.
+
+`identifiedChildren(of:)` also returns a modified list's elements, and
+`isDistributedList(_:)` says whether a view is a distributable modifier
+over list content.
+
+**What the core change alone fixes on screen:** the builder splices a
+modified list among other statements, so `VStack { Text("head");
+ForEach…border() }` renders per element on every backend with no backend
+change. A single-statement container doesn't: backends lay out a stack by
+walking its `content` themselves (`gtkRenderChildren`, `winRenderChildren`,
+…), not through the core `.children`. That's the backend step below.
 
 ### 4. Backend contract
 
@@ -128,7 +140,10 @@ because each element is an ordinary single-view `BorderView`, `PaddingView`, …
    `ScrollView`'s content, a `NavigationStack` root).
 2. **Backend-side child enumeration**: every place a backend reads
    `content as? MultiChildView` / `is MultiChildView` directly instead of
-   the core container's `.children`. These include GTK4 `GTKRenderer.swift`
+   the core container's `.children`. The main one is each backend's
+   render-children function. Its `view is MultiChildView` guard must also
+   admit `isDistributedList(view)`. `identifiedChildren(of:)` then returns
+   the elements. These include GTK4 `GTKRenderer.swift`
    ~881, ~960, ~1068, ~4948, and the flatten helper ~5411. Each place calls
    `listElements(of:)`. Each backend PR lists the sites it changed.
 3. **Descriptors / narrow paths:** a modified list now describes as N
