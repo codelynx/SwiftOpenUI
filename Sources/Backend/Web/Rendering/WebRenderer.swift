@@ -116,6 +116,12 @@ let document = JSObject.global.document
 
 /// Render any SwiftOpenUI View into a DOM element.
 public func webRenderView<V: View>(_ view: V) -> JSValue {
+    // A modifier over list content (`ForEach { … }.border()`) is its
+    // modified elements, laid out as a bare ForEach is (#5).
+    if isDistributedList(view) {
+        return webRenderDistributedList(view)
+    }
+
     // Primitive views with known DOM rendering
     if let renderable = view as? WebRenderable {
         return renderable.webCreateElement()
@@ -136,7 +142,9 @@ public func webRenderChildren<V: View>(_ view: V, _ body: (JSValue) -> Void) {
         multi.webForEachChild(body)
         return
     }
-    if view is MultiChildView {
+    // A modifier over list content contributes its modified elements, each
+    // at the element's path (#5).
+    if view is MultiChildView || isDistributedList(view) {
         // Each child inside its path, so its identity survives an `if`
         // above it showing or hiding (#173).
         for child in identifiedChildren(of: view) {
@@ -145,6 +153,15 @@ public func webRenderChildren<V: View>(_ view: V, _ body: (JSValue) -> Void) {
         return
     }
     body(webRenderView(view))
+}
+
+/// A modifier over list content rendered on its own, not as a container's
+/// child: its modified elements in a plain div, as a bare `ForEach`
+/// renders (#5).
+private func webRenderDistributedList<V: View>(_ view: V) -> JSValue {
+    let div = document.createElement("div")
+    webRenderChildren(view) { _ = div.appendChild($0) }
+    return div
 }
 
 /// Render an existential (any View).
@@ -158,7 +175,23 @@ public func flattenChildren<V: View>(_ view: V) -> [any View] {
     if let multi = view as? any TransparentMultiChildView {
         return multi.children
     }
+    // A modifier over list content: its modified elements (#5).
+    if isDistributedList(view), let elements = listElements(of: view) {
+        return elements.map(\.view)
+    }
     return [view]
+}
+
+/// The descriptors of a container's children: each element of list
+/// content, a modified list's included (#5), else the one view.
+func webDescribeChildren<V: View>(_ content: V) -> [WebDescriptorNode] {
+    if let multi = content as? MultiChildView {
+        return multi.children.map(webDescribeAnyView)
+    }
+    if isDistributedList(content), let elements = listElements(of: content) {
+        return elements.map { webDescribeAnyView($0.view) }
+    }
+    return [webDescribeView(content)]
 }
 
 // MARK: - Primitive view extensions
@@ -2408,12 +2441,7 @@ extension VStack: WebRenderable, WebDescribable {
     }
 
     public func webDescribeNode() -> WebDescriptorNode {
-        let childDescs: [WebDescriptorNode]
-        if let multi = content as? MultiChildView {
-            childDescs = multi.children.map(webDescribeAnyView)
-        } else {
-            childDescs = [webDescribeView(content)]
-        }
+        let childDescs = webDescribeChildren(content)
         return WebDescriptorNode(
             kind: .vStack, typeName: "VStack",
             props: .vStack(WebVStackDescriptor(
@@ -2452,12 +2480,7 @@ extension HStack: WebRenderable, WebDescribable {
     }
 
     public func webDescribeNode() -> WebDescriptorNode {
-        let childDescs: [WebDescriptorNode]
-        if let multi = content as? MultiChildView {
-            childDescs = multi.children.map(webDescribeAnyView)
-        } else {
-            childDescs = [webDescribeView(content)]
-        }
+        let childDescs = webDescribeChildren(content)
         return WebDescriptorNode(
             kind: .hStack, typeName: "HStack",
             props: .hStack(WebHStackDescriptor(
@@ -2497,12 +2520,7 @@ extension ZStack: WebRenderable, WebDescribable {
     }
 
     public func webDescribeNode() -> WebDescriptorNode {
-        let childDescs: [WebDescriptorNode]
-        if let multi = content as? MultiChildView {
-            childDescs = multi.children.map(webDescribeAnyView)
-        } else {
-            childDescs = [webDescribeView(content)]
-        }
+        let childDescs = webDescribeChildren(content)
         return WebDescriptorNode(
             kind: .zStack, typeName: "ZStack",
             props: .zStack(WebZStackDescriptor(
@@ -3115,7 +3133,7 @@ extension ScrollView: WebRenderable {
         // sit in an implicit stack, as in SwiftUI: a VStack, or an HStack in
         // a horizontal-only ScrollView. A VStack or HStack is kept as is.
         let child: JSValue
-        if content is any TransparentMultiChildView {
+        if content is any TransparentMultiChildView || isDistributedList(content) {
             let stack = document.createElement("div")
             let direction = axes == .horizontal ? "row" : "column"
             stack.style = .string("display: flex; flex-direction: \(direction); gap: \(resolveStackSpacing(-1))px; align-items: center;")

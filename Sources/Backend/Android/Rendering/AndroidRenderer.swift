@@ -87,6 +87,15 @@ public func androidRenderView<V: View>(_ view: V) -> RenderNode {
     let nodeId = androidPushChild(typeTag: String(typeTag))
     defer { androidPopChild() }
 
+    // A modifier over list content (`ForEach { … }.border()`) is its
+    // modified elements, as a group node, the way a bare ForEach renders (#5).
+    if isDistributedList(view) {
+        let node = RenderNode(type: "group")
+        node.id = nodeId
+        node.children = androidRenderChildren(view)
+        return node
+    }
+
     if let renderable = view as? AndroidRenderable {
         let node = renderable.androidCreateNode()
         if node.id == 0 { node.id = nodeId }
@@ -136,7 +145,9 @@ public func androidRenderChildren<V: View>(_ view: V) -> [RenderNode] {
     if let multi = view as? AndroidMultiChildRenderable {
         return multi.androidRenderChildren()
     }
-    if view is MultiChildView {
+    // A modifier over list content contributes its modified elements, each
+    // at the element's path (#5).
+    if view is MultiChildView || isDistributedList(view) {
         return identifiedChildren(of: view).map { child in
             withViewPath(child.path) { androidRenderAnyView(child.view) }
         }
