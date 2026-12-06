@@ -289,6 +289,7 @@ extension SwiftOpenUI.TextField: WebRenderable {
         }
         input.style = .string(fieldCSS)
         if disabled { input.disabled = .boolean(true) }
+        webInstallIMECompositionGuard(on: input)
 
         // Wire text changes back through Binding<String>
         let binding = text
@@ -3168,6 +3169,7 @@ extension SecureField: WebRenderable {
         let disabled = webIsDisabled()
         input.style = .string("padding: 6px 8px; font-size: 16px; width: 100%; box-sizing: border-box; opacity: \(disabled ? 0.4 : 1.0);")
         if disabled { input.disabled = .boolean(true) }
+        webInstallIMECompositionGuard(on: input)
 
         let binding = text
         let handler = webMakeClosure { _ in
@@ -3203,6 +3205,7 @@ extension TextEditor: WebRenderable {
         let disabled = webIsDisabled()
         textarea.style = .string("padding: 6px 8px; font-size: 16px; width: 100%; min-height: 80px; box-sizing: border-box; resize: vertical; opacity: \(disabled ? 0.4 : 1.0);")
         if disabled { textarea.disabled = .boolean(true) }
+        webInstallIMECompositionGuard(on: textarea)
 
         let binding = text
         let handler = webMakeClosure { _ in
@@ -4158,6 +4161,7 @@ extension SearchableView: WebRenderable, WebDescribable {
         input.placeholder = .string(prompt)
         input.value = .string(text.wrappedValue)
         input.style = "padding: 6px 8px; font-size: 14px; width: 100%; box-sizing: border-box;"
+        webInstallIMECompositionGuard(on: input)
 
         // Honor isPresented: hide search field when dismissed
         if searchDismissed {
