@@ -2,9 +2,10 @@ import XCTest
 @testable import SwiftOpenUI
 @testable import BackendWeb
 
-// Follow-up to #250: an explicit-row Grid's columns are each as wide as their
-// widest cell, as in SwiftUI. On Web that's `auto` column tracks (they were
-// `1fr`, all equal). The DOM isn't available on macOS, so these check the
+// Follow-up to #250: a Grid's columns are each as wide as their widest cell,
+// as in SwiftUI and core's computeGridLayout, in both the explicit-row and the
+// auto-wrap `Grid(columns:)` mode. On Web that's `auto` column tracks (they
+// were `1fr`, all equal). The DOM isn't available on macOS, so these check the
 // column count and the style; the column widths are measured in Chrome.
 
 final class WebGridColumnsTests: XCTestCase {
@@ -42,12 +43,46 @@ final class WebGridColumnsTests: XCTestCase {
     /// (`1fr`); the grid doesn't stretch its columns to fill; cells are
     /// centered; the spacing is kept.
     func testColumnsAreSizedByTheirCells() {
-        let style = webExplicitGridStyle(columns: 2, hSpacing: 12, vSpacing: 6)
+        let style = webGridStyle(columns: 2, hSpacing: 12, vSpacing: 6)
         XCTAssertTrue(style.contains("grid-template-columns: repeat(2, auto);"), style)
         XCTAssertFalse(style.contains("1fr"), style)
         XCTAssertTrue(style.contains("justify-content: start;"), style)
         XCTAssertTrue(style.contains("justify-items: center;"), style)
         XCTAssertTrue(style.contains("align-items: center;"), style)
         XCTAssertTrue(style.contains("gap: 6px 12px;"), style)
+    }
+
+    /// An explicit-row grid's style: columns from its widest row, sized by
+    /// their cells, with the default spacing (8, #257).
+    func testExplicitRowGridStyle() {
+        let grid = Grid {
+            GridRow { Text("x"); Text("longer label") }
+            GridRow { Text("y"); Text("z") }
+        }
+        XCTAssertEqual(grid.webStyle, webGridStyle(columns: 2, hSpacing: 8, vSpacing: 8))
+    }
+
+    /// The auto-wrap `Grid(columns:)` sizes each column by its widest cell
+    /// too (it was `repeat(n, 1fr)`), with the given column count.
+    func testAutoWrapGridColumnsAreSizedByTheirCells() {
+        let grid = Grid(columns: 2) {
+            Text("a"); Text("much longer text")
+            Text("long text here"); Text("b")
+        }
+        XCTAssertFalse(grid.useExplicitRows)
+        XCTAssertEqual(grid.columns, 2)
+        let style = grid.webStyle
+        XCTAssertTrue(style.contains("grid-template-columns: repeat(2, auto);"), style)
+        XCTAssertFalse(style.contains("1fr"), style)
+        XCTAssertTrue(style.contains("justify-content: start;"), style)
+        XCTAssertTrue(style.contains("justify-items: center;"), style)
+        XCTAssertTrue(style.contains("align-items: center;"), style)
+        XCTAssertTrue(style.contains("gap: 0px 0px;"), style)  // Grid(columns:)'s default is 0
+    }
+
+    /// The spacing given to an auto-wrap grid is kept, 0 included.
+    func testAutoWrapGridKeepsItsSpacing() {
+        XCTAssertTrue(Grid(columns: 3, spacing: 4) { Text("a") }.webStyle.contains("gap: 4px 4px;"))
+        XCTAssertTrue(Grid(columns: 3, spacing: 0) { Text("a") }.webStyle.contains("gap: 0px 0px;"))
     }
 }
