@@ -350,8 +350,8 @@ public func computeGridLayout(
     )
 }
 
-/// Resolve shared SwiftUI-like explicit-row grid sizing and child placement
-/// using homogeneous columns with optional column spans.
+/// Resolve shared SwiftUI-like explicit-row grid sizing and child placement:
+/// each column as wide as its widest cell, with optional column spans.
 public func computeExplicitGridLayout(
     rows: [[(subview: LayoutSubview, columnSpan: Int)]],
     context: some LayoutMeasureContext,
@@ -374,8 +374,13 @@ public func computeExplicitGridLayout(
     )
 }
 
-/// Resolve shared SwiftUI-like explicit-row grid sizing and child placement
-/// using homogeneous columns with optional column spans.
+/// Resolve SwiftUI's explicit-row grid sizing and child placement.
+///
+/// As in SwiftUI, each column is as wide as its widest single-column cell,
+/// and each row as tall as its tallest cell. A cell spanning several columns
+/// widens them, sharing the extra equally, only when they're narrower than
+/// it together. (Columns used to be homogeneous: every column as wide as the
+/// widest cell in the grid.)
 public func computeExplicitGridLayout(
     rows: [[(size: ViewSize, columnSpan: Int)]],
     hSpacing: Double = 0,
@@ -392,19 +397,45 @@ public func computeExplicitGridLayout(
         1,
         normalizedRows.map { row in row.reduce(0) { $0 + $1.columnSpan } }.max() ?? 1
     )
-    let baseColumnWidth = normalizedRows
-        .flatMap { row in
-            row.map { cell in
-                let span = max(1, cell.columnSpan)
-                return (cell.size.width - (Double(span - 1) * hSpacing)) / Double(span)
+    // Single-column cells first: each column takes its widest one.
+    var columnWidths = [Double](repeating: 0, count: columnCount)
+    for row in normalizedRows {
+        var column = 0
+        for cell in row {
+            if cell.columnSpan == 1 {
+                columnWidths[column] = max(columnWidths[column], cell.size.width)
             }
+            column += cell.columnSpan
         }
-        .max() ?? 0
+    }
+    // Then spanning cells: widen their columns equally if they're short.
+    for row in normalizedRows {
+        var column = 0
+        for cell in row {
+            if cell.columnSpan > 1 {
+                let spanned = column..<min(columnCount, column + cell.columnSpan)
+                let current = spanned.reduce(0) { $0 + columnWidths[$1] }
+                    + Double(spanned.count - 1) * hSpacing
+                if cell.size.width > current {
+                    let extra = (cell.size.width - current) / Double(spanned.count)
+                    for index in spanned { columnWidths[index] += extra }
+                }
+            }
+            column += cell.columnSpan
+        }
+    }
+    func columnX(_ column: Int) -> Double {
+        columnWidths.prefix(column).reduce(0, +) + Double(column) * hSpacing
+    }
+    func spanWidth(_ column: Int, _ span: Int) -> Double {
+        let spanned = column..<min(columnCount, column + span)
+        return spanned.reduce(0) { $0 + columnWidths[$1] } + Double(max(0, spanned.count - 1)) * hSpacing
+    }
 
     let rowHeights = normalizedRows.map { row in
         row.map { $0.size.height }.max() ?? 0
     }
-    let containerWidth = (Double(columnCount) * baseColumnWidth) + (Double(columnCount - 1) * hSpacing)
+    let containerWidth = columnWidths.reduce(0, +) + (Double(columnCount - 1) * hSpacing)
     let containerHeight = rowHeights.reduce(0, +) + (Double(max(0, rowHeights.count - 1)) * vSpacing)
 
     var placements: [LayoutPlacement] = []
@@ -412,8 +443,8 @@ public func computeExplicitGridLayout(
     for (rowIndex, row) in normalizedRows.enumerated() {
         var column = 0
         for cell in row {
-            let x = (Double(column) * baseColumnWidth) + (Double(column) * hSpacing)
-            let width = (Double(cell.columnSpan) * baseColumnWidth) + (Double(cell.columnSpan - 1) * hSpacing)
+            let x = columnX(column)
+            let width = spanWidth(column, cell.columnSpan)
             placements.append(
                 LayoutPlacement(
                     origin: ViewPoint(x: x, y: y),

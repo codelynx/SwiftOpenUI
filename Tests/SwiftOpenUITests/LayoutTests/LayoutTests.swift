@@ -398,7 +398,9 @@ final class LayoutTests: XCTestCase {
         XCTAssertEqual(result.childPlacements[2].origin, ViewPoint(x: 0, y: 16))
     }
 
-    func testComputeExplicitGridLayoutUsesHomogeneousColumnsAndSpans() {
+    /// Columns 20, 20, 20 from the single-column cells; the 55-wide span
+    /// over the first two (44 with spacing) widens each by 5.5.
+    func testComputeExplicitGridLayoutWidensColumnsForSpans() {
         let result = computeExplicitGridLayout(
             rows: [
                 [
@@ -415,13 +417,46 @@ final class LayoutTests: XCTestCase {
             vSpacing: 5
         )
 
-        XCTAssertEqual(result.containerSize, ViewSize(width: 84.5, height: 27))
+        XCTAssertEqual(result.containerSize, ViewSize(width: 79, height: 27))
         XCTAssertEqual(result.childPlacements[0].origin, ViewPoint(x: 0, y: 0))
         XCTAssertEqual(result.childPlacements[0].size, ViewSize(width: 55, height: 10))
+        XCTAssertEqual(result.childPlacements[1].size, ViewSize(width: 20, height: 10))
         XCTAssertEqual(result.childPlacements[1].origin, ViewPoint(x: 59, y: 0))
         XCTAssertEqual(result.childPlacements[2].origin, ViewPoint(x: 0, y: 15))
         XCTAssertEqual(result.childPlacements[3].origin, ViewPoint(x: 29.5, y: 15))
         XCTAssertEqual(result.childPlacements[4].origin, ViewPoint(x: 59, y: 15))
+    }
+
+    /// As in SwiftUI, each column is as wide as its widest cell, not as wide
+    /// as the widest cell in the grid.
+    func testComputeExplicitGridLayoutSizesEachColumnByItsWidestCell() {
+        let result = computeExplicitGridLayout(
+            rows: [
+                [(size: ViewSize(width: 10, height: 18), columnSpan: 1),
+                 (size: ViewSize(width: 60, height: 18), columnSpan: 1)],
+                [(size: ViewSize(width: 20, height: 18), columnSpan: 1),
+                 (size: ViewSize(width: 5, height: 18), columnSpan: 1)],
+            ],
+            hSpacing: 8
+        )
+        XCTAssertEqual(result.containerSize, ViewSize(width: 88, height: 36))
+        XCTAssertEqual(result.childPlacements.map(\.origin.x), [0, 28, 0, 28])
+        XCTAssertEqual(result.childPlacements.map(\.size.width), [20, 60, 20, 60])
+    }
+
+    /// A span that already fits its columns doesn't widen them.
+    func testComputeExplicitGridLayoutFittingSpanKeepsColumns() {
+        let result = computeExplicitGridLayout(
+            rows: [
+                [(size: ViewSize(width: 30, height: 10), columnSpan: 2)],
+                [(size: ViewSize(width: 25, height: 10), columnSpan: 1),
+                 (size: ViewSize(width: 25, height: 10), columnSpan: 1)],
+            ],
+            hSpacing: 0
+        )
+        XCTAssertEqual(result.containerSize.width, 50)
+        XCTAssertEqual(result.childPlacements[0].size.width, 50)
+        XCTAssertEqual(result.childPlacements.map(\.origin.x), [0, 0, 25])
     }
 
     func testComputeExplicitGridLayoutMeasuresSubviewsThroughContext() {
@@ -478,7 +513,7 @@ final class LayoutTests: XCTestCase {
             measuredProposals,
             [.unspecified, .unspecified, .unspecified, .unspecified, .unspecified]
         )
-        XCTAssertEqual(result.containerSize, ViewSize(width: 84.5, height: 27))
+        XCTAssertEqual(result.containerSize, ViewSize(width: 79, height: 27))
         XCTAssertEqual(result.childPlacements[0].size, ViewSize(width: 55, height: 10))
         XCTAssertEqual(result.childPlacements[4].origin, ViewPoint(x: 59, y: 15))
     }

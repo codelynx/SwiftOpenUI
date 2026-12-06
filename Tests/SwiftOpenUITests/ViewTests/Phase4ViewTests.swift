@@ -58,6 +58,17 @@ final class Phase4ViewTests: XCTestCase {
         XCTAssertTrue(grid.useExplicitRows)
     }
 
+    /// SwiftUI's bare `Grid { GridRow … }` compiles (it was ambiguous with
+    /// the auto-wrap initializer) and is the explicit-row grid.
+    func testBareGridIsExplicitRows() {
+        let grid = Grid {
+            GridRow { Text("x"); Text("longer label") }
+        }
+        XCTAssertTrue(grid.useExplicitRows)
+        XCTAssertEqual(grid.hSpacing, 0)
+        XCTAssertEqual(grid.vSpacing, 0)
+    }
+
     func testGridExplicitRowsPreserveGridRowBoundaries() {
         let grid = Grid(horizontalSpacing: 4, verticalSpacing: 8) {
             GridRow { Text("A"); Text("B") }

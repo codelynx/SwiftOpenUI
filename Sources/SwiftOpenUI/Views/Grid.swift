@@ -12,8 +12,10 @@ public struct Grid<Content: View>: View {
     public let content: Content
     public let useExplicitRows: Bool
 
-    /// Auto-wrap initializer.
-    public init(columns: Int = 2, spacing: Int = 0, @ViewBuilder content: () -> Content) {
+    /// Auto-wrap initializer (SwiftOpenUI only). `columns` has no default,
+    /// so a bare `Grid { GridRow { … } }` is SwiftUI's explicit-row grid,
+    /// not ambiguous between the two.
+    public init(columns: Int, spacing: Int = 0, @ViewBuilder content: () -> Content) {
         self.columns = max(1, columns)
         self.hSpacing = max(0, spacing)
         self.vSpacing = max(0, spacing)
@@ -21,7 +23,7 @@ public struct Grid<Content: View>: View {
         self.useExplicitRows = false
     }
 
-    /// Explicit row initializer — use with GridRow children.
+    /// Explicit row initializer, as in SwiftUI: use with GridRow children.
     public init(horizontalSpacing: Int = 0, verticalSpacing: Int = 0, @ViewBuilder content: () -> Content) {
         self.columns = 0
         self.hSpacing = max(0, horizontalSpacing)
