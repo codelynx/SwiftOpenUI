@@ -1,0 +1,27 @@
+# Checks that the implementation tracker matches its generator's output.
+# The tracker (docs/api/implementation-tracker/) is generated from the parity
+# matrix and the sources; hand edits drifted from the matrix before (#271).
+# To fix a failure, edit docs/architecture/swiftui-parity-matrix.md (not the
+# tracker), run `python3 tools/build_feature_tracker.py`, and commit both.
+name: Docs (tracker)
+
+on:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  tracker:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Regenerate the implementation tracker
+        run: python3 tools/build_feature_tracker.py
+
+      - name: Fail if the tracker is out of date
+        run: |
+          if ! git diff --exit-code -- docs/api/implementation-tracker; then
+            echo "::error::The implementation tracker is out of date. Edit docs/architecture/swiftui-parity-matrix.md, run python3 tools/build_feature_tracker.py, and commit the result."
+            exit 1
+          fi

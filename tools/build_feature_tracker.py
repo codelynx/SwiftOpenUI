@@ -298,7 +298,9 @@ def extract_public_surface() -> tuple[
         r"public func\s+([A-Za-z_][A-Za-z0-9_]*)\s*(?:<[^>]+>)?\s*\("
     )
 
-    for path in SOURCE_ROOT.rglob("*.swift"):
+    # Sorted by path text, so the output (which file is a feature's
+    # evidence) is the same on every OS and file system; CI checks it.
+    for path in sorted(SOURCE_ROOT.rglob("*.swift"), key=lambda p: p.relative_to(ROOT).as_posix()):
         rel = path.relative_to(ROOT).as_posix()
         text = path.read_text(encoding="utf-8")
 
