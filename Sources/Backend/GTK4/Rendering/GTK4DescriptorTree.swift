@@ -619,6 +619,18 @@ public func gtkDescribeCapturingCanvasPayloads(
 
 /// Build a GTK4-local descriptor tree without creating widgets.
 public func gtkDescribeView<V: View>(_ view: V) -> GTK4DescriptorNode {
+    // A modifier over list content describes as its modified elements, as
+    // it renders (#5): a plain list of them, before the modifier's own
+    // description.
+    if isDistributedList(view) {
+        var node = GTK4DescriptorNode(
+            kind: .composite,
+            typeName: String(describing: type(of: view)),
+            children: identifiedChildren(of: view).map { gtkDescribeAnyView($0.view) }
+        )
+        node.isComplete = node.children.allSatisfy(\.isComplete)
+        return node
+    }
     if let describable = view as? GTKDescribable {
         return describable.gtkDescribeNode()
     }

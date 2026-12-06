@@ -83,6 +83,14 @@ func gtkAppendChildrenPropagatingExpand(
 
 /// Render any SwiftOpenUI View into a GTK widget pointer.
 public func gtkRenderView<V: View>(_ view: V) -> OpaquePointer {
+    // A modifier over list content (`ForEach { … }.border()`) is its
+    // modified elements, laid out as a bare list is, not one modifier
+    // around the list (#5). Before the GTKRenderable check: the modifier
+    // views render themselves.
+    if isDistributedList(view) {
+        return gtkRenderChildrenInVerticalBox(view)
+    }
+
     // Primitive views with known GTK rendering
     if let renderable = view as? GTKRenderable {
         return renderable.gtkCreateWidget()
@@ -92,12 +100,7 @@ public func gtkRenderView<V: View>(_ view: V) -> OpaquePointer {
     // into a vertical box.  This must come before the reactive/body checks
     // because these types have Body = Never.
     if view is MultiChildView {
-        let box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0)!
-        gtkAppendChildrenPropagatingExpand(
-            to: box,
-            widgets: gtkRenderChildren(view).map(widgetFromOpaque)
-        )
-        return opaqueFromWidget(box)
+        return gtkRenderChildrenInVerticalBox(view)
     }
 
     // Composite view with reactive state — wrap in GTKViewHost
@@ -109,12 +112,25 @@ public func gtkRenderView<V: View>(_ view: V) -> OpaquePointer {
     return gtkRenderView(view.body)
 }
 
+/// List content on its own (not as a container's child): its children in
+/// a vertical box.
+private func gtkRenderChildrenInVerticalBox<V: View>(_ view: V) -> OpaquePointer {
+    let box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0)!
+    gtkAppendChildrenPropagatingExpand(
+        to: box,
+        widgets: gtkRenderChildren(view).map(widgetFromOpaque)
+    )
+    return opaqueFromWidget(box)
+}
+
 /// Render children from a view.
 public func gtkRenderChildren<V: View>(_ view: V) -> [OpaquePointer] {
     if let multi = view as? GTKMultiChildRenderable {
         return multi.gtkRenderChildren()
     }
-    if view is MultiChildView {
+    // A modifier over list content contributes its modified elements, each
+    // at the element's path (#5).
+    if view is MultiChildView || isDistributedList(view) {
         // Each child inside its path, so its identity survives an `if`
         // above it showing or hiding (#173).
         return identifiedChildren(of: view).map { child in
@@ -878,7 +894,10 @@ extension DropDestinationView: GTKRenderable {
 extension VStack: GTKRenderable, GTKDescribable {
     public func gtkDescribeNode() -> GTK4DescriptorNode {
         let childDescs: [GTK4DescriptorNode]
-        if let multi = content as? MultiChildView {
+        if isDistributedList(content) {
+            // Its modified elements, as it renders (#5).
+            childDescs = identifiedChildren(of: content).map { gtkDescribeAnyView($0.view) }
+        } else if let multi = content as? MultiChildView {
             childDescs = multi.children.map(gtkDescribeAnyView)
         } else {
             childDescs = [gtkDescribeView(content)]
@@ -957,7 +976,10 @@ private func gtkRenderFallbackVStack(
 extension HStack: GTKRenderable, GTKDescribable {
     public func gtkDescribeNode() -> GTK4DescriptorNode {
         let childDescs: [GTK4DescriptorNode]
-        if let multi = content as? MultiChildView {
+        if isDistributedList(content) {
+            // Its modified elements, as it renders (#5).
+            childDescs = identifiedChildren(of: content).map { gtkDescribeAnyView($0.view) }
+        } else if let multi = content as? MultiChildView {
             childDescs = multi.children.map(gtkDescribeAnyView)
         } else {
             childDescs = [gtkDescribeView(content)]
@@ -1065,7 +1087,10 @@ private func gtkRenderFallbackHStack(
 extension ZStack: GTKRenderable, GTKDescribable {
     public func gtkDescribeNode() -> GTK4DescriptorNode {
         let childDescs: [GTK4DescriptorNode]
-        if let multi = content as? MultiChildView {
+        if isDistributedList(content) {
+            // Its modified elements, as it renders (#5).
+            childDescs = identifiedChildren(of: content).map { gtkDescribeAnyView($0.view) }
+        } else if let multi = content as? MultiChildView {
             childDescs = multi.children.map(gtkDescribeAnyView)
         } else {
             childDescs = [gtkDescribeView(content)]
@@ -4919,7 +4944,12 @@ let gtkLazyListRowThreshold = 200
 /// list renders it) and its builder.
 struct GTKListRow {
     let path: ViewPath
-    let build: () -> OpaquePointer
+    /// The row's view: not built until the row is.
+    let view: () -> any View
+    var build: () -> OpaquePointer {
+        let view = self.view
+        return { gtkRenderAnyView(view()) }
+    }
 }
 
 /// Content that can hand `List` one builder per row without building them.
@@ -4932,7 +4962,7 @@ extension ForEach: GTKListRowSource {
         let content = self.content
         let id = self.id
         return data.map { item in
-            GTKListRow(path: ViewPath([.element(AnyHashable(item[keyPath: id]))])) { gtkRenderView(content(item)) }
+            GTKListRow(path: ViewPath([.element(AnyHashable(item[keyPath: id]))])) { content(item) }
         }
     }
 }
@@ -4948,10 +4978,20 @@ func gtkListRowBuilders<V: View>(_ view: V) -> [GTKListRow] {
     if view is any TransparentMultiChildView, view is any MultiChildView {
         return identifiedChildren(of: view).flatMap { child in
             func builders<C: View>(_ c: C) -> [GTKListRow] { gtkListRowBuilders(c) }
-            return builders(child.view).map { GTKListRow(path: child.path + $0.path, build: $0.build) }
+            return builders(child.view).map { GTKListRow(path: child.path + $0.path, view: $0.view) }
         }
     }
-    return [GTKListRow(path: .root) { gtkRenderView(view) }]
+    // A modifier over list content: one modified row per element, at the
+    // element's path, each still built only when shown (#5). Over a single
+    // view this gives the view itself, as one row.
+    if let modifier = view as? any _DistributableModifierView {
+        func builders<C: View>(_ c: C) -> [GTKListRow] { gtkListRowBuilders(c) }
+        return builders(modifier._distributableContent).map { row in
+            let element = row.view
+            return GTKListRow(path: row.path) { modifier._applied(to: element()) }
+        }
+    }
+    return [GTKListRow(path: .root) { view }]
 }
 
 /// The path of each lazy stack or grid item below its container, as an
@@ -5420,6 +5460,10 @@ private func gtkFlattenChildren(_ view: any View) -> [any View] {
     }
     if let multi = view as? MultiChildView {
         return multi.children.flatMap { gtkFlattenChildren($0) }
+    }
+    // A modifier over list content: its modified elements (#5).
+    if isDistributedList(view), let elements = listElements(of: view) {
+        return elements.flatMap { gtkFlattenChildren($0.view) }
     }
     return [view]
 }
