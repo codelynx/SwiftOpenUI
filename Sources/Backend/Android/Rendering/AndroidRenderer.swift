@@ -493,6 +493,30 @@ extension PaddedView: AndroidRenderable {
     }
 }
 
+/// `.layoutPriority(_:)`: the content's node, marked with its priority. A
+/// row lays it out (ComposeRenderHost's RenderSwiftRow): a lower priority
+/// shrinks first when the row doesn't fit (#248). The node keeps its type,
+/// so a stack of text and buttons keeps the Swift-side layout.
+extension LayoutPriorityView: AndroidRenderable {
+    public func androidCreateNode() -> RenderNode {
+        let node = androidRenderView(content)
+        node.props["layoutPriority"] = "\(priority)"
+        return node
+    }
+}
+
+/// `.fixedSize(horizontal:vertical:)`: the content's node, marked with the
+/// fixed axes ("h", "v" or "hv"). A row keeps a horizontally fixed child at
+/// its ideal width (#248).
+extension FixedSizeView: AndroidRenderable {
+    public func androidCreateNode() -> RenderNode {
+        let node = androidRenderView(content)
+        let axes = (horizontal ? "h" : "") + (vertical ? "v" : "")
+        if !axes.isEmpty { node.props["fixedSize"] = axes }
+        return node
+    }
+}
+
 extension FrameView: AndroidRenderable {
     public func androidCreateNode() -> RenderNode {
         let node = RenderNode(type: "frame")
