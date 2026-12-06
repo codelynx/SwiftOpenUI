@@ -40,6 +40,32 @@ public func listElements(of view: any View) -> [(path: ViewPath, view: any View)
     return nil
 }
 
+/// A `GridRow`, whatever its content. Grids collect their rows by this, and
+/// a stack sees through a GridRow that isn't in a Grid (#261).
+public protocol _GridRowMarker {}
+extension GridRow: _GridRowMarker {}
+
+/// Whether `view` is a `GridRow`.
+public func isGridRow(_ view: any View) -> Bool {
+    view is any _GridRowMarker
+}
+
+/// The views a STACK lays out for `view`: a `GridRow`'s cells, each at its
+/// own path, since outside a Grid a GridRow acts like a Group, as in
+/// SwiftUI (#261); else list content's elements (`listElements`); else nil.
+///
+/// GridRow isn't `TransparentMultiChildView`: ViewBuilder splices list
+/// content when it builds a block, and it would splice a Grid's rows into
+/// loose cells (docs/proposals/gridrow-outside-grid.md). So stacks call this
+/// at render time, and Grid renderers, which collect their rows themselves,
+/// never do.
+public func stackElements(of view: any View) -> [(path: ViewPath, view: any View)]? {
+    if isGridRow(view) {
+        return identifiedChildren(of: view)
+    }
+    return listElements(of: view)
+}
+
 /// Whether `view` is a distributable modifier over list content: a view
 /// that a backend must lay out as its elements, not render as one view.
 public func isDistributedList(_ view: any View) -> Bool {

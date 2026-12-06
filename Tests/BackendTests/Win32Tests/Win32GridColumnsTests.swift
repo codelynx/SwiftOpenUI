@@ -153,4 +153,40 @@ final class Win32GridColumnsTests: XCTestCase {
         GetWindowRect(hstack, &r)
         XCTAssertEqual(r.right, longer.right, "the row doesn't span every column")
     }
+
+    // MARK: A GridRow outside a Grid acts like a Group (#261)
+
+    func testGridRowInVStackStacksItsCells() throws {
+        let root = try XCTUnwrap(winRenderView(VStack(spacing: 4) {
+            Text("top")
+            GridRow { Text("a"); Text("b") }
+        }, in: testContext()))
+        let top = try frame(of: "top", in: root)
+        let a = try frame(of: "a", in: root)
+        let b = try frame(of: "b", in: root)
+        XCTAssertGreaterThan(a.top, top.top)
+        XCTAssertGreaterThan(b.top, a.top, "the GridRow's cells sit side by side")
+    }
+
+    func testGridRowInHStackSitsInTheRow() throws {
+        let root = try XCTUnwrap(winRenderView(HStack(spacing: 12) {
+            Text("x")
+            GridRow { Text("a"); Text("b") }
+        }, in: testContext()))
+        let x = try frame(of: "x", in: root)
+        let a = try frame(of: "a", in: root)
+        let b = try frame(of: "b", in: root)
+        XCTAssertGreaterThanOrEqual(a.left, x.right)
+        XCTAssertGreaterThanOrEqual(b.left, a.right)
+        // The HStack's spacing applies between the cells: they're its children.
+        XCTAssertEqual(b.left - a.right, a.left - x.right)
+    }
+
+    func testGridRowOnItsOwnIsAGroup() throws {
+        let root = try XCTUnwrap(winRenderView(GridRow { Text("a"); Text("b") }, in: testContext()))
+        let a = try frame(of: "a", in: root)
+        let b = try frame(of: "b", in: root)
+        XCTAssertGreaterThan(b.top, a.top)
+        XCTAssertEqual(b.left, a.left)
+    }
 }
