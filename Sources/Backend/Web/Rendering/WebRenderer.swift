@@ -4518,27 +4518,9 @@ extension Grid: WebRenderable {
         let div = document.createElement("div")
 
         if useExplicitRows {
-            // Explicit rows: detect max column count from GridRow children
-            var maxCols = 1
-
-            // First pass: find the widest row
             let children = flattenChildren(content)
-            for child in children {
-                if let gridRow = child as? (any MultiChildView) {
-                    let rowChildren = gridRow.children
-                    var cols = 0
-                    for rc in rowChildren {
-                        if let span = rc as? GridCellSpanProvider {
-                            cols += span.gridColumnSpan
-                        } else {
-                            cols += 1
-                        }
-                    }
-                    maxCols = max(maxCols, cols)
-                }
-            }
-
-            div.style = .string("display: grid; grid-template-columns: repeat(\(maxCols), 1fr); gap: \(vSpacing)px \(hSpacing)px;")
+            div.style = .string(webExplicitGridStyle(
+                columns: webGridColumnCount(rows: children), hSpacing: hSpacing, vSpacing: vSpacing))
 
             // Second pass: render each row's children as grid cells. Each
             // row and cell at its own path, so same-type cells don't share
@@ -4565,7 +4547,8 @@ extension Grid: WebRenderable {
                 }
             }
         } else {
-            // Auto-wrap mode
+            // Auto-wrap mode (SwiftOpenUI's `Grid(columns:)`, not a SwiftUI
+            // API): equal columns, as before.
             div.style = .string("display: grid; grid-template-columns: repeat(\(columns), 1fr); gap: \(vSpacing)px \(hSpacing)px;")
             webRenderChildren(content) { child in
                 _ = div.appendChild(child)
@@ -4574,6 +4557,30 @@ extension Grid: WebRenderable {
 
         return div
     }
+}
+
+/// The number of columns of an explicit-row Grid: its widest row, counting
+/// a spanning cell's span. At least 1.
+func webGridColumnCount(rows: [any View]) -> Int {
+    var maxCols = 1
+    for row in rows {
+        guard let gridRow = row as? (any MultiChildView) else { continue }
+        let cols = gridRow.children.reduce(0) { count, cell in
+            count + ((cell as? GridCellSpanProvider)?.gridColumnSpan ?? 1)
+        }
+        maxCols = max(maxCols, cols)
+    }
+    return maxCols
+}
+
+/// The style of an explicit-row Grid, as SwiftUI lays one out (#250): each
+/// column as wide as its widest cell (`auto` tracks, which a spanning cell
+/// widens only when it doesn't fit, sharing the extra across its columns),
+/// packed at the start rather than stretched to fill, and each cell centered
+/// in its column and row.
+func webExplicitGridStyle(columns: Int, hSpacing: Int, vSpacing: Int) -> String {
+    "display: grid; grid-template-columns: repeat(\(columns), auto); justify-content: start; "
+        + "justify-items: center; align-items: center; gap: \(vSpacing)px \(hSpacing)px;"
 }
 
 extension GridRow: WebRenderable, WebMultiChildRenderable {
