@@ -1,6 +1,6 @@
 # Input-State Preservation — Phase 2 Item 4
 
-**Status: Implemented (Win32, GTK4, Web). Android unverified.**
+**Status: Done and verified on Win32, GTK4, Web and Android. IME composition: Win32 and GTK4 done, Web and Android in progress (#249).**
 
 ## Goal
 
@@ -12,8 +12,8 @@ Cursor position, text selection, and focus survive full rebuilds on all platform
 |----------|-------|--------|-----------|-------|--------|
 | Win32 | Save by class+index | EM_GETSEL/EM_SETSEL | All Edit controls | 7 tests | **Done, validated** |
 | GTK4 | Save by DFS index | gtk_text_iter offsets | GtkTextView/Editable | 12 tests | **Done, aligned** |
-| Web | Save by tag+type+index | selectionStart/End | Text-selectable only | 15 tests | **Done, needs browser verification** |
-| Android | Delegated to Compose | Delegated to Compose | Delegated to Compose | 0 tests | **Unverified** |
+| Web | Save by tag+type+index | selectionStart/End | Text-selectable only | 15 tests | **Done, verified in Chrome (#249)** |
+| Android | Delegated to Compose | Delegated to Compose | Delegated to Compose | 0 tests | **Verified on emulator (#249)** |
 
 All three implemented backends share consistent suppress semantics: `suppressNextFocusRestore` skips focus but still restores cursor/selection.
 
@@ -86,9 +86,11 @@ struct WebFocusSnapshot {
 
 **Residual risk:** DOM-runtime behavior (`document.activeElement`, `setSelectionRange()` timing after `appendChild`) cannot be unit tested without a browser. Browser verification is **required**, not optional.
 
-### Manual verification (required)
+### Manual verification — done (#249)
 
-After implementation, run the ParityFocus example in the browser:
+Verified in Chrome on 2026-12-06: cursor, selection (direction included) and focus survive rebuilds from typing and from a timer, for TextField, SecureField, TextEditor and Slider, with each rebuild producing new DOM elements. No console errors from `focus()` / `setSelectionRange()`.
+
+The original steps: run the ParityFocus example in the browser:
 1. Type in a TextField, place cursor in the middle
 2. Trigger a state change (e.g., toggle a boolean)
 3. Verify cursor position is preserved
@@ -110,11 +112,15 @@ Implementation complete with suppress semantics aligned to Win32/Web. 12 tests i
 
 ---
 
-## Android — Unverified
+## Android — Verified (#249)
 
 `AndroidViewHost.rebuild()` re-renders the full JSON tree. Cursor/selection preservation depends on the Kotlin/Compose layer's diff algorithm, which is not verified by any test in this repo.
 
-**Action:** Mark as unverified. Requires manual testing on Android:
+**Verified on an emulator (Pixel 9, API 36) on 2026-12-06:** cursor, selection and focus survive rebuilds from typing and from a timer, for TextField, SecureField and TextEditor; Slider keeps focus and value. Compose keeps each field's `TextFieldValue` in `remember`, and a new JSON tree recomposes in place.
+- **Caveat:** state is matched by position, and children aren't keyed. A field whose position among its siblings changes during a rebuild (a conditional view appearing above it) would lose its state. Not tested.
+- Slider arrow keys didn't move it at all on this harness, which looks like a Slider key-handling gap, not a rebuild problem.
+
+The original manual steps:
 1. Type in a TextField, place cursor
 2. Trigger state change
 3. Check if cursor survives
@@ -123,19 +129,22 @@ If Compose handles it, no code change needed. If not, add explicit state preserv
 
 ---
 
-## IME Composition — Deferred
+## IME Composition
 
-IME composition survival (CJK input mid-composition) was not preserved on any platform. This is a hard, platform-specific problem. Defer until TextField is a primary feature focus.
+IME composition survival (CJK input mid-composition) was not preserved on any platform: a full rebuild recreates the text input, which drops the text being composed.
 
 **Rule (#249):** a rebuild keeps the composition, as SwiftUI does.
 
-**Win32 — Done.** A full rebuild recreates every Edit control, which loses the composition. Each Edit (TextField, SecureField, TextEditor, the `.searchable` field) gets an IME guard subclass (`Win32IMEComposition.swift`): `WM_IME_STARTCOMPOSITION` begins an interactive update on the containing hosts, as a slider drag does, so a full rebuild is deferred; `WM_IME_ENDCOMPOSITION`, `WM_KILLFOCUS` or the Edit's destruction ends it, and the deferred rebuild runs once. Selection restore skips a composing Edit. 6 tests in `Win32IMECompositionTests.swift`. Trade-off: other state shown in the same host (a ticking timer) holds still until the composition ends. Manual check with a real Japanese IME still pending.
+**Win32 — Done.** A full rebuild recreates every Edit control, which loses the composition. Each Edit (TextField, SecureField, TextEditor, the `.searchable` field) gets an IME guard subclass (`Win32IMEComposition.swift`): `WM_IME_STARTCOMPOSITION` begins an interactive update on the containing hosts, as a slider drag does, so a full rebuild is deferred; `WM_IME_ENDCOMPOSITION`, `WM_KILLFOCUS` or the Edit's destruction ends it, and the deferred rebuild runs once. Selection restore skips a composing Edit. 6 tests in `Win32IMECompositionTests.swift`. Trade-off: other state shown in the same host (a ticking timer) holds still until the composition ends. Verified with the real Microsoft Japanese IME: on develop the composition vanished on the next tick; with the fix it stayed, with its candidate list, and committed.
 
-GTK4, Web, Android: not yet checked.
+**GTK4 — Done (#274).** Same design. Each text input's IME widget (an entry's `GtkText` delegate, or the `GtkTextView`) gets a guard (`GTKIMEComposition.swift`): non-empty `preedit-changed` begins an interactive update on the containing hosts; empty preedit, focus leave or destroy ends it. The host's deferral moved from `scheduleRebuild()` into `rebuild()`, after the in-place attempt, as on Win32, so in-place updates keep applying during an interaction (drop hover included) and only a full rebuild waits. Focus restore skips a composing input. The `.searchable` field keeps its composition even without waiting, since the in-place path replaces only the content below it. 6 tests in `GTK4IMECompositionTests.swift`. Verified with ibus Cangjie: on develop the preedit 我 vanished on the next tick; with the fix it survived 8 ticks and committed.
+
+**Web, Android:** handed to the Mac agent. Web almost certainly loses the composition (each rebuild replaces the `<input>`); Android likely keeps it (`TextFieldValue` includes the composition).
 
 ---
 
 ## Remaining Work
 
-1. **Web browser verification** (required — DOM-runtime behavior untested)
-2. **Android manual verification** (when on Android device)
+1. **IME composition on Web** (`compositionstart` / `compositionend`) and **verification on Android** (#249)
+2. Android: key children so a field keeps its state when its position among siblings changes
+3. Web: `@FocusState` changes don't reach the view (found during #249 verification; separate issue)
