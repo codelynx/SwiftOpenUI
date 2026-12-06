@@ -5453,17 +5453,15 @@ private struct GTKGridCell {
     let columnSpan: Int
 }
 
-/// Flatten a view into its top-level child views using the MultiChildView
-/// contract.  Stops at GridRow boundaries — GridRow is a row delimiter,
-/// not a transparent container, so its children must stay grouped.
+/// Flatten a Grid's content into its rows: splits only transparent
+/// containers (TupleView, Group, ForEach, conditionals) and modified lists.
+/// A GridRow stays whole, its children are its cells; any other view,
+/// even a stack with children of its own, is one row (#261).
 private func gtkFlattenChildren(_ view: any View) -> [any View] {
-    // GridRow is a MultiChildView but must NOT be flattened — it's a
-    // semantic boundary that gtkExtractRowCells needs to see intact.
-    let typeName = String(describing: type(of: view))
-    if typeName.contains("GridRow") {
+    if gtkIsGridRow(view) {
         return [view]
     }
-    if let multi = view as? MultiChildView {
+    if let multi = view as? any TransparentMultiChildView {
         return multi.children.flatMap { gtkFlattenChildren($0) }
     }
     // A modifier over list content: its modified elements (#5).
@@ -5480,15 +5478,26 @@ private func gtkCollectGridRows<V: View>(_ view: V) -> [[GTKGridCell]] {
 
     // Each row and cell at its own path, so same-type cells don't share an
     // identity (RFC #37). The rows are flattened, so the path is positional.
+    // A child that isn't a GridRow (a Divider between rows, say) is one
+    // cell spanning every column, as in SwiftUI. The column count comes
+    // from the GridRows alone, so a full-width row doesn't change it.
+    var fullWidthRows: [Int] = []
+    var columnCount = 0
     for (rowIndex, child) in topLevel.enumerated() {
         withViewPathComponent(.child(rowIndex)) {
             if let rowCells = gtkExtractRowCells(child) {
+                columnCount = max(columnCount, rowCells.reduce(0) { $0 + $1.columnSpan })
                 rows.append(rowCells)
             } else {
                 func render<C: View>(_ c: C) -> OpaquePointer { gtkRenderView(c) }
+                fullWidthRows.append(rows.count)
                 rows.append([GTKGridCell(widget: render(child), columnSpan: 1)])
             }
         }
+    }
+    columnCount = max(columnCount, 1)
+    for row in fullWidthRows {
+        rows[row][0] = GTKGridCell(widget: rows[row][0].widget, columnSpan: columnCount)
     }
 
     if rows.isEmpty {
@@ -5498,10 +5507,13 @@ private func gtkCollectGridRows<V: View>(_ view: V) -> [[GTKGridCell]] {
     return rows
 }
 
+private func gtkIsGridRow(_ view: any View) -> Bool {
+    String(describing: type(of: view)).hasPrefix("GridRow<")
+}
+
 /// Try to extract cells from a GridRow view.
 private func gtkExtractRowCells(_ view: any View) -> [GTKGridCell]? {
-    let typeName = String(describing: type(of: view))
-    guard typeName.contains("GridRow") else { return nil }
+    guard gtkIsGridRow(view) else { return nil }
 
     // GridRow conforms to MultiChildView — use its children for cell extraction
     if let multi = view as? MultiChildView {
