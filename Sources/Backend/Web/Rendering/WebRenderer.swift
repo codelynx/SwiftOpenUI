@@ -323,22 +323,19 @@ extension FocusedView: WebRenderable {
     public func webCreateElement() -> JSValue {
         let child = webRenderView(content)
 
-        // Wire DOM focus/blur to update @FocusState<Bool>
+        // Wire DOM focus/blur to update @FocusState<Bool> (#276)
         let storage = focusState.storage
         let focusHandler = webMakeClosure { _ in
-            storage.setValue(true)
-            return .undefined
-        }
-        let blurHandler = webMakeClosure { _ in
-            storage.setValue(false)
+            webApplyDOMFocusChange(storage, true)
             return .undefined
         }
         _ = child.addEventListener("focus", focusHandler)
-        _ = child.addEventListener("blur", blurHandler)
+        webOnFocusLoss(of: child) { webApplyDOMFocusChange(storage, false) }
 
         // Handle programmatic focus changes
         let childRef = child
         storage.addPlatformFocusCallback(key: AnyHashable(ObjectIdentifier(storage))) { newValue in
+            webRebuildForFocusChange(storage)
             if let focused = newValue {
                 if focused {
                     _ = childRef.focus()
@@ -366,26 +363,25 @@ extension FocusedEqualsView: WebRenderable {
     public func webCreateElement() -> JSValue {
         let child = webRenderView(content)
 
-        // Wire DOM focus/blur to update @FocusState<Value?>
+        // Wire DOM focus/blur to update @FocusState<Value?> (#276)
         let storage = focusState.storage
         let matchValue = value
         let focusHandler = webMakeClosure { _ in
-            storage.setValue(matchValue)
-            return .undefined
-        }
-        let blurHandler = webMakeClosure { _ in
-            // Only clear if we're still the focused field
-            if storage.value == matchValue {
-                storage.setValue(nil)
-            }
+            webApplyDOMFocusChange(storage, matchValue)
             return .undefined
         }
         _ = child.addEventListener("focus", focusHandler)
-        _ = child.addEventListener("blur", blurHandler)
+        webOnFocusLoss(of: child) {
+            // Only clear if we're still the focused field
+            if storage.value == matchValue {
+                webApplyDOMFocusChange(storage, nil)
+            }
+        }
 
         // Handle programmatic focus changes
         let childRef = child
         storage.addPlatformFocusCallback(key: AnyHashable(matchValue)) { newValue in
+            webRebuildForFocusChange(storage)
             if newValue == matchValue {
                 _ = childRef.focus()
             } else {
