@@ -468,6 +468,7 @@ public class Win32ViewHost: AnyViewHost, DependencyTrackingHost {
             restoreOutlineTreeStates(outlineStates, in: container)
             restoreEditStates(inputState.editStates, in: container)
 
+            winApplyHeldFocusLosses()
             if !shouldSuppressFocus {
                 restoreFocus(inputState.focus, in: container)
             }
@@ -502,7 +503,7 @@ public class Win32ViewHost: AnyViewHost, DependencyTrackingHost {
         lock.unlock()
 
         if let oldChild = currentChild {
-            DestroyWindow(oldChild)
+            winWithFocusLossesHeld { _ = DestroyWindow(oldChild) }
             currentChild = nil
         }
 

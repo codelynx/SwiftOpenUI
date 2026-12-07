@@ -424,6 +424,35 @@ private class FocusTrackingInfo {
     }
 }
 
+// MARK: - Focus loss during a rebuild (#276)
+
+/// Nonzero while a host destroys its old content during a rebuild.
+///
+/// Destroying the focused control sends it WM_KILLFOCUS. That isn't a real
+/// focus loss when the rebuild puts focus back on the control's replacement,
+/// and acting on it would clear @FocusState while the new body is built, so
+/// the view would show no focus. The loss is held until the body is built,
+/// then applied just before the rebuild restores focus: a restored control's
+/// WM_SETFOCUS sets the state again, and a control that is gone stays lost.
+var winRebuildTeardownDepth = 0
+var winHeldFocusLosses: [() -> Void] = []
+
+/// Runs `body` (destroying a host's old content) with focus losses held.
+func winWithFocusLossesHeld(_ body: () -> Void) {
+    winRebuildTeardownDepth += 1
+    defer { winRebuildTeardownDepth -= 1 }
+    body()
+}
+
+/// Applies the losses held during a rebuild. Call after the new body is
+/// built and before focus is restored.
+func winApplyHeldFocusLosses() {
+    guard winRebuildTeardownDepth == 0, !winHeldFocusLosses.isEmpty else { return }
+    let losses = winHeldFocusLosses
+    winHeldFocusLosses = []
+    for loss in losses { loss() }
+}
+
 /// Subclass proc that bridges Win32 focus events to @FocusState.
 private let focusTrackingProc: SUBCLASSPROC = { (hwnd, uMsg, wParam, lParam, uIdSubclass, dwRefData) in
     guard dwRefData != 0 else { return DefSubclassProc(hwnd, uMsg, wParam, lParam) }
@@ -438,7 +467,11 @@ private let focusTrackingProc: SUBCLASSPROC = { (hwnd, uMsg, wParam, lParam, uId
         return DefSubclassProc(hwnd, uMsg, wParam, lParam)
 
     case UINT(WM_KILLFOCUS):
-        info.onLoseFocus()
+        if winRebuildTeardownDepth > 0 {
+            winHeldFocusLosses.append(info.onLoseFocus)
+        } else {
+            info.onLoseFocus()
+        }
         return DefSubclassProc(hwnd, uMsg, wParam, lParam)
 
     case UINT(WM_NCDESTROY):

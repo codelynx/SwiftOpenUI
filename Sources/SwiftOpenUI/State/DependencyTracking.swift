@@ -10,7 +10,7 @@
 // MARK: - Generation tracking
 
 /// Protocol for storages that track a mutation generation counter.
-/// Both StateStorage and PublishedStorage conform.
+/// StateStorage, PublishedStorage and FocusStateStorage conform.
 public protocol GenerationTracked: AnyObject {
     var generation: UInt64 { get }
 }
@@ -30,7 +30,7 @@ public struct StorageSnapshot {
 /// Returns true if nothing changed (safe to skip rebuild).
 /// Returns false if any storage was mutated, deallocated, or the snapshot
 /// is empty (no tracked inputs → can't prove nothing changed, e.g.
-/// @Observable or @FocusState driven rebuilds).
+/// @Observable driven rebuilds).
 public func inputsUnchanged(snapshot: [StorageSnapshot]) -> Bool {
     guard !snapshot.isEmpty else { return false }
     for snap in snapshot {
