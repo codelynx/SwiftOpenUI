@@ -2,18 +2,23 @@ import Foundation
 
 /// Storage for focus state, shared across view copies.
 /// Implements AnyStateStorage so ViewHost wires up rebuild scheduling.
+/// Generation-tracked like `StateStorage`, so a host's unchanged-inputs check
+/// sees a focus change and doesn't skip the rebuild it causes (#276).
 ///
 /// Platform backends extend this class to add native focus management
 /// (e.g., GTK widget focus, Win32 SetFocus).
-open class FocusStateStorage<Value: Hashable>: AnyStateStorage {
+open class FocusStateStorage<Value: Hashable>: AnyStateStorage, GenerationTracked {
     private let lock = NSLock()
     var _value: Value?  // internal for restoreValue cross-storage access
     public let defaultValue: Value
     public weak var host: AnyViewHost?
+    /// Bumped on every change, programmatic or from a platform focus event.
+    public private(set) var generation: UInt64 = 0
 
     public var value: Value? {
         lock.lock()
         defer { lock.unlock() }
+        recordDependencyRead(self)
         return _value
     }
 
@@ -29,6 +34,7 @@ open class FocusStateStorage<Value: Hashable>: AnyStateStorage {
         lock.lock()
         let changed = _value != newValue
         _value = newValue
+        if changed { generation += 1 }
         let programmatic = _programmatic
         lock.unlock()
 

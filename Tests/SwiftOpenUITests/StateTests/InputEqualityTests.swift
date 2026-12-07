@@ -78,7 +78,7 @@ final class InputEqualityTests: XCTestCase {
 
     func testInputsChangedWhenSnapshotEmpty() {
         // Empty snapshot means no GenerationTracked inputs were read —
-        // e.g. @Observable or @FocusState driven rebuild. Can't prove
+        // e.g. an @Observable driven rebuild. Can't prove
         // nothing changed, so must return false (rebuild).
         XCTAssertFalse(inputsUnchanged(snapshot: []))
     }
@@ -95,6 +95,44 @@ final class InputEqualityTests: XCTestCase {
         }
 
         // Storage is deallocated — weak ref is nil → treat as changed (safe default)
+        XCTAssertFalse(inputsUnchanged(snapshot: tracking.snapshots))
+    }
+
+    // MARK: - @FocusState (#276)
+
+    func testFocusGenerationIncrementsOnChange() {
+        let storage = FocusStateStorage<Int?>(nil, default: nil)
+        XCTAssertEqual(storage.generation, 0)
+        storage.setProgrammatic(1)
+        XCTAssertEqual(storage.generation, 1, "a change from code bumps the generation")
+        storage.setValue(2)
+        XCTAssertEqual(storage.generation, 2, "a platform focus event bumps it too")
+        storage.setValue(2)
+        XCTAssertEqual(storage.generation, 2, "setting the same value is not a change")
+    }
+
+    func testFocusReadIsRecordedAsADependency() {
+        let storage = FocusStateStorage(false, default: false)
+        beginDependencyTracking()
+        _ = storage.value
+        let tracking = endDependencyTracking()!
+        XCTAssertTrue(isDependency(storage, in: tracking.readSet))
+        XCTAssertEqual(tracking.snapshots.count, 1)
+        XCTAssertTrue(inputsUnchanged(snapshot: tracking.snapshots))
+    }
+
+    func testFocusChangeFromCodeIsNotSkippedAsUnchanged() {
+        // A view that reads @State text and @FocusState. Setting focus from
+        // code (a button) changes only the focus; the host must not treat the
+        // inputs as unchanged and skip the rebuild.
+        let text = StateStorage("")
+        let focus = FocusStateStorage<Int?>(nil, default: nil)
+        beginDependencyTracking()
+        _ = text.value
+        _ = focus.value
+        let tracking = endDependencyTracking()!
+
+        focus.setProgrammatic(1)
         XCTAssertFalse(inputsUnchanged(snapshot: tracking.snapshots))
     }
 }
