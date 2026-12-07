@@ -7,18 +7,11 @@ import SwiftOpenUI
 //   reports; it schedules no rebuild, because on other backends a rebuild
 //   loses native focus. Web restores focus after a rebuild, so it rebuilds
 //   the owning host here.
-// - A focus change from code schedules a rebuild in core, but the host's
-//   unchanged-inputs skip can't see `FocusStateStorage` (it isn't
-//   generation-tracked) and drops it. So these rebuilds are full rebuilds.
+// - A focus change from code needs nothing here: core schedules its
+//   rebuild (#280).
 // - Removing a focused element (a rebuild's teardown) fires `blur`. A blur
 //   is applied only once the current task has finished, and only if the
 //   field really lost focus.
-
-/// Rebuild the host that owns `storage`, building the body even though no
-/// tracked input changed.
-func webRebuildForFocusChange<Value>(_ storage: FocusStateStorage<Value>) {
-    (storage.host as? WebViewHost)?.scheduleFullRebuild()
-}
 
 /// Store a focus change the DOM reported; rebuild the owning host if the
 /// value changed. A rebuild that restores focus reports the same value, so
@@ -26,7 +19,9 @@ func webRebuildForFocusChange<Value>(_ storage: FocusStateStorage<Value>) {
 func webApplyDOMFocusChange<Value>(_ storage: FocusStateStorage<Value>, _ newValue: Value?) {
     let before = storage.value
     storage.setValue(newValue)
-    if storage.value != before { webRebuildForFocusChange(storage) }
+    if storage.value != before {
+        (storage.host as? WebViewHost)?.scheduleFullRebuild()
+    }
 }
 
 /// Whether a field's `blur`, checked after the task that fired it, means
@@ -45,10 +40,11 @@ func webBlurLosesFocus(fieldConnected: Bool, fieldFocused: Bool, otherElementFoc
 }
 
 /// Run `action` when `field` loses focus, decided after the current task
-/// (see `webBlurLosesFocus`).
+/// (see `webBlurLosesFocus`). The check runs once, so it is a one-shot
+/// closure, released after it runs.
 func webOnFocusLoss(of field: JSValue, _ action: @escaping () -> Void) {
     let blurHandler = webMakeClosure { _ in
-        let check = webMakeClosure { _ in
+        let check = JSOneshotClosure { _ in
             let active: JSValue = document.activeElement
             let body: JSValue = document.body
             let loses = webBlurLosesFocus(
