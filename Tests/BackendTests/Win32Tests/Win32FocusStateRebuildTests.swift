@@ -9,7 +9,8 @@ import CWin32Bridge
 // button) schedules a rebuild; the host's unchanged-inputs check must see the
 // focus change and not skip that rebuild. The rebuild also destroys the
 // focused Edit, which sends it WM_KILLFOCUS; that must not clear the state
-// while the new body is built.
+// while the new body is built. A focus change from an event (a click, a
+// control taking focus) rebuilds too, once, without looping.
 
 // MARK: - Test harness
 
@@ -70,11 +71,15 @@ private let focusRebuildDispatchProc: SUBCLASSPROC = { (hwnd, uMsg, wParam, lPar
     return DefSubclassProc(hwnd, uMsg, wParam, lParam)
 }
 
+/// Dispatches messages until `timeoutMs` has passed. Checks the time
+/// between messages too, so a rebuild loop (each rebuild posting the next)
+/// ends the pump instead of hanging the test.
 private func pump(timeoutMs: DWORD = 30) {
     let start = GetTickCount()
     var msg = MSG()
     repeat {
-        while PeekMessageW(&msg, nil, 0, 0, UINT(PM_REMOVE)) {
+        while (GetTickCount() - start) < timeoutMs,
+              PeekMessageW(&msg, nil, 0, 0, UINT(PM_REMOVE)) {
             TranslateMessage(&msg)
             DispatchMessageW(&msg)
         }
@@ -105,6 +110,10 @@ private func descendants(of parent: HWND) -> [HWND] {
     return result
 }
 
+private func edits(in root: HWND) -> [HWND] {
+    descendants(of: root).filter { className(of: $0) == "Edit" }
+}
+
 private func labelText(in root: HWND, prefix: String) -> String {
     descendants(of: root)
         .first { className(of: $0) == "Static" && windowText(of: $0).hasPrefix(prefix) }
@@ -118,6 +127,7 @@ private final class FocusProbe {
     var field: FocusState<Field?>!
     var flag: FocusState<Bool>!
     var showEmail: Binding<Bool>!
+    var bodyCount = 0
 }
 
 private struct FocusLabelsView: View {
@@ -129,7 +139,7 @@ private struct FocusLabelsView: View {
     @State private var other = ""
     @State private var showEmail = true
     var body: some View {
-        let _ = { probe.field = $focusedField; probe.flag = $isFocused; probe.showEmail = $showEmail }()
+        let _ = { probe.field = $focusedField; probe.flag = $isFocused; probe.showEmail = $showEmail; probe.bodyCount += 1 }()
         VStack {
             TextField("Name", text: $name).focused($focusedField, equals: .name)
             if showEmail {
@@ -207,5 +217,45 @@ final class Win32FocusStateRebuildTests: XCTestCase {
         p.showEmail.wrappedValue = false
         pump()
         XCTAssertNil(p.field.wrappedValue, "the focused field is gone, so nothing is focused")
+    }
+
+    // MARK: Focus events
+
+    func testFocusFromAnEventReachesTheView() {
+        let p = FocusProbe()
+        let root = winRenderView(FocusLabelsView(probe: p), in: testContext())!
+        pump()
+        SetFocus(edits(in: root)[1])   // Email, as a click would focus it
+        pump()
+        XCTAssertEqual(p.field.wrappedValue, .email)
+        XCTAssertEqual(labelText(in: root, prefix: "Active:"), "Active: email")
+
+        SetFocus(edits(in: root)[2])   // the Bool field
+        pump()
+        XCTAssertEqual(labelText(in: root, prefix: "Active:"), "Active: none")
+        XCTAssertEqual(labelText(in: root, prefix: "Focused:"), "Focused: YES")
+
+        SetFocus(testWindow)           // focus leaves the fields
+        pump()
+        XCTAssertEqual(labelText(in: root, prefix: "Focused:"), "Focused: NO")
+    }
+
+    func testAFocusEventRebuildsOnceWithoutLooping() {
+        let p = FocusProbe()
+        let root = winRenderView(FocusLabelsView(probe: p), in: testContext())!
+        pump()
+        // What one ordinary rebuild costs in body evaluations.
+        var start = p.bodyCount
+        p.showEmail.wrappedValue = true
+        p.field.storage.host?.scheduleRebuild()
+        pump(timeoutMs: 200)
+        let oneRebuild = p.bodyCount - start
+        XCTAssertGreaterThan(oneRebuild, 0)
+
+        start = p.bodyCount
+        SetFocus(edits(in: root)[1])
+        pump(timeoutMs: 500)
+        XCTAssertEqual(p.bodyCount - start, oneRebuild,
+                       "the rebuild restores focus to the new Edit; that must not rebuild again")
     }
 }

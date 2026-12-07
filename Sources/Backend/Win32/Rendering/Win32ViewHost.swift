@@ -468,9 +468,11 @@ public class Win32ViewHost: AnyViewHost, DependencyTrackingHost {
             restoreOutlineTreeStates(outlineStates, in: container)
             restoreEditStates(inputState.editStates, in: container)
 
-            winApplyHeldFocusLosses()
-            if !shouldSuppressFocus {
-                restoreFocus(inputState.focus, in: container)
+            winSettlingFocus {
+                winApplyHeldFocusLosses()
+                if !shouldSuppressFocus {
+                    restoreFocus(inputState.focus, in: container)
+                }
             }
 
             SendMessageW(container, UINT(WM_SETREDRAW), 1, 0)

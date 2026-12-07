@@ -355,8 +355,8 @@ extension FocusedView: WinRenderable {
         let storage = focusState.storage
         let hwndKey = AnyHashable(Int(bitPattern: hwnd))
         let focusInfo = FocusTrackingInfo(
-            onGainFocus: { storage.setValue(true) },
-            onLoseFocus: { storage.setValue(false) },
+            onGainFocus: { winApplyFocusEvent(storage, true) },
+            onLoseFocus: { winApplyFocusEvent(storage, false) },
             onDestroy: { storage.removePlatformFocusCallback(key: hwndKey) }
         )
         let infoPtr = Unmanaged.passRetained(focusInfo).toOpaque()
@@ -383,11 +383,11 @@ extension FocusedEqualsView: WinRenderable {
         let matchValue = value
         let hwndKey = AnyHashable(Int(bitPattern: hwnd))
         let focusInfo = FocusTrackingInfo(
-            onGainFocus: { storage.setValue(matchValue) },
+            onGainFocus: { winApplyFocusEvent(storage, matchValue) },
             onLoseFocus: {
                 // Only clear if we're still the focused value
                 if storage.value == matchValue {
-                    storage.setValue(nil)
+                    winApplyFocusEvent(storage, nil)
                 }
             },
             onDestroy: { storage.removePlatformFocusCallback(key: hwndKey) }
@@ -451,6 +451,81 @@ func winApplyHeldFocusLosses() {
     let losses = winHeldFocusLosses
     winHeldFocusLosses = []
     for loss in losses { loss() }
+}
+
+// MARK: - Focus events update the view (#276)
+
+/// Nonzero while a rebuild applies held losses and restores focus. Focus
+/// events in that window are the rebuild's own: they rebuild again only if
+/// they leave a storage with a different value than before.
+var winFocusSettleDepth = 0
+private var winFocusSettleChecks: [ObjectIdentifier: () -> Void] = [:]
+
+/// Runs `body` (applying held losses, restoring focus) as one settle step.
+func winSettlingFocus(_ body: () -> Void) {
+    winFocusSettleDepth += 1
+    body()
+    winFocusSettleDepth -= 1
+    guard winFocusSettleDepth == 0, !winFocusSettleChecks.isEmpty else { return }
+    let checks = winFocusSettleChecks
+    winFocusSettleChecks = [:]
+    for check in checks.values { check() }
+}
+
+/// Store a focus change from a platform event (a click, Tab, a control
+/// taking focus); rebuild the host that owns the state if the value changed,
+/// so the view shows it, as SwiftUI does.
+func winApplyFocusEvent<Value>(_ storage: FocusStateStorage<Value>, _ newValue: Value?) {
+    let before = storage.value
+    storage.setValue(newValue)
+    guard storage.value != before else { return }
+    if winFocusSettleDepth > 0 {
+        let id = ObjectIdentifier(storage)
+        if winFocusSettleChecks[id] == nil {
+            winFocusSettleChecks[id] = {
+                if storage.value != before { winRebuildForFocusEvent(storage.host) }
+            }
+        }
+        return
+    }
+    winRebuildForFocusEvent(storage.host)
+}
+
+/// Hosts waiting for the mouse button to be released before they rebuild.
+private var winHostsWaitingForMouseRelease: [Win32ViewHost] = []
+private var winMouseReleaseTimer: UINT_PTR = 0
+
+/// Rebuild `host` for a focus event. A press that moved focus (onto a
+/// button, into a field) is still in progress: a rebuild now would destroy
+/// the pressed control before the release, and a button would lose its
+/// click. So while the left button is down the host treats it as an
+/// interaction, and the rebuild runs once the button is released.
+private func winRebuildForFocusEvent(_ anyHost: AnyViewHost?) {
+    guard let host = anyHost as? Win32ViewHost else {
+        anyHost?.scheduleRebuild()
+        return
+    }
+    guard GetKeyState(Int32(VK_LBUTTON)) < 0 else {
+        host.scheduleRebuild()
+        return
+    }
+    if !winHostsWaitingForMouseRelease.contains(where: { $0 === host }) {
+        host.beginInteractiveUpdate()
+        winHostsWaitingForMouseRelease.append(host)
+    }
+    host.scheduleRebuild()
+    if winMouseReleaseTimer == 0 {
+        winMouseReleaseTimer = SetTimer(nil, 0, 30, winMouseReleaseTimerProc)
+    }
+}
+
+private let winMouseReleaseTimerProc: TIMERPROC = { _, _, _, _ in
+    guard GetKeyState(Int32(VK_LBUTTON)) >= 0 else { return }
+    KillTimer(nil, winMouseReleaseTimer)
+    winMouseReleaseTimer = 0
+    let hosts = winHostsWaitingForMouseRelease
+    winHostsWaitingForMouseRelease = []
+    hosts.forEach { $0.endInteractiveUpdate() }
 }
 
 /// Subclass proc that bridges Win32 focus events to @FocusState.
