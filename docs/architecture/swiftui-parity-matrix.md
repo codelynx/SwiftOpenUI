@@ -30,7 +30,7 @@ Last updated: 2026-12-04
 | ZStack | Y | Y | Y | Y | Y | Y | |
 | Group | Y | Y | Y | Y | Y | Y | |
 | ForEach | Y | Y | Y | Y | Y | Y | Identifiable, keyPath, Range |
-| List | Y | Y | Y | Y | Y | Y | Content-based; no selection yet. Takes the space offered (Web: #149) |
+| List | Y | Y | Y | Y | Y | Y | Content-based; no selection yet. Takes the space offered (Web: #149). Lazy rows (built as they scroll into view, with `onAppear`/`onDisappear` per row): GTK and Win32 (#287; on Win32 a `Section` is one row); Web/Android build every row |
 | ScrollView | Y | Y | Y | Y | Y | Y | Axis OptionSet; Web: CSS overflow. Web sizing, as in SwiftUI: expands along its scroll axes; across them it hugs narrow content and takes the offered space when its content expands (a LazyVStack/LazyVGrid, `.frame(maxWidth: .infinity)`) (#308). Web limit: with several children directly inside (e.g. a `ForEach` of `Color`) it still hugs, where SwiftUI fills |
 | ScrollViewReader | Y | Y | Y | Y | Y | - | ScrollViewProxy + .id() modifier (global ID registry); GTK: grab_focus auto-scroll; Win32: WM_VSCROLL; Web: scrollIntoView |
 | LinearGradient | Y | Y | Y | ~ | Y | - | GTK4: CSS linear-gradient; Web: CSS, takes the space offered (#153); Win32: solid first-stop (D2D deferred) |

@@ -4696,12 +4696,12 @@ extension List: WinRenderable {
         if let selfScrolling = content as? WinSelfScrollingContent {
             return selfScrolling.winSelfScrollingWidget(in: context)
         }
-        // List renders as a VStack inside a scrollable container. Unlike plain
-        // ScrollView content (centered, as in SwiftUI), List rows are
-        // leading-aligned across the full width.
+        // A List is always lazy, as in SwiftUI: it renders as a LazyVStack
+        // that is a ScrollView's whole content, so rows are built as they
+        // scroll into view (#287). Rows are leading-aligned across the full
+        // width, unlike plain ScrollView content (centered).
         let scrollView = ScrollView(.vertical) {
-            VStack(alignment: .leading, spacing: 0) { content }
-                .frame(maxWidth: .infinity, alignment: .leading)
+            LazyVStack(alignment: .leading, spacing: 0) { content }
         }
         return winRenderView(scrollView, in: context)
     }
