@@ -127,7 +127,7 @@ Each matrix row has exactly one **primary owner** (bold). Cross-cutting parity f
 |---------------|---------------|------------|
 | **ParityViewsBasic** | Views | Text, Button, TextField, Color, Spacer, Divider |
 | **ParityViewsLayout** | Views + Layout System | VStack, HStack, ZStack, Group, ForEach, AnyView, EmptyView, Alignment, Edge/Edge.Set, EdgeInsets, ProposedViewSize |
-| **ParityViewsContainers** | Views | List, ScrollView, Toggle, Slider, Image (system), Image (file) |
+| **ParityViewsContainers** | Views | List, ScrollView, LazyVStack, LazyVGrid, LazyHGrid, Toggle, Slider, Stepper, Image (system), Image (file) |
 | **ParityNavigation** | Navigation | NavigationStack, NavigationLink, NavigationPath, .navigationTitle(), .navigationDestination(), NavigateAction |
 | **ParityModifiers** | Modifiers | .padding(), .frame(), .foregroundColor(), .foregroundStyle(), .background(), .font(), .border(), .opacity(), .offset(), .scaleEffect(), .imageScale(), .modifier() |
 | **ParityStateData** | State & Data | @State, @Binding, @ObservedObject, @StateObject, @Published, ObservableObject |
