@@ -5931,17 +5931,88 @@ final class GTKDeferredRenderContext {
     }
 }
 
+/// How a lazy stack lays out its rows (#296): the space between rows,
+/// and where a row narrower than the stack goes across it.
+struct GTKLazyStackLayout {
+    /// The space between rows, in points. Not before the first row.
+    let spacing: Int
+    /// A row's alignment across the stack, unless it expands across it.
+    let crossAlign: GtkAlign
+    /// True for a LazyHStack: rows run left to right.
+    let horizontal: Bool
+
+    /// A virtualized List's rows: no spacing, full width.
+    static let none = GTKLazyStackLayout(spacing: 0, crossAlign: GTK_ALIGN_FILL, horizontal: false)
+
+    init(spacing: Int, crossAlign: GtkAlign, horizontal: Bool) {
+        self.spacing = spacing
+        self.crossAlign = crossAlign
+        self.horizontal = horizontal
+    }
+
+    init(_ alignment: HorizontalAlignment, spacing: Int) {
+        let align: GtkAlign
+        switch alignment {
+        case .leading: align = GTK_ALIGN_START
+        case .center: align = GTK_ALIGN_CENTER
+        case .trailing: align = GTK_ALIGN_END
+        }
+        self.init(spacing: resolveStackSpacing(spacing), crossAlign: align, horizontal: false)
+    }
+
+    init(_ alignment: VerticalAlignment, spacing: Int) {
+        let align: GtkAlign
+        switch alignment {
+        case .top: align = GTK_ALIGN_START
+        case .center: align = GTK_ALIGN_CENTER
+        case .bottom: align = GTK_ALIGN_END
+        }
+        self.init(spacing: resolveStackSpacing(spacing), crossAlign: align, horizontal: true)
+    }
+
+    /// Place `row` across the stack: a row that expands across it fills
+    /// it, any other goes where the alignment says.
+    func place(_ row: UnsafeMutablePointer<GtkWidget>) {
+        if horizontal {
+            gtk_widget_set_valign(row, gtk_widget_get_vexpand(row) != 0 ? GTK_ALIGN_FILL : crossAlign)
+        } else {
+            gtk_widget_set_halign(row, gtk_widget_get_hexpand(row) != 0 ? GTK_ALIGN_FILL : crossAlign)
+        }
+    }
+
+    /// Lay out row `index`'s cell: it runs along the stack, so it gives
+    /// its row the stack's full breadth to be placed in, and the spacing
+    /// goes before it unless it's the first row. The list measures the
+    /// margin with the cell, so the content size and scrolling include it.
+    func layOut(_ cell: UnsafeMutablePointer<GtkWidget>, index: Int) {
+        gtk_swift_orientable_set_orientation(
+            cell, horizontal ? GTK_ORIENTATION_HORIZONTAL : GTK_ORIENTATION_VERTICAL)
+        let gap = gint(index > 0 ? spacing : 0)
+        if horizontal {
+            gtk_widget_set_margin_start(cell, gap)
+        } else {
+            gtk_widget_set_margin_top(cell, gap)
+        }
+    }
+}
+
 /// Context holding item count and render closure for factory callbacks.
 private class LazyListContext {
     let itemCount: Int
     let renderItem: (Int) -> UnsafeMutablePointer<GtkWidget>
+    let layout: GTKLazyStackLayout
 
-    init<Data, Content: View>(items: [Data], contentBuilder: @escaping (Data) -> Content) {
+    init<Data, Content: View>(items: [Data], contentBuilder: @escaping (Data) -> Content,
+                              layout: GTKLazyStackLayout) {
         let paths = gtkLazyRowPaths(items)
         let renderContext = GTKDeferredRenderContext(rowPaths: paths)
         self.itemCount = items.count
+        self.layout = layout
+        // A row rendered again in place (#218) comes through here too.
         self.renderItem = { index in
-            renderContext.render(row: index, at: paths[index]) { gtkRenderView(contentBuilder(items[index])) }
+            let row = renderContext.render(row: index, at: paths[index]) { gtkRenderView(contentBuilder(items[index])) }
+            layout.place(row)
+            return row
         }
     }
 
@@ -5949,6 +6020,7 @@ private class LazyListContext {
         let paths = rows.map(\.path)
         let renderContext = GTKDeferredRenderContext(rowPaths: paths)
         self.itemCount = rows.count
+        self.layout = .none
         self.renderItem = { index in renderContext.render(row: index, at: paths[index], rows[index].build) }
     }
 }
@@ -5964,10 +6036,11 @@ private enum LazyListStyle {
 private func gtkCreateLazyListWidget<Data, Content: View>(
     items: [Data],
     contentBuilder: @escaping (Data) -> Content,
-    orientation: GtkOrientation
+    orientation: GtkOrientation,
+    layout: GTKLazyStackLayout
 ) -> OpaquePointer {
     gtkCreateLazyListWidget(
-        context: LazyListContext(items: items, contentBuilder: contentBuilder),
+        context: LazyListContext(items: items, contentBuilder: contentBuilder, layout: layout),
         orientation: orientation,
         style: .transparent
     )
@@ -6082,6 +6155,7 @@ private let lazyListBindCallback: @convention(c) (
     while let child = gtk_widget_get_first_child(box) {
         gtk_box_remove(boxPointer(box), child)
     }
+    context.layout.layOut(box, index: index)
     gtk_box_append(boxPointer(box), context.renderItem(index))
 }
 
@@ -6102,14 +6176,16 @@ private func lazyListClearChild(_ listItem: gpointer) {
 extension LazyVStack: GTKRenderable {
     public func gtkCreateWidget() -> OpaquePointer {
         gtkCreateLazyListWidget(items: items, contentBuilder: contentBuilder,
-                                orientation: GTK_ORIENTATION_VERTICAL)
+                                orientation: GTK_ORIENTATION_VERTICAL,
+                                layout: GTKLazyStackLayout(alignment, spacing: spacing))
     }
 }
 
 extension LazyHStack: GTKRenderable {
     public func gtkCreateWidget() -> OpaquePointer {
         gtkCreateLazyListWidget(items: items, contentBuilder: contentBuilder,
-                                orientation: GTK_ORIENTATION_HORIZONTAL)
+                                orientation: GTK_ORIENTATION_HORIZONTAL,
+                                layout: GTKLazyStackLayout(alignment, spacing: spacing))
     }
 }
 
