@@ -278,7 +278,8 @@ final class Win32LazyStackState: Win32ViewportObserver {
     fileprivate init(hwnd: HWND, hInstance: HINSTANCE, paths: [ViewPath],
                      makeRow: @escaping (Int, RenderContext) -> HWND?,
                      rows: Win32LazyRows, ownsRows: Bool,
-                     context: Win32DeferredRenderContext, scrollView: HWND) {
+                     context: Win32DeferredRenderContext, scrollView: HWND,
+                     alignment: HorizontalAlignment, spacing: Int32) {
         self.hwnd = hwnd
         self.hInstance = hInstance
         self.paths = paths
@@ -287,7 +288,14 @@ final class Win32LazyStackState: Win32ViewportObserver {
         self.ownsRows = ownsRows
         self.context = context
         self.scrollView = scrollView
+        self.alignment = alignment
+        self.spacing = spacing
     }
+
+    /// Where rows narrower than the stack go (#296).
+    private let alignment: HorizontalAlignment
+    /// The space between rows, in pixels (#296).
+    private let spacing: Int32
 
     // MARK: Geometry
 
@@ -303,12 +311,14 @@ final class Win32LazyStackState: Win32ViewportObserver {
         return Int32(max(1, sum / count))
     }
 
-    /// Each row's top, plus the total height at the end.
+    /// Each row's top, plus the total height at the end. The spacing goes
+    /// between rows, not after the last.
     private func offsets() -> [Int32] {
         let estimate = estimatedHeight()
         var ys = [Int32](repeating: 0, count: paths.count + 1)
         var y: Int32 = 0
         for (i, path) in paths.enumerated() {
+            if i > 0 { y += spacing }
             ys[i] = y
             y += rows.heights[path] ?? estimate
         }
@@ -523,7 +533,7 @@ final class Win32LazyStackState: Win32ViewportObserver {
     }
 
     /// Place the built rows: at their offsets, full width if they expand,
-    /// else at their natural width, centered (LazyVStack's alignment).
+    /// else at their natural width, placed by the stack's alignment.
     fileprivate func layoutRows(_ ys: [Int32]? = nil) {
         let ys = ys ?? offsets()
         var client = RECT()
@@ -543,7 +553,11 @@ final class Win32LazyStackState: Win32ViewportObserver {
                     width = stackW
                 } else {
                     width = min(width, stackW)
-                    x = (stackW - width) / 2
+                    switch alignment {
+                    case .leading: x = 0
+                    case .center: x = (stackW - width) / 2
+                    case .trailing: x = stackW - width
+                    }
                 }
             }
             frames.append((rowHwnd, x, ys[index] - origin, width, height))
@@ -675,7 +689,8 @@ private func winEnclosingVerticalScrollView(from hwnd: HWND) -> HWND? {
 /// A virtualized LazyVStack in `context`, or nil when it isn't inside a
 /// vertical ScrollView (the caller builds every row then).
 func winCreateVirtualizedLazyVStack<Data, Content: View>(
-    items: [Data], contentBuilder: @escaping (Data) -> Content, in context: RenderContext
+    items: [Data], contentBuilder: @escaping (Data) -> Content,
+    alignment: HorizontalAlignment = .center, spacing: Int = 0, in context: RenderContext
 ) -> HWND? {
     guard let scrollView = winEnclosingVerticalScrollView(from: context.parent),
           let scrollState = winScrollViewState(of: scrollView) else { return nil }
@@ -696,7 +711,8 @@ func winCreateVirtualizedLazyVStack<Data, Content: View>(
         hwnd: hwnd, hInstance: context.hInstance, paths: paths,
         makeRow: { index, rowContext in winRenderView(contentBuilder(items[index]), in: rowContext) },
         rows: rows, ownsRows: passRows == nil,
-        context: Win32DeferredRenderContext(), scrollView: scrollView
+        context: Win32DeferredRenderContext(), scrollView: scrollView,
+        alignment: alignment, spacing: px(Double(resolveStackSpacing(spacing)), for: context.parent)
     )
     let statePtr = Unmanaged.passRetained(state).toOpaque()
     SetWindowSubclass(hwnd, lazyStackProc, lazyStackSubclassID, DWORD_PTR(UInt(bitPattern: statePtr)))
@@ -704,8 +720,8 @@ func winCreateVirtualizedLazyVStack<Data, Content: View>(
     scrollState.addViewportObserver(state)
 
     state.buildInitialRows()
-    // Rows are laid out across the stack's width (centered unless they
-    // expand), so the stack takes the scroll content's width.
+    // Rows are laid out across the stack's width (placed by the alignment
+    // unless they expand), so the stack takes the scroll content's width.
     markExpandWidth(hwnd)
     return hwnd
 }

@@ -555,3 +555,99 @@ final class Win32LazyStackTests: XCTestCase {
 }
 
 extension Event: Hashable {}
+
+// MARK: - SwiftUI's initializer (#296)
+
+/// `LazyVStack(alignment:spacing:) { ForEach(...) }`, rows with state.
+private struct SwiftUIFeed: View {
+    let probe: Probe
+    var alignment: HorizontalAlignment = .center
+    var spacing: Int = 0
+    var body: some View {
+        ScrollView {
+            LazyVStack(alignment: alignment, spacing: spacing) {
+                ForEach((0..<1000).map(Item.init)) { item in
+                    CounterRow(probe: probe, id: item.id)
+                }
+            }
+        }
+    }
+}
+
+final class Win32LazyStackSwiftUIInitTests: XCTestCase {
+    override func tearDown() {
+        if let parent = testWindow {
+            while let child = GetWindow(parent, UINT(GW_CHILD)) { DestroyWindow(child) }
+        }
+        pump()
+        super.tearDown()
+    }
+
+    /// Only about a screen of rows is built, and a row keeps its state by
+    /// its element's id, scrolling out and back.
+    func testVirtualizedAndRowStateSurvivesScrolling() throws {
+        let probe = Probe()
+        let root = try show(SwiftUIFeed(probe: probe))
+        let scroll = try scrollView(in: root)
+        XCTAssertEqual(winScrollViewState(of: scroll)?.isVirtual, true, "not in virtual mode")
+        XCTAssertLessThan(try lazyStack(in: root).builtIndices.count, 60, "every row was built")
+
+        try XCTUnwrap(probe.counters[0]).wrappedValue = 7
+        pump()
+        XCTAssertTrue(texts(in: root).contains("counter 0: 7"))
+        pageToEnd(scroll)
+        XCTAssertFalse(texts(in: root).contains("counter 0: 7"), "row 0 wasn't destroyed")
+        pageToTop(scroll)
+        XCTAssertTrue(texts(in: root).contains("counter 0: 7"), "row 0 lost its state scrolling out and back")
+        XCTAssertEqual(probe.checkPaired().count, try lazyStack(in: root).builtIndices.count)
+    }
+
+    /// `spacing` goes between rows: the distance from one row to the next
+    /// grows by exactly the spacing.
+    func testSpacing() throws {
+        func pitch(_ spacing: Int) throws -> Int32 {
+            let root = try show(SwiftUIFeed(probe: Probe(), spacing: spacing))
+            let top0 = try textTop("counter 0: 0", in: root)
+            let top1 = try textTop("counter 1: 0", in: root)
+            DestroyWindow(root)
+            return top1 - top0
+        }
+        let tight = try pitch(0)
+        let spaced = try pitch(12)
+        XCTAssertEqual(spaced - tight, px(12, for: try XCTUnwrap(testWindow)))
+    }
+
+    /// Rows narrower than the stack are placed by the alignment.
+    func testAlignment() throws {
+        func left(_ alignment: HorizontalAlignment) throws -> Int32 {
+            let root = try show(SwiftUIFeed(probe: Probe(), alignment: alignment))
+            let x = try textLeft("counter 0: 0", in: root, relativeTo: try scrollView(in: root))
+            DestroyWindow(root)
+            return x
+        }
+        let leading = try left(.leading)
+        let center = try left(.center)
+        let trailing = try left(.trailing)
+        XCTAssertLessThan(leading, center)
+        XCTAssertLessThan(center, trailing)
+        XCTAssertLessThanOrEqual(leading, 2, "a leading row isn't at the leading edge")
+    }
+}
+
+private func textWindow(_ text: String, in root: HWND) throws -> HWND {
+    try XCTUnwrap(descendants(of: root).first { windowText(of: $0) == text }, "no \"\(text)\"")
+}
+
+private func textTop(_ text: String, in root: HWND) throws -> Int32 {
+    var r = RECT()
+    GetWindowRect(try textWindow(text, in: root), &r)
+    return r.top
+}
+
+private func textLeft(_ text: String, in root: HWND, relativeTo reference: HWND) throws -> Int32 {
+    var r = RECT()
+    GetWindowRect(try textWindow(text, in: root), &r)
+    var pt = POINT(x: r.left, y: r.top)
+    ScreenToClient(reference, &pt)
+    return pt.x
+}

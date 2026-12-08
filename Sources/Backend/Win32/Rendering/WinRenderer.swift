@@ -7054,11 +7054,12 @@ extension LazyVStack: WinRenderable {
     public func winCreateWidget(in context: RenderContext) -> HWND? {
         // In a vertical ScrollView: virtualized, rows built as they scroll
         // into view (#287).
-        if let lazy = winCreateVirtualizedLazyVStack(items: items, contentBuilder: contentBuilder, in: context) {
+        if let lazy = winCreateVirtualizedLazyVStack(items: items, contentBuilder: contentBuilder,
+                                                     alignment: alignment, spacing: spacing, in: context) {
             return lazy
         }
         // Elsewhere, non-virtualized: render all items in a ScrollView + VStack
-        let vstack = VStack(spacing: 0) {
+        let vstack = VStack(alignment: alignment, spacing: spacing) {
             ForEach(0..<items.count) { i in contentBuilder(items[i]) }
         }
         let scrollView = ScrollView(.vertical) { vstack }
@@ -7068,7 +7069,7 @@ extension LazyVStack: WinRenderable {
 
 extension LazyHStack: WinRenderable {
     public func winCreateWidget(in context: RenderContext) -> HWND? {
-        let hstack = HStack(spacing: 0) {
+        let hstack = HStack(alignment: alignment, spacing: spacing) {
             ForEach(0..<items.count) { i in contentBuilder(items[i]) }
         }
         return winRenderView(hstack, in: context)
