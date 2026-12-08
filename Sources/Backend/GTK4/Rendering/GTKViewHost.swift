@@ -275,20 +275,68 @@ private final class GTKLazyRowWatch {
     }
 }
 
+/// A view in a lazy row, for its appearance: the lifecycle whose pass
+/// rendered it (the row's, or a stateful child's in it) and its path there.
+/// A view's `.onAppear` and `.onDisappear` are recorded at the same path,
+/// so they share a key.
+struct GTKRowViewKey: Hashable {
+    let lifecycle: ObjectIdentifier
+    let path: ViewPath
+}
+
 /// One stretch of a lazy row's appearance, from the end of the last one
-/// until the row is hidden. Once it has ended, an `onAppear` rendered in it
-/// doesn't run.
+/// until the row is hidden, and which of the row's views appeared in it
+/// (#285). Once it has ended, an `onAppear` rendered in it doesn't run.
 final class GTKAppearanceEpoch {
-    private static var lastSerial = 0
-    /// Nonzero, unique: marks the widgets on screen in this stretch.
-    let serial: Int
     private(set) var ended = false
+    /// The views that appeared in this stretch: their newest widget was
+    /// mapped. A view's `onAppear` runs when it appears, and its
+    /// `onDisappear` only if it did.
+    private var appeared: Set<GTKRowViewKey> = []
+    /// The newest widget of each view rendered in this stretch.
+    private var newestWidgets: [GTKRowViewKey: GTKWidgetRef] = [:]
+    /// `onAppear`s waiting for their view to appear.
+    private var waiting: [GTKRowViewKey: [() -> Void]] = [:]
     /// `onAppear`s of the shown row waiting for the next idle.
     private var held: [GTKHeldAppear] = []
 
-    init() {
-        Self.lastSerial += 1
-        serial = Self.lastSerial
+    /// The view at `key` was rendered as `widget`.
+    func rendered(_ key: GTKRowViewKey, as widget: UnsafeMutablePointer<GtkWidget>) {
+        guard !ended else { return }
+        newestWidgets[key] = GTKWidgetRef(widget)
+    }
+
+    /// A widget of the view at `key` was mapped: if it is the view's
+    /// newest, the view appeared.
+    func mapped(_ widget: UnsafeMutablePointer<GtkWidget>, of key: GTKRowViewKey) {
+        guard !ended else { return }
+        if let newest = newestWidgets[key], newest.widget != widget { return }
+        appear(key)
+    }
+
+    /// Whether the view at `key` appeared in this stretch.
+    func hasAppeared(_ key: GTKRowViewKey) -> Bool {
+        appeared.contains(key)
+    }
+
+    /// Run `fire` once the view at `key` has appeared: now if it has (or
+    /// its newest widget is mapped now), else when it does.
+    func whenAppeared(_ key: GTKRowViewKey, _ fire: @escaping () -> Void) {
+        guard !ended else { return }
+        if !appeared.contains(key), let newest = newestWidgets[key],
+           gtk_widget_get_mapped(newest.widget) != 0 {
+            appear(key)
+        }
+        if appeared.contains(key) {
+            fire()
+        } else {
+            waiting[key, default: []].append(fire)
+        }
+    }
+
+    private func appear(_ key: GTKRowViewKey) {
+        guard appeared.insert(key).inserted else { return }
+        waiting.removeValue(forKey: key)?.forEach { $0() }
     }
 
     /// Hold `appear` until it runs, or until the row stops being shown.
@@ -298,18 +346,22 @@ final class GTKAppearanceEpoch {
         return once.run
     }
 
-    /// The shown row is hidden or goes away: the held `onAppear`s run now,
-    /// before the `onDisappear`s. (Each runs only if its view was on
-    /// screen.)
+    /// The shown row is hidden or goes away: the `onAppear`s held for the
+    /// next idle run now, before the `onDisappear`s. (Each runs only if its
+    /// view appeared.)
     func runHeld() {
         let appears = held
         held = []
         appears.forEach { $0.run() }
     }
 
+    /// The stretch ends. Which views appeared stays, for their
+    /// `onDisappear`s.
     func end() {
         ended = true
         held = []
+        waiting = [:]
+        newestWidgets = [:]
     }
 }
 
@@ -334,16 +386,6 @@ final class GTKWidgetRef {
     deinit { g_object_unref(gpointer(widget)) }
 }
 
-private let gtkOnScreenKey = "gtk-swift-row-on-screen"
-
-/// Whether `widget`, a view's widget in a lazy row, was on screen in the
-/// row's stretch `serial`: mapped now, or mapped since the stretch began.
-func gtkWasOnScreen(_ widget: UnsafeMutablePointer<GtkWidget>, inStretch serial: Int) -> Bool {
-    if gtk_widget_get_mapped(widget) != 0 { return true }
-    let object = UnsafeMutableRawPointer(widget).assumingMemoryBound(to: GObject.self)
-    return Int(bitPattern: g_object_get_data(object, gtkOnScreenKey)) == serial
-}
-
 /// A lazy row's appearance (#218, #219): its views' `onAppear` and
 /// `onDisappear` run in pairs, with the row.
 ///
@@ -364,11 +406,12 @@ func gtkWasOnScreen(_ widget: UnsafeMutablePointer<GtkWidget>, inStretch serial:
 /// `onAppear` from an older build (waiting for its widget's map) is
 /// cancelled when the row's appearance ends (`GTKAppearanceEpoch`).
 ///
-/// A view in a shown row appears once its widget is on screen (mapped):
-/// not one on a tab not selected, say (#173). Its `onAppear` and
-/// `onDisappear` both go by whether its newest widget was on screen while
-/// the row was shown, so a view never on screen gets neither: not even if
-/// the row scrolls out before the view's widget is mapped (#285).
+/// Within a shown row, a view appears once its newest widget is mapped:
+/// not one on a tab not selected, say (#173). The stretch records which
+/// views appeared; a view's `onAppear` runs when it appears and its
+/// `onDisappear` only if it did, whichever widget GTK maps or unmaps. A
+/// view never on screen gets neither: not even if the row scrolls out
+/// before the view's widget is mapped (#285).
 final class GTKRowAppearance {
     /// Weak: a check on idle can outlive the row.
     private weak var row: GTKLifecycle?
@@ -383,10 +426,6 @@ final class GTKRowAppearance {
     /// The row's newest widget, and how to render the row again.
     private var widget: UnsafeMutablePointer<GtkWidget>?
     private var rerender: (() -> UnsafeMutablePointer<GtkWidget>?)?
-    /// The newest widget of each view with an `onAppear` in the row.
-    private var newestWidgets: [ViewIdentity: GTKWidgetRef] = [:]
-    /// The `onAppear`s that run once their view's widget is on screen.
-    private var waiting: [ViewIdentity: () -> Void] = [:]
 
     init(row: GTKLifecycle) {
         self.row = row
@@ -401,33 +440,6 @@ final class GTKRowAppearance {
 
     func widgetDestroyed(_ destroyed: UnsafeMutablePointer<GtkWidget>) {
         if widget == destroyed { widget = nil }
-    }
-
-    /// The view with an `onAppear` at `identity` was rendered as `widget`.
-    func renderedAppearView(_ identity: ViewIdentity, as widget: UnsafeMutablePointer<GtkWidget>) {
-        newestWidgets[identity] = GTKWidgetRef(widget)
-    }
-
-    /// The newest widget of the view at `identity`.
-    func newestWidget(of identity: ViewIdentity) -> UnsafeMutablePointer<GtkWidget>? {
-        newestWidgets[identity]?.widget
-    }
-
-    /// Run `fire` once the widget of the view at `identity` is mapped in
-    /// this stretch.
-    func whenOnScreen(_ identity: ViewIdentity, _ fire: @escaping () -> Void) {
-        waiting[identity] = fire
-    }
-
-    /// A widget of a view in the row (of the view at `identity`, if it has
-    /// an `onAppear`) was mapped: it is on screen in this stretch.
-    func viewWidgetMapped(_ widget: UnsafeMutablePointer<GtkWidget>, identity: ViewIdentity?) {
-        let object = UnsafeMutableRawPointer(widget).assumingMemoryBound(to: GObject.self)
-        g_object_set_data(object, gtkOnScreenKey, UnsafeMutableRawPointer(bitPattern: epoch.serial))
-        if let identity, newestWidgets[identity]?.widget == widget,
-           let fire = waiting.removeValue(forKey: identity) {
-            fire()
-        }
     }
 
     /// Run a pass's actions of a view in this row.
@@ -473,8 +485,6 @@ final class GTKRowAppearance {
     private func endShown() {
         shown = false
         pending = []
-        waiting = [:]
-        newestWidgets = [:]
         epoch.end()
         epoch = GTKAppearanceEpoch()
     }
