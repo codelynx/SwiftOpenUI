@@ -335,7 +335,6 @@ extension FocusedView: WebRenderable {
         // Handle programmatic focus changes
         let childRef = child
         storage.addPlatformFocusCallback(key: AnyHashable(ObjectIdentifier(storage))) { newValue in
-            webRebuildForFocusChange(storage)
             if let focused = newValue {
                 if focused {
                     _ = childRef.focus()
@@ -381,7 +380,6 @@ extension FocusedEqualsView: WebRenderable {
         // Handle programmatic focus changes
         let childRef = child
         storage.addPlatformFocusCallback(key: AnyHashable(matchValue)) { newValue in
-            webRebuildForFocusChange(storage)
             if newValue == matchValue {
                 _ = childRef.focus()
             } else {
