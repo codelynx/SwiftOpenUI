@@ -113,7 +113,7 @@ private func winRenderStatefulView<V: View>(_ view: V, in context: RenderContext
     // host the parent's last pass built, so a parent rebuild doesn't make
     // this view's contents appear again (#173), and restore this view's
     // @State / @StateObject from the view it replaces (RFC #37).
-    let lifecycle = Win32ViewHost.current?.lifecycle.adoptChild(view)
+    let lifecycle = win32CurrentPassLifecycle()?.adoptChild(view)
     let host = Win32ViewHost(
         context: context,
         buildBody: { ctx in
@@ -4305,9 +4305,9 @@ extension ScrollView: WinRenderable {
         // pass, so a rebuild that recreates this window keeps it (#220).
         // A new identity is a new scroll view, starting at the top.
         var keptOffset: (store: RestorableStateStore, identity: ViewIdentity)?
-        if let host = Win32ViewHost.current,
-           let identity = host.lifecycle.recorder.record(Self.self) {
-            keptOffset = (host.lifecycle.restorable, identity)
+        if let lifecycle = win32CurrentPassLifecycle(),
+           let identity = lifecycle.recorder.record(Self.self) {
+            keptOffset = (lifecycle.restorable, identity)
         }
 
         // Vertical scrolling only — horizontal scroll is not yet implemented.
@@ -4320,6 +4320,12 @@ extension ScrollView: WinRenderable {
             0, 0, 0, 0,
             context.parent, nil, context.hInstance, nil
         )!
+
+        // The state exists before the content is rendered, so a lazy stack
+        // in the content can register for viewport updates (#287).
+        let scrollState = ScrollViewState(scrollsHorizontally: axes.contains(.horizontal))
+        let statePtr = Unmanaged.passRetained(scrollState).toOpaque()
+        win32_SetWindowLongPtrW(container, GWLP_USERDATA, LONG_PTR(Int(bitPattern: statePtr)))
 
         // Render content into the scroll container
         let childContext = RenderContext(parent: container, hInstance: context.hInstance)
@@ -4337,9 +4343,9 @@ extension ScrollView: WinRenderable {
         let displayH = min(contentH, px(200, for: context.parent))  // max visible height (200pt) before scrolling
         SetWindowPos(container, nil, 0, 0, contentW, displayH, UINT(SWP_NOZORDER | SWP_NOMOVE))
 
-        // Store scroll state
-        let scrollState = ScrollViewState(child: child, contentWidth: contentW, contentHeight: contentH,
-                                          scrollsHorizontally: axes.contains(.horizontal))
+        scrollState.child = child
+        scrollState.contentWidth = contentW
+        scrollState.contentHeight = contentH
         if let (store, identity) = keptOffset {
             if let points = store.value(Double.self, for: identity), points > 0 {
                 scrollState.requestedY = px(points, for: container)
@@ -4349,8 +4355,6 @@ extension ScrollView: WinRenderable {
                 store.set(Double(y) / dpiScaleFactor(for: container), for: identity)
             }
         }
-        let statePtr = Unmanaged.passRetained(scrollState).toOpaque()
-        win32_SetWindowLongPtrW(container, GWLP_USERDATA, LONG_PTR(Int(bitPattern: statePtr)))
 
         // Size child to its natural width, full content height
         SetWindowPos(child, nil, 0, 0, contentW, contentH, UINT(SWP_NOZORDER))
@@ -4383,10 +4387,23 @@ extension ScrollView: WinRenderable {
     }
 }
 
-private class ScrollViewState {
-    let child: HWND
-    let contentWidth: Int32
-    let contentHeight: Int32
+/// Told by an enclosing `ScrollView` when its visible area may have moved
+/// over the content (#287): after a scroll, a resize or a layout.
+protocol Win32ViewportObserver: AnyObject {
+    func viewportChanged()
+}
+
+private struct WeakViewportObserver {
+    weak var observer: Win32ViewportObserver?
+}
+
+final class ScrollViewState {
+    /// The content; nil while it is being rendered.
+    var child: HWND?
+    var contentWidth: Int32 = 0
+    /// The content's height. A lazy stack in the content changes it as its
+    /// rows are measured (through natural-size propagation).
+    var contentHeight: Int32 = 0
     /// Along a scrolling axis the content keeps its own size, at the leading
     /// edge; otherwise it fills the visible width.
     let scrollsHorizontally: Bool
@@ -4397,13 +4414,55 @@ private class ScrollViewState {
     var requestedY: Int32?
     /// Called with the new offset, in pixels, when the user scrolls.
     var onUserScroll: ((Int32) -> Void)?
+    /// Lazy stacks in the content (#287), told about the viewport.
+    private var viewportObservers: [WeakViewportObserver] = []
 
-    init(child: HWND, contentWidth: Int32, contentHeight: Int32, scrollsHorizontally: Bool) {
-        self.child = child
-        self.contentWidth = contentWidth
-        self.contentHeight = contentHeight
+    init(scrollsHorizontally: Bool) {
         self.scrollsHorizontally = scrollsHorizontally
     }
+
+    func addViewportObserver(_ observer: Win32ViewportObserver) {
+        viewportObservers.removeAll { $0.observer == nil }
+        viewportObservers.append(WeakViewportObserver(observer: observer))
+    }
+
+    func notifyViewport() {
+        viewportObservers.removeAll { $0.observer == nil }
+        for entry in viewportObservers { entry.observer?.viewportChanged() }
+    }
+}
+
+/// The state of `hwnd` when it is a ScrollView's window.
+func winScrollViewState(of hwnd: HWND) -> ScrollViewState? {
+    var cls = [WCHAR](repeating: 0, count: 64)
+    GetClassNameW(hwnd, &cls, 64)
+    guard String(decodingCString: cls, as: UTF16.self) == "SwiftUIScrollView" else { return nil }
+    let userData = win32_GetWindowLongPtrW(hwnd, GWLP_USERDATA)
+    guard userData != 0 else { return nil }
+    return Unmanaged<ScrollViewState>.fromOpaque(
+        UnsafeMutableRawPointer(bitPattern: Int(userData))!
+    ).takeUnretainedValue()
+}
+
+/// Move a ScrollView's content by `delta` pixels without the user
+/// scrolling: a lazy stack keeps the first visible row in place when rows
+/// above it are measured (#287). Not while a kept offset is being restored.
+func winScrollViewShiftOffset(_ hwnd: HWND, by delta: Int32) {
+    guard delta != 0, let state = winScrollViewState(of: hwnd), let child = state.child,
+          state.requestedY == nil else { return }
+    var rect = RECT()
+    GetClientRect(hwnd, &rect)
+    let maxScroll = max(0, state.contentHeight - (rect.bottom - rect.top))
+    let newPos = min(max(state.scrollY + delta, 0), maxScroll)
+    guard newPos != state.scrollY else { return }
+    state.scrollY = newPos
+    state.onUserScroll?(newPos)
+    SetWindowPos(child, nil, 0, -newPos, 0, 0, UINT(SWP_NOZORDER | SWP_NOSIZE | SWP_NOACTIVATE))
+    var si = SCROLLINFO()
+    si.cbSize = UINT(MemoryLayout<SCROLLINFO>.size)
+    si.fMask = UINT(SIF_POS)
+    si.nPos = newPos
+    SetScrollInfo(hwnd, INT(SB_VERT), &si, true)
 }
 
 private func updateScrollRange(_ hwnd: HWND, state: ScrollViewState) {
@@ -4453,6 +4512,7 @@ private let scrollViewWndProc: WNDPROC = { (hwnd, uMsg, wParam, lParam) in
             let state = Unmanaged<ScrollViewState>.fromOpaque(
                 UnsafeMutableRawPointer(bitPattern: Int(userData))!
             ).takeUnretainedValue()
+            guard let child = state.child else { return 0 }
             var rect = RECT()
             GetClientRect(hwnd, &rect)
             let visibleW = rect.right - rect.left
@@ -4460,19 +4520,25 @@ private let scrollViewWndProc: WNDPROC = { (hwnd, uMsg, wParam, lParam) in
             // unless the view also scrolls horizontally, where it keeps its
             // natural width at the leading edge, as in SwiftUI.
             let childW = state.scrollsHorizontally ? state.contentWidth : visibleW
+            let maxScroll = max(0, state.contentHeight - (rect.bottom - rect.top))
+            var setPosition = state.requestedY != nil
             if let requested = state.requestedY {
-                let maxScroll = max(0, state.contentHeight - (rect.bottom - rect.top))
                 state.scrollY = min(max(requested, 0), maxScroll)
+            } else if state.scrollY > maxScroll {
+                // The content got shorter (a lazy stack's rows measured).
+                state.scrollY = maxScroll
+                setPosition = true
             }
-            SetWindowPos(state.child, nil, 0, -state.scrollY, childW, state.contentHeight, UINT(SWP_NOZORDER))
+            SetWindowPos(child, nil, 0, -state.scrollY, childW, state.contentHeight, UINT(SWP_NOZORDER))
             updateScrollRange(hwnd!, state: state)
-            if state.requestedY != nil {
+            if setPosition {
                 var si = SCROLLINFO()
                 si.cbSize = UINT(MemoryLayout<SCROLLINFO>.size)
                 si.fMask = UINT(SIF_POS)
                 si.nPos = state.scrollY
                 SetScrollInfo(hwnd, INT(SB_VERT), &si, true)
             }
+            state.notifyViewport()
         }
         return 0
 
@@ -4482,6 +4548,7 @@ private let scrollViewWndProc: WNDPROC = { (hwnd, uMsg, wParam, lParam) in
         let state = Unmanaged<ScrollViewState>.fromOpaque(
             UnsafeMutableRawPointer(bitPattern: Int(userData))!
         ).takeUnretainedValue()
+        guard let child = state.child else { return 0 }
 
         var rect = RECT()
         GetClientRect(hwnd, &rect)
@@ -4495,8 +4562,19 @@ private let scrollViewWndProc: WNDPROC = { (hwnd, uMsg, wParam, lParam) in
         case SB_LINEDOWN:  newPos += px(20, for: hwnd!)
         case SB_PAGEUP:    newPos -= visibleH
         case SB_PAGEDOWN:  newPos += visibleH
+        case SB_TOP:       newPos = 0
+        case SB_BOTTOM:    newPos = maxScroll
         case SB_THUMBTRACK, SB_THUMBPOSITION:
             newPos = Int32(win32_HIWORD(DWORD_PTR(wParam)))
+            // HIWORD holds only 16 bits: a drag past 65535 px (a long lazy
+            // stack) reads the 32-bit track position it truncates.
+            var si = SCROLLINFO()
+            si.cbSize = UINT(MemoryLayout<SCROLLINFO>.size)
+            si.fMask = UINT(SIF_TRACKPOS)
+            if GetScrollInfo(hwnd, INT(SB_VERT), &si), si.nTrackPos > 0xFFFF,
+               si.nTrackPos & 0xFFFF == newPos {
+                newPos = si.nTrackPos
+            }
         default: break
         }
 
@@ -4505,16 +4583,16 @@ private let scrollViewWndProc: WNDPROC = { (hwnd, uMsg, wParam, lParam) in
         if newPos != state.scrollY {
             state.scrollY = newPos
             state.onUserScroll?(newPos)
-            SetWindowPos(state.child, nil, 0, -newPos,
+            SetWindowPos(child, nil, 0, -newPos,
                          rect.right - rect.left, state.contentHeight, UINT(SWP_NOZORDER))
             var si = SCROLLINFO()
             si.cbSize = UINT(MemoryLayout<SCROLLINFO>.size)
             si.fMask = UINT(SIF_POS)
             si.nPos = newPos
             SetScrollInfo(hwnd, INT(SB_VERT), &si, true)
+            state.notifyViewport()
         }
         return 0
-
     case UINT(WM_MOUSEWHEEL):
         // Forward mouse wheel to scroll
         let userData = win32_GetWindowLongPtrW(hwnd!, GWLP_USERDATA)
@@ -5112,7 +5190,7 @@ extension OnAppearView: WinRenderable {
         let appearAction = bindActionToCurrentEnvironment(action)
         // Inside a host's pass, fire only when this view's identity is new
         // (#173); the host runs it once the pass's tree is in place.
-        if let lifecycle = Win32ViewHost.current?.lifecycle,
+        if let lifecycle = win32CurrentPassLifecycle(),
            lifecycle.appearance.registerAppear(appearAction, for: lifecycle.recorder.record(Self.self)) {
             return hwnd
         }
@@ -5130,7 +5208,7 @@ extension OnDisappearView: WinRenderable {
         let disappearAction = bindActionToCurrentEnvironment(action)
         // Inside a host's pass, fire when this view's identity goes away
         // or its host does (#173), not when a rebuild destroys the HWND.
-        if let lifecycle = Win32ViewHost.current?.lifecycle,
+        if let lifecycle = win32CurrentPassLifecycle(),
            lifecycle.appearance.registerDisappear(disappearAction, for: lifecycle.recorder.record(Self.self)) {
             return hwnd
         }
@@ -5717,9 +5795,9 @@ extension TabView: WinRenderable {
         // tab the user picked (#223). `initialTab` applies when nothing is
         // kept: on first show, or with a new identity.
         var keptSelection: (store: RestorableStateStore, identity: ViewIdentity)?
-        if let host = Win32ViewHost.current,
-           let identity = host.lifecycle.recorder.record(Self.self) {
-            keptSelection = (host.lifecycle.restorable, identity)
+        if let lifecycle = win32CurrentPassLifecycle(),
+           let identity = lifecycle.recorder.record(Self.self) {
+            keptSelection = (lifecycle.restorable, identity)
         }
 
         let childContext = RenderContext(parent: container, hInstance: context.hInstance)
@@ -6718,9 +6796,10 @@ extension DisclosureGroup: WinRenderable {
         if let callback = onExpandedChange.map(bindActionToCurrentEnvironment) {
             let current = isExpanded
             toggle = { callback(!current) }
-        } else if let host = Win32ViewHost.current,
-                  let identity = host.lifecycle.recorder.record(Self.self) {
-            let store = host.lifecycle.restorable
+        } else if let lifecycle = win32CurrentPassLifecycle(),
+                  let identity = lifecycle.recorder.record(Self.self) {
+            let host = win32CurrentPassHost()
+            let store = lifecycle.restorable
             expanded = store.value(Bool.self, for: identity) ?? isExpanded
             let now = expanded
             toggle = { [weak host] in
@@ -6927,7 +7006,12 @@ private let datePickerNotifyProc: SUBCLASSPROC = { (hwnd, uMsg, wParam, lParam, 
 
 extension LazyVStack: WinRenderable {
     public func winCreateWidget(in context: RenderContext) -> HWND? {
-        // Non-virtualized: render all items in a ScrollView + VStack
+        // In a vertical ScrollView: virtualized, rows built as they scroll
+        // into view (#287).
+        if let lazy = winCreateVirtualizedLazyVStack(items: items, contentBuilder: contentBuilder, in: context) {
+            return lazy
+        }
+        // Elsewhere, non-virtualized: render all items in a ScrollView + VStack
         let vstack = VStack(spacing: 0) {
             ForEach(0..<items.count) { i in contentBuilder(items[i]) }
         }
@@ -9189,9 +9273,9 @@ extension PopoverView: WinRenderable {
         // the popover already shown instead of opening a second one (whose
         // activation closed the first and reset isPresented).
         var kept: (store: RestorableStateStore, identity: ViewIdentity)?
-        if let host = Win32ViewHost.current,
-           let identity = host.lifecycle.recorder.record(Self.self) {
-            kept = (host.lifecycle.restorable, identity)
+        if let lifecycle = win32CurrentPassLifecycle(),
+           let identity = lifecycle.recorder.record(Self.self) {
+            kept = (lifecycle.restorable, identity)
         }
         guard let anchor = winRenderView(content, in: context) else { return nil }
 

@@ -619,12 +619,12 @@ extension NavigationStack: WinRenderable {
 
         // Inside a host's pass, the stack remembers the pages the path
         // doesn't own, across that host's rebuilds (#193).
-        if let host = Win32ViewHost.current,
-           let identity = host.lifecycle.recorder.record(Self.self) {
-            let store = host.lifecycle.restorable
+        if let lifecycle = win32CurrentPassLifecycle(),
+           let identity = lifecycle.recorder.record(Self.self) {
+            let store = lifecycle.restorable
             let memory = store.value(Win32NavigationMemory.self, for: identity) ?? Win32NavigationMemory()
             store.set(memory, for: identity)
-            memory.host = host
+            memory.host = win32CurrentPassHost()
             navCtx.memory = memory
         }
 

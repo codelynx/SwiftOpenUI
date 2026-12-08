@@ -14,8 +14,10 @@ import SwiftOpenUI
 // `winPropagateNaturalSize` walks up from the changed HWND. Each container
 // that knows how it sizes itself records the child's new natural size and
 // reports its own. The walk stops at the first container whose natural size
-// didn't change, or below a parent that doesn't take part (a window, a
-// ScrollView, a grid row, ...); that topmost node keeps its current size.
+// didn't change, or below a parent that doesn't take part (a window, a grid
+// row, ...); that topmost node keeps its current size. A ScrollView takes
+// part but keeps its own size: its content's new height becomes its scroll
+// range.
 // Then the path is laid out again from the top down. Every container here
 // lays its children out on WM_SIZE, so "lay out again" is a WM_SIZE at the
 // container's current size.
@@ -31,6 +33,11 @@ private enum Win32NaturalSizer {
     /// child's size (a custom-label button).
     case wrapper
     case host(Win32ViewHost)
+    /// A lazy stack (#287): its height is its rows'.
+    case lazyStack(Win32LazyStackState)
+    /// A ScrollView keeps its own size; its content takes the new size,
+    /// and the scroll range follows (#287).
+    case scrollView(ScrollViewState)
 
     init?(container: HWND) {
         var ref: DWORD_PTR = 0
@@ -50,6 +57,10 @@ private enum Win32NaturalSizer {
                 .fromOpaque(UnsafeMutableRawPointer(bitPattern: UInt(ref))!).takeUnretainedValue())
         } else if let host = win32ViewHost(ofContainer: container) {
             self = .host(host)
+        } else if let lazy = winLazyStackState(of: container) {
+            self = .lazyStack(lazy)
+        } else if let scroll = winScrollViewState(of: container), scroll.child != nil {
+            self = .scrollView(scroll)
         } else {
             switch hostedNodeKind(of: container) {
             case .foregroundColor, .background, .border, .button:
@@ -90,6 +101,10 @@ private enum Win32NaturalSizer {
             return windowSize(of: container)
         case .host(let host):
             return host.childNaturalSize ?? windowSize(of: container)
+        case .lazyStack(let lazy):
+            return lazy.naturalSize
+        case .scrollView:
+            return windowSize(of: container)
         }
     }
 
@@ -115,6 +130,13 @@ private enum Win32NaturalSizer {
                            height: container.height + natural.height - old.height)
         case .host(let host):
             host.childNaturalSize = natural
+        case .lazyStack(let lazy):
+            lazy.rowNaturalSizeChanged(child, to: natural)
+        case .scrollView(let scroll):
+            if child == scroll.child {
+                scroll.contentWidth = natural.width
+                scroll.contentHeight = natural.height
+            }
         }
         return naturalSize(of: container)
     }

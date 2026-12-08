@@ -18,7 +18,10 @@ import Observation
 /// hosts, and the new host takes over the old one's lifecycle, so its views
 /// don't appear again.
 final class Win32Lifecycle {
-    let recorder = ViewPassRecorder()
+    /// Replaced when the views' appearance ends but their state stays
+    /// (`endAppearance()`, a lazy row scrolled out of view), so the next
+    /// pass sees every view as new.
+    private(set) var recorder = ViewPassRecorder()
     let appearance = ViewAppearanceTracker()
     /// UI-only widget state kept across passes (#175).
     let restorable = RestorableStateStore()
@@ -28,6 +31,24 @@ final class Win32Lifecycle {
     let childState = ChildStateSlot()
     /// Lifecycles of the stateful children rendered in this host's passes.
     var children: [ViewIdentity: Win32Lifecycle] = [:]
+    /// For a lazy row (#287): its views have appeared and haven't
+    /// disappeared, so a new lazy stack of the next generation builds it
+    /// again rather than letting it disappear.
+    var lazyRowAlive = false
+    /// The rows of the lazy containers rendered in this host's passes, by
+    /// the container's identity (#287).
+    private var lazyContainers: [ViewIdentity: Win32LazyRows] = [:]
+
+    /// The rows of the lazy container being rendered now, in this
+    /// lifecycle's pass; nil outside it. The container records an identity
+    /// of its own at its path, so its rows go when it disappears.
+    func lazyRows() -> Win32LazyRows? {
+        guard let identity = recorder.record(Win32LazyContainerMarker.self) else { return nil }
+        if let existing = lazyContainers[identity] { return existing }
+        let created = Win32LazyRows()
+        lazyContainers[identity] = created
+        return created
+    }
 
     /// The lifecycle for a stateful child of `type` at the current path, or
     /// nil outside this host's pass.
@@ -69,6 +90,25 @@ final class Win32Lifecycle {
             if let gone = children.removeValue(forKey: identity) {
                 actions.disappear += gone.teardown().disappear
             }
+            if let gone = lazyContainers.removeValue(forKey: identity) {
+                actions.disappear += gone.teardown().disappear
+            }
+        }
+        return actions
+    }
+
+    /// Everything in this host and its stateful children disappears, but
+    /// keeps its state: a lazy row scrolled out of view (#287). The next
+    /// pass sees every view as new, so they appear again. State, restorable
+    /// state and the children's lifecycles stay.
+    func endAppearance() -> ViewAppearanceActions {
+        var actions = appearance.teardown()
+        recorder = ViewPassRecorder()
+        for child in children.values {
+            actions.disappear += child.endAppearance().disappear
+        }
+        for container in lazyContainers.values {
+            actions.disappear += container.endAppearance().disappear
         }
         return actions
     }
@@ -81,6 +121,10 @@ final class Win32Lifecycle {
             actions.disappear += child.teardown().disappear
         }
         children = [:]
+        for container in lazyContainers.values {
+            actions.disappear += container.teardown().disappear
+        }
+        lazyContainers = [:]
         return actions
     }
 }
@@ -368,6 +412,39 @@ public class Win32ViewHost: AnyViewHost, DependencyTrackingHost {
             capturedInjectedObjects = reads
         }
         return result
+    }
+
+    /// Render `render` outside this host's pass (a lazy row built on
+    /// scroll, #287) while tracking what it reads as this host's
+    /// dependencies, so state read only by those rows still rebuilds the
+    /// host.
+    func trackDeferredChildRender<R>(_ render: () -> R) -> R {
+        beginDependencyTracking()
+        var result: R?
+        #if canImport(Observation)
+        if #available(macOS 14.0, iOS 17.0, *) {
+            withObservationTracking {
+                result = render()
+            } onChange: { [weak self] in
+                guard let self else { return }
+                self.lock.lock()
+                self.observationDidFire = true
+                self.lock.unlock()
+                self.scheduleRebuild()
+            }
+        } else {
+            result = render()
+        }
+        #else
+        result = render()
+        #endif
+        if let tracking = endDependencyTracking() {
+            lastReadSet?.formUnion(tracking.readSet)
+            if let snapshot = lastInputSnapshot, !snapshot.isEmpty {
+                lastInputSnapshot = snapshot + tracking.snapshots
+            }
+        }
+        return result!
     }
 
     /// Install the captured ancestor environment plus every injected
