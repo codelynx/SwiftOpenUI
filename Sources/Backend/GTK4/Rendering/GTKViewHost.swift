@@ -275,10 +275,115 @@ private final class GTKLazyRowWatch {
     }
 }
 
-/// Whether a view of a lazy row's whole appearance is cancelled: its
-/// `onAppear` waiting for its widget to be mapped doesn't run.
+/// A view in a lazy row, for its appearance: the lifecycle whose pass
+/// rendered it (the row's, or a stateful child's in it) and its path there.
+/// A view's `.onAppear` and `.onDisappear` are recorded at the same path,
+/// so they share a key.
+struct GTKRowViewKey: Hashable {
+    let lifecycle: ObjectIdentifier
+    let path: ViewPath
+}
+
+/// One stretch of a lazy row's appearance, from the end of the last one
+/// until the row is hidden, and which of the row's views appeared in it
+/// (#285). Once it has ended, an `onAppear` rendered in it doesn't run.
 final class GTKAppearanceEpoch {
-    var ended = false
+    private(set) var ended = false
+    /// The views that appeared in this stretch: their newest widget was
+    /// mapped. A view's `onAppear` runs when it appears, and its
+    /// `onDisappear` only if it did.
+    private var appeared: Set<GTKRowViewKey> = []
+    /// The newest widget of each view rendered in this stretch.
+    private var newestWidgets: [GTKRowViewKey: GTKWidgetRef] = [:]
+    /// `onAppear`s waiting for their view to appear.
+    private var waiting: [GTKRowViewKey: [() -> Void]] = [:]
+    /// `onAppear`s of the shown row waiting for the next idle.
+    private var held: [GTKHeldAppear] = []
+
+    /// The view at `key` was rendered as `widget`.
+    func rendered(_ key: GTKRowViewKey, as widget: UnsafeMutablePointer<GtkWidget>) {
+        guard !ended else { return }
+        newestWidgets[key] = GTKWidgetRef(widget)
+    }
+
+    /// A widget of the view at `key` was mapped: if it is the view's
+    /// newest, the view appeared.
+    func mapped(_ widget: UnsafeMutablePointer<GtkWidget>, of key: GTKRowViewKey) {
+        guard !ended else { return }
+        if let newest = newestWidgets[key], newest.widget != widget { return }
+        appear(key)
+    }
+
+    /// Whether the view at `key` appeared in this stretch.
+    func hasAppeared(_ key: GTKRowViewKey) -> Bool {
+        appeared.contains(key)
+    }
+
+    /// Run `fire` once the view at `key` has appeared: now if it has (or
+    /// its newest widget is mapped now), else when it does.
+    func whenAppeared(_ key: GTKRowViewKey, _ fire: @escaping () -> Void) {
+        guard !ended else { return }
+        if !appeared.contains(key), let newest = newestWidgets[key],
+           gtk_widget_get_mapped(newest.widget) != 0 {
+            appear(key)
+        }
+        if appeared.contains(key) {
+            fire()
+        } else {
+            waiting[key, default: []].append(fire)
+        }
+    }
+
+    private func appear(_ key: GTKRowViewKey) {
+        guard appeared.insert(key).inserted else { return }
+        waiting.removeValue(forKey: key)?.forEach { $0() }
+    }
+
+    /// Hold `appear` until it runs, or until the row stops being shown.
+    func hold(_ appear: @escaping () -> Void) -> () -> Void {
+        let once = GTKHeldAppear(appear)
+        held.append(once)
+        return once.run
+    }
+
+    /// The shown row is hidden or goes away: the `onAppear`s held for the
+    /// next idle run now, before the `onDisappear`s. (Each runs only if its
+    /// view appeared.)
+    func runHeld() {
+        let appears = held
+        held = []
+        appears.forEach { $0.run() }
+    }
+
+    /// The stretch ends. Which views appeared stays, for their
+    /// `onDisappear`s.
+    func end() {
+        ended = true
+        held = []
+        waiting = [:]
+        newestWidgets = [:]
+    }
+}
+
+/// An `onAppear` that runs at most once.
+private final class GTKHeldAppear {
+    private var appear: (() -> Void)?
+    init(_ appear: @escaping () -> Void) { self.appear = appear }
+    func run() {
+        guard let appear else { return }
+        self.appear = nil
+        appear()
+    }
+}
+
+/// A widget, held.
+final class GTKWidgetRef {
+    let widget: UnsafeMutablePointer<GtkWidget>
+    init(_ widget: UnsafeMutablePointer<GtkWidget>) {
+        self.widget = widget
+        g_object_ref(gpointer(widget))
+    }
+    deinit { g_object_unref(gpointer(widget)) }
 }
 
 /// A lazy row's appearance (#218, #219): its views' `onAppear` and
@@ -300,6 +405,13 @@ final class GTKAppearanceEpoch {
 /// `onAppear` runs at most once until the next `onDisappear`. A pending
 /// `onAppear` from an older build (waiting for its widget's map) is
 /// cancelled when the row's appearance ends (`GTKAppearanceEpoch`).
+///
+/// Within a shown row, a view appears once its newest widget is mapped:
+/// not one on a tab not selected, say (#173). The stretch records which
+/// views appeared; a view's `onAppear` runs when it appears and its
+/// `onDisappear` only if it did, whichever widget GTK maps or unmaps. A
+/// view never on screen gets neither: not even if the row scrolls out
+/// before the view's widget is mapped (#285).
 final class GTKRowAppearance {
     /// Weak: a check on idle can outlive the row.
     private weak var row: GTKLifecycle?
@@ -333,7 +445,9 @@ final class GTKRowAppearance {
     /// Run a pass's actions of a view in this row.
     func deliver(_ actions: ViewAppearanceActions) {
         if shown {
-            gtkRunAppearanceActionsOnIdle(actions)
+            var later = actions
+            later.appear = actions.appear.map { epoch.hold($0) }
+            gtkRunAppearanceActionsOnIdle(later)
             return
         }
         // Not shown: the views haven't appeared, so none disappears; they
@@ -345,6 +459,7 @@ final class GTKRowAppearance {
     /// The row's views go away with it (`teardown`, or their appearance
     /// ended with an outer view's): the `onDisappear`s to run.
     func close(_ actions: ViewAppearanceActions) -> [() -> Void] {
+        if shown { epoch.runHeld() }
         let disappear = shown ? actions.disappear : []
         endShown()
         return disappear
@@ -370,7 +485,7 @@ final class GTKRowAppearance {
     private func endShown() {
         shown = false
         pending = []
-        epoch.ended = true
+        epoch.end()
         epoch = GTKAppearanceEpoch()
     }
 
@@ -391,6 +506,7 @@ final class GTKRowAppearance {
         }
         guard awaitingPaint == 0 else { return }
         let wasShown = shown
+        if wasShown { epoch.runHeld() }
         endShown()
         guard !row.appearanceEnded else { return }
         row.appearanceEnded = true
