@@ -669,3 +669,202 @@ private func textLeft(_ text: String, in root: HWND, relativeTo reference: HWND)
     ScreenToClient(reference, &pt)
     return pt.x
 }
+
+// MARK: - Lazy grids (#296)
+
+private func lazyGrid(in root: HWND) throws -> Win32LazyGridState {
+    try XCTUnwrap(([root] + descendants(of: root)).lazy.compactMap(winLazyGridState(of:)).first, "no lazy grid")
+}
+
+/// `hwnd`'s frame in `reference`'s client coordinates.
+private func frame(of hwnd: HWND, in reference: HWND) -> RECT {
+    var r = RECT()
+    GetWindowRect(hwnd, &r)
+    var origin = POINT(x: r.left, y: r.top)
+    ScreenToClient(reference, &origin)
+    return RECT(left: origin.x, top: origin.y,
+                right: origin.x + r.right - r.left, bottom: origin.y + r.bottom - r.top)
+}
+
+private struct GridFeed: View {
+    let probe: Probe
+    var columns = [GridItem(), GridItem(), GridItem()]
+    var spacing = stackDefaultSpacing
+    @State var tick = 0
+    var body: some View {
+        let _ = { probe.tick = $tick }()
+        VStack {
+            Text("tick \(tick)")
+            LazyVGrid(columns: columns, spacing: spacing) {
+                ForEach((0..<9).map(Item.init)) { CounterRow(probe: probe, id: $0.id) }
+            }
+        }
+    }
+}
+
+final class Win32LazyGridTracksTests: XCTestCase {
+    private func tracks(_ items: [GridItem], _ available: Int32?, natural: Int32 = 0) -> [Int32] {
+        win32GridTracks(items, available: available, natural: natural, px: { Int32($0) })
+            .flatMap { [$0.offset, $0.length] }
+    }
+
+    func testFlexibleShareTheSpaceLeft() {
+        // (300 - 2 * 8) / 3 = 94 r 2: the remainder goes to the first ones.
+        XCTAssertEqual(tracks([GridItem(), GridItem(), GridItem()], 300), [0, 95, 103, 95, 206, 94])
+        // Clamped to their range; the rest goes to the others.
+        XCTAssertEqual(tracks([GridItem(.flexible(maximum: 50), spacing: 0), GridItem()], 300), [0, 50, 50, 250])
+        XCTAssertEqual(tracks([GridItem(.flexible(minimum: 200), spacing: 0), GridItem()], 300), [0, 200, 200, 100])
+    }
+
+    func testFixedAndCentered() {
+        // 60 + 12 + 100 = 172 in 400: centered, starting at 114.
+        XCTAssertEqual(tracks([GridItem(.fixed(60), spacing: 12), GridItem(.fixed(100))], 400),
+                       [114, 60, 186, 100])
+        XCTAssertEqual(tracks([GridItem(.fixed(80), spacing: 0), GridItem()], 300), [0, 80, 80, 220])
+    }
+
+    func testAdaptiveFitsAsManyAsItCan() {
+        // (300 + 8) / (50 + 8) = 5 tracks of (300 - 4 * 8) / 5 = 53; 297 in all.
+        XCTAssertEqual(tracks([GridItem(.adaptive(minimum: 50))], 300),
+                       [1, 53, 62, 53, 123, 53, 184, 53, 245, 53])
+        // At most `maximum` each: 2 tracks of 60, not 65.
+        XCTAssertEqual(tracks([GridItem(.adaptive(minimum: 50, maximum: 60), spacing: 0)], 130),
+                       [5, 60, 65, 60])
+        // Narrower than its minimum: still one track.
+        XCTAssertEqual(tracks([GridItem(.adaptive(minimum: 100))], 60).count, 2)
+    }
+
+    func testNaturalTracks() {
+        XCTAssertEqual(tracks([GridItem(.fixed(30)), GridItem(), GridItem(.adaptive(minimum: 100))], nil, natural: 70),
+                       [0, 30, 38, 70, 116, 100])
+    }
+}
+
+final class Win32LazyGridLayoutTests: XCTestCase {
+    override func tearDown() {
+        if let parent = testWindow {
+            while let child = GetWindow(parent, UINT(GW_CHILD)) { DestroyWindow(child) }
+        }
+        pump()
+        super.tearDown()
+    }
+
+    private func scale(_ points: Double) -> Int32 { px(points, for: testWindow) }
+
+    /// Cells fill the columns in order, each in its column's track.
+    func testCellsAreInTheirColumns() throws {
+        let columns = [GridItem(alignment: .leading), GridItem(alignment: .leading), GridItem(alignment: .leading)]
+        let root = try show(GridFeed(probe: Probe(), columns: columns))
+        let grid = try lazyGrid(in: root)
+        var client = RECT()
+        GetClientRect(grid.hwnd, &client)
+        XCTAssertEqual(client.right, 400, "the grid doesn't take the width it's given")
+        let expected = win32GridTracks(columns, available: 400, px: scale).map(\.offset)
+        for id in 0..<9 {
+            let left = try textLeft("counter \(id): 0", in: root, relativeTo: grid.hwnd)
+            XCTAssertEqual(left, expected[id % 3], "cell \(id)")
+        }
+        XCTAssertLessThan(try textTop("counter 0: 0", in: root), try textTop("counter 3: 0", in: root))
+        XCTAssertEqual(try textTop("counter 0: 0", in: root), try textTop("counter 2: 0", in: root))
+    }
+
+    /// The grid's spacing goes between rows, and a GridItem's after its
+    /// column.
+    func testSpacing() throws {
+        func pitch(_ spacing: Int, columnSpacing: Double) throws -> (rows: Int32, columns: Int32) {
+            let columns = [GridItem(.fixed(100), spacing: columnSpacing, alignment: .leading),
+                           GridItem(.fixed(100), alignment: .leading)]
+            let root = try show(GridFeed(probe: Probe(), columns: columns, spacing: spacing))
+            let grid = try lazyGrid(in: root).hwnd
+            let rows = try textTop("counter 2: 0", in: root) - textTop("counter 0: 0", in: root)
+            let cols = try textLeft("counter 1: 0", in: root, relativeTo: grid)
+                - textLeft("counter 0: 0", in: root, relativeTo: grid)
+            DestroyWindow(root)
+            return (rows, cols)
+        }
+        let tight = try pitch(0, columnSpacing: 0)
+        let spaced = try pitch(12, columnSpacing: 12)
+        XCTAssertEqual(spaced.rows - tight.rows, scale(12))
+        XCTAssertEqual(spaced.columns - tight.columns, scale(12))
+        XCTAssertEqual(tight.columns, scale(100))
+    }
+
+    /// A narrow cell goes where its column's alignment says, or the
+    /// grid's; a cell that expands fills its column.
+    func testAlignment() throws {
+        func left(_ alignment: Alignment?, grid gridAlignment: HorizontalAlignment = .center) throws -> Int32 {
+            let root = try show(LazyVGrid(columns: [GridItem(.fixed(200), alignment: alignment)],
+                                          alignment: gridAlignment) {
+                ForEach((0..<1).map(Item.init)) { Text("cell \($0.id)") }
+            })
+            let grid = try lazyGrid(in: root)
+            let x = try textLeft("cell 0", in: root, relativeTo: grid.hwnd)
+                - win32GridTracks(grid.gridItems, available: 400, px: scale)[0].offset
+            DestroyWindow(root)
+            return x
+        }
+        let leading = try left(.leading)
+        let center = try left(.center)
+        let trailing = try left(.trailing)
+        XCTAssertEqual(leading, 0)
+        XCTAssertLessThan(leading, center)
+        XCTAssertLessThan(center, trailing)
+        XCTAssertEqual(try left(nil, grid: .leading), 0, "the grid's alignment isn't the default")
+        XCTAssertEqual(try left(nil, grid: .trailing), trailing)
+
+        let root = try show(LazyVGrid(columns: [GridItem(.fixed(200), alignment: .leading)]) {
+            ForEach((0..<1).map(Item.init)) { Text("wide \($0.id)").frame(maxWidth: .infinity) }
+        })
+        let grid = try lazyGrid(in: root)
+        let cell = frame(of: grid.cells[0], in: grid.hwnd)
+        XCTAssertEqual(cell.right - cell.left, scale(200), "an expanding cell doesn't fill its column")
+    }
+
+    /// A LazyHGrid fills its rows a column at a time.
+    func testLazyHGridFillsColumnByColumn() throws {
+        let root = try show(LazyHGrid(rows: [GridItem(.fixed(30)), GridItem(.fixed(30))], spacing: 12) {
+            ForEach((0..<4).map(Item.init)) { Text("h\($0.id)") }
+        })
+        let grid = try lazyGrid(in: root).hwnd
+        func origin(_ text: String) throws -> RECT { frame(of: try textWindow(text, in: root), in: grid) }
+        XCTAssertEqual(try origin("h0").left, try origin("h1").left)
+        XCTAssertLessThan(try origin("h0").top, try origin("h1").top)
+        XCTAssertEqual(try origin("h0").top, try origin("h2").top)
+        XCTAssertGreaterThan(try origin("h2").left, try origin("h0").right + scale(12) - 1)
+    }
+
+    /// Narrowing an adaptive grid makes it fewer columns and more rows, and
+    /// what's below it moves down.
+    func testAdaptiveGridGrowsTallerWhenNarrowed() throws {
+        let root = try show(VStack(spacing: 0) {
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 60))]) {
+                ForEach((0..<12).map(Item.init)) { Text("a\($0.id)") }
+            }
+            Text("below")
+        })
+        let wideTop = try textTop("below", in: root)
+        SetWindowPos(root, nil, 0, 0, 150, 300, UINT(SWP_NOZORDER | SWP_NOMOVE))
+        pump()
+        let grid = try lazyGrid(in: root).hwnd
+        var client = RECT()
+        GetClientRect(grid, &client)
+        XCTAssertEqual(client.right, 150)
+        XCTAssertGreaterThan(try textTop("below", in: root), wideTop, "the grid didn't grow taller")
+        XCTAssertGreaterThanOrEqual(try textTop("below", in: root),
+                                    frame(of: try textWindow("a11", in: root), in: root).bottom,
+                                    "the text below overlaps the grid")
+    }
+
+    /// A cell keeps its @State by its element's id when the parent rebuilds.
+    func testCellStateSurvivesParentRebuild() throws {
+        let probe = Probe()
+        let root = try show(GridFeed(probe: probe))
+        try XCTUnwrap(probe.counters[4]).wrappedValue = 7
+        pump()
+        XCTAssertTrue(texts(in: root).contains("counter 4: 7"))
+        probe.tick.wrappedValue += 1
+        pump()
+        XCTAssertTrue(texts(in: root).contains("tick 1"), "the parent didn't rebuild")
+        XCTAssertTrue(texts(in: root).contains("counter 4: 7"), "the cell lost its state")
+    }
+}

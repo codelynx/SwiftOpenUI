@@ -35,6 +35,8 @@ private enum Win32NaturalSizer {
     case host(Win32ViewHost)
     /// A lazy stack (#287): its height is its rows'.
     case lazyStack(Win32LazyStackState)
+    /// A lazy grid (#296): its lines' extent follows its cells'.
+    case lazyGrid(Win32LazyGridState)
     /// A ScrollView keeps its own size; its content takes the new size,
     /// and the scroll range follows (#287).
     case scrollView(ScrollViewState)
@@ -59,6 +61,8 @@ private enum Win32NaturalSizer {
             self = .host(host)
         } else if let lazy = winLazyStackState(of: container) {
             self = .lazyStack(lazy)
+        } else if let grid = winLazyGridState(of: container) {
+            self = .lazyGrid(grid)
         } else if let scroll = winScrollViewState(of: container), scroll.child != nil {
             self = .scrollView(scroll)
         } else {
@@ -103,6 +107,8 @@ private enum Win32NaturalSizer {
             return host.childNaturalSize ?? windowSize(of: container)
         case .lazyStack(let lazy):
             return lazy.naturalSize
+        case .lazyGrid(let grid):
+            return grid.naturalSize
         case .scrollView:
             return windowSize(of: container)
         }
@@ -132,6 +138,8 @@ private enum Win32NaturalSizer {
             host.childNaturalSize = natural
         case .lazyStack(let lazy):
             lazy.rowNaturalSizeChanged(child, to: natural)
+        case .lazyGrid(let grid):
+            return grid.cellNaturalSizeChanged(child, to: natural)
         case .scrollView(let scroll):
             if child == scroll.child {
                 scroll.contentWidth = natural.width

@@ -7298,71 +7298,21 @@ extension GridCellSpanView: WinRenderable {
 }
 
 extension LazyVGrid: WinRenderable {
+    /// Columns from the GridItems across the grid's width (#296).
     public func winCreateWidget(in context: RenderContext) -> HWND? {
-        let cols = max(gridItems.count, 1)
-        // Group items into rows of `cols` columns
-        let grid = Grid(columns: cols, spacing: 0) {
-            ForEach(0..<items.count) { i in
-                AnyView(contentBuilder(items[i]))
-            }
-        }
-        let scrollView = ScrollView(.vertical) { grid }
-        return winRenderView(scrollView, in: context)
+        winCreateLazyGrid(items: items, contentBuilder: contentBuilder, gridItems: gridItems,
+                          trackAxis: .horizontal, defaultAlignment: win32GridAlignment(alignment),
+                          spacing: spacing, in: context)
     }
 }
 
 extension LazyHGrid: WinRenderable {
+    /// Rows from the GridItems down the grid's height, filled a column at
+    /// a time (#296).
     public func winCreateWidget(in context: RenderContext) -> HWND? {
-        // Horizontal grid: items distributed across `gridItems.count` rows
-        // Each row is an HStack; items fill rows left-to-right, top-to-bottom
-        let rowCount = max(gridItems.count, 1)
-        registerStackClassIfNeeded(hInstance: context.hInstance)
-
-        let container = CreateWindowExW(
-            0, stackContainerClassName, nil,
-            DWORD(WS_CHILD | WS_VISIBLE | WS_CLIPCHILDREN),
-            0, 0, 0, 0,
-            context.parent, nil, context.hInstance, nil
-        )!
-
-        var maxW: Int32 = 0
-        var totalH: Int32 = 0
-
-        // Distribute items across rows
-        let itemsPerRow = max(1, (items.count + rowCount - 1) / rowCount)
-        var itemIdx = 0
-        for _ in 0..<rowCount {
-            guard itemIdx < items.count else { break }
-            let rowEnd = min(itemIdx + itemsPerRow, items.count)
-
-            let rowContainer = CreateWindowExW(
-                0, stackContainerClassName, nil,
-                DWORD(WS_CHILD | WS_VISIBLE | WS_CLIPCHILDREN),
-                0, 0, 0, 0, container, nil, context.hInstance, nil
-            )!
-            let rowCtx = RenderContext(parent: rowContainer, hInstance: context.hInstance)
-            var rowHwnds: [HWND] = []
-            for j in itemIdx..<rowEnd {
-                if let h = winRenderView(contentBuilder(items[j]), in: rowCtx) {
-                    rowHwnds.append(h)
-                }
-            }
-            let rowInfo = StackLayoutInfo(direction: .horizontal, spacing: 0,
-                                          children: rowHwnds, flexibleIndices: [])
-            rowInfo.tracksNaturalSize = false  // columns are shared across rows
-            let rowInfoPtr = Unmanaged.passRetained(rowInfo).toOpaque()
-            SetWindowSubclass(rowContainer, stackLayoutProc, 1, DWORD_PTR(UInt(bitPattern: rowInfoPtr)))
-            let rowSize = computeNaturalSize(info: rowInfo)
-            SetWindowPos(rowContainer, nil, 0, totalH, rowSize.width, rowSize.height,
-                         UINT(SWP_NOZORDER))
-            maxW = max(maxW, rowSize.width)
-            totalH += rowSize.height
-
-            itemIdx = rowEnd
-        }
-
-        SetWindowPos(container, nil, 0, 0, maxW, totalH, UINT(SWP_NOZORDER | SWP_NOMOVE))
-        return container
+        winCreateLazyGrid(items: items, contentBuilder: contentBuilder, gridItems: gridItems,
+                          trackAxis: .vertical, defaultAlignment: win32GridAlignment(alignment),
+                          spacing: spacing, in: context)
     }
 }
 
