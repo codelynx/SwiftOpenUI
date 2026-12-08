@@ -166,8 +166,18 @@ func winPropagateNaturalSize(of node: HWND, to natural: WinSize) {
     // natural size (a ZStack reads that back), then let its parent place it.
     for i in stride(from: path.count - 1, through: 1, by: -1) {
         let child = path[i - 1]
-        SetWindowPos(child.hwnd, nil, 0, 0, child.natural.width, child.natural.height,
-                     UINT(SWP_NOZORDER | SWP_NOMOVE | SWP_NOACTIVATE))
+        // A scroll view sizes its content itself. A node that fills its
+        // parent's width (or height) keeps that width: its parent gives it
+        // the same one back, and shrinking it to its natural width first
+        // would lay out all of it twice, once at each width (every built
+        // row of a lazy stack, on each scroll step).
+        if winScrollViewState(of: path[i].hwnd) == nil {
+            let current = windowSize(of: child.hwnd)
+            let width = shouldExpandWidth(child.hwnd) ? max(current.width, child.natural.width) : child.natural.width
+            let height = shouldExpandHeight(child.hwnd) ? max(current.height, child.natural.height) : child.natural.height
+            SetWindowPos(child.hwnd, nil, 0, 0, width, height,
+                         UINT(SWP_NOZORDER | SWP_NOMOVE | SWP_NOACTIVATE))
+        }
         relayout(path[i].hwnd)
     }
     InvalidateRect(path.last!.hwnd, nil, true)
