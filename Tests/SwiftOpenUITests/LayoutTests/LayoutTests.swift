@@ -25,10 +25,14 @@ final class LayoutTests: XCTestCase {
         XCTAssertEqual(color.alpha, 1.0)
     }
 
-    func testColorRGBInteger() {
-        let color = Color(red: 128, green: 0, blue: 255)
-        XCTAssertEqual(color.red, 128.0 / 255.0, accuracy: 0.01)
-        XCTAssertEqual(color.blue, 1.0, accuracy: 0.01)
+    /// Integer literals are fractions, as in SwiftUI: `blue: 1` is full blue,
+    /// not 1/255 (#313). Values outside 0...1 clamp.
+    func testColorRGBIntegerLiteralsAreFractions() {
+        let color = Color(red: 0, green: 0, blue: 1)
+        XCTAssertEqual(color.red, 0)
+        XCTAssertEqual(color.blue, 1)
+        XCTAssertEqual(color.alpha, 1)
+        XCTAssertEqual(Color(red: 128, green: 0, blue: 255).red, 1)
     }
 
     func testColorOpacity() {
