@@ -4662,7 +4662,7 @@ func webLazyItemPaths<Data>(_ items: [Data]) -> [ViewPath] {
 /// Render a lazy container's items, each at its own path (#192). Web's lazy
 /// stacks and grids build every item in the parent's pass, so a row keeps
 /// its identity, and its state, across the parent's rebuilds.
-private func webRenderLazyItems<Data, Content: View>(
+func webRenderLazyItems<Data, Content: View>(
     _ items: [Data], _ contentBuilder: (Data) -> Content, _ body: (JSValue) -> Void
 ) {
     for (item, path) in zip(items, webLazyItemPaths(items)) {
@@ -4692,25 +4692,7 @@ extension LazyHStack: WebRenderable {
     }
 }
 
-extension LazyVGrid: WebRenderable {
-    public func webCreateElement() -> JSValue {
-        let colCount = max(1, gridItems.count)
-        let div = document.createElement("div")
-        div.style = .string("display: grid; grid-template-columns: repeat(\(colCount), 1fr); gap: 4px;")
-        webRenderLazyItems(items, contentBuilder) { _ = div.appendChild($0) }
-        return div
-    }
-}
-
-extension LazyHGrid: WebRenderable {
-    public func webCreateElement() -> JSValue {
-        let rowCount = max(1, gridItems.count)
-        let div = document.createElement("div")
-        div.style = .string("display: grid; grid-template-rows: repeat(\(rowCount), 1fr); grid-auto-flow: column; gap: 4px;")
-        webRenderLazyItems(items, contentBuilder) { _ = div.appendChild($0) }
-        return div
-    }
-}
+// LazyVGrid / LazyHGrid: WebLazyGrid.swift
 
 extension Menu: WebRenderable {
     public func webCreateElement() -> JSValue {
