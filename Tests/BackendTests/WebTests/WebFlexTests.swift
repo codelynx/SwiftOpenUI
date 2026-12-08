@@ -211,3 +211,33 @@ final class WebGradientTests: XCTestCase {
     }
 }
 
+/// Which axes a ScrollView expands on, from its scroll axes and its content.
+final class WebScrollViewFlexTests: XCTestCase {
+
+    /// Narrow content: a vertical ScrollView hugs its width, as on macOS
+    /// (scenario_scrollViewVerticalFixedFrame).
+    func testVerticalScrollViewHugsNarrowContent() {
+        XCTAssertEqual(webScrollViewFlexAxes(scrollAxes: .vertical, contentAxes: []), .vertical)
+        XCTAssertEqual(webScrollViewFlexAxes(scrollAxes: .vertical, contentAxes: .vertical), .vertical)
+    }
+
+    /// A LazyVStack or a .frame(maxWidth: .infinity) inside makes it as
+    /// wide as offered.
+    func testVerticalScrollViewTakesWidthOfWideContent() {
+        XCTAssertEqual(webScrollViewFlexAxes(scrollAxes: .vertical, contentAxes: .horizontal),
+                       [.horizontal, .vertical])
+    }
+
+    /// A LazyHGrid inside a horizontal ScrollView makes it as tall as offered.
+    func testHorizontalScrollViewTakesHeightOfTallContent() {
+        XCTAssertEqual(webScrollViewFlexAxes(scrollAxes: .horizontal, contentAxes: []), .horizontal)
+        XCTAssertEqual(webScrollViewFlexAxes(scrollAxes: .horizontal, contentAxes: .vertical),
+                       [.horizontal, .vertical])
+    }
+
+    func testTwoAxisScrollViewExpandsOnBoth() {
+        XCTAssertEqual(webScrollViewFlexAxes(scrollAxes: [.horizontal, .vertical], contentAxes: []),
+                       [.horizontal, .vertical])
+    }
+}
+
