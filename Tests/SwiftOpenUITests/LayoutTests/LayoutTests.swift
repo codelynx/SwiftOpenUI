@@ -35,6 +35,21 @@ final class LayoutTests: XCTestCase {
         XCTAssertEqual(Color(red: 128, green: 0, blue: 255).red, 1)
     }
 
+    /// Hue is 0...1, as in SwiftUI: 0 and 1 are red, 1/3 green, 2/3 blue.
+    func testColorHueIsAFraction() {
+        func rgb(_ hue: Double) -> [Double] {
+            let c = Color(hue: hue, saturation: 1, brightness: 1)
+            return [c.red, c.green, c.blue].map { ($0 * 1000).rounded() / 1000 }
+        }
+        XCTAssertEqual(rgb(0), [1, 0, 0])
+        XCTAssertEqual(rgb(1), [1, 0, 0])
+        XCTAssertEqual(rgb(1.0 / 3.0), [0, 1, 0])
+        XCTAssertEqual(rgb(2.0 / 3.0), [0, 0, 1])
+        XCTAssertEqual(rgb(0.5), [0, 1, 1])
+        let gray = Color(hue: 0.25, saturation: 0, brightness: 0.5)
+        XCTAssertEqual([gray.red, gray.green, gray.blue], [0.5, 0.5, 0.5])
+    }
+
     func testColorOpacity() {
         let color = Color.red.opacity(0.5)
         XCTAssertEqual(color.red, 1.0, accuracy: 0.01)

@@ -42,9 +42,10 @@ public struct Color: Equatable, View, PrimitiveView {
         }
     }
 
-    /// Create a color from HSB (hue 0–360, saturation 0.0–1.0, brightness 0.0–1.0).
+    /// Create a color from HSB components, each 0.0–1.0 as in SwiftUI
+    /// (a hue of 0 and 1 are both red). Values outside 0...1 clamp.
     public init(hue: Double, saturation: Double, brightness: Double, opacity: Double = 1.0) {
-        let h = ((hue.truncatingRemainder(dividingBy: 360)) + 360).truncatingRemainder(dividingBy: 360)
+        let h = Self.clamp01(hue) * 360
         let s = Self.clamp01(saturation)
         let b = Self.clamp01(brightness)
 
