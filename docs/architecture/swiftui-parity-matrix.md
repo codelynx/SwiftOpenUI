@@ -52,7 +52,7 @@ Last updated: 2026-12-04
 | OutlineGroup | Y | Y | Y | - | - | - | Hierarchical list view. GTK: recursive GtkExpander tree. |
 | Form | Y | Y | Y | Y | Y | - | GTK: styled GtkBox; Win32: VStack+padding; Web: styled div |
 | Section | Y | Y | Y | Y | Y | - | GTK: Pango header; Win32: header+divider; Web: h3+content |
-| LazyVStack | Y | Y | Y | Y | Y | - | GTK: virtualized; Win32/Web: non-virtualized |
+| LazyVStack | Y | Y | Y | Y | Y | - | GTK: virtualized; Win32: virtualized inside a vertical ScrollView (#287), eager elsewhere; Web: non-virtualized |
 | LazyHStack | Y | Y | Y | Y | Y | - | GTK: horizontal; Win32/Web: non-virtualized |
 | LazyVGrid | Y | Y | Y | Y | Y | - | GTK: GtkGridView; Win32/Web: CSS grid, non-virtualized |
 | LazyHGrid | Y | Y | Y | Y | Y | - | GTK: horizontal; Win32/Web: CSS grid |
