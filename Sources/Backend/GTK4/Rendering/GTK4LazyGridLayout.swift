@@ -147,8 +147,11 @@ private var lazyGridCSSDisplays = Set<ObjectIdentifier>()
 /// Undo GTK's icon-grid theme inside lazy grids: it pads each cell 3 pt and
 /// gives every box in a cell, the cell's view included, a 12-pt margin and
 /// 8-pt spacing. A lazy grid's cells are the user's views, laid out as
-/// anywhere else. Below USER priority, so CSS the backend sets on a view
-/// (also USER) still wins.
+/// anywhere else. The theme also paints the grid and each cell with the
+/// view background; a lazy grid is transparent, as in SwiftUI and as lazy
+/// stacks are, so what is behind it (a ScrollView's background) shows.
+/// Below USER priority, so CSS the backend sets on a view (also USER)
+/// still wins.
 func gtkEnsureLazyGridCSS(_ widget: UnsafeMutablePointer<GtkWidget>) {
     let display = gtk_widget_get_display(widget)!
     let displayId = ObjectIdentifier(display as AnyObject)
@@ -156,7 +159,8 @@ func gtkEnsureLazyGridCSS(_ widget: UnsafeMutablePointer<GtkWidget>) {
     lazyGridCSSDisplays.insert(displayId)
     let provider = gtk_css_provider_new()!
     gtk_css_provider_load_from_string(provider, """
-        gridview.\(gtkLazyGridCSSClass) > child { padding: 0; }
+        gridview.\(gtkLazyGridCSSClass) { background-color: transparent; }
+        gridview.\(gtkLazyGridCSSClass) > child { padding: 0; background-color: transparent; }
         gridview.\(gtkLazyGridCSSClass) > child box { margin: 0; border-spacing: 0; }
         """)
     gtk_swift_add_css_provider_to_display(
