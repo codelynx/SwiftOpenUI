@@ -1149,12 +1149,15 @@ public class GTKViewHost: AnyViewHost, DependencyTrackingHost {
         // Always save focus state before teardown — cursor/selection must
         // survive even when focus restore is suppressed (parity with Win32/Web).
         let focusInfo = saveFocusInfo(in: container)
+        // A focused button, which GTK focuses on click or Tab: restored after
+        // the rebuild by its label, as on Win32 (#286).
+        let buttonFocus = focusInfo == nil ? saveButtonFocus(in: container) : nil
 
-        // Focus on a widget that isn't an input (a button, which GTK focuses
-        // on click) isn't restored. Removing it would make GTK move focus to
-        // the window's first focusable field, which @FocusState would report
-        // as that field gaining focus ("Unfocus" ending focused). Clear it
-        // instead (#276).
+        // Focus on a widget that isn't an input is cleared before teardown:
+        // removing it would make GTK move focus to the window's first
+        // focusable field, which @FocusState would report as that field
+        // gaining focus ("Unfocus" ending focused) (#276). A focused button
+        // gets focus back after the rebuild, if a button matches it.
         if focusInfo == nil, gtkWidgetContainsFocus(container), let root = gtk_widget_get_root(container) {
             gtk_root_set_focus(root, nil)
         }
@@ -1303,6 +1306,8 @@ public class GTKViewHost: AnyViewHost, DependencyTrackingHost {
             gtkApplyHeldFocusLosses()
             if let info = focusInfo {
                 restoreFocusInfo(info, in: newChild, suppressFocus: !shouldRestoreFocus)
+            } else if let button = buttonFocus, shouldRestoreFocus {
+                restoreButtonFocus(button, in: newChild)
             }
         }
 
@@ -1487,6 +1492,72 @@ private func findFocusedEditable(in widget: UnsafeMutablePointer<GtkWidget>, ind
         child = gtk_widget_get_next_sibling(c)
     }
     return nil
+}
+
+/// A focused button, by its label and its position among the buttons with
+/// that label (#286).
+private struct ButtonFocus {
+    let label: String
+    let index: Int
+}
+
+/// The focused button in `container`, if focus is on one (not an input).
+private func saveButtonFocus(in container: UnsafeMutablePointer<GtkWidget>) -> ButtonFocus? {
+    guard gtkWidgetContainsFocus(container), let root = gtk_widget_get_root(container),
+          let focus = gtk_root_get_focus(root), isButton(focus) else { return nil }
+    let label = buttonLabelText(focus)
+    let labelled = buttons(labelled: label, in: container)
+    guard let index = labelled.firstIndex(of: focus) else { return nil }
+    return ButtonFocus(label: label, index: index)
+}
+
+/// Focus the button in `widget` that matches `saved`. With none (the button
+/// is gone, or fewer share its label), focus stays cleared.
+private func restoreButtonFocus(_ saved: ButtonFocus, in widget: UnsafeMutablePointer<GtkWidget>) {
+    let labelled = buttons(labelled: saved.label, in: widget)
+    guard saved.index < labelled.count else { return }
+    gtk_widget_grab_focus(labelled[saved.index])
+}
+
+private func isButton(_ widget: UnsafeMutablePointer<GtkWidget>) -> Bool {
+    guard gtk_swift_is_widget(widget) != 0 else { return false }
+    return g_type_check_instance_is_a(UnsafeMutableRawPointer(widget).assumingMemoryBound(to: GTypeInstance.self),
+                                      gtk_button_get_type()) != 0
+}
+
+/// A button's label: the text of the labels in it, in order.
+private func buttonLabelText(_ button: UnsafeMutablePointer<GtkWidget>) -> String {
+    var texts: [String] = []
+    func collect(_ widget: UnsafeMutablePointer<GtkWidget>) {
+        if gtk_swift_is_label(widget) != 0, let text = gtk_label_get_text(OpaquePointer(widget)) {
+            texts.append(String(cString: text))
+        }
+        var child = gtk_widget_get_first_child(widget)
+        while let c = child {
+            collect(c)
+            child = gtk_widget_get_next_sibling(c)
+        }
+    }
+    collect(button)
+    return texts.joined(separator: " ")
+}
+
+/// The buttons in `widget` whose label is `label`, in tree order.
+private func buttons(labelled label: String, in widget: UnsafeMutablePointer<GtkWidget>) -> [UnsafeMutablePointer<GtkWidget>] {
+    var found: [UnsafeMutablePointer<GtkWidget>] = []
+    func collect(_ widget: UnsafeMutablePointer<GtkWidget>) {
+        guard gtk_swift_is_widget(widget) != 0 else { return }
+        if isButton(widget), buttonLabelText(widget) == label {
+            found.append(widget)
+        }
+        var child = gtk_widget_get_first_child(widget)
+        while let c = child {
+            collect(c)
+            child = gtk_widget_get_next_sibling(c)
+        }
+    }
+    collect(widget)
+    return found
 }
 
 /// Find the nth focusable input in the new subtree and grab focus + set cursor/selection.
