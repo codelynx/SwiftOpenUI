@@ -1,0 +1,88 @@
+# Win32: virtualized lazy containers (#287)
+
+**Status: Proposed.** Coordinator plan; nothing is implemented yet.
+
+## Problem
+
+In SwiftUI, a lazy container builds a row only when it is about to scroll into view. That's when the row's `onAppear` runs, and its `onDisappear` runs when it scrolls away. Code relies on this: infinite scrolling loads the next page from the last row's `onAppear`, and a list of 10,000 rows costs about one screen of rows.
+
+On Win32, every lazy container is eager:
+- `LazyVStack` and `LazyHStack` render as a plain `VStack` / `HStack` (`WinRenderer.swift`, `extension LazyVStack`: "Non-virtualized").
+- `List` renders as a `VStack` inside a `ScrollView`.
+- `LazyVGrid` / `LazyHGrid` build every cell.
+
+So every row's `onAppear` runs at launch, nothing disappears while scrolling, and a large list builds one window per view per row.
+
+GTK4 is virtualized already. It uses `GtkListView`, with a lifecycle per row (`GTKLazyRows`, `GTKRowAppearance`, `GTKDeferredRenderContext` in `GTKViewHost.swift` / `GTKRenderer.swift`). Its lessons apply here; see "Lessons from GTK4".
+
+## Rule
+
+Matching SwiftUI:
+1. A lazy container builds the rows that intersect the visible area plus an overscan margin, and no others.
+2. A row's views `onAppear` when the row is built because it scrolled into view. They `onDisappear` when it's destroyed because it scrolled out, always in that order and always paired.
+3. A row's `@State` survives scrolling out and back, and the parent's rebuilds, by the row's identity (`.element(id)` / `.child(index)`), as on GTK4 (#192, #198).
+4. A parent rebuild doesn't make visible rows disappear and appear again. Only rows whose identity is gone disappear.
+
+## Design
+
+### Scroll viewport → lazy container
+Today the Win32 `ScrollView` sizes its child to the full content height and scrolls by moving the child (`ScrollViewState`, `WM_VSCROLL`). The content height is fixed when the ScrollView is created.
+
+- The `ScrollView` tells the lazy containers below it about the viewport, meaning the visible rect in the container's coordinates. It does this after every scroll, resize and layout, through a registered callback (a weak registry on `ScrollViewState`, filled when a lazy container is created under it). A message broadcast to every descendant would be heavier.
+- `contentHeight` becomes mutable. A lazy container's height changes as estimated row heights are replaced by measured ones, and the `ScrollView` then updates its scroll range. While the user drags, the scroll position is kept anchored to the first visible row, so measured heights don't make the content jump.
+- A lazy container that isn't inside a vertical `ScrollView` has no viewport and builds every row, as today. SwiftUI shows such a `LazyVStack` in full too.
+
+### The lazy container window
+A new window class, `SwiftUILazyStack`, is the container's single child of the scroll content.
+- It's as tall as the sum of its rows' heights. Built rows use their measured height. Unbuilt rows use the average measured height, or a 44 pt default before any row is measured.
+- It keeps a sorted list of built rows: index → (row HWND, y, height, row lifecycle). When the viewport changes it builds the rows that newly intersect it (plus overscan, about half a screen each way) and destroys the rows that left it.
+- Rows are laid out by the stack itself (y offsets, full width), not by the generic layout engine. Each row's natural height comes from the existing layout of its content.
+
+### Per-row lifecycle (port of `GTKLazyRows`)
+- `Win32LazyRows`, kept in the parent's `Win32Lifecycle` by the container's identity, has one `Win32Lifecycle` per row path.
+- **Building a row is a pass of its lifecycle:** new identities register `onAppear`, and stateful views restore their state from the row's `ChildStateSlot`s.
+- **Destroying a row scrolled out of view** calls the row lifecycle's `endAppearance()`. That runs its `onDisappear`s and keeps state, as `GTKLifecycle.endAppearance` does. The row's lifecycle stays until its path leaves the data.
+- **A parent pass starts a generation**, as GTK4's `beginGeneration` does. Rows whose path is gone are torn down (`onDisappear` + state dropped). Rows still present keep their lifecycle. A parent full rebuild recreates the stack window and the visible rows, but their identities and their "appeared" state are unchanged, so nothing disappears or appears.
+- **Ordering guarantee (#285):** a row's `onAppear` actions run when the row is built, not when its windows first paint. Anything still queued when the row is destroyed runs before its `onDisappear`s. Win32 has no async "mapped" signal, which removes the race GTK4 had.
+
+### Deferred render context (port of `GTKDeferredRenderContext`)
+Rows built on scroll run long after the parent's body pass. The container captures, at render time:
+- the environment;
+- the foreground color;
+- the navigation context;
+- the host, for dependency tracking.
+
+Each row build runs under these. Without them a lazily built row loses `.environmentObject`, `NavigationLink` has no stack, and state read only by rows never rebuilds the container. GTK4 hit all three.
+
+### Interaction with existing Win32 machinery
+- **Narrow path:** v1 doesn't describe lazy rows. A host whose tree has a lazy container takes the full-rebuild path when anything inside the container changes. Row-level narrow updates come later.
+- **Input state, focus, IME:** restore by control index (`saveInputState`, `restoreFocus`) would mis-index when rows come and go.
+  - A focused or composing row is pinned: it isn't destroyed while scrolled out until it loses focus or the composition ends. SwiftUI keeps focus too.
+  - Restore matches within the row's own subtree.
+- **Interactions:** a row with an active interaction (slider drag, button press, #281's press wait) is pinned the same way.
+- **`ScrollViewReader.scrollTo(id)`:** find the row index for the id, scroll to its estimated y, build it, then correct the offset with its measured y.
+- **Scroll offset across rebuilds (#220)** keeps working. The kept offset is applied after the visible rows are built.
+
+## Scope and phases
+
+| Phase | What | Notes |
+|---|---|---|
+| 1 | `LazyVStack` in a vertical `ScrollView`: viewport callback, `SwiftUILazyStack`, `Win32LazyRows`, deferred context, pinning | Core of the work; tests below |
+| 2 | `List` (always lazy, as in SwiftUI) and `LazyVGrid` (a row of cells per stack row) | `List` keeps its row styling. `OutlineGroup` keeps its native tree. |
+| 3 | `ScrollViewReader` into unbuilt rows; row-level narrow path | |
+| — | `LazyHStack` / `LazyHGrid` | Blocked: Win32 `ScrollView` has no horizontal scrolling yet. They stay eager until it does. |
+
+## Tests (phase 1)
+- 1,000 rows: only about a screen plus overscan of rows are built, and `onAppear` counts match.
+- Scroll to the end and back: every `onDisappear` has a matching earlier `onAppear`, and the totals balance (the #285 rule).
+- A row's `@State` survives scrolling out and back, and a parent rebuild.
+- A parent rebuild with no data change: visible rows get no `onDisappear` / `onAppear`.
+- Removing an item's data tears its row down once.
+- `.environmentObject` above the container reaches rows built after scrolling.
+- A focused `TextField` row scrolled out stays alive and focused. A composing row isn't destroyed (#249).
+- Performance: creating a 10,000-row `LazyVStack` takes about as long as a 30-row one.
+
+## Lessons from GTK4
+- Tie appearance to "the row is shown" (built for the viewport), not to per-widget signals. Signals fire more often than rows enter and leave (#198), and racing them unbalanced `onAppear`/`onDisappear` (#285).
+- A parent full rebuild must not count as the rows disappearing (#192, the generation model).
+- Lazily built rows need the captured render context (environment, navigation, tracking host). Each was a separate GTK4 bug.
