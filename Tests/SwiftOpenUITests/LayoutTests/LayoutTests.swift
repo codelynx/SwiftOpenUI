@@ -529,7 +529,7 @@ final class LayoutTests: XCTestCase {
 
     func testComputeLazyGridConfigurationUsesFixedCountForNonAdaptiveItems() {
         let result = computeLazyGridConfiguration(
-            gridItems: [GridItem(.fixed), GridItem(.flexible), GridItem(.fixed)]
+            gridItems: [GridItem(.fixed(80)), GridItem(.flexible()), GridItem(.fixed(80))]
         )
 
         XCTAssertEqual(
@@ -540,7 +540,7 @@ final class LayoutTests: XCTestCase {
 
     func testComputeLazyGridConfigurationUsesAdaptiveBoundsAndMinimum() {
         let result = computeLazyGridConfiguration(
-            gridItems: [GridItem(.fixed), GridItem(.adaptive(minimum: 80))]
+            gridItems: [GridItem(.fixed(80)), GridItem(.adaptive(minimum: 80))]
         )
 
         XCTAssertEqual(
