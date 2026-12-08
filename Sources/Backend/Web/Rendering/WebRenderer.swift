@@ -3149,17 +3149,32 @@ extension ScrollView: WebRenderable {
         // its own width instead of stretching to the ScrollView's: a column
         // aligned to the start sizes it like its content and leaves an
         // explicit width alone.
+        let contentAxes = webFlexAxes(fromAttribute: child.getAttribute(webFlexAttribute).string)
         if axes.contains(.horizontal) {
             _ = div.style.setProperty("display", "flex")
             _ = div.style.setProperty("flex-direction", "column")
             _ = div.style.setProperty("align-items", "flex-start")
             _ = child.style.setProperty("flex-shrink", "0")
+            // Content that expands vertically (a LazyHGrid) fills the height
+            // of a horizontal-only ScrollView.
+            if !axes.contains(.vertical) && contentAxes.contains(.vertical) {
+                _ = child.style.setProperty("flex-grow", "1")
+            }
         }
+        // A vertical-only ScrollView is a block, so content that expands
+        // horizontally already fills its width.
         _ = div.appendChild(child)
-        // Flexible along its scroll axes; sized by its content on the other.
-        webSetFlexAxes(div, axes)
+        webSetFlexAxes(div, webScrollViewFlexAxes(scrollAxes: axes, contentAxes: contentAxes))
         return div
     }
+}
+
+/// The axes a ScrollView expands on: its scroll axes, and the other axis
+/// only where its content expands (a LazyVStack, a
+/// `.frame(maxWidth: .infinity)`), as in SwiftUI. Otherwise it hugs its
+/// content on that axis (`scenario_scrollViewVerticalFixedFrame`).
+func webScrollViewFlexAxes(scrollAxes: Axis, contentAxes: Axis) -> Axis {
+    scrollAxes.union(contentAxes)
 }
 
 extension SecureField: WebRenderable {
