@@ -1,6 +1,6 @@
 # Win32: virtualized lazy containers (#287)
 
-**Status: Phase 1 done** (`LazyVStack` in a vertical `ScrollView`, `feat/win32-lazy-vstack`). Phases 2 and 3 not started.
+**Status: Phase 1 done** (`LazyVStack` in a vertical `ScrollView`, `feat/win32-lazy-vstack`). **Phase 2: `List` done** (`feat/win32-lazy-list`): a List renders as a `LazyVStack` that is its `ScrollView`'s whole content, so it runs in virtual mode; a `Section` is one row. `LazyVGrid` and phase 3 not started.
 
 ## Problem
 

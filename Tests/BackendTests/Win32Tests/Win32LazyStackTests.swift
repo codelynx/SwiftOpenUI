@@ -868,3 +868,106 @@ final class Win32LazyGridLayoutTests: XCTestCase {
         XCTAssertTrue(texts(in: root).contains("counter 4: 7"), "the cell lost its state")
     }
 }
+
+// MARK: - List (#287 phase 2)
+
+/// A List of 1,000 stateful rows, with a static row above them.
+private struct ListFeed: View {
+    let probe: Probe
+    var count = 1000
+    var body: some View {
+        List {
+            Text("header")
+            ForEach((0..<count).map(Item.init)) { item in
+                CounterRow(probe: probe, id: item.id)
+            }
+        }
+    }
+}
+
+/// A short List with sections: every row shows.
+private struct SectionedList: View {
+    var body: some View {
+        List {
+            Section("First") {
+                Text("one")
+                Text("two")
+            }
+            Section("Second") {
+                ForEach(["three", "four"], id: \.self) { Text($0) }
+            }
+        }
+    }
+}
+
+final class Win32LazyListTests: XCTestCase {
+    override func tearDown() {
+        if let parent = testWindow {
+            while let child = GetWindow(parent, UINT(GW_CHILD)) { DestroyWindow(child) }
+        }
+        pump()
+        super.tearDown()
+    }
+
+    /// A List is lazy, as in SwiftUI: its scroll view runs in virtual mode,
+    /// only about a screen of rows is built, and their views appeared.
+    func testListBuildsOnlyVisibleRows() throws {
+        let probe = Probe()
+        let root = try show(ListFeed(probe: probe))
+        let scroll = try scrollView(in: root)
+        XCTAssertEqual(winScrollViewState(of: scroll)?.isVirtual, true, "List isn't in virtual mode")
+        let built = try lazyStack(in: root).builtIndices
+        XCTAssertGreaterThan(built.count, 5)
+        XCTAssertLessThan(built.count, 60, "built \(built.count) of 1001 rows")
+        XCTAssertTrue(texts(in: root).contains("header"))
+        // Row 0 is the header; the counters are rows 1...
+        XCTAssertEqual(probe.checkPaired().count, built.count - 1)
+    }
+
+    /// Scrolling to the end and back is balanced, the last row is built,
+    /// and a row keeps its state by its element's id.
+    func testListScrollingIsBalancedAndKeepsRowState() throws {
+        let probe = Probe()
+        let root = try show(ListFeed(probe: probe))
+        let scroll = try scrollView(in: root)
+
+        try XCTUnwrap(probe.counters[0]).wrappedValue = 5
+        pump()
+        XCTAssertTrue(texts(in: root).contains("counter 0: 5"))
+
+        send(scroll, SB_BOTTOM)
+        pump()
+        send(scroll, SB_BOTTOM)
+        pump()
+        XCTAssertTrue(texts(in: root).contains("counter 999: 0"), "the last row isn't built")
+        XCTAssertFalse(texts(in: root).contains("counter 0: 5"), "row 0 wasn't destroyed")
+
+        pageToTop(scroll)
+        XCTAssertTrue(texts(in: root).contains("counter 0: 5"), "row 0 lost its state")
+        XCTAssertEqual(probe.checkPaired().count, try lazyStack(in: root).builtIndices.count - 1)
+    }
+
+    /// Rows are leading-aligned across the width, as before.
+    func testListRowsAreLeadingAligned() throws {
+        let root = try show(ListFeed(probe: Probe(), count: 3))
+        let scroll = try scrollView(in: root)
+        let header = try XCTUnwrap(descendants(of: root).first { windowText(of: $0) == "header" })
+        let row = try XCTUnwrap(descendants(of: root).first { windowText(of: $0) == "counter 2: 0" })
+        for hwnd in [header, row] {
+            var rect = RECT()
+            GetWindowRect(hwnd, &rect)
+            var origin = POINT(x: 0, y: 0)
+            ClientToScreen(scroll, &origin)
+            XCTAssertLessThanOrEqual(rect.left - origin.x, 2, "\(windowText(of: hwnd)) isn't at the leading edge")
+        }
+    }
+
+    /// Sections still render their headers and rows.
+    func testSectionedListShowsEveryRow() throws {
+        let root = try show(SectionedList())
+        let shown = Set(texts(in: root))
+        for text in ["one", "two", "three", "four"] {
+            XCTAssertTrue(shown.contains(text), "\(text) is missing from \(shown.sorted())")
+        }
+    }
+}
