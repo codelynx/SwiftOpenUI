@@ -1,6 +1,6 @@
 /// A color value for use with `.foregroundColor()`, `.background()`, `.border()`.
 ///
-/// Supports hex strings, RGB/RGBA components, fractional components,
+/// Supports hex strings, fractional RGB components (0.0–1.0, as in SwiftUI),
 /// and an `.opacity()` modifier.
 public struct Color: Equatable, View, PrimitiveView {
     public typealias Body = Never
@@ -22,14 +22,6 @@ public struct Color: Equatable, View, PrimitiveView {
         self.green = Self.clamp01(green)
         self.blue = Self.clamp01(blue)
         self.alpha = Self.clamp01(opacity)
-    }
-
-    /// Create a color from integer RGB components (0–255).
-    public init(red: Int, green: Int, blue: Int, alpha: Int = 255) {
-        self.red = Double(Self.clamp255(red)) / 255.0
-        self.green = Double(Self.clamp255(green)) / 255.0
-        self.blue = Double(Self.clamp255(blue)) / 255.0
-        self.alpha = Double(Self.clamp255(alpha)) / 255.0
     }
 
     /// Create a color from a hex string (e.g., "#FF0000" or "#FF000080").
@@ -122,5 +114,4 @@ public struct Color: Equatable, View, PrimitiveView {
     }
 
     private static func clamp01(_ v: Double) -> Double { min(max(v, 0), 1) }
-    private static func clamp255(_ v: Int) -> Int { min(max(v, 0), 255) }
 }
