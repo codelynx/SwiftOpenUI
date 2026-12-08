@@ -95,7 +95,7 @@ Last updated: 2026-12-04
 | .environment() | Y | Y | Y | Y | Y | Y | |
 | .navigationTitle() | Y | Y | Y | Y | Y | Y | |
 | .navigationDestination() | Y | Y | Y | Y | Y | Y | Type-based registry |
-| .focused() | Y | Y | Y | Y | Y | Y | Web: DOM focus/blur + FocusState binding |
+| .focused() | Y | Y | Y | Y | Y | Y | Focus changes from code and from the user (click, Tab, blur) reach the view on GTK4, Win32 and Web (#276); a rebuild keeps the focused field's state. Web: DOM focus/blur |
 | .modifier() | Y | Y | Y | Y | Y | Y | Custom ViewModifier |
 | withAnimation() | Y | Y | Y | Y | Y | ~ | GTK4/Win32/Web: working; Android: partial |
 | .clipShape() | Y | Y | Y | Y | Y | Y | GTK: CSS border-radius + overflow; Win32: SetWindowRgn (path region fallback for custom shapes); Web: CSS clip-path. Custom shapes: GTK/Web rectangular fallback, Win32 sampled-path region |
@@ -164,7 +164,7 @@ Last updated: 2026-12-04
 | @EnvironmentObject | Y | Y | |
 | @Published | Y | Y | Observer-based change notification |
 | @Environment | Y | Y | Custom keys supported |
-| @FocusState | Y | Y | Bool and enum variants |
+| @FocusState | Y | Y | Bool and enum variants; a change rebuilds the view that reads it, from code or from a platform focus event (#276) |
 | @Observable | Y | Y | Swift Observation framework, withObservationTracking |
 | ObservableObject | Y | Y | Protocol marker |
 | OpenWindowAction (env) | Y | ~ | Environment key for opening Window scenes by ID. GTK/Win32: functional. Web: resolves to no-op default. |
