@@ -6551,14 +6551,14 @@ extension OutlineGroup: GTKSelfScrollingContent {
 private class LazyGridContext {
     let itemCount: Int
     let renderItem: (Int) -> UnsafeMutablePointer<GtkWidget>
-    let cellMinWidth: Int
+    let layout: GTKLazyGridLayout
 
     init<Data, Content: View>(items: [Data], contentBuilder: @escaping (Data) -> Content,
-                              cellMinWidth: Int) {
+                              layout: GTKLazyGridLayout) {
         let paths = gtkLazyRowPaths(items)
         let renderContext = GTKDeferredRenderContext(rowPaths: paths)
         self.itemCount = items.count
-        self.cellMinWidth = cellMinWidth
+        self.layout = layout
         self.renderItem = { index in
             renderContext.render(row: index, at: paths[index]) { gtkRenderView(contentBuilder(items[index])) }
         }
@@ -6570,6 +6570,8 @@ private func gtkCreateLazyGridWidget<Data, Content: View>(
     items: [Data],
     contentBuilder: @escaping (Data) -> Content,
     gridItems: [GridItem],
+    alignment gridPosition: Int,
+    spacing: Int,
     orientation: GtkOrientation
 ) -> OpaquePointer {
     let stringList = gtk_swift_string_list_new()!
@@ -6581,9 +6583,10 @@ private func gtkCreateLazyGridWidget<Data, Content: View>(
     let factory = gtk_swift_signal_list_item_factory_new()!
 
     let configuration = computeLazyGridConfiguration(gridItems: gridItems)
-    let cellMinWidth = configuration.adaptiveMinimum
-    let context = LazyGridContext(items: items, contentBuilder: contentBuilder,
-                                  cellMinWidth: cellMinWidth)
+    // GridItem sizes, spacing and alignment (#296): see GTKLazyGridLayout.
+    let layout = GTKLazyGridLayout(gridItems: gridItems, gridPosition: gridPosition, spacing: spacing,
+                                   horizontal: orientation == GTK_ORIENTATION_HORIZONTAL)
+    let context = LazyGridContext(items: items, contentBuilder: contentBuilder, layout: layout)
     let contextPtr = Unmanaged.passRetained(context).toOpaque()
     g_object_set_data_full(
         factory.assumingMemoryBound(to: GObject.self),
@@ -6610,6 +6613,19 @@ private func gtkCreateLazyGridWidget<Data, Content: View>(
 
     gtk_widget_set_vexpand(gridView, 1)
     gtk_widget_set_hexpand(gridView, 1)
+    gtk_widget_add_css_class(gridView, gtkLazyGridCSSClass)
+    gtkEnsureLazyGridCSS(gridView)
+    applyCSSToWidget(gridView, properties: layout.css)
+    // Fixed columns: the grid is as wide as they are, placed by its
+    // alignment (rows of a LazyHGrid: as high, placed the same way).
+    if layout.allFixed {
+        let align = [GTK_ALIGN_START, GTK_ALIGN_CENTER, GTK_ALIGN_END][gridPosition]
+        if orientation == GTK_ORIENTATION_HORIZONTAL {
+            gtk_widget_set_valign(gridView, align)
+        } else {
+            gtk_widget_set_halign(gridView, align)
+        }
+    }
 
     return opaqueFromWidget(gridView)
 }
@@ -6620,19 +6636,10 @@ private let lazyGridSetupCallback: @convention(c) (
     gpointer?, gpointer?, gpointer?
 ) -> Void = { factoryPtr, listItem, userData in
     guard let listItem = listItem else { return }
+    // The cell's layout manager (set at bind) places the view; the
+    // adaptive minimum is part of it.
     let box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0)!
     gtk_widget_set_hexpand(box, 1)
-
-    if let factoryPtr = factoryPtr,
-       let contextPtr = g_object_get_data(
-           factoryPtr.assumingMemoryBound(to: GObject.self),
-           "gtk-swift-lazy-grid-context") {
-        let context = Unmanaged<LazyGridContext>.fromOpaque(contextPtr).takeUnretainedValue()
-        if context.cellMinWidth > 0 {
-            gtk_widget_set_size_request(box, gint(context.cellMinWidth), -1)
-        }
-    }
-
     gtk_swift_list_item_set_child(listItem, box)
 }
 
@@ -6663,6 +6670,7 @@ private let lazyGridBindCallback: @convention(c) (
     while let child = gtk_widget_get_first_child(box) {
         gtk_box_remove(boxPointer(box), child)
     }
+    gtkSetLazyGridCell(box, context.layout.cell(at: index))
     gtk_box_append(boxPointer(box), context.renderItem(index))
 }
 
@@ -6682,15 +6690,29 @@ private func lazyGridClearChild(_ listItem: gpointer) {
 
 extension LazyVGrid: GTKRenderable {
     public func gtkCreateWidget() -> OpaquePointer {
-        gtkCreateLazyGridWidget(items: items, contentBuilder: contentBuilder,
-                                gridItems: gridItems, orientation: GTK_ORIENTATION_VERTICAL)
+        let position: Int
+        switch alignment {
+        case .leading: position = 0
+        case .center: position = 1
+        case .trailing: position = 2
+        }
+        return gtkCreateLazyGridWidget(items: items, contentBuilder: contentBuilder,
+                                       gridItems: gridItems, alignment: position, spacing: spacing,
+                                       orientation: GTK_ORIENTATION_VERTICAL)
     }
 }
 
 extension LazyHGrid: GTKRenderable {
     public func gtkCreateWidget() -> OpaquePointer {
-        gtkCreateLazyGridWidget(items: items, contentBuilder: contentBuilder,
-                                gridItems: gridItems, orientation: GTK_ORIENTATION_HORIZONTAL)
+        let position: Int
+        switch alignment {
+        case .top: position = 0
+        case .center: position = 1
+        case .bottom: position = 2
+        }
+        return gtkCreateLazyGridWidget(items: items, contentBuilder: contentBuilder,
+                                       gridItems: gridItems, alignment: position, spacing: spacing,
+                                       orientation: GTK_ORIENTATION_HORIZONTAL)
     }
 }
 
