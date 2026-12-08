@@ -2408,31 +2408,61 @@ func webAdoptFlexRoot(_ host: JSValue, child: JSValue) {
     }
 }
 
+/// The CSS `align-items` that places a column's narrower children by
+/// `alignment`.
+func webCSSAlignItems(_ alignment: HorizontalAlignment) -> String {
+    switch alignment {
+    case .leading: return "flex-start"
+    case .trailing: return "flex-end"
+    default: return "center"
+    }
+}
+
+/// The CSS `align-items` that places a row's shorter children by
+/// `alignment`.
+func webCSSAlignItems(_ alignment: VerticalAlignment) -> String {
+    switch alignment {
+    case .top: return "flex-start"
+    case .bottom: return "flex-end"
+    default: return "center"
+    }
+}
+
+/// The style of a stack's flex container: laid out along `mainAxis`,
+/// `spacing` (resolved, in px) between children, narrower children placed
+/// by `alignItems`.
+func webStackStyle(mainAxis: Axis, spacing: Int, alignItems: String) -> String {
+    let direction = mainAxis == .vertical ? "column" : "row"
+    return "display: flex; flex-direction: \(direction); gap: \(spacing)px; align-items: \(alignItems);"
+}
+
+/// A stack's element: a flex container along `mainAxis` holding the
+/// children `renderChildren` gives, `spacing` (resolved) apart. It expands
+/// along the axes its children do, plus `alsoExpands` (a lazy stack's
+/// cross axis).
+func webMakeStack(mainAxis: Axis, spacing: Int, alignItems: String, alsoExpands: Axis = [],
+                  _ renderChildren: ((JSValue) -> Void) -> Void) -> JSValue {
+    let div = document.createElement("div")
+    div.style = .string(webStackStyle(mainAxis: mainAxis, spacing: spacing, alignItems: alignItems))
+
+    var flex = alsoExpands
+    var children: [JSValue] = []
+    renderChildren { child in
+        if mainAxis == .horizontal { webMakeDividerVertical(child) }
+        flex.formUnion(webAdoptFlexChild(child, mainAxis: mainAxis))
+        _ = div.appendChild(child)
+        children.append(child)
+    }
+    webCancelGapsAroundSpacers(children, gap: spacing, mainAxis: mainAxis)
+    webApplyLayoutPriorities(children)
+    webSetFlexAxes(div, flex)
+    return div
+}
+
 extension VStack: WebRenderable, WebDescribable {
     public func webCreateElement() -> JSValue {
-        let spacing = resolveStackSpacing(spacing)
-        let div = document.createElement("div")
-        div.style = .string("display: flex; flex-direction: column; gap: \(spacing)px; align-items: \(cssAlignment);")
-
-        var flex: Axis = []
-        var children: [JSValue] = []
-        webRenderChildren(content) { child in
-            flex.formUnion(webAdoptFlexChild(child, mainAxis: .vertical))
-            _ = div.appendChild(child)
-            children.append(child)
-        }
-        webCancelGapsAroundSpacers(children, gap: spacing, mainAxis: .vertical)
-        webApplyLayoutPriorities(children)
-        webSetFlexAxes(div, flex)
-        return div
-    }
-
-    private var cssAlignment: String {
-        switch alignment {
-        case .leading: return "flex-start"
-        case .trailing: return "flex-end"
-        default: return "center"
-        }
+        webMakeStack(mainAxis: .vertical, spacing: resolveStackSpacing(spacing),
+                     alignItems: webCSSAlignItems(alignment)) { webRenderChildren(content, $0) }
     }
 
     public func webDescribeNode() -> WebDescriptorNode {
@@ -2448,30 +2478,8 @@ extension VStack: WebRenderable, WebDescribable {
 
 extension HStack: WebRenderable, WebDescribable {
     public func webCreateElement() -> JSValue {
-        let spacing = resolveStackSpacing(spacing)
-        let div = document.createElement("div")
-        div.style = .string("display: flex; flex-direction: row; gap: \(spacing)px; align-items: \(cssAlignment);")
-
-        var flex: Axis = []
-        var children: [JSValue] = []
-        webRenderChildren(content) { child in
-            webMakeDividerVertical(child)
-            flex.formUnion(webAdoptFlexChild(child, mainAxis: .horizontal))
-            _ = div.appendChild(child)
-            children.append(child)
-        }
-        webCancelGapsAroundSpacers(children, gap: spacing, mainAxis: .horizontal)
-        webApplyLayoutPriorities(children)
-        webSetFlexAxes(div, flex)
-        return div
-    }
-
-    private var cssAlignment: String {
-        switch alignment {
-        case .top: return "flex-start"
-        case .bottom: return "flex-end"
-        default: return "center"
-        }
+        webMakeStack(mainAxis: .horizontal, spacing: resolveStackSpacing(spacing),
+                     alignItems: webCSSAlignItems(alignment)) { webRenderChildren(content, $0) }
     }
 
     public func webDescribeNode() -> WebDescriptorNode {
@@ -4662,21 +4670,25 @@ private func webRenderLazyItems<Data, Content: View>(
     }
 }
 
+// A lazy stack lays out as a VStack / HStack (#296), except that, as in
+// SwiftUI, it takes the whole width (LazyVStack) or height (LazyHStack)
+// offered, so `alignment` places narrower rows within it.
+
 extension LazyVStack: WebRenderable {
     public func webCreateElement() -> JSValue {
-        let div = document.createElement("div")
-        div.style = "display: flex; flex-direction: column;"
-        webRenderLazyItems(items, contentBuilder) { _ = div.appendChild($0) }
-        return div
+        webMakeStack(mainAxis: .vertical, spacing: resolveStackSpacing(spacing),
+                     alignItems: webCSSAlignItems(alignment), alsoExpands: .horizontal) {
+            webRenderLazyItems(items, contentBuilder, $0)
+        }
     }
 }
 
 extension LazyHStack: WebRenderable {
     public func webCreateElement() -> JSValue {
-        let div = document.createElement("div")
-        div.style = "display: flex; flex-direction: row;"
-        webRenderLazyItems(items, contentBuilder) { _ = div.appendChild($0) }
-        return div
+        webMakeStack(mainAxis: .horizontal, spacing: resolveStackSpacing(spacing),
+                     alignItems: webCSSAlignItems(alignment), alsoExpands: .vertical) {
+            webRenderLazyItems(items, contentBuilder, $0)
+        }
     }
 }
 
