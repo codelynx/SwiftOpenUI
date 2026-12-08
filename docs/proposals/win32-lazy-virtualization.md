@@ -1,6 +1,6 @@
 # Win32: virtualized lazy containers (#287)
 
-**Status: Proposed.** Coordinator plan; nothing is implemented yet.
+**Status: Phase 1 in progress** on `feat/win32-lazy-vstack`.
 
 ## Problem
 
@@ -34,9 +34,20 @@ Today the Win32 `ScrollView` sizes its child to the full content height and scro
 
 ### The lazy container window
 A new window class, `SwiftUILazyStack`, is the container's single child of the scroll content.
-- It's as tall as the sum of its rows' heights. Built rows use their measured height. Unbuilt rows use the average measured height, or a 44 pt default before any row is measured.
+- Its content is as tall as the sum of its rows' heights. Built rows use their measured height. Unbuilt rows use the average measured height, or a 44 pt default before any row is measured.
 - It keeps a sorted list of built rows: index → (row HWND, y, height, row lifecycle). When the viewport changes it builds the rows that newly intersect it (plus overscan, about half a screen each way) and destroys the rows that left it.
 - Rows are laid out by the stack itself (y offsets, full width), not by the generic layout engine. Each row's natural height comes from the existing layout of its content.
+
+### Tall content: no window as tall as the list
+Windows can't place a child window more than 32,767 px from its parent's origin. So the content can't be one window as tall as the list, and the `ScrollView` can't scroll by moving it. Found in a real app: with 5,000 rows (about 150,000 px), jumping to the end showed row 1079, the last row under the limit, and blank space below. A 1,000-row list (about 30,000 px) only just fits.
+
+When a `ScrollView`'s content is exactly a `LazyVStack`, the scroll view runs in *virtual* mode:
+- The scroll view renders the stack without its usual `VStack` wrapper. The stack's window is its direct child, sized to the visible area, and never moves.
+- The stack's content height (its natural height) only sets the scroll range. The scroll position is a number, not a window offset, so it can go past 32,767 px. Scrolling, a kept offset (#220) and the anchor correction change the number and tell the stack.
+- The stack places each built row at its content y minus the scroll position, so every row window is within about a screen of the stack's origin.
+- `ScrollViewReader.scrollTo` still works for built rows: a row's position in the visible area plus the scroll position is its content y. It scrolls by a 32-bit position, not through the 16-bit `SB_THUMBPOSITION` field.
+
+Anything else in the content (a header above the stack, `.padding()` on it, two stacks) keeps the current one-tall-window mode, and so the 32,767 px limit. Supporting those means placing every piece of the content relative to the scroll position, which is later work. Plain `VStack` content taller than 32,767 px has the same limit today.
 
 ### Per-row lifecycle (port of `GTKLazyRows`)
 - `Win32LazyRows`, kept in the parent's `Win32Lifecycle` by the container's identity, has one `Win32Lifecycle` per row path.
@@ -82,9 +93,14 @@ Each row build runs under these. Without them a lazily built row loses `.environ
 - `.environmentObject` above the container reaches rows built after scrolling.
 - A focused `TextField` row scrolled out stays alive and focused. A composing row isn't destroyed (#249).
 - Performance: creating a 10,000-row `LazyVStack` takes about as long as a 30-row one.
+- 10,000 rows in virtual mode: jumping to the end builds the last rows, and they're visible.
 
 ## Lessons from GTK4
 - Tie appearance to "the row is shown" (built for the viewport), not to per-widget signals. Signals fire more often than rows enter and leave (#198), and racing them unbalanced `onAppear`/`onDisappear` (#285).
 - Decide `onAppear` and `onDisappear` with one check. A view that never appeared must not disappear, and a late `onAppear` just to balance the count would report a view that was never shown (#285).
 - A parent full rebuild must not count as the rows disappearing (#192, the generation model).
 - Lazily built rows need the captured render context (environment, navigation, tracking host). Each was a separate GTK4 bug.
+
+## Lessons from the Win32 phase 1 demo
+- Check a real app with a long list, not only tests: the 32,767 px limit and the slow scrolling below didn't show in tests with a few hundred rows.
+- Don't resize built rows when nothing about them changed. When the stack's height changed, natural-size propagation shrank the stack to its natural width before its parent stretched it back, so every built row was laid out twice per scroll step (about 190 ms per new row). A node that fills its parent's width now keeps that width during propagation.
