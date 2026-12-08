@@ -19,7 +19,7 @@ GTK4 is virtualized already. It uses `GtkListView`, with a lifecycle per row (`G
 
 Matching SwiftUI:
 1. A lazy container builds the rows that intersect the visible area plus an overscan margin, and no others.
-2. A row's views `onAppear` when the row is built because it scrolled into view. They `onDisappear` when it's destroyed because it scrolled out, always in that order and always paired.
+2. A row's views `onAppear` when the row is built because it scrolled into view. They `onDisappear` when it's destroyed because it scrolled out, always in that order and always paired. A view in the row that is never shown (an unselected tab, a collapsed `DisclosureGroup`) gets neither, as in SwiftUI. One check decides both, so they can't come apart (same rule as GTK4's #285 fix).
 3. A row's `@State` survives scrolling out and back, and the parent's rebuilds, by the row's identity (`.element(id)` / `.child(index)`), as on GTK4 (#192, #198).
 4. A parent rebuild doesn't make visible rows disappear and appear again. Only rows whose identity is gone disappear.
 
@@ -43,7 +43,7 @@ A new window class, `SwiftUILazyStack`, is the container's single child of the s
 - **Building a row is a pass of its lifecycle:** new identities register `onAppear`, and stateful views restore their state from the row's `ChildStateSlot`s.
 - **Destroying a row scrolled out of view** calls the row lifecycle's `endAppearance()`. That runs its `onDisappear`s and keeps state, as `GTKLifecycle.endAppearance` does. The row's lifecycle stays until its path leaves the data.
 - **A parent pass starts a generation**, as GTK4's `beginGeneration` does. Rows whose path is gone are torn down (`onDisappear` + state dropped). Rows still present keep their lifecycle. A parent full rebuild recreates the stack window and the visible rows, but their identities and their "appeared" state are unchanged, so nothing disappears or appears.
-- **Ordering guarantee (#285):** a row's `onAppear` actions run when the row is built, not when its windows first paint. Anything still queued when the row is destroyed runs before its `onDisappear`s. Win32 has no async "mapped" signal, which removes the race GTK4 had.
+- **Ordering guarantee (#285):** a view's `onAppear` runs when its row is built and the view is shown (not hidden by a tab or a collapsed group), not when its windows first paint. Its `onDisappear` runs only if its `onAppear` did. Win32 has no async "mapped" signal, which removes the race GTK4 had.
 
 ### Deferred render context (port of `GTKDeferredRenderContext`)
 Rows built on scroll run long after the parent's body pass. The container captures, at render time:
@@ -75,6 +75,7 @@ Each row build runs under these. Without them a lazily built row loses `.environ
 ## Tests (phase 1)
 - 1,000 rows: only about a screen plus overscan of rows are built, and `onAppear` counts match.
 - Scroll to the end and back: every `onDisappear` has a matching earlier `onAppear`, and the totals balance (the #285 rule).
+- A row with a `TabView`: the selected tab's view appears and disappears with the row; the unselected tab's view gets neither.
 - A row's `@State` survives scrolling out and back, and a parent rebuild.
 - A parent rebuild with no data change: visible rows get no `onDisappear` / `onAppear`.
 - Removing an item's data tears its row down once.
@@ -84,5 +85,6 @@ Each row build runs under these. Without them a lazily built row loses `.environ
 
 ## Lessons from GTK4
 - Tie appearance to "the row is shown" (built for the viewport), not to per-widget signals. Signals fire more often than rows enter and leave (#198), and racing them unbalanced `onAppear`/`onDisappear` (#285).
+- Decide `onAppear` and `onDisappear` with one check. A view that never appeared must not disappear, and a late `onAppear` just to balance the count would report a view that was never shown (#285).
 - A parent full rebuild must not count as the rows disappearing (#192, the generation model).
 - Lazily built rows need the captured render context (environment, navigation, tracking host). Each was a separate GTK4 bug.
