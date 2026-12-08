@@ -15,6 +15,32 @@ final class GTK4LazyGridLayoutTests: XCTestCase {
         if gtk_is_initialized() == 0 { _ = gtk_init_check() }
     }
 
+    // MARK: Background
+
+    /// The grid and its cells are transparent, as in SwiftUI: a ScrollView's
+    /// background shows behind them, not the theme's view background.
+    func testTheScrollViewsBackgroundShowsBehindTheGridAndItsCells() throws {
+        let (window, root) = try presented(ScrollView {
+            LazyVGrid(columns: [GridItem(), GridItem()]) {
+                ForEach(0..<4, id: \.self) { Text("cell \($0)").frame(width: 40, height: 20) }
+            }
+        }
+        .background(Color.red))
+        defer { close(window) }
+        let grid = try XCTUnwrap(findWidget(typeNamed: "GtkGridView", in: root))
+        let c0 = try XCTUnwrap(cellFrame(of: "cell 0", in: root))
+        let pixels = try XCTUnwrap(renderedPixels(root))
+        var origin = graphene_point_t()
+        var inRoot = graphene_point_t()
+        XCTAssertNotEqual(gtk_widget_compute_point(grid, root, &origin, &inRoot), 0)
+        // In cell 0 beside its 40-pt view, and in the grid below the rows.
+        let besideView = pixels.at(Double(inRoot.x) + c0.maxX - 4, Double(inRoot.y) + c0.minY + 10)
+        let belowRows = pixels.at(Double(inRoot.x) + 20, Double(inRoot.y) + Double(gtk_widget_get_height(grid)) - 4)
+        XCTAssertGreaterThan(c0.width, 60, "cell 0 is wider than its view: \(c0)")
+        XCTAssertTrue(besideView.isRed, "cell background: \(besideView)")
+        XCTAssertTrue(belowRows.isRed, "grid background: \(belowRows)")
+    }
+
     // MARK: Virtualized, and cells keep their state
 
     func testSwiftUIFormBuildsOnlyTheCellsOnScreen() throws {
@@ -407,6 +433,39 @@ private func cellFrame(of text: String, in root: Widget) -> graphene_rect_t? {
         widget = parent
     }
     return nil
+}
+
+/// The root's pixels as rendered (BGRA, premultiplied).
+private struct RenderedPixels {
+    let bytes: [UInt8]
+    let width: Int, height: Int
+    struct Pixel: CustomStringConvertible {
+        let r, g, b: UInt8
+        var isRed: Bool { r > 200 && g < 60 && b < 60 }
+        var description: String { "rgb(\(r), \(g), \(b))" }
+    }
+    func at(_ x: Double, _ y: Double) -> Pixel {
+        let i = (min(max(Int(y), 0), height - 1) * width + min(max(Int(x), 0), width - 1)) * 4
+        return Pixel(r: bytes[i + 2], g: bytes[i + 1], b: bytes[i])
+    }
+}
+
+private func renderedPixels(_ widget: Widget) -> RenderedPixels? {
+    let width = Int(gtk_widget_get_width(widget)), height = Int(gtk_widget_get_height(widget))
+    guard width > 0, height > 0,
+          let native = gtk_widget_get_native(widget),
+          let renderer = gtk_native_get_renderer(native),
+          let paintable = gtk_widget_paintable_new(widget),
+          let snapshot = gtk_snapshot_new() else { return nil }
+    defer { g_object_unref(gpointer(paintable)) }
+    gdk_paintable_snapshot(paintable, snapshot, Double(width), Double(height))
+    guard let node = gtk_snapshot_free_to_node(snapshot) else { return nil }
+    defer { gsk_render_node_unref(node) }
+    guard let texture = gsk_renderer_render_texture(renderer, node, nil) else { return nil }
+    defer { g_object_unref(gpointer(texture)) }
+    var bytes = [UInt8](repeating: 0, count: width * height * 4)
+    bytes.withUnsafeMutableBufferPointer { gdk_texture_download(texture, $0.baseAddress, gsize(width * 4)) }
+    return RenderedPixels(bytes: bytes, width: width, height: height)
 }
 
 extension graphene_rect_t: @retroactive CustomStringConvertible {
