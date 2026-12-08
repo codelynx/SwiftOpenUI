@@ -20,7 +20,7 @@ Summary: 55 total, 9 implemented, 2 partial, 44 missing.
 | `draggable` | Both | iOS 16 / macOS 13 / visionOS 1 | Current | Missing | `-` | - |
 | `dropDestination` | Both | iOS 16 / macOS 13 / visionOS 1 | Current | Implemented | `Sources/SwiftOpenUI/Modifiers/DropDestinationModifier.swift` | URL payloads only. GTK4: GtkDropTarget (GDK_TYPE_FILE_LIST); Win32: OLE IDropTarget. M3 |
 | `focusable` | Both | iOS 17 / macOS 12 / watchOS 8 / tvOS 15 / visionOS 1 | Current | Missing | `-` | - |
-| `focused` | Both | iOS 15 / macOS 12 / watchOS 8 / tvOS 15 / visionOS 1 | Current | Implemented | `Sources/SwiftOpenUI/Modifiers/FocusModifier.swift` | Web: DOM focus/blur + FocusState binding |
+| `focused` | Both | iOS 15 / macOS 12 / watchOS 8 / tvOS 15 / visionOS 1 | Current | Implemented | `Sources/SwiftOpenUI/Modifiers/FocusModifier.swift` | Focus changes from code and from the user (click, Tab, blur) reach the view on GTK4, Win32 and Web (#276); a rebuild keeps the focused field's state. Web: DOM focus/blur |
 | `focusEffectDisabled` | Both | iOS 17 / macOS 14 / watchOS 10 / tvOS 17 / visionOS 1 | Current | Missing | `-` | - |
 | `focusSection` | Both | iOS 17 / macOS 14 / tvOS 15 / visionOS 1 | Current | Missing | `-` | - |
 | `gesture` | Both | iOS 13 / macOS 10.15 / watchOS 6 / tvOS 13 / visionOS 1 | Current | Missing | `-` | - |
