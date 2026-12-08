@@ -54,8 +54,8 @@ Last updated: 2026-12-04
 | Section | Y | Y | Y | Y | Y | - | GTK: Pango header; Win32: header+divider; Web: h3+content |
 | LazyVStack | Y | Y | Y | Y | Y | - | GTK: virtualized; Win32: virtualized inside a vertical ScrollView (#287), eager elsewhere; Web: non-virtualized. SwiftUI init `(alignment:spacing:pinnedViews:) { ForEach }` (#296): alignment/spacing applied on GTK, Win32 and Web; pinnedViews accepted, not applied |
 | LazyHStack | Y | Y | Y | Y | Y | - | GTK: horizontal; Win32/Web: non-virtualized. SwiftUI init (#296): alignment/spacing applied on GTK, Win32 and Web |
-| LazyVGrid | Y | Y | Y | Y | Y | - | GTK: GtkGridView; Win32/Web: CSS grid, non-virtualized |
-| LazyHGrid | Y | Y | Y | Y | Y | - | GTK: horizontal; Win32/Web: CSS grid |
+| LazyVGrid | Y | Y | Y | Y | Y | - | GTK: GtkGridView; Win32/Web: CSS grid, non-virtualized. SwiftUI init `(columns:alignment:spacing:pinnedViews:) { ForEach }` and `GridItem` sizes `.fixed(_:)` / `.flexible(minimum:maximum:)` / `.adaptive(minimum:maximum:)` (#296): layout uses the item count and, on GTK, the adaptive minimum; fixed widths, flexible ranges, `GridItem` spacing/alignment and the grid's alignment/spacing are kept but not applied yet |
+| LazyHGrid | Y | Y | Y | Y | Y | - | GTK: horizontal; Win32/Web: CSS grid. SwiftUI init `(rows:alignment:spacing:pinnedViews:) { ForEach }` (#296); sizes, spacing and alignment kept but not applied yet, as for LazyVGrid |
 | Picker | Y | Y | Y | Y | Y | - | GTK: dropdown/segmented; Win32: ComboBox; Web: select |
 | DatePicker | Y | Y | Y | Y | Y | - | GTK: GtkCalendar; Win32: SysDateTimePick32; Web: date input |
 | GeometryReader | Y | Y | Y | Y | Y | - | GTK: map+tick; Win32: parent rect; Web: ResizeObserver (real size since #149) |
