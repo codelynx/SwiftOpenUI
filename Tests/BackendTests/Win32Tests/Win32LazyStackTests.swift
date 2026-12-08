@@ -617,6 +617,24 @@ final class Win32LazyStackSwiftUIInitTests: XCTestCase {
         XCTAssertEqual(spaced - tight, px(12, for: try XCTUnwrap(testWindow)))
     }
 
+    /// SwiftUI's grid initializers render every cell (Win32 grids are
+    /// eager), each from its `ForEach` element (#296).
+    func testSwiftUIGridsRenderTheirCells() throws {
+        let vgrid = try show(ScrollView {
+            LazyVGrid(columns: [GridItem(.flexible()), GridItem(.fixed(80))], spacing: 4) {
+                ForEach((0..<6).map(Item.init)) { Text("v\($0.id)") }
+            }
+        })
+        XCTAssertEqual(Set(texts(in: vgrid).filter { $0.hasPrefix("v") }), Set((0..<6).map { "v\($0)" }))
+        DestroyWindow(vgrid)
+
+        let hgrid = try show(LazyHGrid(rows: [GridItem(.flexible()), GridItem(.flexible())]) {
+            ForEach((0..<4).map(Item.init)) { Text("h\($0.id)") }
+        })
+        XCTAssertEqual(Set(texts(in: hgrid).filter { $0.hasPrefix("h") }), Set((0..<4).map { "h\($0)" }))
+        DestroyWindow(hgrid)
+    }
+
     /// Rows narrower than the stack are placed by the alignment.
     func testAlignment() throws {
         func left(_ alignment: HorizontalAlignment) throws -> Int32 {

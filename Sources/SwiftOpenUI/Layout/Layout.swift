@@ -485,7 +485,7 @@ public func computeLazyGridConfiguration(
 
     let adaptiveMinimum = gridItems.reduce(0) { current, item in
         switch item.size {
-        case .adaptive(let minimum) where minimum > 0:
+        case .adaptive(let minimum, _) where minimum > 0:
             return Int(minimum)
         default:
             return current
