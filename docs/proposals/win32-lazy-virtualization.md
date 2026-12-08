@@ -1,6 +1,6 @@
 # Win32: virtualized lazy containers (#287)
 
-**Status: Phase 1 in progress** on `feat/win32-lazy-vstack`.
+**Status: Phase 1 done** (`LazyVStack` in a vertical `ScrollView`, `feat/win32-lazy-vstack`). Phases 2 and 3 not started.
 
 ## Problem
 
