@@ -126,7 +126,7 @@ Matrix-backed coverage screens — one per feature category:
 ```bash
 swift run ParityViewsBasic        # Text, Button, TextField, Color, Spacer, Divider
 swift run ParityViewsLayout       # VStack, HStack, ZStack, ForEach, Group
-swift run ParityViewsContainers   # Toggle, Slider, Image, ScrollView, List
+swift run ParityViewsContainers   # Toggle, Slider, Image, ScrollView, List, lazy stacks and grids
 swift run ParityModifiers         # padding, frame, colors, font, border, opacity
 swift run ParityStateData         # @State, @Binding, @ObservedObject, @StateObject
 swift run ParityNavigation        # NavigationStack, NavigationLink, NavigationPath

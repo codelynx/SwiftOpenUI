@@ -167,7 +167,7 @@ See [android-setup.md](android-setup.md) for full setup instructions.
 |---------|--------|----------------------|
 | ViewsBasic | `ParityViewsBasic` | Text, Button, TextField, Color, Spacer, Divider |
 | ViewsLayout | `ParityViewsLayout` | VStack, HStack, ZStack, Group, ForEach, AnyView, EmptyView |
-| ViewsContainers | `ParityViewsContainers` | Toggle, Slider, Image, ScrollView, List |
+| ViewsContainers | `ParityViewsContainers` | Toggle, Slider, Image, ScrollView, List, lazy stacks and grids |
 | Modifiers | `ParityModifiers` | padding, frame, colors, font, border, opacity, offset, scale |
 | StateData | `ParityStateData` | @State, @Binding, @ObservedObject, @StateObject, @Published |
 | Navigation | `ParityNavigation` | NavigationStack, NavigationLink, NavigationPath, destinations |
