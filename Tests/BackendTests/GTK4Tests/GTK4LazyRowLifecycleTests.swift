@@ -186,6 +186,62 @@ final class GTK4LazyRowLifecycleTests: XCTestCase {
         XCTAssertEqual(disappeared, 0, "onDisappear of a view that never appeared")
     }
 
+    /// The order #288's CI hit (GTK 4.14), forced: a view appears through
+    /// one widget, a rebuild renders the row again so the view has a new
+    /// widget that is never mapped, then the row is hidden. The view did
+    /// appear, so it disappears: `onAppear` and `onDisappear` go by the
+    /// same record, whichever widget GTK maps or unmaps.
+    func testViewThatAppearedDisappearsAfterARebuildGaveItAnUnmappedWidget() throws {
+        guard gtk_is_initialized() != 0 else {
+            throw XCTSkip("GTK could not initialize in this environment.")
+        }
+        var appeared = 0, disappeared = 0
+        let row = GTKLifecycle()
+        let rowAppearance = GTKRowAppearance(row: row)
+        row.rowAppearance = rowAppearance
+        func build() -> Widget {
+            widgetFromOpaque(gtkBuildLazyRow(row) {
+                gtkRenderView(Text("row 0")
+                    .onAppear { appeared += 1 }
+                    .onDisappear { disappeared += 1 })
+            })
+        }
+
+        // Shown, its widget on screen in a window: the view appears.
+        let window = gtk_window_new()!
+        defer { gtk_window_destroy(windowPointer(window)) }
+        let onScreen = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0)!
+        gtk_window_set_child(windowPointer(window), onScreen)
+        let first = build()
+        gtk_box_append(boxPointer(onScreen), first)
+        row.mappedRowWidgets = 1
+        gtk_window_present(windowPointer(window))
+        spin(until: { gtk_widget_get_mapped(first) != 0 && appeared == 1 })
+        guard gtk_widget_get_mapped(first) != 0 else {
+            throw XCTSkip("window never mapped (no display?)")
+        }
+        XCTAssertTrue(rowAppearance.shown)
+        XCTAssertEqual(appeared, 1)
+
+        // A rebuild renders the row again; the new widget is never mapped,
+        // and the first goes away.
+        let unshown = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0)!
+        g_object_ref_sink(gpointer(unshown))
+        defer { g_object_unref(gpointer(unshown)) }
+        gtk_box_append(boxPointer(unshown), build())
+        gtk_box_remove(boxPointer(onScreen), first)
+        spin()
+        XCTAssertEqual(appeared, 1, "the view appeared once")
+
+        // Hidden.
+        row.mappedRowWidgets = 0
+        rowAppearance.scheduleCheck()
+        spin()
+        XCTAssertFalse(rowAppearance.shown)
+        XCTAssertEqual(disappeared, 1, "a view that appeared disappears")
+        XCTAssertEqual(appeared, disappeared)
+    }
+
     /// Rows each with a TabView: the view on the selected tab appears and
     /// disappears with its row; the view on the tab not selected is never
     /// on screen, so it gets neither, also when its row scrolls out.
