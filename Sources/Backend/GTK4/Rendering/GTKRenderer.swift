@@ -364,9 +364,9 @@ extension FocusedView: GTKRenderable {
         let state = focusState
         let controller = gtk_event_controller_focus_new()!
 
-        // Focus-in: set @FocusState to true
+        // Focus-in: set @FocusState to true; the view shows it (#276)
         let enterBox = Unmanaged.passRetained(ClosureBox {
-            if !state.wrappedValue { state.storage.setValue(true) }
+            if !state.wrappedValue { gtkApplyFocusEvent(state.storage, true) }
         }).toOpaque()
         g_signal_connect_data(
             gpointer(controller), "enter",
@@ -378,9 +378,12 @@ extension FocusedView: GTKRenderable {
                 Unmanaged<ClosureBox>.fromOpaque(ud!).release()
             }, GConnectFlags(rawValue: 0))
 
-        // Focus-out: set @FocusState to false
+        // Focus-out: set @FocusState to false, held while a rebuild
+        // removes the widget (#276)
         let leaveBox = Unmanaged.passRetained(ClosureBox {
-            if state.wrappedValue { state.storage.setValue(false) }
+            gtkFocusLoss {
+                if state.wrappedValue { gtkApplyFocusEvent(state.storage, false) }
+            }
         }).toOpaque()
         g_signal_connect_data(
             gpointer(controller), "leave",
@@ -392,20 +395,20 @@ extension FocusedView: GTKRenderable {
                 Unmanaged<ClosureBox>.fromOpaque(ud!).release()
             }, GConnectFlags(rawValue: 0))
 
-        // Register programmatic focus handler: when user code sets
-        // @FocusState = true, grab GTK focus on this widget.
-        // No g_object_ref — check liveness before use to avoid leaking widgets.
-        state.storage.onProgrammaticFocusChange = { [weak storage = state.storage] newValue in
-            guard storage != nil else { return }
+        // Focus set from code moves GTK focus: true grabs it; false clears it
+        // if this field holds it. Keyed by widget, so a rebuild doesn't pile
+        // up handlers. No g_object_ref: the callback goes with the widget.
+        gtkAddFocusCallback(state.storage, for: widget) { newValue in
             guard gtk_swift_is_widget(widget) != 0 else { return }
             if newValue == true {
                 gtk_swift_grab_focus(widget)
-            } else {
+            } else if gtkWidgetContainsFocus(widget) {
                 gtk_swift_clear_focus(widget)
             }
         }
 
         gtk_widget_add_controller(widget, controller)
+        gtkTrackPointerPresses(for: widget)
         return opaqueFromWidget(widget)
     }
 }
@@ -419,9 +422,9 @@ extension FocusedEqualsView: GTKRenderable {
         let matchValue = value
         let controller = gtk_event_controller_focus_new()!
 
-        // Focus-in: set @FocusState to this value
+        // Focus-in: set @FocusState to this value; the view shows it (#276)
         let enterBox = Unmanaged.passRetained(ClosureBox {
-            state.storage.setValue(matchValue)
+            gtkApplyFocusEvent(state.storage, matchValue)
         }).toOpaque()
         g_signal_connect_data(
             gpointer(controller), "enter",
@@ -433,9 +436,12 @@ extension FocusedEqualsView: GTKRenderable {
                 Unmanaged<ClosureBox>.fromOpaque(ud!).release()
             }, GConnectFlags(rawValue: 0))
 
-        // Focus-out: clear @FocusState to nil if still this value
+        // Focus-out: clear @FocusState to nil if still this value, held
+        // while a rebuild removes the widget (#276)
         let leaveBox = Unmanaged.passRetained(ClosureBox {
-            if state.storage.value == matchValue { state.storage.setValue(nil) }
+            gtkFocusLoss {
+                if state.storage.value == matchValue { gtkApplyFocusEvent(state.storage, nil) }
+            }
         }).toOpaque()
         g_signal_connect_data(
             gpointer(controller), "leave",
@@ -447,24 +453,22 @@ extension FocusedEqualsView: GTKRenderable {
                 Unmanaged<ClosureBox>.fromOpaque(ud!).release()
             }, GConnectFlags(rawValue: 0))
 
-        // Register programmatic focus handler: when user code sets
-        // @FocusState to this value, grab GTK focus on this widget.
-        // No g_object_ref — check liveness before use to avoid leaking widgets.
-        let prevHandler = state.storage.onProgrammaticFocusChange
-        state.storage.onProgrammaticFocusChange = { newValue in
+        // Focus set from code moves GTK focus: this field's value grabs it;
+        // nil clears it if this field holds it. A @FocusState<Field?> set to
+        // nil arrives as .some(nil), so flatten before checking. Keyed by
+        // widget, so every field answers and a rebuild doesn't pile up
+        // handlers. No g_object_ref: the callback goes with the widget.
+        gtkAddFocusCallback(state.storage, for: widget) { newValue in
+            guard gtk_swift_is_widget(widget) != 0 else { return }
             if newValue == matchValue {
-                guard gtk_swift_is_widget(widget) != 0 else { return }
                 gtk_swift_grab_focus(widget)
-            } else if newValue == nil {
-                if gtk_swift_is_widget(widget) != 0 {
-                    gtk_swift_clear_focus(widget)
-                }
-            } else {
-                prevHandler?(newValue)
+            } else if newValue.flatMap({ $0 }) == nil, gtkWidgetContainsFocus(widget) {
+                gtk_swift_clear_focus(widget)
             }
         }
 
         gtk_widget_add_controller(widget, controller)
+        gtkTrackPointerPresses(for: widget)
         return opaqueFromWidget(widget)
     }
 }

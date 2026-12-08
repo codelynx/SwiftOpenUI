@@ -1034,6 +1034,15 @@ public class GTKViewHost: AnyViewHost, DependencyTrackingHost {
         // survive even when focus restore is suppressed (parity with Win32/Web).
         let focusInfo = saveFocusInfo(in: container)
 
+        // Focus on a widget that isn't an input (a button, which GTK focuses
+        // on click) isn't restored. Removing it would make GTK move focus to
+        // the window's first focusable field, which @FocusState would report
+        // as that field gaining focus ("Unfocus" ending focused). Clear it
+        // instead (#276).
+        if focusInfo == nil, gtkWidgetContainsFocus(container), let root = gtk_widget_get_root(container) {
+            gtk_root_set_focus(root, nil)
+        }
+
         // Capture old animatable state before teardown
         var oldOpacity: Double? = nil
         var oldOffsetX: Double? = nil
@@ -1050,9 +1059,12 @@ public class GTKViewHost: AnyViewHost, DependencyTrackingHost {
             oldRotation = getWidgetDouble(oldChild, key: "gtk-swift-rotation")
         }
 
-        // Remove old children
-        while gtk_swift_is_widget(container) != 0, let child = gtk_widget_get_first_child(container) {
-            gtk_box_remove(boxPointer(container), child)
+        // Remove old children. A focus loss sent while the focused widget is
+        // removed waits until the new body is built (#276).
+        gtkWithFocusLossesHeld {
+            while gtk_swift_is_widget(container) != 0, let child = gtk_widget_get_first_child(container) {
+                gtk_box_remove(boxPointer(container), child)
+            }
         }
 
         // Set up rebuild context
@@ -1167,8 +1179,15 @@ public class GTKViewHost: AnyViewHost, DependencyTrackingHost {
 
         // Restore focus/cursor to the matching input after rebuild.
         // When suppressed, skip grab_focus but still restore cursor/selection.
-        if let info = focusInfo {
-            restoreFocusInfo(info, in: newChild, suppressFocus: !shouldRestoreFocus)
+        // The focus losses held during teardown apply first: a restored
+        // input's "enter" sets its @FocusState again, and one that is gone
+        // stays cleared. Focus events here rebuild again only if they change
+        // a value for good (#276).
+        gtkSettlingFocus {
+            gtkApplyHeldFocusLosses()
+            if let info = focusInfo {
+                restoreFocusInfo(info, in: newChild, suppressFocus: !shouldRestoreFocus)
+            }
         }
 
         // Capture descriptor state for next rebuild's narrow mutation path
