@@ -245,7 +245,21 @@ final class Win32LazyStackState: Win32ViewportObserver {
     private let ownsRows: Bool
     private let context: Win32DeferredRenderContext
     /// The enclosing vertical ScrollView's window.
-    private let scrollView: HWND
+    let scrollView: HWND
+    /// Its state. In virtual mode (`scrollState.virtualContent` is this
+    /// stack) this window fills the visible area, and the rows sit at their
+    /// content y minus the scroll position.
+    fileprivate weak var scrollState: ScrollViewState?
+    private var isVirtual: Bool { scrollState?.virtualContent === self }
+    /// Where this window's origin is in the content: the scroll position
+    /// in virtual mode, else 0 (the window is the content). An offset being
+    /// restored (#220) counts already: the scroll view applies it on its
+    /// next resize, and rows built for the top in the meantime would only
+    /// appear to disappear again.
+    private var contentOrigin: Int32 {
+        guard isVirtual, let scrollState else { return 0 }
+        return scrollState.requestedY ?? scrollState.scrollY
+    }
 
     private var built: [Int: Win32LazyBuiltRow] = [:]
     private var naturalWidth: Int32 = 0
@@ -302,8 +316,8 @@ final class Win32LazyStackState: Win32ViewportObserver {
         return ys
     }
 
-    /// The scroll view's visible area in this window's coordinates, or nil
-    /// before the scroll view is laid out.
+    /// The scroll view's visible area in content coordinates (the rows'
+    /// offsets), or nil before the scroll view is laid out.
     private func visibleRange() -> (top: Int32, bottom: Int32)? {
         guard IsWindow(scrollView) else { return nil }
         var rect = RECT()
@@ -314,7 +328,8 @@ final class Win32LazyStackState: Win32ViewportObserver {
                 _ = MapWindowPoints(scrollView, hwnd, points, 2)
             }
         }
-        return (rect.top, rect.bottom)
+        let origin = contentOrigin
+        return (rect.top + origin, rect.bottom + origin)
     }
 
     /// The indices of the rows intersecting `top..<bottom`.
@@ -514,6 +529,9 @@ final class Win32LazyStackState: Win32ViewportObserver {
         var client = RECT()
         GetClientRect(hwnd, &client)
         let stackW = client.right - client.left
+        let origin = contentOrigin
+        var frames: [(hwnd: HWND, x: Int32, y: Int32, width: Int32, height: Int32)] = []
+        frames.reserveCapacity(built.count)
         for (index, row) in built {
             row.y = ys[index]
             guard let rowHwnd = row.hwnd else { continue }
@@ -528,8 +546,20 @@ final class Win32LazyStackState: Win32ViewportObserver {
                     x = (stackW - width) / 2
                 }
             }
-            SetWindowPos(rowHwnd, nil, x, ys[index], width, height,
-                         UINT(SWP_NOZORDER | SWP_NOACTIVATE))
+            frames.append((rowHwnd, x, ys[index] - origin, width, height))
+        }
+        // One batch: in virtual mode every scroll step moves every built
+        // row. If the batch fails (it is then discarded), move them one by
+        // one.
+        let flags = UINT(SWP_NOZORDER | SWP_NOACTIVATE)
+        var batch = BeginDeferWindowPos(Int32(frames.count))
+        for f in frames {
+            guard let pending = batch else { break }
+            batch = DeferWindowPos(pending, f.hwnd, nil, f.x, f.y, f.width, f.height, flags)
+        }
+        if let batch, EndDeferWindowPos(batch) { return }
+        for f in frames {
+            SetWindowPos(f.hwnd, nil, f.x, f.y, f.width, f.height, flags)
         }
     }
 
@@ -670,6 +700,7 @@ func winCreateVirtualizedLazyVStack<Data, Content: View>(
     )
     let statePtr = Unmanaged.passRetained(state).toOpaque()
     SetWindowSubclass(hwnd, lazyStackProc, lazyStackSubclassID, DWORD_PTR(UInt(bitPattern: statePtr)))
+    state.scrollState = scrollState
     scrollState.addViewportObserver(state)
 
     state.buildInitialRows()

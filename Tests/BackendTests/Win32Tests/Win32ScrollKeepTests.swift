@@ -86,8 +86,8 @@ private func className(of hwnd: HWND) -> String {
     return String(decodingCString: buffer, as: UTF16.self)
 }
 
-/// The innermost scroll view: on Win32 a LazyVStack wraps itself in one, so
-/// `ScrollView { LazyVStack }` has two, and the inner one scrolls.
+/// The innermost scroll view: a LazyVStack outside a ScrollView wraps
+/// itself in one, so the innermost one is the one that scrolls.
 private func scroller(in root: HWND) throws -> HWND {
     try XCTUnwrap(descendants(of: root).last { className(of: $0) == "SwiftUIScrollView" }, "no scroll view")
 }
@@ -102,6 +102,25 @@ private func scrollPos(_ hwnd: HWND) -> Int32 {
 
 /// The content's offset in the scroll view: what the user sees.
 private func contentOffset(_ scroller: HWND) -> Int32 {
+    // In virtual mode (#287) the content window doesn't move; the rows do.
+    // The rows ("row k") are all one height, so row k's content y is k
+    // times that height, and the offset is that minus where row k is shown.
+    if winScrollViewState(of: scroller)?.isVirtual == true {
+        var shown: [(index: Int32, top: Int32)] = []
+        for hwnd in descendants(of: scroller) {
+            let text = windowText(of: hwnd)
+            guard text.hasPrefix("row "), let k = Int32(text.dropFirst(4)) else { continue }
+            var r = RECT()
+            GetWindowRect(hwnd, &r)
+            var pt = POINT(x: r.left, y: r.top)
+            ScreenToClient(scroller, &pt)
+            shown.append((k, pt.y))
+        }
+        shown.sort { $0.index < $1.index }
+        guard shown.count >= 2, shown[1].index == shown[0].index + 1 else { return -1 }
+        let height = shown[1].top - shown[0].top
+        return shown[0].index * height - shown[0].top
+    }
     guard let child = GetWindow(scroller, UINT(GW_CHILD)) else { return 0 }
     var outer = RECT(), inner = RECT()
     GetWindowRect(scroller, &outer)

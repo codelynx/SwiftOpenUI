@@ -427,6 +427,34 @@ final class Win32LazyStackTests: XCTestCase {
         _ = probe.checkPaired()
     }
 
+    /// A list far taller than 32,767 px, the farthest Windows places a
+    /// child window: the scroll view runs in virtual mode, and at the end
+    /// the last row is built and inside the visible area (#287).
+    func testListTallerThanWindowLimitShowsItsLastRow() throws {
+        let probe = Probe()
+        let root = try show(Feed(probe: probe, count: 10_000))
+        let scroll = try scrollView(in: root)
+        XCTAssertEqual(winScrollViewState(of: scroll)?.isVirtual, true, "not in virtual mode")
+
+        send(scroll, SB_BOTTOM)
+        pump()
+        // The bottom moves as rows get measured; settle on it.
+        send(scroll, SB_BOTTOM)
+        pump()
+        XCTAssertGreaterThan(scrollPosition(scroll), 32_767, "the list isn't taller than the window limit")
+        XCTAssertTrue(try lazyStack(in: root).builtIndices.contains(9_999), "the last row isn't built")
+
+        let last = try XCTUnwrap(descendants(of: root).first { windowText(of: $0) == "row 9999" })
+        var rowRect = RECT(), viewRect = RECT()
+        GetWindowRect(last, &rowRect)
+        GetClientRect(scroll, &viewRect)
+        var origin = POINT(x: 0, y: 0)
+        ClientToScreen(scroll, &origin)
+        XCTAssertGreaterThanOrEqual(rowRect.top, origin.y, "the last row is above the visible area")
+        XCTAssertLessThanOrEqual(rowRect.bottom, origin.y + viewRect.bottom, "the last row is below the visible area")
+        _ = probe.checkPaired()
+    }
+
     /// A parent rebuild with unchanged data: the visible rows neither
     /// disappear nor appear, at the top or scrolled down.
     func testParentRebuildDoesNotRefireRows() throws {

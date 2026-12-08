@@ -4329,15 +4329,27 @@ extension ScrollView: WinRenderable {
 
         // Render content into the scroll container
         let childContext = RenderContext(parent: container, hInstance: context.hInstance)
-        guard let child = winRenderView(VStack(spacing: 0) { content }, in: childContext) else {
-            return container
-        }
+        // Content that is exactly a LazyVStack is rendered as is, so its
+        // stack can be this window's direct child in virtual mode (#287).
+        let virtualCandidate = axes.contains(.vertical) && !axes.contains(.horizontal)
+            && content is Win32VirtualScrollContent
+        let rendered = virtualCandidate
+            ? winRenderView(content, in: childContext)
+            : winRenderView(VStack(spacing: 0) { content }, in: childContext)
+        guard let child = rendered else { return container }
 
         // Get content natural size
         var childRect = RECT()
         GetWindowRect(child, &childRect)
-        let contentW = childRect.right - childRect.left
-        let contentH = childRect.bottom - childRect.top
+        var contentW = childRect.right - childRect.left
+        var contentH = childRect.bottom - childRect.top
+        if virtualCandidate, let lazy = winLazyStackState(of: child), lazy.scrollView == container {
+            scrollState.virtualContent = lazy
+            // The window can't be as tall as a long list: take the stack's
+            // own size.
+            contentW = lazy.naturalSize.width
+            contentH = lazy.naturalSize.height
+        }
 
         // Set container natural size (clamped for layout)
         let displayH = min(contentH, px(200, for: context.parent))  // max visible height (200pt) before scrolling
@@ -4356,8 +4368,9 @@ extension ScrollView: WinRenderable {
             }
         }
 
-        // Size child to its natural width, full content height
-        SetWindowPos(child, nil, 0, 0, contentW, contentH, UINT(SWP_NOZORDER))
+        // Size child to its natural width, full content height (in virtual
+        // mode, the visible height).
+        SetWindowPos(child, nil, 0, 0, contentW, scrollState.isVirtual ? displayH : contentH, UINT(SWP_NOZORDER))
 
         // Set initial scroll range
         updateScrollRange(container, state: scrollState)
@@ -4386,6 +4399,11 @@ extension ScrollView: WinRenderable {
         return container
     }
 }
+
+/// A view a vertical `ScrollView` can show in virtual mode when it is the
+/// whole content (#287): a `LazyVStack`.
+protocol Win32VirtualScrollContent {}
+extension LazyVStack: Win32VirtualScrollContent {}
 
 /// Told by an enclosing `ScrollView` when its visible area may have moved
 /// over the content (#287): after a scroll, a resize or a layout.
@@ -4416,6 +4434,13 @@ final class ScrollViewState {
     var onUserScroll: ((Int32) -> Void)?
     /// Lazy stacks in the content (#287), told about the viewport.
     private var viewportObservers: [WeakViewportObserver] = []
+    /// Virtual mode (#287): the content is exactly a lazy stack. Its window
+    /// fills the visible area and never moves; `scrollY` is only a number,
+    /// and the stack places its rows relative to it. A window can't sit
+    /// more than 32,767 px from its parent, so a long list can't be one
+    /// window scrolled by moving it.
+    weak var virtualContent: Win32LazyStackState?
+    var isVirtual: Bool { virtualContent != nil }
 
     init(scrollsHorizontally: Bool) {
         self.scrollsHorizontally = scrollsHorizontally
@@ -4448,21 +4473,34 @@ func winScrollViewState(of hwnd: HWND) -> ScrollViewState? {
 /// scrolling: a lazy stack keeps the first visible row in place when rows
 /// above it are measured (#287). Not while a kept offset is being restored.
 func winScrollViewShiftOffset(_ hwnd: HWND, by delta: Int32) {
-    guard delta != 0, let state = winScrollViewState(of: hwnd), let child = state.child,
+    guard delta != 0, let state = winScrollViewState(of: hwnd),
           state.requestedY == nil else { return }
+    // The stack that asked lays its rows out again itself.
+    winScrollViewScroll(hwnd, state: state, to: state.scrollY + delta, notify: false)
+}
+
+/// Scroll a ScrollView to `y` pixels of its content, clamped: move the
+/// content (or, in virtual mode, only the number), update the scroll bar
+/// and the kept offset, and tell the lazy stacks in it. `y` is 32-bit:
+/// not limited to the 16 bits a scroll message carries.
+func winScrollViewScroll(_ hwnd: HWND, state: ScrollViewState, to y: Int32, notify: Bool = true) {
+    guard let child = state.child else { return }
     var rect = RECT()
     GetClientRect(hwnd, &rect)
     let maxScroll = max(0, state.contentHeight - (rect.bottom - rect.top))
-    let newPos = min(max(state.scrollY + delta, 0), maxScroll)
+    let newPos = min(max(y, 0), maxScroll)
     guard newPos != state.scrollY else { return }
     state.scrollY = newPos
     state.onUserScroll?(newPos)
-    SetWindowPos(child, nil, 0, -newPos, 0, 0, UINT(SWP_NOZORDER | SWP_NOSIZE | SWP_NOACTIVATE))
+    if !state.isVirtual {
+        SetWindowPos(child, nil, 0, -newPos, 0, 0, UINT(SWP_NOZORDER | SWP_NOSIZE | SWP_NOACTIVATE))
+    }
     var si = SCROLLINFO()
     si.cbSize = UINT(MemoryLayout<SCROLLINFO>.size)
     si.fMask = UINT(SIF_POS)
     si.nPos = newPos
     SetScrollInfo(hwnd, INT(SB_VERT), &si, true)
+    if notify { state.notifyViewport() }
 }
 
 private func updateScrollRange(_ hwnd: HWND, state: ScrollViewState) {
@@ -4529,7 +4567,13 @@ private let scrollViewWndProc: WNDPROC = { (hwnd, uMsg, wParam, lParam) in
                 state.scrollY = maxScroll
                 setPosition = true
             }
-            SetWindowPos(child, nil, 0, -state.scrollY, childW, state.contentHeight, UINT(SWP_NOZORDER))
+            if state.isVirtual {
+                // The stack fills the visible area and places its rows
+                // relative to `scrollY` itself.
+                SetWindowPos(child, nil, 0, 0, visibleW, rect.bottom - rect.top, UINT(SWP_NOZORDER))
+            } else {
+                SetWindowPos(child, nil, 0, -state.scrollY, childW, state.contentHeight, UINT(SWP_NOZORDER))
+            }
             updateScrollRange(hwnd!, state: state)
             if setPosition {
                 var si = SCROLLINFO()
@@ -4583,8 +4627,10 @@ private let scrollViewWndProc: WNDPROC = { (hwnd, uMsg, wParam, lParam) in
         if newPos != state.scrollY {
             state.scrollY = newPos
             state.onUserScroll?(newPos)
-            SetWindowPos(child, nil, 0, -newPos,
-                         rect.right - rect.left, state.contentHeight, UINT(SWP_NOZORDER))
+            if !state.isVirtual {
+                SetWindowPos(child, nil, 0, -newPos,
+                             rect.right - rect.left, state.contentHeight, UINT(SWP_NOZORDER))
+            }
             var si = SCROLLINFO()
             si.cbSize = UINT(MemoryLayout<SCROLLINFO>.size)
             si.fMask = UINT(SIF_POS)
@@ -9223,15 +9269,14 @@ extension ScrollViewReader: WinRenderable {
                     GetScrollInfo(p, INT(SB_VERT), &si)
                     let contentY = pt.y + si.nPos  // viewport-relative + current scroll = content-relative
 
-                    // Send WM_VSCROLL with SB_THUMBPOSITION to trigger the
-                    // scroll handler, which repositions content and updates
-                    // the scrollbar.
+                    // Scroll by a 32-bit position: a scroll message carries
+                    // only 16 bits, too few for a long lazy stack (#287).
                     // Note: anchor parameter is ignored — always scrolls target
                     // to top of viewport. Anchor-based positioning deferred.
-                    let pos = max(contentY, 0)
-                    let wParam = WPARAM(win32_LOWORD(DWORD_PTR(SB_THUMBPOSITION)))
-                                 | (WPARAM(UInt16(truncatingIfNeeded: pos)) << 16)
-                    SendMessageW(p, UINT(WM_VSCROLL), wParam, 0)
+                    if let state = winScrollViewState(of: p) {
+                        state.requestedY = nil
+                        winScrollViewScroll(p, state: state, to: max(contentY, 0))
+                    }
                     break
                 }
                 parent = GetParent(p)
