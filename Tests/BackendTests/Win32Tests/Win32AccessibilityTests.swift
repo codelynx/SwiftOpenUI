@@ -87,6 +87,17 @@ private final class Probe {
     var count: Binding<Int>?
 }
 
+private struct Reidentified: View {
+    let probe: Probe
+    @State var name = "first-id"
+    var body: some View {
+        let _ = { probe.name = $name }()
+        VStack {
+            Text("identified").accessibilityIdentifier(name)
+        }
+    }
+}
+
 private struct Relabeled: View {
     let probe: Probe
     @State var name = "One"
@@ -99,9 +110,10 @@ private struct Relabeled: View {
     }
 }
 
-// `.accessibilityLabel` on Win32: the accessible name screen readers get,
-// read back here through IAccessible::get_accName.
-final class Win32AccessibilityLabelTests: XCTestCase {
+// `.accessibilityLabel` / `.accessibilityIdentifier` on Win32: the accessible
+// name screen readers get and the AutomationId test tools find views by,
+// read back here through IAccessible::get_accName and UI Automation.
+final class Win32AccessibilityTests: XCTestCase {
     override func tearDown() {
         if let parent = testWindow {
             while let child = GetWindow(parent, UINT(GW_CHILD)) { DestroyWindow(child) }
@@ -149,5 +161,37 @@ final class Win32AccessibilityLabelTests: XCTestCase {
         try XCTUnwrap(probe.count).wrappedValue = 1
         pump()
         XCTAssertEqual(win32AccessibleName(try window("count 1", in: root)), "One")
+    }
+
+    // MARK: - accessibilityIdentifier
+
+    func testIdentifierIsTheAutomationId() throws {
+        let root = try XCTUnwrap(winRenderView(VStack {
+            Text("status").accessibilityIdentifier("status-row")
+            Text("other")
+        }, in: testContext()))
+        XCTAssertEqual(win32AutomationId(try window("status", in: root)), "status-row")
+        XCTAssertEqual(win32AutomationId(try window("other", in: root)), "")
+        XCTAssertEqual(win32AccessibleName(try window("status", in: root)), "status", "the name is unchanged")
+    }
+
+    func testLabelAndIdentifierTogether() throws {
+        let root = try XCTUnwrap(winRenderView(
+            Text("both").accessibilityLabel("Both").accessibilityIdentifier("both-id"),
+            in: testContext()))
+        let text = try window("both", in: root)
+        XCTAssertEqual(win32AccessibleName(text), "Both")
+        XCTAssertEqual(win32AutomationId(text), "both-id")
+    }
+
+    func testANewIdentifierReplacesTheOldOne() throws {
+        let probe = Probe()
+        let root = try XCTUnwrap(winRenderView(Reidentified(probe: probe), in: testContext()))
+        SetWindowPos(root, nil, 0, 0, 300, 200, UINT(SWP_NOZORDER))
+        pump()
+        XCTAssertEqual(win32AutomationId(try window("identified", in: root)), "first-id")
+        try XCTUnwrap(probe.name).wrappedValue = "second-id"
+        pump()
+        XCTAssertEqual(win32AutomationId(try window("identified", in: root)), "second-id")
     }
 }

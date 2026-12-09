@@ -1,11 +1,24 @@
 /// Accessibility modifiers accepted for SwiftUI API parity.
 ///
-/// `.accessibilityIdentifier(_:)` names a view for UI-test automation.
-/// It has no visual effect. On GTK4/Win32 it currently passes through
-/// (parity matrix note); a future pass can map it to the platform
-/// automation id (GtkAccessible name / UI Automation AutomationId).
+/// Wrapper produced by `.accessibilityIdentifier(_:)`, which names a view
+/// for UI-test automation. It has no visual effect and renders its content
+/// unchanged; a backend may attach the identifier to the content's
+/// automation element.
+///
+/// - Win32: the content window's UI Automation `AutomationId`, by Dynamic
+///   Annotation.
+/// - GTK4 / Web / Android: pass through via `body` (parity matrix note).
+public struct AccessibilityIdentifierView<Content: View>: View {
+    public let content: Content
+    public let identifier: String
+
+    public var body: some View { content }
+}
+
 extension View {
-    public func accessibilityIdentifier(_ identifier: String) -> Self { self }
+    public func accessibilityIdentifier(_ identifier: String) -> AccessibilityIdentifierView<Self> {
+        AccessibilityIdentifierView(content: self, identifier: identifier)
+    }
 }
 
 /// Wrapper produced by `.accessibilityLabel(_:)`. Renders its content

@@ -18,9 +18,18 @@ extern "C" {
 /// PROPID_ACC_NAME). UI Automation reads it too. Returns 1 on success.
 int win32_SetAccessibleName(HWND hwnd, const wchar_t *name);
 
-/// Remove the name set by `win32_SetAccessibleName` (call before the
-/// window goes, as Microsoft recommends).
-void win32_ClearAccessibleName(HWND hwnd);
+/// Set `hwnd`'s UI Automation AutomationId, by Dynamic Annotation
+/// (AutomationId_Property_GUID). Returns 1 on success.
+int win32_SetAutomationId(HWND hwnd, const wchar_t *identifier);
+
+/// Remove the name and AutomationId set above (call before the window
+/// goes, as Microsoft recommends).
+void win32_ClearAccessibilityProps(HWND hwnd);
+
+/// `hwnd`'s AutomationId as UI Automation reports it (native client,
+/// IUIAutomationElement::get_CurrentAutomationId). Returns its length,
+/// or -1.
+int win32_GetAutomationId(HWND hwnd, wchar_t *buffer, int capacity);
 
 /// The accessible name of `hwnd`'s client object, as a screen reader
 /// gets it (IAccessible::get_accName). Returns its length, or -1.

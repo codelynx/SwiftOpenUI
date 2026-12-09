@@ -175,6 +175,8 @@ public enum Win32DescriptorProps: Equatable {
     /// different one has no update intent, so the host rebuilds and the
     /// create path sets the new one.
     case accessibilityLabel(String)
+    /// `.accessibilityIdentifier(_:)`, the same way.
+    case accessibilityIdentifier(String)
 }
 
 public struct Win32DescriptorNode: Equatable {
