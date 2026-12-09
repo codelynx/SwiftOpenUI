@@ -12,10 +12,11 @@
 >   control's windows below it (a stepper's buttons, a picker's combo box)
 >   get its identity plus their index below it. Open question 2 is answered
 >   yes.
-> - **Narrow path:** a reorder that Win32's narrow path applies in place
->   (same-label buttons in a reordered `ForEach`) keeps the windows in their
->   slots, so the focus stays with the slot, not the element. No rebuild
->   runs, so focus restore isn't involved. That's a narrow-path follow-up.
+> - **Narrow path:** Win32's narrow path used to apply a reorder of
+>   same-describing rows (same-label buttons in a reordered `ForEach`) in
+>   place, so the focus stayed with the slot. Since #330, the rows' element
+>   paths are part of its identity: a reorder takes the full rebuild, and
+>   the focus follows the element.
 > - **Collisions:** two new inputs with one key are detected at restore,
 >   not at recording. Such a key falls back to the index match.
 > - **Stale handles:** a dead window's key is dropped after each rebuild.

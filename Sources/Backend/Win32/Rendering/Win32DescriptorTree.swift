@@ -180,6 +180,10 @@ public struct Win32DescriptorNode: Equatable {
     /// Everything an undescribed leaf shows, as a value, where that is known
     /// (an `Image`'s source, a `Label`'s title and icon). See `winLeafValue`.
     public var leafValue: String?
+    /// The child's path below its container (RFC #37): `.element(id)` for a
+    /// `ForEach` row, `.branch` for a conditional's. Part of the node's
+    /// identity, so a reorder isn't taken for an in-place update (#330).
+    public var elementPath: ViewPath?
 
     public init(kind: Win32DescriptorKind,
                 typeName: String,
@@ -320,9 +324,14 @@ func winDescribeButtonLabel<L: View>(_ label: L) -> (children: [Win32DescriptorN
 /// This is intentionally position-based for now; keyed identity is a later step.
 public struct Win32DescriptorIdentity: Equatable, Hashable {
     public let path: [Int]
+    /// Each node's element path below its container along `path`, where
+    /// known (#330): rows of a reordered `ForEach` keep their index path but
+    /// not this, so they aren't reused in place for one another.
+    public let elements: [ViewPath?]
 
-    public init(path: [Int]) {
+    public init(path: [Int], elements: [ViewPath?] = []) {
         self.path = path
+        self.elements = elements
     }
 }
 
@@ -528,18 +537,18 @@ public func winDescribeView<V: View>(_ view: V) -> Win32DescriptorNode {
         return Win32DescriptorNode(
             kind: .composite,
             typeName: String(describing: type(of: view)),
-            children: identifiedChildren(of: view).map { winDescribeAnyView($0.view) }
+            children: winDescribeElements(identifiedChildren(of: view))
         )
     }
     if let describable = view as? WinDescribable {
         return describable.winDescribeNode()
     }
 
-    if let multi = view as? MultiChildView {
+    if view is MultiChildView {
         return Win32DescriptorNode(
             kind: .composite,
             typeName: String(describing: type(of: view)),
-            children: multi.children.map(winDescribeAnyView)
+            children: winDescribeElements(identifiedChildren(of: view))
         )
     }
 
@@ -564,7 +573,22 @@ public func winDescribeAnyView(_ view: any View) -> Win32DescriptorNode {
 }
 
 public func winIdentifyDescriptorTree(_ descriptor: Win32DescriptorNode) -> Win32IdentifiedDescriptorNode {
-    identifyDescriptorTree(descriptor, path: [])
+    identifyDescriptorTree(descriptor, path: [], elements: [])
+}
+
+/// The descriptors of `elements`, each with its element path (#330).
+func winDescribeElements(_ elements: [(path: ViewPath, view: any View)]) -> [Win32DescriptorNode] {
+    elements.map { element in
+        var node = winDescribeAnyView(element.view)
+        node.elementPath = element.path
+        return node
+    }
+}
+
+/// The descriptors of a container's `content`, as `containerChildren`
+/// lists them, each with its element path (#330).
+func winDescribeContainerContent(_ content: any View) -> [Win32DescriptorNode] {
+    winDescribeElements(stackElements(of: content) ?? [(ViewPath([.child(0)]), content)])
 }
 
 public func winRetainDescriptorTree(_ node: Win32IdentifiedDescriptorNode) -> Win32RetainedDescriptorNode {
@@ -934,12 +958,13 @@ public func winVerticalAlignmentDescriptor(_ alignment: VerticalAlignment) -> Wi
 }
 
 private func identifyDescriptorTree(_ descriptor: Win32DescriptorNode,
-                                    path: [Int]) -> Win32IdentifiedDescriptorNode {
+                                    path: [Int],
+                                    elements: [ViewPath?]) -> Win32IdentifiedDescriptorNode {
     Win32IdentifiedDescriptorNode(
-        identity: Win32DescriptorIdentity(path: path),
+        identity: Win32DescriptorIdentity(path: path, elements: elements),
         descriptor: descriptor,
         children: descriptor.children.enumerated().map { index, child in
-            identifyDescriptorTree(child, path: path + [index])
+            identifyDescriptorTree(child, path: path + [index], elements: elements + [child.elementPath])
         }
     )
 }

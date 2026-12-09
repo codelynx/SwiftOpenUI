@@ -165,6 +165,7 @@ private final class ControlProbe {
     var clicked: [Int] = []
     var order: Binding<[Int]>?
     var showFirst: Binding<Bool>?
+    var tick: Binding<Int>?
 }
 
 /// Buttons with one label: only their identity tells them apart.
@@ -203,6 +204,18 @@ private struct Steppers: View {
             if showFirst { Stepper("s1", value: .constant(1)) }
             Stepper("s2", value: .constant(2))
             Stepper("s3", value: .constant(3))
+        }
+    }
+}
+
+/// ForEach rows whose text changes, with the same ids.
+private struct TickingRows: View {
+    let probe: ControlProbe
+    @State var tick = 0
+    var body: some View {
+        let _ = { probe.tick = $tick }()
+        VStack {
+            ForEach([1, 2, 3], id: \.self) { id in Text("row \(id) tick \(tick)") }
         }
     }
 }
@@ -320,8 +333,7 @@ final class Win32FocusByIdentityTests: XCTestCase {
 
     /// Same-label buttons, the one above the focused one removed: the focus
     /// stays on the button's view (the label match gave it to the button
-    /// now at its old position). A reorder alone takes the narrow path,
-    /// which keeps the windows in their slots, so it isn't tested here.
+    /// now at its old position).
     func testRemovingASameLabelButtonAboveKeepsFocus() throws {
         let probe = ControlProbe()
         let root = try show(SameLabelButtons(probe: probe))
@@ -334,6 +346,35 @@ final class Win32FocusByIdentityTests: XCTestCase {
         XCTAssertEqual(winButtonLabelText(focused), "Go")
         winCurrentButtonAction(focused)?()
         XCTAssertEqual(probe.clicked, [2], "the focus moved to another button")
+    }
+
+    /// Same-label buttons reordered: the rows' element ids are part of the
+    /// narrow path's identity (#330), so the reorder rebuilds, and the focus
+    /// follows the button's element.
+    func testReorderedSameLabelButtonsKeepFocus() throws {
+        let probe = ControlProbe()
+        let root = try show(SameLabelButtons(probe: probe))
+        let buttons = descendants(of: root).filter { winButtonLabelText($0) == "Go" }
+        XCTAssertEqual(buttons.count, 3)
+        SetFocus(buttons[1])
+        set(probe.order, [3, 1, 2])
+        XCTAssertFalse(buttons.contains { IsWindow($0) }, "the narrow path kept the windows in their slots")
+        let focused = try XCTUnwrap(GetFocus())
+        XCTAssertEqual(winButtonLabelText(focused), "Go")
+        winCurrentButtonAction(focused)?()
+        XCTAssertEqual(probe.clicked, [2], "the focus stayed with the slot")
+    }
+
+    /// The same rows with new text still update in place (#330 only adds
+    /// the element ids to the narrow path's identity).
+    func testUnchangedRowsStillUpdateInPlace() throws {
+        let probe = ControlProbe()
+        let root = try show(TickingRows(probe: probe))
+        let rows = descendants(of: root).filter { windowText(of: $0).hasPrefix("row ") }
+        XCTAssertEqual(rows.count, 3)
+        set(probe.tick, 1)
+        XCTAssertTrue(rows.allSatisfy { IsWindow($0) }, "the rows were rebuilt")
+        XCTAssertEqual(rows.map(windowText), ["row 1 tick 1", "row 2 tick 1", "row 3 tick 1"])
     }
 
     /// The focused button removed: no button gets the focus.
