@@ -6,8 +6,10 @@
 ///   `KeyboardShortcutRegistry`; the window's key controller dispatches
 ///   Escape to it (window-scoped, which matches how Escape "cancel"
 ///   behaves for a single active field).
-/// - Win32 / other backends: currently pass through via `body` (parity
-///   matrix note) — the modifier compiles and is inert until a backend
+/// - Win32: the same registry; the message pump dispatches Escape to it
+///   whichever control has the focus.
+/// - Web / Android: currently pass through via `body` (parity matrix
+///   note) — the modifier compiles and is inert until a backend
 ///   implements it.
 public struct OnExitCommandView<Content: View>: View {
     public let content: Content
