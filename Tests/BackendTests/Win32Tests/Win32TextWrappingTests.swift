@@ -192,4 +192,56 @@ final class Win32TextWrappingTests: XCTestCase {
         let text = try label(long, in: root), below = try label("below", in: root)
         XCTAssertGreaterThanOrEqual(rect(below).top, rect(text).bottom)
     }
+
+    // MARK: - HStack compression (phase 2)
+
+    func testHStackSqueezesTheTextThatCanWrap() throws {
+        let root = try render(VStack(spacing: 0) {
+            HStack(spacing: 8) {
+                Text("Name:")
+                Text(long)
+            }
+            Text("below")
+        }, width: 250)
+        let name = try label("Name:", in: root), text = try label(long, in: root)
+        let below = try label("below", in: root)
+        XCTAssertLessThanOrEqual(rect(text).right - rect(root).left, 250, "fits in the window")
+        XCTAssertGreaterThan(height(text), height(below) + 10, "wraps")
+        XCTAssertEqual(height(name), height(below), "the short label isn't squeezed")
+        XCTAssertGreaterThanOrEqual(rect(below).top, rect(text).bottom, "the row grew")
+    }
+
+    func testLayoutPriorityKeepsItsWidth() throws {
+        let first = "Keep this one on a single line", second = "This one gives up its width first"
+        let root = try render(VStack {
+            HStack(spacing: 0) {
+                Text(first).layoutPriority(1)
+                Text(second)
+            }
+        }, width: 320)
+        let a = try label(first, in: root), b = try label(second, in: root)
+        let one = try label(first, in: root)
+        XCTAssertEqual(style(one) & 0xF, LONG_PTR(SS_LEFTNOWORDWRAP), "the higher priority keeps one line")
+        XCTAssertLessThan(height(a), height(b), "the lower priority wraps")
+    }
+
+    func testNeverNarrowerThanTheLongestWord() throws {
+        let word = "Extraordinarily"
+        let root = try render(VStack { HStack { Text("\(word) long words") } }, width: 20)
+        let text = try label("\(word) long words", in: root)
+        let single = try XCTUnwrap(winRenderView(Text(word), in: testContext()))
+        XCTAssertGreaterThanOrEqual(width(text) + 2, width(single) - 8, "at least its longest word")
+    }
+
+    func testFixedSizeIsNotSqueezed() throws {
+        let root = try render(VStack {
+            HStack(spacing: 0) {
+                Text("Fixed text here").fixedSize()
+                Text(long)
+            }
+        }, width: 250)
+        let fixed = try label("Fixed text here", in: root)
+        let alone = try XCTUnwrap(winRenderView(Text("Fixed text here"), in: testContext()))
+        XCTAssertEqual(width(fixed), width(alone))
+    }
 }
