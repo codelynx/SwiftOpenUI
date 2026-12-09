@@ -278,8 +278,18 @@ func stackMainAxisLayout(info: StackLayoutInfo, available: Int32,
             ?? (axis == .horizontal ? info.naturalSizes[i].width : info.naturalSizes[i].height)
         return .fixed(Double(natural))
     }
-    let sizes = distributeStackSpace(
+    var sizes = distributeStackSpace(
         Double(available - gaps.reduce(0, +)), children: flexChildren)
+    // An HStack too narrow for its children squeezes the ones that can
+    // wrap (#342 phase 2). A grid row shares its columns' widths; it isn't
+    // squeezed on its own.
+    if axis == .horizontal, info.tracksNaturalSize {
+        let fixed = Set(flexChildren.indices.filter {
+            if case .fixed = flexChildren[$0] { return true } else { return false }
+        })
+        sizes = win32CompressHStack(info: info, sizes: sizes, fixed: fixed,
+                                    available: Double(available - gaps.reduce(0, +)))
+    }
 
     // Round each edge rather than each length, so the rounding doesn't add up.
     var positions: [Int32] = []

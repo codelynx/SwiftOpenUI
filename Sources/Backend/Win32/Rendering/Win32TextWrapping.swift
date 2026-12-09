@@ -249,3 +249,146 @@ private let textWrapProc: SUBCLASSPROC = { hwnd, uMsg, wParam, lParam, _, _ in
     }
     return DefSubclassProc(hwnd, uMsg, wParam, lParam)
 }
+
+// MARK: - Compression (#342 phase 2)
+//
+// An HStack that can't give every child its natural width squeezes the
+// ones that can wrap, down to their longest word, lowest `layoutPriority`
+// first, as SwiftUI does. Everything else keeps its natural width.
+
+/// The narrowest `hwnd` can be: a text's longest word, a container's from
+/// its children. Views that can't wrap return their natural width.
+func win32MinWidth(_ hwnd: HWND, natural: Win32NaturalPair) -> Int32 {
+    guard !isFixedSize(hwnd) else { return natural.width }
+    var ref: DWORD_PTR = 0
+    if GetWindowSubclass(hwnd, stackLayoutProc, 1, &ref), ref != 0 {
+        let info = Unmanaged<StackLayoutInfo>
+            .fromOpaque(UnsafeMutableRawPointer(bitPattern: UInt(ref))!).takeUnretainedValue()
+        let spacers = info.children.map(isSpacerHwnd)
+        var widest: Int32 = 0, sum: Int32 = 0
+        for (i, child) in info.children.enumerated() where i < info.naturalSizes.count {
+            let n = info.naturalSizes[i]
+            let w: Int32
+            if spacers[i] {
+                w = info.direction == .horizontal ? spacerMinLength(child) : 0
+            } else if info.direction == .vertical && (shouldExpandWidth(child) || n.width == 0) {
+                w = 0
+            } else {
+                w = win32MinWidth(child, natural: n)
+            }
+            widest = max(widest, w)
+            sum += w
+        }
+        guard info.direction == .horizontal else { return min(widest, natural.width) }
+        return min(sum + stackGaps(isSpacer: spacers, spacing: info.spacing).reduce(0, +), natural.width)
+    }
+    if GetWindowSubclass(hwnd, zStackLayoutProc, 1, &ref), ref != 0 {
+        let info = Unmanaged<ZStackLayoutInfo>
+            .fromOpaque(UnsafeMutableRawPointer(bitPattern: UInt(ref))!).takeUnretainedValue()
+        var widest: Int32 = 0
+        for (i, child) in info.children.enumerated() where i < info.naturalSizes.count && !shouldExpandWidth(child) {
+            widest = max(widest, win32MinWidth(child, natural: info.naturalSizes[i]))
+        }
+        return min(widest, natural.width)
+    }
+    if GetWindowSubclass(hwnd, paddingLayoutProc, 2, &ref), ref != 0 {
+        let info = Unmanaged<PaddingLayoutInfo>
+            .fromOpaque(UnsafeMutableRawPointer(bitPattern: UInt(ref))!).takeUnretainedValue()
+        let n = info.childNaturalSize
+        return min(win32MinWidth(info.child, natural: (n.width, n.height)) + info.leading + info.trailing,
+                   natural.width)
+    }
+    if GetWindowSubclass(hwnd, frameLayoutProc, 3, &ref), ref != 0 {
+        let info = Unmanaged<FrameLayoutInfo>
+            .fromOpaque(UnsafeMutableRawPointer(bitPattern: UInt(ref))!).takeUnretainedValue()
+        // A fixed width stays.
+        if info.frameWidth != nil { return natural.width }
+        let n = (width: Int32(ceil(info.childNaturalSize.width)), height: Int32(ceil(info.childNaturalSize.height)))
+        var w = win32MinWidth(info.child, natural: n)
+        if let minW = info.frameMinWidth, minW.isFinite { w = max(w, Int32(ceil(minW))) }
+        return min(w, natural.width)
+    }
+    if let host = win32ViewHost(ofContainer: hwnd) {
+        guard let child = GetWindow(hwnd, UINT(GW_CHILD)) else { return natural.width }
+        let n = host.childNaturalSize.map { (width: $0.width, height: $0.height) } ?? natural
+        return min(win32MinWidth(child, natural: n), natural.width)
+    }
+    switch hostedNodeKind(of: hwnd) {
+    case .text:
+        return textMinWidth(hwnd, natural: natural)
+    case .foregroundColor, .background, .border:
+        guard let child = GetWindow(hwnd, UINT(GW_CHILD)) else { return natural.width }
+        let outer = windowSize(of: hwnd), inner = windowSize(of: child)
+        let insetW = max(0, outer.width - inner.width), insetH = max(0, outer.height - inner.height)
+        return min(win32MinWidth(child, natural: (natural.width - insetW, natural.height - insetH)) + insetW,
+                   natural.width)
+    default:
+        return natural.width
+    }
+}
+
+/// A text's longest word, plus the room around its line. A text kept to
+/// one line keeps its natural width.
+private func textMinWidth(_ label: HWND, natural: Win32NaturalPair) -> Int32 {
+    if win32LineLimit(label) == 1 { return natural.width }
+    let length = GetWindowTextLengthW(label)
+    guard length > 0 else { return natural.width }
+    var buffer = [WCHAR](repeating: 0, count: Int(length) + 1)
+    GetWindowTextW(label, &buffer, length + 1)
+    let text = String(decodingCString: buffer, as: UTF16.self)
+    let words = text.split(whereSeparator: { $0 == " " || $0 == "\n" || $0 == "\t" })
+    guard words.count > 1 else { return natural.width }
+
+    let hdc = GetDC(label)
+    defer { ReleaseDC(label, hdc) }
+    let hfont = HFONT(bitPattern: UInt(bitPattern: Int(SendMessageW(label, UINT(WM_GETFONT), 0, 0))))
+    let oldFont = hfont.map { SelectObject(hdc, $0) }
+    defer { if let oldFont { SelectObject(hdc, oldFont) } }
+    func measure(_ s: String) -> Int32 {
+        let w = Array(s.utf16) + [0]
+        var r = RECT(left: 0, top: 0, right: 100_000, bottom: 100_000)
+        DrawTextW(hdc, w, -1, &r, UINT(DT_SINGLELINE | DT_CALCRECT | DT_NOPREFIX))
+        return r.right
+    }
+    let line = measure(text)
+    let longest = words.map { measure(String($0)) }.max() ?? line
+    // The label's room around its text, as at its natural width.
+    let room = max(0, natural.width - line)
+    return min(natural.width, longest + room)
+}
+
+/// Fit `sizes` (along an HStack) into `available` by squeezing the children
+/// that can wrap, lowest `layoutPriority` first; each group shrinks its
+/// widest members first, down to their minimum widths.
+func win32CompressHStack(info: StackLayoutInfo, sizes: [Double], fixed: Set<Int>,
+                         available: Double) -> [Double] {
+    var sizes = sizes
+    var deficit = sizes.reduce(0, +) - available
+    guard deficit > 0.5 else { return sizes }
+    let candidates: [(index: Int, min: Double, priority: Double)] = fixed.sorted().compactMap { i in
+        let natural = info.naturalSizes[i]
+        let minimum = Double(win32MinWidth(info.children[i], natural: natural))
+        guard minimum < sizes[i] else { return nil }
+        return (i, minimum, layoutPriority(info.children[i]))
+    }
+    for priority in Set(candidates.map(\.priority)).sorted() where deficit > 0.5 {
+        let group = candidates.filter { $0.priority == priority }
+        let slack = group.reduce(0) { $0 + sizes[$1.index] - $1.min }
+        let target = group.reduce(0) { $0 + sizes[$1.index] } - min(deficit, slack)
+        // The level L where Σ clamp(size, min, L) = target.
+        var low = 0.0, high = group.map { sizes[$0.index] }.max() ?? 0
+        for _ in 0..<40 {
+            let mid = (low + high) / 2
+            let total = group.reduce(0) { $0 + max($1.min, min(sizes[$1.index], mid)) }
+            if total > target { high = mid } else { low = mid }
+        }
+        var removed = 0.0
+        for member in group {
+            let new = max(member.min, min(sizes[member.index], high))
+            removed += sizes[member.index] - new
+            sizes[member.index] = new
+        }
+        deficit -= removed
+    }
+    return sizes
+}
