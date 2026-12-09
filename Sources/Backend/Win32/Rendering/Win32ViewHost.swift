@@ -848,12 +848,25 @@ struct FocusSnapshot {
     /// `classIndex` (#81).
     var buttonLabel: String? = nil
     var buttonLabelIndex = 0
+    /// The focused window itself. A full rebuild can keep it (a lazy row
+    /// kept across the rebuild, #287): then the focus stays on it, whatever
+    /// its index among the new controls.
+    var window: HWND? = nil
 }
 
 struct EditControlSnapshot {
     let index: Int
     let selStart: Int
     let selEnd: Int
+    /// The control itself: one the rebuild kept keeps its own selection.
+    var window: HWND? = nil
+}
+
+/// Whether `window`, from before a rebuild of `parent`, is still in it: the
+/// rebuild kept it (a lazy row, #287).
+private func winWasKept(_ window: HWND?, in parent: HWND) -> Bool {
+    guard let window else { return false }
+    return IsWindow(window) && IsChild(parent, window)
 }
 
 struct InputStateSnapshot {
@@ -876,6 +889,7 @@ func saveInputState(in container: HWND) -> InputStateSnapshot {
         }
         var snapshot = FocusSnapshot(className: className, classIndex: classIndex,
                                      selStart: selStart, selEnd: selEnd, hasFocus: true)
+        snapshot.window = focused
         if let label = winButtonLabelText(focused) {
             snapshot.buttonLabel = label
             snapshot.buttonLabelIndex = controlsLabelled(label, className: className, in: container)
@@ -894,7 +908,7 @@ func saveInputState(in container: HWND) -> InputStateSnapshot {
         let sel = SendMessageW(edit, UINT(EM_GETSEL), 0, 0)
         let selStart = Int(win32_LOWORD(DWORD_PTR(sel)))
         let selEnd = Int(win32_HIWORD(DWORD_PTR(sel)))
-        editStates.append(EditControlSnapshot(index: i, selStart: selStart, selEnd: selEnd))
+        editStates.append(EditControlSnapshot(index: i, selStart: selStart, selEnd: selEnd, window: edit))
     }
 
     return InputStateSnapshot(focus: focus, editStates: editStates)
@@ -903,10 +917,15 @@ func saveInputState(in container: HWND) -> InputStateSnapshot {
 func restoreEditStates(_ editStates: [EditControlSnapshot], in parent: HWND) {
     var editControls: [HWND] = []
     collectControlsByClass(parent: parent, className: "Edit", into: &editControls)
+    // Controls the rebuild kept keep their own selection, and no other
+    // control's (their indices may have shifted).
+    let kept = Set(editStates.compactMap { winWasKept($0.window, in: parent) ? $0.window : nil })
 
     for editState in editStates {
-        guard editState.index < editControls.count else { continue }
+        guard !kept.contains(where: { $0 == editState.window }),
+              editState.index < editControls.count else { continue }
         let edit = editControls[editState.index]
+        if kept.contains(edit) { continue }
         // A composing Edit was kept across the rebuild (#249); moving its
         // selection could commit or cancel the composition.
         if winIsComposing(edit) { continue }
@@ -917,6 +936,11 @@ func restoreEditStates(_ editStates: [EditControlSnapshot], in parent: HWND) {
 
 func restoreFocus(_ snapshot: FocusSnapshot, in parent: HWND) {
     guard snapshot.hasFocus else { return }
+    // Kept by the rebuild: it keeps the focus (and its selection).
+    if winWasKept(snapshot.window, in: parent), let window = snapshot.window {
+        if GetFocus() != window { SetFocus(window) }
+        return
+    }
     if let label = snapshot.buttonLabel {
         let labelled = controlsLabelled(label, className: snapshot.className, in: parent)
         if snapshot.buttonLabelIndex < labelled.count {
