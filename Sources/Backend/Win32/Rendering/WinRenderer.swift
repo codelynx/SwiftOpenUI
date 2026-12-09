@@ -4367,6 +4367,15 @@ extension ScrollView: WinRenderable {
                 store.set(Double(y) / dpiScaleFactor(for: container), for: identity)
             }
         }
+        // A lazy stack adopted in the content keeps its visible rows in
+        // place: restore the offset moved by as much as they did (#287).
+        if scrollState.anchorShift != 0 {
+            let shifted = max(0, (scrollState.requestedY ?? 0) + scrollState.anchorShift)
+            scrollState.requestedY = shifted
+            scrollState.anchorShift = 0
+            // Kept as the offset, so the next rebuild starts from it.
+            scrollState.onUserScroll?(shifted)
+        }
 
         // Size child to its natural width, full content height (in virtual
         // mode, the visible height).
@@ -4441,6 +4450,10 @@ final class ScrollViewState {
     /// more than 32,767 px from its parent, so a long list can't be one
     /// window scrolled by moving it.
     weak var virtualContent: Win32LazyStackState?
+    /// How far a lazy stack adopted in the content moved its visible rows
+    /// (#287): added to the offset this new scroll view restores, so the
+    /// rows stay in place.
+    var anchorShift: Int32 = 0
     var isVirtual: Bool { virtualContent != nil }
 
     init(scrollsHorizontally: Bool) {
@@ -4704,7 +4717,9 @@ extension List: WinRenderable {
         let scrollView = ScrollView(.vertical) {
             LazyVStack(alignment: .leading, spacing: 0) { content }
         }
-        return winRenderView(scrollView, in: context)
+        // As SwiftUI's List, it keeps its scroll offset when rows are
+        // inserted above the visible ones (#287).
+        return win32RenderingListStack { winRenderView(scrollView, in: context) }
     }
 }
 

@@ -586,7 +586,11 @@ public class Win32ViewHost: AnyViewHost, DependencyTrackingHost {
         var parkedStacks: [HWND] = []
         if let oldChild = currentChild {
             parkedStacks = win32ParkLazyStacks(under: oldChild, hInstance: context.hInstance)
-            winWithFocusLossesHeld { _ = DestroyWindow(oldChild) }
+            // The old child may be a stack itself (the body is a lazy
+            // stack): it's parked, not destroyed.
+            if !parkedStacks.contains(oldChild) {
+                winWithFocusLossesHeld { _ = DestroyWindow(oldChild) }
+            }
             currentChild = nil
         }
         defer { win32DestroyUnadoptedLazyStacks(parkedStacks) }

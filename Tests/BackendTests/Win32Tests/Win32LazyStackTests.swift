@@ -1517,3 +1517,134 @@ final class Win32LazyKeepFocusTests: XCTestCase {
         XCTAssertEqual(GetFocus(), field)
     }
 }
+
+// MARK: - Inserting above the visible rows (#287 phase 3b, step 4)
+
+private enum ItemsFeedKind { case stack, grid, list }
+
+/// 200 rows of plain text, the items in the parent's state.
+private struct ItemsFeed: View {
+    let probe: Probe
+    let kind: ItemsFeedKind
+    @State var items = (0..<200).map(Item.init)
+    var body: some View {
+        let _ = { probe.items = $items }()
+        switch kind {
+        case .stack:
+            ScrollView {
+                LazyVStack { ForEach(items) { Text("row \($0.id)") } }
+            }
+        case .grid:
+            ScrollView {
+                LazyVGrid(columns: [GridItem(), GridItem(), GridItem()]) { ForEach(items) { Text("row \($0.id)") } }
+            }
+        case .list:
+            List { ForEach(items) { Text("row \($0.id)") } }
+        }
+    }
+}
+
+/// The lazy stack in a stateful child's body: the child's host rebuilds,
+/// the ScrollView around it stays.
+private struct ChildItemsStack: View {
+    let probe: Probe
+    @State var items = (0..<200).map(Item.init)
+    var body: some View {
+        let _ = { probe.items = $items }()
+        LazyVStack { ForEach(items) { Text("row \($0.id)") } }
+    }
+}
+
+final class Win32LazyInsertAboveTests: XCTestCase {
+    override func tearDown() {
+        if let parent = testWindow {
+            while let child = GetWindow(parent, UINT(GW_CHILD)) { DestroyWindow(child) }
+        }
+        pump()
+        super.tearDown()
+    }
+
+    /// Scroll a few pages down; returns the first row fully in view, and
+    /// the distance between consecutive rows (lines).
+    private func scrollDown(_ root: HWND, perLine: Int = 1) throws -> (id: Int, pitch: Int32) {
+        let scroll = try scrollView(in: root)
+        for _ in 0..<3 { send(scroll, SB_PAGEDOWN) }
+        pump()
+        var client = RECT()
+        GetClientRect(scroll, &client)
+        var origin = POINT(x: 0, y: 0)
+        ClientToScreen(scroll, &origin)
+        let visible = descendants(of: root).filter { className(of: $0) == "Static" && windowText(of: $0).hasPrefix("row ") }
+            .compactMap { hwnd -> (Int, Int32)? in
+                var r = RECT()
+                GetWindowRect(hwnd, &r)
+                guard r.top >= origin.y, r.bottom <= origin.y + client.bottom,
+                      let id = Int(windowText(of: hwnd).dropFirst(4)) else { return nil }
+                return (id, r.top)
+            }
+            .sorted { $0.1 < $1.1 }
+        let first = try XCTUnwrap(visible.first, "no row in view")
+        XCTAssertGreaterThan(first.0, 20, "didn't scroll down")
+        let pitch = try textTop("row \(first.0 + perLine)", in: root) - first.1
+        return (first.0, pitch)
+    }
+
+    /// A LazyVStack keeps its visible rows where they are when items are
+    /// inserted or removed above them, as SwiftUI's does.
+    func testLazyVStackKeepsVisibleRowsInPlace() throws {
+        let probe = Probe()
+        let root = try show(ItemsFeed(probe: probe, kind: .stack))
+        let (id, _) = try scrollDown(root)
+        let top = try textTop("row \(id)", in: root)
+
+        probe.items.wrappedValue.insert(contentsOf: (1...10).map { Item(id: -$0) }, at: 0)
+        pump()
+        XCTAssertEqual(try textTop("row \(id)", in: root), top, "inserting above moved the visible rows")
+
+        probe.items.wrappedValue.removeFirst(5)
+        pump()
+        XCTAssertEqual(try textTop("row \(id)", in: root), top, "removing above moved the visible rows")
+
+        // Below: nothing moves either.
+        probe.items.wrappedValue.insert(Item(id: 1000), at: probe.items.wrappedValue.count - 1)
+        pump()
+        XCTAssertEqual(try textTop("row \(id)", in: root), top)
+    }
+
+    /// When the scroll view stays (the stack is in a child's body, whose
+    /// host rebuilds), the rows are kept in place too.
+    func testKeptInPlaceWhenTheScrollViewStays() throws {
+        let probe = Probe()
+        let root = try show(ScrollView { ChildItemsStack(probe: probe) })
+        let scroll = try scrollView(in: root)
+        let (id, _) = try scrollDown(root)
+        let top = try textTop("row \(id)", in: root)
+        probe.items.wrappedValue.insert(contentsOf: (1...10).map { Item(id: -$0) }, at: 0)
+        pump()
+        XCTAssertEqual(try scrollView(in: root), scroll, "the scroll view was recreated")
+        XCTAssertEqual(try textTop("row \(id)", in: root), top, "inserting above moved the visible rows")
+    }
+
+    /// A LazyVGrid keeps its visible lines in place the same way.
+    func testLazyVGridKeepsVisibleLinesInPlace() throws {
+        let probe = Probe()
+        let root = try show(ItemsFeed(probe: probe, kind: .grid))
+        let (id, _) = try scrollDown(root, perLine: 3)
+        let top = try textTop("row \(id)", in: root)
+        probe.items.wrappedValue.insert(contentsOf: (1...6).map { Item(id: -$0) }, at: 0)
+        pump()
+        XCTAssertEqual(try textTop("row \(id)", in: root), top, "inserting above moved the visible lines")
+    }
+
+    /// A List keeps its scroll offset instead, as SwiftUI's does: the
+    /// visible rows move down by the rows inserted above them.
+    func testListKeepsItsOffset() throws {
+        let probe = Probe()
+        let root = try show(ItemsFeed(probe: probe, kind: .list))
+        let (id, pitch) = try scrollDown(root)
+        let top = try textTop("row \(id)", in: root)
+        probe.items.wrappedValue.insert(contentsOf: (1...2).map { Item(id: -$0) }, at: 0)
+        pump()
+        XCTAssertEqual(try textTop("row \(id)", in: root), top + 2 * pitch, "the List's rows didn't move with its offset")
+    }
+}
