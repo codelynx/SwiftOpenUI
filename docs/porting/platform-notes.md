@@ -108,6 +108,18 @@ The workaround is `d2d1_shim.cpp`: a C++ file that wraps each COM call in a `ext
 - Owner-draw buttons (`BS_OWNERDRAW` + `WM_DRAWITEM`) for `.foregroundColor()` on Button controls
 - Recursive font application via `applyFontRecursively()` to reach controls inside modifier wrappers
 - HFONT leak prevention via cleanup subclass on `WM_NCDESTROY`
+
+### Known limits
+
+- **ScrollView content taller than 32,767 px (#292).** Windows keeps a child
+  window's position within 16 bits of its parent's origin (-32768...32767
+  px; sizes aren't limited). A ScrollView scrolls by moving one content
+  window, so with eager content taller than that, the content scrolled past
+  the limit, or placed below it, stays at the limit and doesn't show.
+  32,767 px is about 1,000 text rows. A `LazyVStack` or `LazyVGrid` that is
+  the ScrollView's whole content, and `List`, use virtual mode and have no
+  limit: use them for long lists. Debug builds print a warning once when
+  non-virtual content passes the limit (`win32WarnIfTooTallToScroll`).
 - Thread-local environment via `TlsAlloc` / `TlsGetValue`
 - Delayed callback environment binding for actions, menus, lifecycle hooks, and gestures that may
   read `@Environment(...)` after render scope has ended. See

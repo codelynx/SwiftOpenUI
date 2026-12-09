@@ -4366,6 +4366,7 @@ extension ScrollView: WinRenderable {
         scrollState.child = child
         scrollState.contentWidth = contentW
         scrollState.contentHeight = contentH
+        win32WarnIfTooTallToScroll(scrollState)
         if let (store, identity) = keptOffset {
             if let points = store.value(Double.self, for: identity), points > 0 {
                 scrollState.requestedY = px(points, for: container)
@@ -4477,6 +4478,30 @@ final class ScrollViewState {
         viewportObservers.removeAll { $0.observer == nil }
         for entry in viewportObservers { entry.observer?.viewportChanged() }
     }
+}
+
+/// The tallest content a ScrollView can show: Windows keeps a child
+/// window's position within 16 bits of its parent's origin (-32768...32767
+/// px), so content scrolled past that, or placed below it, stays at the
+/// limit (#292). Virtual mode (a lazy stack or grid as the whole content,
+/// and `List`) has no such limit.
+let win32MaxScrollContentHeight: Int32 = 32767
+
+/// Set once the warning ran (internal for tests).
+var win32WarnedTooTallToScroll = false
+
+/// In debug builds, warn once when non-virtual ScrollView content is taller
+/// than `win32MaxScrollContentHeight`: the rows past it don't show (#292).
+func win32WarnIfTooTallToScroll(_ state: ScrollViewState) {
+    #if DEBUG
+    guard !win32WarnedTooTallToScroll, !state.isVirtual,
+          state.contentHeight > win32MaxScrollContentHeight else { return }
+    win32WarnedTooTallToScroll = true
+    print("SwiftOpenUI (Win32): ScrollView content is \(state.contentHeight) px tall. "
+          + "Windows can't place a child window more than 32,767 px from its parent, "
+          + "so content past that point doesn't show (#292). For long lists, use "
+          + "LazyVStack, LazyVGrid or List as the ScrollView's content.")
+    #endif
 }
 
 /// The state of `hwnd` when it is a ScrollView's window.
