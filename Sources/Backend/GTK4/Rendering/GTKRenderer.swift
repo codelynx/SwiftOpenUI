@@ -93,7 +93,13 @@ public func gtkRenderView<V: View>(_ view: V) -> OpaquePointer {
 
     // Primitive views with known GTK rendering
     if let renderable = view as? GTKRenderable {
-        return renderable.gtkCreateWidget()
+        let widget = renderable.gtkCreateWidget()
+        // A focusable control is keyed by its identity, for focus and
+        // selection restore across rebuilds (#291).
+        if view is GTKKeyedInput {
+            gtkKeyInput(widgetFromOpaque(widget), V.self)
+        }
+        return widget
     }
 
     // MultiChildView (TupleView4-12, Group, ForEach, etc.) — render children
@@ -7132,6 +7138,7 @@ extension SearchableView: GTKRenderable, GTKDescribable {
         let boxPtr = boxPointer(box)
 
         let entry = gtk_swift_search_entry_new()!
+        gtkKeyInput(entry, Self.self)
         if !prompt.isEmpty {
             g_object_set_property_string(entry, "placeholder-text", prompt)
         }

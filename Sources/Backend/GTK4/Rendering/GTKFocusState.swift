@@ -74,8 +74,11 @@ func gtkApplyFocusEvent<Value>(_ storage: FocusStateStorage<Value>, _ newValue: 
     if gtkFocusSettleDepth > 0 {
         let id = ObjectIdentifier(storage)
         if gtkFocusSettleChecks[id] == nil {
+            // A full rebuild: the rebuild settling now records its
+            // descriptor after this change, but its widgets show the value
+            // before it, so the narrow path would find nothing to update.
             gtkFocusSettleChecks[id] = {
-                if storage.value != before { gtkRebuildForFocusEvent(storage.host) }
+                if storage.value != before { gtkRebuildForFocusEvent(storage.host, full: true) }
             }
         }
         return
@@ -150,16 +153,23 @@ func gtkTrackPointerPresses(for widget: UnsafeMutablePointer<GtkWidget>) {
 /// its click. So while the pointer is pressed the host treats it as an
 /// interaction (the narrow text/color path still applies at once), and a
 /// full rebuild runs once the press ends.
-private func gtkRebuildForFocusEvent(_ anyHost: AnyViewHost?) {
+private func gtkRebuildForFocusEvent(_ anyHost: AnyViewHost?, full: Bool = false) {
+    func schedule(_ anyHost: AnyViewHost?) {
+        if full, let host = anyHost as? GTKViewHost {
+            host.scheduleFullRebuild()
+        } else {
+            anyHost?.scheduleRebuild()
+        }
+    }
     guard let host = anyHost as? GTKViewHost, gtkPointerPressed else {
-        anyHost?.scheduleRebuild()
+        schedule(anyHost)
         return
     }
     if !gtkHostsWaitingForPointerRelease.contains(where: { $0 === host }) {
         host.beginInteractiveUpdate()
         gtkHostsWaitingForPointerRelease.append(host)
     }
-    host.scheduleRebuild()
+    schedule(host)
 }
 
 // MARK: - Focus set from code moves native focus

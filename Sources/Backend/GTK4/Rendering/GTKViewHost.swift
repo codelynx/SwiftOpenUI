@@ -1149,9 +1149,13 @@ public class GTKViewHost: AnyViewHost, DependencyTrackingHost {
         // Always save focus state before teardown — cursor/selection must
         // survive even when focus restore is suppressed (parity with Win32/Web).
         let focusInfo = saveFocusInfo(in: container)
-        // A focused button, which GTK focuses on click or Tab: restored after
-        // the rebuild by its label, as on Win32 (#286).
-        let buttonFocus = focusInfo == nil ? saveButtonFocus(in: container) : nil
+        // A focused control that isn't a text input or scale (a button, which
+        // GTK focuses on click or Tab, a toggle, a stepper's button):
+        // restored after the rebuild by its key (#291), else a button by its
+        // label, as on Win32 (#286).
+        let controlFocus = focusInfo == nil ? saveControlFocus(in: container) : nil
+        // The other text inputs' selections, restored by key (#291).
+        let selections = saveTextSelections(in: container)
 
         // Focus on a widget that isn't an input is cleared before teardown:
         // removing it would make GTK move focus to the window's first
@@ -1181,6 +1185,14 @@ public class GTKViewHost: AnyViewHost, DependencyTrackingHost {
         // Remove old children. A focus loss sent while the focused widget is
         // removed waits until the new body is built (#276).
         gtkWithFocusLossesHeld {
+            // A keyed input is found again by its key after the rebuild, or
+            // stays unfocused when its view is gone (#291). Its focus is
+            // cleared first, as a button's is above: removing the focused
+            // widget would make GTK move focus to the window's first field.
+            if focusInfo?.place != nil, gtkWidgetContainsFocus(container),
+               let root = gtk_widget_get_root(container) {
+                gtk_root_set_focus(root, nil)
+            }
             while gtk_swift_is_widget(container) != 0, let child = gtk_widget_get_first_child(container) {
                 gtk_box_remove(boxPointer(container), child)
             }
@@ -1304,10 +1316,11 @@ public class GTKViewHost: AnyViewHost, DependencyTrackingHost {
         // a value for good (#276).
         gtkSettlingFocus {
             gtkApplyHeldFocusLosses()
+            restoreTextSelections(selections, in: newChild, except: focusInfo?.place)
             if let info = focusInfo {
                 restoreFocusInfo(info, in: newChild, suppressFocus: !shouldRestoreFocus)
-            } else if let button = buttonFocus, shouldRestoreFocus {
-                restoreButtonFocus(button, in: newChild)
+            } else if let control = controlFocus, shouldRestoreFocus {
+                restoreControlFocus(control, in: newChild)
             }
         }
 
@@ -1404,8 +1417,11 @@ private class AnimationTransitionContext {
 
 /// Info about a focused editable widget, used to restore focus after rebuild.
 private struct FocusInfo {
-    /// DFS index of the focused input within the container tree.
+    /// DFS index of the focused input within the container tree: the
+    /// fallback when it has no key, or its key is ambiguous.
     let editableIndex: Int
+    /// The focused input's keyed control and its path in it (#291).
+    var place: GTKInputPlace? = nil
     /// Cursor position within the editable text.
     let cursorPosition: Int
     /// Whether the focused widget was a GtkTextView (vs GtkEditable).
@@ -1443,41 +1459,25 @@ private func isTextView(_ widget: UnsafeMutablePointer<GtkWidget>) -> Bool {
 /// Walk the widget subtree and find the focused editable, recording its DFS index and cursor.
 private func saveFocusInfo(in container: UnsafeMutablePointer<GtkWidget>) -> FocusInfo? {
     var index = 0
-    return findFocusedEditable(in: container, index: &index)
+    var focused: UnsafeMutablePointer<GtkWidget>?
+    guard var info = findFocusedEditable(in: container, index: &index, focused: &focused) else { return nil }
+    if let focused { info.place = gtkInputPlace(of: focused, in: container) }
+    return info
 }
 
-private func findFocusedEditable(in widget: UnsafeMutablePointer<GtkWidget>, index: inout Int) -> FocusInfo? {
+private func findFocusedEditable(in widget: UnsafeMutablePointer<GtkWidget>, index: inout Int,
+                                 focused: inout UnsafeMutablePointer<GtkWidget>?) -> FocusInfo? {
     guard gtk_swift_is_widget(widget) != 0 else { return nil }
     if gtk_widget_is_focus(widget) != 0 && isFocusableInput(widget) {
+        focused = widget
         if isScale(widget) {
             // Scale/Range widgets need focus restored but have no cursor or selection.
             return FocusInfo(editableIndex: index, cursorPosition: 0, isTextView: false,
                              isScale: true, selectionStart: -1, selectionEnd: -1)
-        } else if isTextView(widget) {
-            let tvPtr = UnsafeMutableRawPointer(widget).assumingMemoryBound(to: GtkTextView.self)
-            let buffer = gtk_text_view_get_buffer(tvPtr)!
-            var iter = GtkTextIter()
-            gtk_text_buffer_get_iter_at_mark(buffer, &iter, gtk_text_buffer_get_insert(buffer))
-            let pos = Int(gtk_text_iter_get_offset(&iter))
-            // Check for text selection
-            var selStart = GtkTextIter()
-            var selEnd = GtkTextIter()
-            let hasSel = gtk_text_buffer_get_selection_bounds(buffer, &selStart, &selEnd)
-            let ss = hasSel != 0 ? Int(gtk_text_iter_get_offset(&selStart)) : -1
-            let se = hasSel != 0 ? Int(gtk_text_iter_get_offset(&selEnd)) : -1
-            return FocusInfo(editableIndex: index, cursorPosition: pos, isTextView: true,
-                             isScale: false, selectionStart: ss, selectionEnd: se)
         } else {
-            let editable = OpaquePointer(widget)
-            let pos = Int(gtk_editable_get_position(editable))
-            // Check for text selection
-            var ss: gint = 0
-            var se: gint = 0
-            let hasSel = gtk_editable_get_selection_bounds(editable, &ss, &se)
-            let selStart = hasSel != 0 ? Int(ss) : -1
-            let selEnd = hasSel != 0 ? Int(se) : -1
-            return FocusInfo(editableIndex: index, cursorPosition: pos, isTextView: false,
-                             isScale: false, selectionStart: selStart, selectionEnd: selEnd)
+            let text = textSelection(of: widget)
+            return FocusInfo(editableIndex: index, cursorPosition: text.cursor, isTextView: text.isTextView,
+                             isScale: false, selectionStart: text.start, selectionEnd: text.end)
         }
     }
     if isFocusableInput(widget) {
@@ -1486,7 +1486,7 @@ private func findFocusedEditable(in widget: UnsafeMutablePointer<GtkWidget>, ind
 
     var child = gtk_widget_get_first_child(widget)
     while let c = child {
-        if let info = findFocusedEditable(in: c, index: &index) {
+        if let info = findFocusedEditable(in: c, index: &index, focused: &focused) {
             return info
         }
         child = gtk_widget_get_next_sibling(c)
@@ -1501,14 +1501,41 @@ private struct ButtonFocus {
     let index: Int
 }
 
-/// The focused button in `container`, if focus is on one (not an input).
-private func saveButtonFocus(in container: UnsafeMutablePointer<GtkWidget>) -> ButtonFocus? {
+/// A focused control other than a text input or scale: its keyed control
+/// and path in it (#291), and, for a button, its label match (#286).
+private struct ControlFocus {
+    let place: GTKInputPlace?
+    let button: ButtonFocus?
+}
+
+/// The focused control in `container`, if focus is on one (not an input).
+private func saveControlFocus(in container: UnsafeMutablePointer<GtkWidget>) -> ControlFocus? {
     guard gtkWidgetContainsFocus(container), let root = gtk_widget_get_root(container),
-          let focus = gtk_root_get_focus(root), isButton(focus) else { return nil }
-    let label = buttonLabelText(focus)
-    let labelled = buttons(labelled: label, in: container)
-    guard let index = labelled.firstIndex(of: focus) else { return nil }
-    return ButtonFocus(label: label, index: index)
+          let focus = gtk_root_get_focus(root) else { return nil }
+    let place = gtkInputPlace(of: focus, in: container)
+    var button: ButtonFocus?
+    if isButton(focus) {
+        let label = buttonLabelText(focus)
+        if let index = buttons(labelled: label, in: container).firstIndex(of: focus) {
+            button = ButtonFocus(label: label, index: index)
+        }
+    }
+    guard place != nil || button != nil else { return nil }
+    return ControlFocus(place: place, button: button)
+}
+
+/// Focus the control in `widget` that matches `saved`: the one with its key
+/// (#291); when its view is gone, none. Without a key, or with a key two
+/// new controls share, a button by its label.
+private func restoreControlFocus(_ saved: ControlFocus, in widget: UnsafeMutablePointer<GtkWidget>) {
+    switch saved.place.map({ GTKKeyedWidgets(in: widget).lookUp($0) }) {
+    case .found(let match)?:
+        gtk_widget_grab_focus(match)
+    case .gone?:
+        return
+    case .ambiguous?, nil:
+        if let button = saved.button { restoreButtonFocus(button, in: widget) }
+    }
 }
 
 /// Focus the button in `widget` that matches `saved`. With none (the button
@@ -1560,10 +1587,26 @@ private func buttons(labelled label: String, in widget: UnsafeMutablePointer<Gtk
     return found
 }
 
-/// Find the nth focusable input in the new subtree and grab focus + set cursor/selection.
+/// Find the focused input again in the new subtree and grab focus + set
+/// cursor/selection: the input of the same view, by its key (#291). When
+/// its view is gone, nothing is focused, as in SwiftUI. An input without a
+/// key, or a key two new inputs share, falls back to the nth input.
 private func restoreFocusInfo(_ info: FocusInfo, in widget: UnsafeMutablePointer<GtkWidget>, suppressFocus: Bool = false) {
-    var index = 0
-    if let target = findNthEditable(in: widget, targetIndex: info.editableIndex, index: &index) {
+    var found: UnsafeMutablePointer<GtkWidget>?
+    switch info.place.map({ GTKKeyedWidgets(in: widget).lookUp($0) }) {
+    case .found(let match)?:
+        var index = 0
+        found = isFocusableInput(match) ? match : findNthEditable(in: match, targetIndex: 0, index: &index)
+        guard found != nil else { return }
+    case .gone?:
+        // Its view is gone: nothing is focused (the focus was cleared
+        // before teardown).
+        return
+    case .ambiguous?, nil:
+        var index = 0
+        found = findNthEditable(in: widget, targetIndex: info.editableIndex, index: &index)
+    }
+    if let target = found {
         // A composing input was kept across the rebuild (#249); moving its
         // cursor or focus could commit or cancel the composition.
         if gtkIsComposing(target) { return }
@@ -1574,32 +1617,109 @@ private func restoreFocusInfo(_ info: FocusInfo, in widget: UnsafeMutablePointer
             // Scale only needs focus, no cursor or selection to restore.
             return
         }
-        if info.isTextView {
-            let tvPtr = UnsafeMutableRawPointer(target).assumingMemoryBound(to: GtkTextView.self)
-            let buffer = gtk_text_view_get_buffer(tvPtr)!
-            if info.selectionStart >= 0 && info.selectionEnd >= 0 {
-                // Restore selection range
-                var selStart = GtkTextIter()
-                var selEnd = GtkTextIter()
-                gtk_text_buffer_get_iter_at_offset(buffer, &selStart, gint(info.selectionStart))
-                gtk_text_buffer_get_iter_at_offset(buffer, &selEnd, gint(info.selectionEnd))
-                gtk_text_buffer_select_range(buffer, &selStart, &selEnd)
-            } else {
-                // Restore cursor position only
-                var iter = GtkTextIter()
-                gtk_text_buffer_get_iter_at_offset(buffer, &iter, gint(info.cursorPosition))
-                gtk_text_buffer_place_cursor(buffer, &iter)
-            }
+        apply(TextSelection(isTextView: info.isTextView, cursor: info.cursorPosition,
+                            start: info.selectionStart, end: info.selectionEnd), to: target)
+    }
+}
+
+/// A text input's caret and selection (start and end -1 without one).
+private struct TextSelection {
+    let isTextView: Bool
+    let cursor: Int
+    let start: Int
+    let end: Int
+}
+
+/// The caret and selection of `widget`, a GtkTextView or a GtkEditable.
+private func textSelection(of widget: UnsafeMutablePointer<GtkWidget>) -> TextSelection {
+    if isTextView(widget) {
+        let tvPtr = UnsafeMutableRawPointer(widget).assumingMemoryBound(to: GtkTextView.self)
+        let buffer = gtk_text_view_get_buffer(tvPtr)!
+        var iter = GtkTextIter()
+        gtk_text_buffer_get_iter_at_mark(buffer, &iter, gtk_text_buffer_get_insert(buffer))
+        var selStart = GtkTextIter()
+        var selEnd = GtkTextIter()
+        let hasSel = gtk_text_buffer_get_selection_bounds(buffer, &selStart, &selEnd) != 0
+        return TextSelection(isTextView: true, cursor: Int(gtk_text_iter_get_offset(&iter)),
+                             start: hasSel ? Int(gtk_text_iter_get_offset(&selStart)) : -1,
+                             end: hasSel ? Int(gtk_text_iter_get_offset(&selEnd)) : -1)
+    }
+    let editable = OpaquePointer(widget)
+    var ss: gint = 0
+    var se: gint = 0
+    let hasSel = gtk_editable_get_selection_bounds(editable, &ss, &se) != 0
+    return TextSelection(isTextView: false, cursor: Int(gtk_editable_get_position(editable)),
+                         start: hasSel ? Int(ss) : -1, end: hasSel ? Int(se) : -1)
+}
+
+/// Put `selection` (or, without one, the caret) on `target`.
+private func apply(_ selection: TextSelection, to target: UnsafeMutablePointer<GtkWidget>) {
+    if selection.isTextView {
+        guard isTextView(target) else { return }
+        let tvPtr = UnsafeMutableRawPointer(target).assumingMemoryBound(to: GtkTextView.self)
+        let buffer = gtk_text_view_get_buffer(tvPtr)!
+        if selection.start >= 0 && selection.end >= 0 {
+            var selStart = GtkTextIter()
+            var selEnd = GtkTextIter()
+            gtk_text_buffer_get_iter_at_offset(buffer, &selStart, gint(selection.start))
+            gtk_text_buffer_get_iter_at_offset(buffer, &selEnd, gint(selection.end))
+            gtk_text_buffer_select_range(buffer, &selStart, &selEnd)
         } else {
-            let editable = OpaquePointer(target)
-            if info.selectionStart >= 0 && info.selectionEnd >= 0 {
-                // Restore selection range (also moves cursor to selectionEnd)
-                gtk_editable_select_region(editable, gint(info.selectionStart), gint(info.selectionEnd))
-            } else {
-                // Restore cursor position only
-                gtk_editable_set_position(editable, gint(info.cursorPosition))
-            }
+            var iter = GtkTextIter()
+            gtk_text_buffer_get_iter_at_offset(buffer, &iter, gint(selection.cursor))
+            gtk_text_buffer_place_cursor(buffer, &iter)
         }
+    } else {
+        guard gtk_swift_widget_is_editable(target) != 0 else { return }
+        let editable = OpaquePointer(target)
+        if selection.start >= 0 && selection.end >= 0 {
+            // Also moves the cursor to the selection's end.
+            gtk_editable_select_region(editable, gint(selection.start), gint(selection.end))
+        } else {
+            gtk_editable_set_position(editable, gint(selection.cursor))
+        }
+    }
+}
+
+/// The text inputs' selections, each by its keyed control (#291). Only
+/// keyed inputs: before #291 no other input's selection was restored.
+private func saveTextSelections(in container: UnsafeMutablePointer<GtkWidget>) -> [(GTKInputPlace, TextSelection)] {
+    var saved: [(GTKInputPlace, TextSelection)] = []
+    func collect(_ widget: UnsafeMutablePointer<GtkWidget>) {
+        guard gtk_swift_is_widget(widget) != 0 else { return }
+        if isFocusableInput(widget), !isScale(widget) {
+            // An entry's text widget is its delegate: the entry stands for it.
+            if let place = gtkInputPlace(of: widget, in: container) {
+                saved.append((place, textSelection(of: widget)))
+            }
+            return
+        }
+        var child = gtk_widget_get_first_child(widget)
+        while let c = child {
+            collect(c)
+            child = gtk_widget_get_next_sibling(c)
+        }
+    }
+    collect(container)
+    return saved
+}
+
+/// Put each saved selection back on the input of the same view, except the
+/// focused one's (restored with the focus). An input that's gone, or whose
+/// key two new inputs share, is skipped; so is one composing (#249).
+private func restoreTextSelections(_ saved: [(GTKInputPlace, TextSelection)],
+                                   in widget: UnsafeMutablePointer<GtkWidget>,
+                                   except focused: GTKInputPlace?) {
+    guard !saved.isEmpty else { return }
+    let keyed = GTKKeyedWidgets(in: widget)
+    for (place, selection) in saved {
+        if let focused, focused.key.matches(place.key) { continue }
+        guard case .found(let match) = keyed.lookUp(place) else { continue }
+        var index = 0
+        guard let target = isFocusableInput(match) ? match
+                : findNthEditable(in: match, targetIndex: 0, index: &index),
+              !gtkIsComposing(target) else { continue }
+        apply(selection, to: target)
     }
 }
 
