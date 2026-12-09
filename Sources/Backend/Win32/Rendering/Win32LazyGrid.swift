@@ -142,6 +142,8 @@ final class Win32LazyGridState {
     private let px: (Double) -> Int32
     private(set) var cells: [HWND] = []
     private var cellSizes: [WinSize] = []
+    /// Where each cell sits when the grid has sections; nil otherwise.
+    private var placements: [Win32LazyRowPlacement]?
     /// What the grid reports to the layouts above it: its natural extent
     /// across the tracks, and its lines' at its current size.
     private(set) var naturalSize = WinSize(width: 0, height: 0)
@@ -158,9 +160,19 @@ final class Win32LazyGridState {
         self.px = px
     }
 
-    fileprivate func add(_ cell: HWND) {
+    fileprivate func add(_ cell: HWND, placement: Win32LazyRowPlacement?) {
         cells.append(cell)
         cellSizes.append(windowSize(of: cell))
+        if let placement {
+            if placements == nil { placements = [] }
+            placements!.append(placement)
+        }
+    }
+
+    /// A section's header or footer: across every track.
+    private func spansLine(_ k: Int) -> Bool {
+        guard let placements, k < placements.count else { return false }
+        return placements[k].spansLine
     }
 
     /// A size's extent across the tracks and along the lines.
@@ -175,22 +187,24 @@ final class Win32LazyGridState {
 
     /// The tracks, each line's extent, and the natural size, laid out
     /// across `available` px (nil: the natural tracks).
-    private func measure(available: Int32?) -> (tracks: [Win32GridTrack], lines: [Int32], natural: WinSize) {
-        let longest = cellSizes.map(across).max() ?? 0
+    private func measure(available: Int32?)
+        -> (tracks: [Win32GridTrack], lines: [Int32], table: Win32LazyLineTable, natural: WinSize) {
+        let longest = cellSizes.indices.filter { !spansLine($0) }.map { across(cellSizes[$0]) }.max() ?? 0
         let naturalTracks = win32GridTracks(gridItems, available: nil, natural: longest, px: px)
         let naturalAcross = naturalTracks.last.map { $0.offset + $0.length } ?? 0
         let tracks = available.map { win32GridTracks(gridItems, available: $0, natural: longest, px: px) }
             ?? naturalTracks
-        let perLine = max(tracks.count, 1)
-        var lines = [Int32](repeating: 0, count: (cellSizes.count + perLine - 1) / perLine)
+        let table = Win32LazyLineTable(perLine: max(tracks.count, 1), itemCount: cellSizes.count,
+                                       placements: placements)
+        var lines = [Int32](repeating: 0, count: table.count)
         for (k, size) in cellSizes.enumerated() {
-            lines[k / perLine] = max(lines[k / perLine], along(size))
+            lines[table.line(of: k)] = max(lines[table.line(of: k)], along(size))
         }
         let alongTotal = lines.reduce(0, +) + lineSpacing * Int32(max(lines.count - 1, 0))
         let natural = trackAxis == .horizontal
             ? WinSize(width: naturalAcross, height: alongTotal)
             : WinSize(width: alongTotal, height: naturalAcross)
-        return (tracks, lines, natural)
+        return (tracks, lines, table, natural)
     }
 
     /// The size the grid takes before its parent sizes it.
@@ -207,14 +221,17 @@ final class Win32LazyGridState {
     /// at their old positions after the report laid them out again.
     func layout() {
         let available = across(clientSize)
-        let (tracks, lines, natural) = measure(available: available > 0 ? available : nil)
+        let (tracks, lines, table, natural) = measure(available: available > 0 ? available : nil)
         let perLine = max(tracks.count, 1)
+        let spanning = Win32GridTrack(offset: 0, length: available > 0 ? available : across(natural),
+                                      alignment: nil)
         var lineStart = [Int32](repeating: 0, count: lines.count)
         for i in lines.indices.dropFirst() { lineStart[i] = lineStart[i - 1] + lines[i - 1] + lineSpacing }
 
         var frames: [(hwnd: HWND, x: Int32, y: Int32, width: Int32, height: Int32)] = []
         for (k, cell) in cells.enumerated() {
-            let track = tracks[k % perLine], line = k / perLine
+            let line = table.line(of: k)
+            let track = spansLine(k) ? spanning : tracks[(k - table.range(of: line).lowerBound) % perLine]
             let alignment = win32AlignmentFractions(track.alignment ?? defaultAlignment)
             let fillsAcross = trackAxis == .horizontal ? shouldExpandWidth(cell) : shouldExpandHeight(cell)
             let fillsAlong = trackAxis == .horizontal ? shouldExpandHeight(cell) : shouldExpandWidth(cell)
@@ -352,11 +369,12 @@ func winCreateLazyGrid<Data, Content: View>(
         px: { px($0, for: parent) })
 
     let cellContext = RenderContext(parent: hwnd, hInstance: context.hInstance)
-    for (item, path) in zip(items, win32LazyRowPaths(items)) {
+    let placements = win32LazyRowPlacements(items)
+    for (index, (item, path)) in zip(items, win32LazyRowPaths(items)).enumerated() {
         let cell = path.components.count == 1
             ? withViewPathComponent(path.components[0]) { winRenderView(contentBuilder(item), in: cellContext) }
             : winRenderView(contentBuilder(item), in: cellContext)
-        if let cell { state.add(cell) }
+        if let cell { state.add(cell, placement: placements?[index]) }
     }
 
     let size = state.initialSize()
