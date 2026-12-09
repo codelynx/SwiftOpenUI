@@ -100,38 +100,40 @@ final class Win32TextFormattingTests: XCTestCase {
             "lineLimit(1) should preserve SS_LEFTNOWORDWRAP")
     }
 
-    func testLineLimitNilEnablesWrapping() {
-        let ctx = testContext()
-        let view = Text("Hello world this is a long text")
-            .lineLimit(nil)
-        let hwnd = winRenderView(view, in: ctx)
-        XCTAssertNotNil(hwnd)
-
-        guard let label = findStatic(in: hwnd!) else {
-            XCTFail("Should find a Static label"); return
-        }
-
-        let style = win32_GetWindowLongPtrW(label, GWL_STYLE)
-        // lineLimit(nil) should remove SS_LEFTNOWORDWRAP and use SS_LEFT
-        XCTAssertTrue(style & LONG_PTR(SS_LEFTNOWORDWRAP) == 0,
-            "lineLimit(nil) should remove SS_LEFTNOWORDWRAP")
+    /// A label's height when it's laid out `width` px wide in a VStack.
+    private func wrappedLabel(_ view: some View, width: Int32) -> (label: HWND, height: Int32, lineHeight: Int32)? {
+        guard let root = winRenderView(VStack { view }, in: testContext()),
+              let label = findStatic(in: root) else { return nil }
+        var natural = RECT()
+        GetWindowRect(label, &natural)
+        SetWindowPos(root, nil, 0, 0, width, 400, UINT(SWP_NOZORDER))
+        var r = RECT()
+        GetWindowRect(label, &r)
+        return (label, r.bottom - r.top, natural.bottom - natural.top)
     }
 
-    func testLineLimitSpecificNumber() {
-        let ctx = testContext()
-        let view = Text("Line one and more text that should wrap")
-            .lineLimit(2)
-        let hwnd = winRenderView(view, in: ctx)
-        XCTAssertNotNil(hwnd)
-
-        guard let label = findStatic(in: hwnd!) else {
-            XCTFail("Should find a Static label"); return
-        }
-
+    // A Text wraps by itself when it gets less width than its line (#342);
+    // `.lineLimit(nil)` keeps that.
+    func testLineLimitNilEnablesWrapping() throws {
+        let (label, height, lineHeight) = try XCTUnwrap(wrappedLabel(
+            Text("Hello world this is a long text").lineLimit(nil), width: 80))
         let style = win32_GetWindowLongPtrW(label, GWL_STYLE)
-        // lineLimit(2) should enable wrapping
         XCTAssertTrue(style & LONG_PTR(SS_LEFTNOWORDWRAP) == 0,
-            "lineLimit(2) should remove SS_LEFTNOWORDWRAP for wrapping")
+            "a wrapped label should drop SS_LEFTNOWORDWRAP")
+        XCTAssertGreaterThan(height, lineHeight * 2, "three or more lines at 80 px")
+    }
+
+    func testLineLimitSpecificNumber() throws {
+        let long = "Line one and more text that should wrap onto many lines"
+        let (label, height, lineHeight) = try XCTUnwrap(wrappedLabel(Text(long).lineLimit(2), width: 80))
+        let style = win32_GetWindowLongPtrW(label, GWL_STYLE)
+        XCTAssertTrue(style & LONG_PTR(SS_LEFTNOWORDWRAP) == 0,
+            "lineLimit(2) should wrap")
+        // Two lines: one more line height than one line.
+        let (_, unlimited, _) = try XCTUnwrap(wrappedLabel(Text(long), width: 80))
+        XCTAssertLessThan(height, unlimited, "capped below the unlimited height")
+        XCTAssertLessThan(height, lineHeight * 2 + 4)
+        XCTAssertGreaterThan(height, lineHeight)
     }
 
     // MARK: - TruncationModeView

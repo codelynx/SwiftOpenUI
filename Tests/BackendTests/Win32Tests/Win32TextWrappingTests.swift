@@ -1,0 +1,195 @@
+import XCTest
+@testable import SwiftOpenUI
+@testable import BackendWin32
+import WinSDK
+import CWin32
+import CWin32Bridge
+
+private var testWindow: HWND!
+private var testHInstance: HINSTANCE!
+private let testClassName: [WCHAR] = Array("SwiftUITextWrapTest".utf16) + [0]
+
+private func testContext() -> RenderContext {
+    if testWindow == nil {
+        testHInstance = GetModuleHandleW(nil)!
+        var wc = WNDCLASSEXW()
+        wc.cbSize = UINT(MemoryLayout<WNDCLASSEXW>.size)
+        wc.lpfnWndProc = DefWindowProcW
+        wc.hInstance = testHInstance
+        testClassName.withUnsafeBufferPointer { ptr in
+            wc.lpszClassName = ptr.baseAddress!
+            RegisterClassExW(&wc)
+        }
+        testWindow = testClassName.withUnsafeBufferPointer { ptr in
+            CreateWindowExW(0, ptr.baseAddress!, nil, DWORD(WS_OVERLAPPEDWINDOW),
+                            0, 0, 600, 400, nil, nil, testHInstance, nil)
+        }
+        SetWindowSubclass(testWindow, textWrapTestProc, 102, 0)
+    }
+    return RenderContext(parent: testWindow, hInstance: testHInstance)
+}
+
+/// Mirrors the real root window's WM_SWIFTUI_REBUILD and deferred-action handling.
+private let textWrapTestProc: SUBCLASSPROC = { (hwnd, uMsg, wParam, lParam, _, _) in
+    if uMsg == WM_SWIFTUI_REBUILD {
+        let ptr = UnsafeMutableRawPointer(bitPattern: Int(lParam))!
+        Unmanaged<Win32ViewHost>.fromOpaque(ptr).takeRetainedValue().rebuild()
+        return 0
+    }
+    if uMsg == WM_SWIFTUI_INVOKE {
+        dispatchInvoke(lParam: lParam)
+        return 0
+    }
+    return DefSubclassProc(hwnd, uMsg, wParam, lParam)
+}
+
+private func pump(timeoutMs: DWORD = 30) {
+    let start = GetTickCount()
+    var msg = MSG()
+    repeat {
+        while PeekMessageW(&msg, nil, 0, 0, UINT(PM_REMOVE)) {
+            TranslateMessage(&msg)
+            DispatchMessageW(&msg)
+        }
+        Sleep(1)
+    } while (GetTickCount() - start) < timeoutMs
+}
+
+private func className(of hwnd: HWND) -> String {
+    var buffer = [WCHAR](repeating: 0, count: 64)
+    guard GetClassNameW(hwnd, &buffer, Int32(buffer.count)) > 0 else { return "" }
+    return String(decodingCString: buffer, as: UTF16.self)
+}
+
+private func descendants(of parent: HWND) -> [HWND] {
+    var result: [HWND] = []
+    var child = GetWindow(parent, UINT(GW_CHILD))
+    while let c = child {
+        result.append(c)
+        result.append(contentsOf: descendants(of: c))
+        child = GetWindow(c, UINT(GW_HWNDNEXT))
+    }
+    return result
+}
+
+private func windowText(of hwnd: HWND) -> String {
+    var buffer = [WCHAR](repeating: 0, count: 256)
+    GetWindowTextW(hwnd, &buffer, Int32(buffer.count))
+    return String(decodingCString: buffer, as: UTF16.self)
+}
+
+private func label(_ text: String, in root: HWND) throws -> HWND {
+    try XCTUnwrap(([root] + descendants(of: root)).first { windowText(of: $0) == text }, "no \"\(text)\"")
+}
+
+private func rect(_ hwnd: HWND) -> RECT {
+    var r = RECT()
+    GetWindowRect(hwnd, &r)
+    return r
+}
+
+private func height(_ hwnd: HWND) -> Int32 { rect(hwnd).bottom - rect(hwnd).top }
+private func width(_ hwnd: HWND) -> Int32 { rect(hwnd).right - rect(hwnd).left }
+
+private func style(_ hwnd: HWND) -> LONG_PTR { win32_GetWindowLongPtrW(hwnd, GWL_STYLE) }
+
+private let long = "The quick brown fox jumps over the lazy dog again and again"
+
+// Text wraps on Win32 when it gets less width than its line (#342).
+final class Win32TextWrappingTests: XCTestCase {
+    override func tearDown() {
+        if let parent = testWindow {
+            while let child = GetWindow(parent, UINT(GW_CHILD)) { DestroyWindow(child) }
+        }
+        pump()
+        super.tearDown()
+    }
+
+    private func render(_ view: some View, width: Int32, height: Int32 = 400) throws -> HWND {
+        let root = try XCTUnwrap(winRenderView(view, in: testContext()))
+        SetWindowPos(root, nil, 0, 0, width, height, UINT(SWP_NOZORDER))
+        pump()
+        return root
+    }
+
+    func testLongTextWrapsAndPushesTheNextViewDown() throws {
+        let root = try render(VStack(alignment: .leading, spacing: 0) {
+            Text(long)
+            Text("below")
+        }, width: 200)
+        let text = try label(long, in: root), below = try label("below", in: root)
+        XCTAssertLessThanOrEqual(width(text), 200)
+        XCTAssertGreaterThan(height(text), height(below) + 10, "two or more lines at 200 px")
+        XCTAssertEqual(style(text) & 0xF, LONG_PTR(SS_LEFT), "a wrapped label word-wraps")
+        XCTAssertEqual(style(text) & LONG_PTR(SS_CENTERIMAGE), 0, "SS_CENTERIMAGE would draw one line")
+        XCTAssertGreaterThanOrEqual(rect(below).top, rect(text).bottom, "the next view moved down")
+    }
+
+    func testShortTextDoesntChange() throws {
+        let root = try render(VStack { Text("Short") }, width: 200)
+        let text = try label("Short", in: root)
+        XCTAssertEqual(style(text) & 0xF, LONG_PTR(SS_LEFTNOWORDWRAP))
+        XCTAssertNotEqual(style(text) & LONG_PTR(SS_CENTERIMAGE), 0)
+    }
+
+    func testFrameWidthWrapsTheTextInside() throws {
+        let root = try render(VStack(spacing: 0) {
+            Text(long).frame(width: 120)
+            Text("below")
+        }, width: 500)
+        let text = try label(long, in: root), below = try label("below", in: root)
+        XCTAssertLessThanOrEqual(width(text), 120)
+        XCTAssertGreaterThan(height(text), 2 * height(below), "three or more lines at 120 px")
+        XCTAssertGreaterThanOrEqual(rect(below).top, rect(text).bottom)
+    }
+
+    func testWideningUnwraps() throws {
+        let root = try render(VStack { Text(long) }, width: 150)
+        let text = try label(long, in: root)
+        let wrapped = height(text)
+        SetWindowPos(root, nil, 0, 0, 1000, 400, UINT(SWP_NOZORDER))
+        pump()
+        XCTAssertLessThan(height(text), wrapped)
+        XCTAssertEqual(style(text) & 0xF, LONG_PTR(SS_LEFTNOWORDWRAP), "back to one line")
+        XCTAssertNotEqual(style(text) & LONG_PTR(SS_CENTERIMAGE), 0)
+    }
+
+    func testPaddingAndNestedStacksPassTheWidthDown() throws {
+        let root = try render(VStack(spacing: 0) {
+            VStack { Text(long) }.padding(20)
+            Text("below")
+        }, width: 200)
+        let text = try label(long, in: root), below = try label("below", in: root)
+        XCTAssertLessThanOrEqual(width(text), 160)
+        XCTAssertGreaterThan(height(text), height(below) + 10)
+        XCTAssertGreaterThanOrEqual(rect(below).top, rect(text).bottom)
+    }
+
+    func testFixedSizeDoesntWrap() throws {
+        let root = try render(VStack { Text(long).fixedSize() }, width: 150)
+        let text = try label(long, in: root)
+        XCTAssertEqual(style(text) & 0xF, LONG_PTR(SS_LEFTNOWORDWRAP))
+    }
+
+    func testLineLimitOneStaysOneLine() throws {
+        let root = try render(VStack(spacing: 0) { Text(long).lineLimit(1); Text("below") }, width: 150)
+        let text = try label(long, in: root), below = try label("below", in: root)
+        XCTAssertEqual(height(text), height(below))
+        XCTAssertEqual(style(text) & 0xF, LONG_PTR(SS_LEFTNOWORDWRAP))
+    }
+
+    func testScrollViewContentGrowsByTheWrappedLines() throws {
+        let root = try render(ScrollView {
+            VStack(spacing: 0) {
+                Text(long)
+                Text("below")
+            }
+        }, width: 150, height: 100)
+        let scroll = try XCTUnwrap(([root] + descendants(of: root)).first { winScrollViewState(of: $0) != nil })
+        let state = try XCTUnwrap(winScrollViewState(of: scroll))
+        let natural = try XCTUnwrap(state.naturalContentHeight)
+        XCTAssertGreaterThan(state.contentHeight, natural, "wrapped lines make the content taller")
+        let text = try label(long, in: root), below = try label("below", in: root)
+        XCTAssertGreaterThanOrEqual(rect(below).top, rect(text).bottom)
+    }
+}

@@ -191,41 +191,18 @@ func performVerticalLayout(container: HWND, info: StackLayoutInfo) {
 
     guard !info.children.isEmpty else { return }
 
-    let (ys, heights) = stackMainAxisLayout(info: info, available: totalHeight, axis: .vertical)
+    // VStack: children keep their natural width unless they're a container
+    // that should expand (stacks, viewhosts, etc.), and are as tall as they
+    // are at that width: a wrapping text grows (#342).
+    let placements = info.children.indices.map { vStackChildWidth(info: info, index: $0, totalWidth: totalWidth) }
+    let lengths = info.children.indices.map { i in
+        win32HeightForWidth(info.children[i], placements[i].width, natural: info.naturalSizes[i])
+    }
+    let (ys, heights) = stackMainAxisLayout(info: info, available: totalHeight, axis: .vertical,
+                                            naturalLengths: lengths)
 
     for (i, child) in info.children.enumerated() {
-        let y = ys[i]
-        let childHeight = heights[i]
-
-        // VStack: children keep their natural width unless they're a container
-        // that should expand (stacks, viewhosts, etc.)
-        let naturalW = info.naturalSizes[i].width
-        let childWidth: Int32
-        let childX: Int32
-
-        if shouldExpandWidth(child) && expandMaxWidth(child).map({ $0 < totalWidth }) == true {
-            // Bounded expansion: grow to the cap, aligned like a leaf
-            childWidth = expandMaxWidth(child)!
-            switch info.crossAlignment {
-            case 0:  childX = 0
-            case 2:  childX = totalWidth - childWidth
-            default: childX = (totalWidth - childWidth) / 2
-            }
-        } else if shouldExpandWidth(child) || naturalW == 0 || info.flexibleIndices.contains(i) {
-            // Explicit width expanders and spacers fill the width
-            childWidth = totalWidth
-            childX = 0
-        } else {
-            // Leaf controls keep natural width, positioned by alignment
-            childWidth = min(naturalW, totalWidth)
-            switch info.crossAlignment {
-            case 0:  childX = 0                                // leading
-            case 2:  childX = totalWidth - childWidth          // trailing
-            default: childX = (totalWidth - childWidth) / 2    // center
-            }
-        }
-
-        SetWindowPos(child, nil, childX, y, childWidth, childHeight, UINT(SWP_NOZORDER))
+        SetWindowPos(child, nil, placements[i].x, ys[i], placements[i].width, heights[i], UINT(SWP_NOZORDER))
     }
 }
 
@@ -260,7 +237,8 @@ func performHorizontalLayout(container: HWND, info: StackLayoutInfo) {
             childHeight = totalHeight
             childY = 0
         } else {
-            childHeight = min(naturalH, totalHeight)
+            // As tall as it is at its width: a wrapping text grows (#342).
+            childHeight = min(win32HeightForWidth(child, childWidth, natural: info.naturalSizes[i]), totalHeight)
             switch info.crossAlignment {
             case 0:  childY = 0                                 // top
             case 2:  childY = totalHeight - childHeight         // bottom
@@ -278,7 +256,8 @@ func performHorizontalLayout(container: HWND, info: StackLayoutInfo) {
 /// Spacers keep their minLength, other flexible children share the rest,
 /// and Spacers take what's still left.
 func stackMainAxisLayout(info: StackLayoutInfo, available: Int32,
-                         axis: StackDirection) -> (positions: [Int32], lengths: [Int32]) {
+                         axis: StackDirection,
+                         naturalLengths: [Int32]? = nil) -> (positions: [Int32], lengths: [Int32]) {
     let children = info.children
     let spacers = children.map(isSpacerHwnd)
     let gaps = stackGaps(isSpacer: spacers, spacing: info.spacing)
@@ -295,7 +274,8 @@ func stackMainAxisLayout(info: StackLayoutInfo, available: Int32,
             return .flexible(min: Double(floor ?? 0), max: cap.map(Double.init),
                              priority: layoutPriority(child))
         }
-        let natural = axis == .horizontal ? info.naturalSizes[i].width : info.naturalSizes[i].height
+        let natural = naturalLengths?[i]
+            ?? (axis == .horizontal ? info.naturalSizes[i].width : info.naturalSizes[i].height)
         return .fixed(Double(natural))
     }
     let sizes = distributeStackSpace(
@@ -365,7 +345,7 @@ func performZStackLayout(container: HWND, info: ZStackLayoutInfo) {
     let containerW = rect.right - rect.left
     let containerH = rect.bottom - rect.top
 
-    for child in info.children {
+    for (index, child) in info.children.enumerated() {
         if isSpacerHwnd(child) || isColorExpandHwnd(child) {
             // Spacers and Color views fill the entire container in ZStack
             SetWindowPos(child, nil, 0, 0, containerW, containerH, UINT(SWP_NOZORDER))
@@ -374,8 +354,18 @@ func performZStackLayout(container: HWND, info: ZStackLayoutInfo) {
 
         var childRect = RECT()
         GetWindowRect(child, &childRect)
-        let naturalW = childRect.right - childRect.left
-        let naturalH = childRect.bottom - childRect.top
+        var naturalW = childRect.right - childRect.left
+        var naturalH = childRect.bottom - childRect.top
+        // A child narrower than its natural width, or one that would be,
+        // is as wide as fits and as tall as it is then: a wrapping text
+        // grows (#342), and gets its width back when there's room.
+        if index < info.naturalSizes.count, !shouldExpandWidth(child) {
+            let natural = info.naturalSizes[index]
+            if natural.width > containerW || naturalW < natural.width {
+                naturalW = min(natural.width, containerW)
+                naturalH = win32HeightForWidth(child, naturalW, natural: natural)
+            }
+        }
 
         // Expand children that have expand flags (e.g. frame(maxWidth: .infinity))
         let childW = shouldExpandWidth(child) ? min(containerW, expandMaxWidth(child) ?? containerW) : naturalW
