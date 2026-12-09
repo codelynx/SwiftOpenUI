@@ -81,7 +81,7 @@ Each row build runs under these. Without them a lazily built row loses `.environ
 | 1 | `LazyVStack` in a vertical `ScrollView`: viewport callback, `SwiftUILazyStack`, `Win32LazyRows`, deferred context, pinning | Core of the work; tests below |
 | 2 | `List` (always lazy, as in SwiftUI) and `LazyVGrid` (a row of cells per stack row) | `List` keeps its row styling. `OutlineGroup` keeps its native tree. |
 | 3 | `ScrollViewReader` into unbuilt rows (done); keeping rows across parent rebuilds (3b) | See "Phase 3b" |
-| — | `LazyHStack` / `LazyHGrid` | Blocked: Win32 `ScrollView` has no horizontal scrolling yet. They stay eager until it does. |
+| 4 | `LazyHStack` / `LazyHGrid` in a horizontal `ScrollView` (done) | Needed horizontal scrolling first (#335). The same stack state runs along either axis: its geometry works in lengths along and across the axis, turned into x and y only where it meets windows. A horizontal-only `ScrollView` whose content is exactly one of them runs in virtual mode. Elsewhere (e.g. in a vertical `ScrollView`) they stay eager. |
 
 ## Phase 3b: keeping rows across parent rebuilds
 

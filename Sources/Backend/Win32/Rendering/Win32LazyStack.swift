@@ -285,14 +285,16 @@ func win32RowSignature<V: View>(_ view: V) -> [String]? {
 
 // MARK: - Stack
 
-/// How a virtualized lazy container places its items: in lines down the
-/// container, each line's items in tracks across it.
+/// How a virtualized lazy container places its items: in lines along its
+/// axis (down a vertical one, across a horizontal one), each line's items
+/// in tracks across the lines.
 enum Win32LazyLines {
-    /// A LazyVStack: one item per line, placed by the alignment across the
-    /// full width.
-    case stack(HorizontalAlignment)
-    /// A LazyVGrid: a line of cells, one per column, the columns' tracks
-    /// laid out across the width as an eager grid's (`win32GridTracks`).
+    /// A LazyVStack or LazyHStack: one item per line, placed by the
+    /// alignment across the full cross length.
+    case stack(Alignment)
+    /// A LazyVGrid (a line of cells, one per column) or a LazyHGrid (one
+    /// per row): the tracks laid out across the lines as an eager grid's
+    /// (`win32GridTracks`).
     case grid([GridItem], defaultAlignment: Alignment)
 }
 
@@ -307,24 +309,41 @@ private final class Win32LazyBuiltRow {
     /// The lifecycle isn't kept in the rows (a duplicate path): its views
     /// disappear when this window goes, whatever the reason.
     let isThrowaway: Bool
-    let naturalWidth: Int32
-    /// Where the row was last laid out.
-    var y: Int32 = 0
+    /// Its natural length across the lines.
+    let naturalCross: Int32
+    /// Where its line was last laid out along the axis.
+    var offset: Int32 = 0
 
     init(hwnd: HWND?, lifecycle: Win32Lifecycle, path: ViewPath, signature: [String]?,
-         isThrowaway: Bool, naturalWidth: Int32) {
+         isThrowaway: Bool, naturalCross: Int32) {
         self.hwnd = hwnd
         self.lifecycle = lifecycle
         self.path = path
         self.signature = signature
         self.isThrowaway = isThrowaway
-        self.naturalWidth = naturalWidth
+        self.naturalCross = naturalCross
     }
 }
 
-/// A virtualized LazyVStack's window state.
+/// A virtualized lazy stack's or grid's window state.
+///
+/// The geometry works along the stack's axis (main: a vertical stack's
+/// heights and y; a horizontal one's widths and x) and across it (cross);
+/// it turns them into x and y only where it meets windows. The names say
+/// "height" and "row" for the main length and an item, as in the vertical
+/// case.
 final class Win32LazyStackState: Win32ViewportObserver {
     let hwnd: HWND
+    /// The axis its lines go along (#287).
+    private(set) var axis: Axis
+    private var isVertical: Bool { axis == .vertical }
+    /// A size's length along the axis.
+    private func main(_ size: WinSize) -> Int32 { isVertical ? size.height : size.width }
+    /// A size's length across the axis.
+    private func cross(_ size: WinSize) -> Int32 { isVertical ? size.width : size.height }
+    private func size(main: Int32, cross: Int32) -> WinSize {
+        isVertical ? WinSize(width: cross, height: main) : WinSize(width: main, height: cross)
+    }
     private let hInstance: HINSTANCE
     private var paths: [ViewPath]
     /// Builds row `index` in a context: its window, and its view's
@@ -337,7 +356,7 @@ final class Win32LazyStackState: Win32ViewportObserver {
     /// with it.
     fileprivate let ownsRows: Bool
     private var context: Win32DeferredRenderContext
-    /// The enclosing vertical ScrollView's window.
+    /// The enclosing ScrollView's window, scrolling along the axis.
     private(set) var scrollView: HWND
     /// Its state. In virtual mode (`scrollState.virtualContent` is this
     /// stack) this window fills the visible area, and the rows sit at their
@@ -351,13 +370,15 @@ final class Win32LazyStackState: Win32ViewportObserver {
     /// appear to disappear again.
     private var contentOrigin: Int32 {
         guard isVirtual, let scrollState else { return 0 }
-        return scrollState.requestedY ?? scrollState.scrollY
+        return isVertical
+            ? scrollState.requestedY ?? scrollState.scrollY
+            : scrollState.requestedX ?? scrollState.scrollX
     }
 
     private var built: [Int: Win32LazyBuiltRow] = [:]
-    /// The widest row (cell) built so far.
-    private var naturalWidth: Int32 = 0
-    private var totalHeight: Int32 = 0
+    /// The longest row (cell) across the axis built so far.
+    private var naturalCross: Int32 = 0
+    private var totalLength: Int32 = 0
     /// While the stack is created, adopted or parked, viewport updates
     /// wait: a parked stack isn't under its scroll view, and rows it built
     /// would post their actions to the parking window.
@@ -376,15 +397,14 @@ final class Win32LazyStackState: Win32ViewportObserver {
     private var anchorScrollView: HWND?
     private var trimScheduled = false
 
-    /// Its rows' width (a grid's: its natural columns'), and the height of
-    /// its lines.
+    /// Its size: along the axis, the lines' total; across it, its rows' longest (a grid's: its natural tracks').
     var naturalSize: WinSize {
         switch lines {
         case .stack:
-            return WinSize(width: naturalWidth, height: totalHeight)
+            return size(main: totalLength, cross: naturalCross)
         case .grid:
             let natural = tracks(across: 0).last.map { $0.offset + $0.length } ?? 0
-            return WinSize(width: natural, height: totalHeight)
+            return size(main: totalLength, cross: natural)
         }
     }
 
@@ -396,8 +416,9 @@ final class Win32LazyStackState: Win32ViewportObserver {
                      describeRow: @escaping (Int) -> [String]?,
                      rows: Win32LazyRows, ownsRows: Bool,
                      context: Win32DeferredRenderContext, scrollView: HWND,
-                     lines: Win32LazyLines, spacing: Int32) {
+                     lines: Win32LazyLines, spacing: Int32, axis: Axis) {
         self.hwnd = hwnd
+        self.axis = axis
         self.hInstance = hInstance
         self.paths = paths
         self.makeRow = makeRow
@@ -462,27 +483,29 @@ final class Win32LazyStackState: Win32ViewportObserver {
 
     // MARK: Geometry
 
-    private var width: Int32 {
+    /// The window's length across the axis.
+    private var crossExtent: Int32 {
         var client = RECT()
         GetClientRect(hwnd, &client)
-        return client.right - client.left
+        return cross(WinSize(width: client.right - client.left, height: client.bottom - client.top))
     }
 
     /// The tracks across `width` px (0: before the stack is sized, the
-    /// natural ones): a stack's one, the full width; a grid's columns.
+    /// natural ones): a stack's one, the full cross length; a grid's
+    /// columns (a LazyHGrid's rows).
     private func tracks(across width: Int32) -> [Win32GridTrack] {
         switch lines {
         case .stack(let alignment):
-            return [Win32GridTrack(offset: 0, length: width > 0 ? width : naturalWidth,
-                                   alignment: win32GridAlignment(alignment))]
+            return [Win32GridTrack(offset: 0, length: width > 0 ? width : naturalCross,
+                                   alignment: alignment)]
         case .grid(let items, _):
-            return win32GridTracks(items, available: width > 0 ? width : nil, natural: naturalWidth,
+            return win32GridTracks(items, available: width > 0 ? width : nil, natural: naturalCross,
                                    px: { [hwnd] in px($0, for: hwnd) })
         }
     }
 
     /// Items per line at the current width.
-    private var perLine: Int { max(tracks(across: width).count, 1) }
+    private var perLine: Int { max(tracks(across: crossExtent).count, 1) }
 
     private var lineCount: Int { (paths.count + perLine - 1) / perLine }
 
@@ -524,20 +547,23 @@ final class Win32LazyStackState: Win32ViewportObserver {
         return ys
     }
 
-    /// The scroll view's visible area in content coordinates (the rows'
-    /// offsets), or nil before the scroll view is laid out.
+    /// The scroll view's visible area along the axis in content
+    /// coordinates (the rows' offsets; "top" is its start), or nil before
+    /// the scroll view is laid out.
     private func visibleRange() -> (top: Int32, bottom: Int32)? {
         guard IsWindow(scrollView) else { return nil }
         var rect = RECT()
         GetClientRect(scrollView, &rect)
-        guard rect.bottom - rect.top > 0 else { return nil }
+        guard main(WinSize(width: rect.right - rect.left, height: rect.bottom - rect.top)) > 0 else { return nil }
         withUnsafeMutablePointer(to: &rect) { ptr in
             ptr.withMemoryRebound(to: POINT.self, capacity: 2) { points in
                 _ = MapWindowPoints(scrollView, hwnd, points, 2)
             }
         }
         let origin = contentOrigin
-        return (rect.top + origin, rect.bottom + origin)
+        return isVertical
+            ? (rect.top + origin, rect.bottom + origin)
+            : (rect.left + origin, rect.right + origin)
     }
 
     /// The indices of the items in the lines intersecting `top..<bottom`;
@@ -570,9 +596,10 @@ final class Win32LazyStackState: Win32ViewportObserver {
         } else {
             var rootRect = RECT()
             GetClientRect(findRootWindow(from: hwnd), &rootRect)
-            // Nothing below the root window's height can be visible yet;
+            // Nothing past the root window's length can be visible yet;
             // the first viewport update adds the overscan.
-            var limit = rootRect.bottom - rootRect.top
+            var limit = main(WinSize(width: rootRect.right - rootRect.left,
+                                     height: rootRect.bottom - rootRect.top))
             if limit <= 0 { limit = px(600, for: hwnd) }
             var y: Int32 = 0
             var line = 0
@@ -584,8 +611,8 @@ final class Win32LazyStackState: Win32ViewportObserver {
             }
         }
         let ys = offsets()
-        totalHeight = ys[ys.count - 1]
-        SetWindowPos(hwnd, nil, 0, 0, naturalSize.width, totalHeight,
+        totalLength = ys[ys.count - 1]
+        SetWindowPos(hwnd, nil, 0, 0, naturalSize.width, naturalSize.height,
                      UINT(SWP_NOZORDER | SWP_NOMOVE | SWP_NOACTIVATE))
         layoutRows(ys)
         isCreating = false
@@ -613,9 +640,9 @@ final class Win32LazyStackState: Win32ViewportObserver {
         var width: Int32 = 0
         if let rowHwnd {
             let size = windowSize(of: rowHwnd)
-            width = size.width
-            setMeasuredHeight(size.height, at: index)
-            naturalWidth = max(naturalWidth, size.width)
+            width = cross(size)
+            setMeasuredHeight(main(size), at: index)
+            naturalCross = max(naturalCross, width)
             // Keep the rows' windows in index order (tab order, and the
             // order focus restore counts controls in).
             let previous = built.filter { $0.key < index && $0.value.hwnd != nil }.max { $0.key < $1.key }
@@ -626,7 +653,7 @@ final class Win32LazyStackState: Win32ViewportObserver {
         }
         built[index] = Win32LazyBuiltRow(hwnd: rowHwnd, lifecycle: lifecycle, path: path,
                                          signature: signature, isThrowaway: kept == nil,
-                                         naturalWidth: width)
+                                         naturalCross: width)
         win32PostAppearanceActions(actions, from: hwnd)
     }
 
@@ -682,10 +709,10 @@ final class Win32LazyStackState: Win32ViewportObserver {
 
         // The first row in view keeps its place on screen when rows above
         // it are measured.
-        let anchor = built.filter { $0.value.hwnd != nil && $0.value.y + (measured[$0.key] ?? 0) > visible.top }
+        let anchor = built.filter { $0.value.hwnd != nil && $0.value.offset + (measured[$0.key] ?? 0) > visible.top }
             .min { $0.key < $1.key }
         let anchorIndex = anchor?.key
-        let anchorY = anchor?.value.y
+        let anchorY = anchor?.value.offset
 
         var ys = offsets()
         var wanted = indices(from: top, to: bottom, ys: ys)
@@ -705,12 +732,12 @@ final class Win32LazyStackState: Win32ViewportObserver {
         layoutRows(ys)
 
         let newTotal = ys[ys.count - 1]
-        if newTotal != totalHeight {
-            totalHeight = newTotal
+        if newTotal != totalLength {
+            totalLength = newTotal
             winPropagateNaturalSize(of: hwnd, to: naturalSize)
         }
-        if let anchorIndex, let anchorY, let row = built[anchorIndex], row.y != anchorY {
-            winScrollViewShiftOffset(scrollView, by: row.y - anchorY)
+        if let anchorIndex, let anchorY, let row = built[anchorIndex], row.offset != anchorY {
+            winScrollViewShiftOffset(scrollView, by: row.offset - anchorY, along: axis)
             needsUpdate = true
         }
     }
@@ -741,18 +768,18 @@ final class Win32LazyStackState: Win32ViewportObserver {
 
     /// Place the built rows (cells): in their line, at its offset, and in
     /// their track across it; filling the track if they expand, else at
-    /// their natural width, placed by the alignment. In a grid, a cell
-    /// shorter than its line is placed by the alignment too, or fills the
-    /// line if it expands.
+    /// their natural cross length, placed by the alignment. In a grid, a
+    /// cell shorter than its line is placed by the alignment too, or fills
+    /// the line if it expands.
     fileprivate func layoutRows(_ ys: [Int32]? = nil) {
         let ys = ys ?? offsets()
-        let tracks = self.tracks(across: width)
+        let tracks = self.tracks(across: crossExtent)
         let perLine = max(tracks.count, 1)
         let estimate = estimatedHeight()
         let origin = contentOrigin
         let defaultAlignment: Alignment
         switch lines {
-        case .stack(let alignment): defaultAlignment = win32GridAlignment(alignment)
+        case .stack(let alignment): defaultAlignment = alignment
         case .grid(_, let alignment): defaultAlignment = alignment
         }
         var frames: [(hwnd: HWND, x: Int32, y: Int32, width: Int32, height: Int32)] = []
@@ -760,17 +787,21 @@ final class Win32LazyStackState: Win32ViewportObserver {
         for (index, row) in built {
             let line = index / perLine
             guard line < ys.count - 1 else { continue }
-            row.y = ys[line]
+            row.offset = ys[line]
             guard let rowHwnd = row.hwnd else { continue }
             let track = tracks[index % perLine]
             let lineH = lineHeight(line, perLine: perLine, estimate: estimate)
             let natural = measured[index] ?? 0
-            let height = shouldExpandHeight(rowHwnd) && perLine > 1 ? lineH : min(natural, lineH)
-            let width = shouldExpandWidth(rowHwnd) ? track.length : min(row.naturalWidth, track.length)
+            let expandsMain = isVertical ? shouldExpandHeight(rowHwnd) : shouldExpandWidth(rowHwnd)
+            let expandsCross = isVertical ? shouldExpandWidth(rowHwnd) : shouldExpandHeight(rowHwnd)
+            let mainLength = expandsMain && perLine > 1 ? lineH : min(natural, lineH)
+            let crossLength = expandsCross ? track.length : min(row.naturalCross, track.length)
             let fractions = win32AlignmentFractions(track.alignment ?? defaultAlignment)
-            let x = track.offset + (track.length - width) * fractions.x / 2
-            let y = ys[line] - origin + (lineH - height) * fractions.y / 2
-            frames.append((rowHwnd, x, y, width, height))
+            let crossPos = track.offset + (track.length - crossLength) * (isVertical ? fractions.x : fractions.y) / 2
+            let mainPos = ys[line] - origin + (lineH - mainLength) * (isVertical ? fractions.y : fractions.x) / 2
+            frames.append(isVertical
+                ? (rowHwnd, crossPos, mainPos, crossLength, mainLength)
+                : (rowHwnd, mainPos, crossPos, mainLength, crossLength))
         }
         // One batch: in virtual mode every scroll step moves every built
         // row. If the batch fails (it is then discarded), move them one by
@@ -818,9 +849,10 @@ final class Win32LazyStackState: Win32ViewportObserver {
         return 0
     }
 
-    /// Whether this stack lays its items out as `lines` would: a stack
-    /// adopts a stack, a grid a grid.
-    fileprivate func canAdopt(_ lines: Win32LazyLines) -> Bool {
+    /// Whether this stack lays its items out as `lines` along `axis`
+    /// would: a stack adopts a stack, a grid a grid, along the same axis.
+    fileprivate func canAdopt(_ lines: Win32LazyLines, axis: Axis) -> Bool {
+        guard axis == self.axis else { return false }
         switch (self.lines, lines) {
         case (.stack, .stack), (.grid, .grid): return true
         default: return false
@@ -893,10 +925,10 @@ final class Win32LazyStackState: Win32ViewportObserver {
                          UINT(SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE))
             previous = rowHwnd
         }
-        naturalWidth = built.values.map(\.naturalWidth).max() ?? 0
+        naturalCross = built.values.map(\.naturalCross).max() ?? 0
         let ys = offsets()
-        totalHeight = ys[ys.count - 1]
-        SetWindowPos(hwnd, nil, 0, 0, naturalSize.width, totalHeight,
+        totalLength = ys[ys.count - 1]
+        SetWindowPos(hwnd, nil, 0, 0, naturalSize.width, naturalSize.height,
                      UINT(SWP_NOZORDER | SWP_NOMOVE | SWP_NOACTIVATE))
         layoutRows(ys)
         // Keep the visible rows in place: scroll by as much as they moved.
@@ -906,9 +938,11 @@ final class Win32LazyStackState: Win32ViewportObserver {
         let shift = anchorShift(ys)
         if shift != 0 {
             if scrollView == anchorScrollView {
-                winScrollViewShiftOffset(scrollView, by: shift)
-            } else {
+                winScrollViewShiftOffset(scrollView, by: shift, along: axis)
+            } else if isVertical {
                 scrollState.anchorShift += shift
+            } else {
+                scrollState.anchorShiftX += shift
             }
         }
         anchorScrollView = nil
@@ -923,44 +957,53 @@ final class Win32LazyStackState: Win32ViewportObserver {
         paths.firstIndex(of: ViewPath([.element(id)]))
     }
 
-    /// Where this window's top is in the scroll view's content: 0 in
-    /// virtual mode (the rows' offsets are content offsets), else its
-    /// place in the content window.
+    /// Where this window's start along the axis is in the scroll view's
+    /// content: 0 in virtual mode (the rows' offsets are content offsets),
+    /// else its place in the content window.
     private func contentTop() -> Int32 {
         guard !isVirtual, let content = scrollState?.child, IsWindow(content) else { return 0 }
         var point = POINT(x: 0, y: 0)
         MapWindowPoints(hwnd, content, &point, 1)
-        return point.y
+        return isVertical ? point.y : point.x
     }
 
-    /// Scroll the enclosing ScrollView so row `index` is at the top of the
+    /// The scroll view's position along the axis.
+    private func scrollPosition(_ state: ScrollViewState) -> Int32 {
+        isVertical ? state.scrollY : state.scrollX
+    }
+
+    /// Scroll the enclosing ScrollView so row `index` is at the start of the
     /// visible area (or as near as the end allows), building it if it isn't
     /// built (#287 phase 3). Until the row and those above it are measured,
     /// its offset is estimated; each scroll builds and measures the rows it
     /// shows, and the next corrects the position.
     func scrollToRow(_ index: Int) {
         guard index < paths.count, let scrollState, IsWindow(scrollView) else { return }
-        scrollState.requestedY = nil
+        if isVertical { scrollState.requestedY = nil } else { scrollState.requestedX = nil }
         for _ in 0..<6 where !isDestroyed {
             let ys = offsets()
             let line = index / perLine
             guard line < ys.count - 1 else { return }
             let target = contentTop() + ys[line]
-            let before = scrollState.scrollY
-            winScrollViewScroll(scrollView, state: scrollState, to: target)
+            let before = scrollPosition(scrollState)
+            if isVertical {
+                winScrollViewScroll(scrollView, state: scrollState, to: target)
+            } else {
+                winScrollViewScrollX(scrollView, state: scrollState, to: target)
+            }
             update()
             // Done when the row is built and the scroll position no longer
             // moves (it's at the row, or clamped at the end).
-            if built[index] != nil, scrollState.scrollY == before { return }
+            if built[index] != nil, scrollPosition(scrollState) == before { return }
         }
     }
 
     /// A built row's natural size changed (its host rebuilt).
     func rowNaturalSizeChanged(_ child: HWND, to natural: WinSize) {
         guard let index = built.first(where: { $0.value.hwnd == child })?.key else { return }
-        setMeasuredHeight(natural.height, at: index)
-        naturalWidth = max(naturalWidth, natural.width)
-        totalHeight = offsets().last ?? 0
+        setMeasuredHeight(main(natural), at: index)
+        naturalCross = max(naturalCross, cross(natural))
+        totalLength = offsets().last ?? 0
     }
 
     fileprivate func destroyed() {
@@ -1145,13 +1188,14 @@ func win32DestroyUnadoptedLazyStacks(_ parked: [HWND]) {
 }
 
 /// The nearest ScrollView window above `hwnd` (inclusive), if it scrolls
-/// vertically.
-private func winEnclosingVerticalScrollView(from hwnd: HWND) -> HWND? {
+/// along `axis`. (Not by its scroll bar style: Windows clears that while
+/// the bar is hidden.)
+private func winEnclosingScrollView(from hwnd: HWND, along axis: Axis) -> HWND? {
     var current: HWND? = hwnd
     while let window = current {
-        if winScrollViewState(of: window) != nil {
-            let style = DWORD(truncatingIfNeeded: win32_GetWindowLongPtrW(window, GWL_STYLE))
-            return style & DWORD(WS_VSCROLL) != 0 ? window : nil
+        if let state = winScrollViewState(of: window) {
+            let scrolls = axis == .vertical ? state.scrollsVertically : state.scrollsHorizontally
+            return scrolls ? window : nil
         }
         current = GetParent(window)
     }
@@ -1165,7 +1209,31 @@ func winCreateVirtualizedLazyVStack<Data, Content: View>(
     alignment: HorizontalAlignment = .center, spacing: Int = 0, in context: RenderContext
 ) -> HWND? {
     winCreateVirtualizedLines(items: items, contentBuilder: contentBuilder,
-                              lines: .stack(alignment), spacing: spacing, in: context)
+                              lines: .stack(win32GridAlignment(alignment)), spacing: spacing,
+                              axis: .vertical, in: context)
+}
+
+/// A virtualized LazyHStack in `context`, or nil when it isn't inside a
+/// horizontal ScrollView (the caller builds every item then).
+func winCreateVirtualizedLazyHStack<Data, Content: View>(
+    items: [Data], contentBuilder: @escaping (Data) -> Content,
+    alignment: VerticalAlignment = .center, spacing: Int = 0, in context: RenderContext
+) -> HWND? {
+    winCreateVirtualizedLines(items: items, contentBuilder: contentBuilder,
+                              lines: .stack(win32GridAlignment(alignment)), spacing: spacing,
+                              axis: .horizontal, in: context)
+}
+
+/// A virtualized LazyHGrid in `context`, a column of cells at a time, or
+/// nil when it isn't inside a horizontal ScrollView (the caller builds
+/// every cell then).
+func winCreateVirtualizedLazyHGrid<Data, Content: View>(
+    items: [Data], contentBuilder: @escaping (Data) -> Content, rows: [GridItem],
+    defaultAlignment: Alignment, spacing: Int, in context: RenderContext
+) -> HWND? {
+    winCreateVirtualizedLines(items: items, contentBuilder: contentBuilder,
+                              lines: .grid(rows, defaultAlignment: defaultAlignment),
+                              spacing: spacing, axis: .horizontal, in: context)
 }
 
 /// A virtualized LazyVGrid in `context`, a line of cells at a time, or nil
@@ -1177,14 +1245,14 @@ func winCreateVirtualizedLazyVGrid<Data, Content: View>(
 ) -> HWND? {
     winCreateVirtualizedLines(items: items, contentBuilder: contentBuilder,
                               lines: .grid(columns, defaultAlignment: defaultAlignment),
-                              spacing: spacing, in: context)
+                              spacing: spacing, axis: .vertical, in: context)
 }
 
 private func winCreateVirtualizedLines<Data, Content: View>(
     items: [Data], contentBuilder: @escaping (Data) -> Content,
-    lines: Win32LazyLines, spacing: Int, in context: RenderContext
+    lines: Win32LazyLines, spacing: Int, axis: Axis, in context: RenderContext
 ) -> HWND? {
-    guard let scrollView = winEnclosingVerticalScrollView(from: context.parent),
+    guard let scrollView = winEnclosingScrollView(from: context.parent, along: axis),
           let scrollState = winScrollViewState(of: scrollView) else { return nil }
     let paths = win32LazyRowPaths(items)
     let passRows = win32CurrentPassLifecycle()?.lazyRows()
@@ -1199,11 +1267,11 @@ private func winCreateVirtualizedLines<Data, Content: View>(
     // The stack a full rebuild of the host set aside for these rows: adopt
     // it, keeping the rows that render the same (#287 phase 3b).
     if let passRows, let parked = win32ParkedStacks.removeValue(forKey: ObjectIdentifier(passRows)) {
-        if parked.canAdopt(lines) {
+        if parked.canAdopt(lines, axis: axis) {
             parked.adopt(parent: context.parent, scrollView: scrollView, scrollState: scrollState,
                          paths: paths, makeRow: makeRow, describeRow: describeRow,
                          lines: lines, spacing: spacingPx, context: Win32DeferredRenderContext())
-            markExpandWidth(parked.hwnd)
+            if axis == .vertical { markExpandWidth(parked.hwnd) } else { markExpandHeight(parked.hwnd) }
             return parked.hwnd
         }
         DestroyWindow(parked.hwnd)
@@ -1225,7 +1293,7 @@ private func winCreateVirtualizedLines<Data, Content: View>(
         makeRow: makeRow, describeRow: describeRow,
         rows: rows, ownsRows: passRows == nil,
         context: Win32DeferredRenderContext(), scrollView: scrollView,
-        lines: lines, spacing: spacingPx
+        lines: lines, spacing: spacingPx, axis: axis
     )
     state.keepsVisibleRows = keepsVisibleRows
     let statePtr = Unmanaged.passRetained(state).toOpaque()
@@ -1234,9 +1302,10 @@ private func winCreateVirtualizedLines<Data, Content: View>(
     scrollState.addViewportObserver(state)
 
     state.buildInitialRows()
-    // Rows are laid out across the stack's width (placed by the alignment
-    // unless they expand; a grid's in its columns), so the stack takes the
-    // scroll content's width.
-    markExpandWidth(hwnd)
+    // Rows are laid out across the stack (placed by the alignment unless
+    // they expand; a grid's in its tracks), so the stack takes the scroll
+    // content's cross length: a LazyVStack its width, a LazyHStack its
+    // height, as in SwiftUI.
+    if axis == .vertical { markExpandWidth(hwnd) } else { markExpandHeight(hwnd) }
     return hwnd
 }
