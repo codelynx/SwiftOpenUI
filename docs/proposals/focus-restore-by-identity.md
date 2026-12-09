@@ -1,7 +1,18 @@
 # Proposal: Restore focus by view identity after a rebuild (#291)
 
-> **Status: Draft (2026-12-09).** Core rule and Win32 by the coordinator.
+> **Status: Accepted (2026-12-09, #327). Phase 1 done (core + Win32).**
 > GTK4 goes to the Linux agent; Web and Android go to the Mac agent.
+>
+> Phase 1 notes:
+> - **Keyed:** Win32 keys its text inputs (`TextField`, `SecureField`,
+>   `TextEditor`, the `.searchable` field) with `win32KeyInput`
+>   (`Win32InputKeys.swift`). Non-text controls aren't keyed yet (open
+>   question 2): they keep the label and index match.
+> - **Collisions:** two new inputs with one key are detected at restore,
+>   not at recording. Such a key falls back to the index match.
+> - **Stale handles:** a dead window's key is dropped after each rebuild.
+>   A keyed kind of control sets or clears its handle's entry when it is
+>   created, so a reused handle doesn't inherit a key.
 
 ## Problem
 

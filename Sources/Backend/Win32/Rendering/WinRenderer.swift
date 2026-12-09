@@ -292,6 +292,8 @@ extension TextField: WinRenderable {
         }
 
         guard let hwnd = hwnd else { return nil }
+        // Focus and selection find it again by identity (#291).
+        win32KeyInput(hwnd, Self.self)
         assignOwnedFont(createHFont(for: .body, hwnd: hwnd), to: hwnd)
         // SwiftUI text fields take the available width.
         markExpandWidth(hwnd)
@@ -5049,6 +5051,8 @@ extension SecureField: WinRenderable {
         }
 
         guard let hwnd = hwnd else { return nil }
+        // Focus and selection find it again by identity (#291).
+        win32KeyInput(hwnd, Self.self)
         assignOwnedFont(createHFont(for: .body, hwnd: hwnd), to: hwnd)
         markExpandWidth(hwnd)
 
@@ -5102,6 +5106,8 @@ extension TextEditor: WinRenderable {
         }
 
         guard let hwnd = hwnd else { return nil }
+        // Focus and selection find it again by identity (#291).
+        win32KeyInput(hwnd, Self.self)
         assignOwnedFont(createHFont(for: .body, hwnd: hwnd), to: hwnd)
 
         let binding = text
@@ -7872,6 +7878,7 @@ extension SearchableView: WinRenderable {
 
             if let searchHwnd = searchHwnd {
                 assignOwnedFont(createHFont(for: .body, hwnd: searchHwnd), to: searchHwnd)
+                win32KeyInput(searchHwnd, Self.self)
                 // Placeholder
                 prompt.withCString(encodedAs: UTF16.self) { ptr in
                     _ = SendMessageW(searchHwnd, UINT(EM_SETCUEBANNER), 1,

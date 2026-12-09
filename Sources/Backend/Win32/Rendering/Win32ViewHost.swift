@@ -552,6 +552,7 @@ public class Win32ViewHost: AnyViewHost, DependencyTrackingHost {
                     restoreFocus(inputState.focus, in: container)
                 }
             }
+            win32PruneInputKeys()
 
             SendMessageW(container, UINT(WM_SETREDRAW), 1, 0)
             RedrawWindow(container, nil, nil,
@@ -857,6 +858,9 @@ struct FocusSnapshot {
     /// kept across the rebuild, #287): then the focus stays on it, whatever
     /// its index among the new controls.
     var window: HWND? = nil
+    /// The focused text input's key (#291): the focus goes back to the
+    /// control with the same key, or nowhere when its view is gone.
+    var key: InputKey? = nil
 }
 
 struct EditControlSnapshot {
@@ -865,6 +869,9 @@ struct EditControlSnapshot {
     let selEnd: Int
     /// The control itself: one the rebuild kept keeps its own selection.
     var window: HWND? = nil
+    /// Its key (#291): the selection goes back to the control with the same
+    /// key, not to the Edit at `index`.
+    var key: InputKey? = nil
 }
 
 /// Whether `window`, from before a rebuild of `parent`, is still in it: the
@@ -895,6 +902,7 @@ func saveInputState(in container: HWND) -> InputStateSnapshot {
         var snapshot = FocusSnapshot(className: className, classIndex: classIndex,
                                      selStart: selStart, selEnd: selEnd, hasFocus: true)
         snapshot.window = focused
+        snapshot.key = win32InputKey(of: focused)
         if let label = winButtonLabelText(focused) {
             snapshot.buttonLabel = label
             snapshot.buttonLabelIndex = controlsLabelled(label, className: className, in: container)
@@ -913,7 +921,8 @@ func saveInputState(in container: HWND) -> InputStateSnapshot {
         let sel = SendMessageW(edit, UINT(EM_GETSEL), 0, 0)
         let selStart = Int(win32_LOWORD(DWORD_PTR(sel)))
         let selEnd = Int(win32_HIWORD(DWORD_PTR(sel)))
-        editStates.append(EditControlSnapshot(index: i, selStart: selStart, selEnd: selEnd, window: edit))
+        editStates.append(EditControlSnapshot(index: i, selStart: selStart, selEnd: selEnd,
+                                              window: edit, key: win32InputKey(of: edit)))
     }
 
     return InputStateSnapshot(focus: focus, editStates: editStates)
@@ -927,9 +936,17 @@ func restoreEditStates(_ editStates: [EditControlSnapshot], in parent: HWND) {
     let kept = Set(editStates.compactMap { winWasKept($0.window, in: parent) ? $0.window : nil })
 
     for editState in editStates {
-        guard !kept.contains(where: { $0 == editState.window }),
-              editState.index < editControls.count else { continue }
-        let edit = editControls[editState.index]
+        guard !kept.contains(where: { $0 == editState.window }) else { continue }
+        let edit: HWND
+        // By key (#291): the Edit of the same view, or none when it's gone.
+        if let key = editState.key, case let (found, ambiguous) = win32Input(keyed: key, under: parent),
+           !ambiguous {
+            guard let found else { continue }
+            edit = found
+        } else {
+            guard editState.index < editControls.count else { continue }
+            edit = editControls[editState.index]
+        }
         if kept.contains(edit) { continue }
         // A composing Edit was kept across the rebuild (#249); moving its
         // selection could commit or cancel the composition.
@@ -944,6 +961,19 @@ func restoreFocus(_ snapshot: FocusSnapshot, in parent: HWND) {
     // Kept by the rebuild: it keeps the focus (and its selection).
     if winWasKept(snapshot.window, in: parent), let window = snapshot.window {
         if GetFocus() != window { SetFocus(window) }
+        return
+    }
+    // By key (#291): the input of the same view gets the focus and its
+    // selection. When its view is gone, nothing does, as in SwiftUI. Two
+    // new inputs with the key (a collision) fall back to the index.
+    if let key = snapshot.key, case let (found, ambiguous) = win32Input(keyed: key, under: parent),
+       !ambiguous {
+        guard let target = found else { return }
+        SetFocus(target)
+        if snapshot.className == "Edit", !winIsComposing(target) {
+            SendMessageW(target, UINT(EM_SETSEL),
+                         WPARAM(snapshot.selStart), LPARAM(snapshot.selEnd))
+        }
         return
     }
     if let label = snapshot.buttonLabel {
