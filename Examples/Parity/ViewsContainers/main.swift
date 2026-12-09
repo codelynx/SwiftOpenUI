@@ -208,7 +208,7 @@ struct ParityViewsContainersView: View {
                             }
                         }
                     }
-                    .frame(height: 48)
+                    .frame(height: 64)
                     .background(Color(red: 0.15, green: 0.15, blue: 0.15))
                 }
             }
