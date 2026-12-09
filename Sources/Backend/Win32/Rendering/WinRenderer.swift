@@ -176,8 +176,15 @@ func containsEmoji(_ text: String) -> Bool {
 
 // MARK: - View Win32 extensions
 
+/// `text` in the case `.textCase(_:)` set above it, if any.
+func win32CasedText(_ text: String) -> String {
+    getCurrentEnvironment().textCase?.apply(to: text) ?? text
+}
+
 extension Text: WinRenderable {
     public func winCreateWidget(in context: RenderContext) -> HWND? {
+        // In the case `.textCase(_:)` gives it, measured as shown.
+        let content = win32CasedText(self.content)
         let useEmoji = containsEmoji(content)
         let fontFamily = useEmoji ? "Segoe UI Emoji" : "Segoe UI"
         let measured = measureText(content, fontFamily: fontFamily, hwnd: context.parent)
@@ -220,7 +227,8 @@ extension Text: WinDescribable {
         Win32DescriptorNode(
             kind: .text,
             typeName: String(describing: Self.self),
-            props: .text(Win32TextDescriptor(content: content))
+            // As shown: an in-place update writes this text.
+            props: .text(Win32TextDescriptor(content: win32CasedText(content)))
         )
     }
 }
@@ -9568,11 +9576,16 @@ extension StrikethroughView: WinRenderable {
 }
 
 extension TextCaseView: WinRenderable {
+    /// Win32 has no text transform: the case goes down in the environment
+    /// (`\.textCase`, as in SwiftUI), and each Text applies it to its string
+    /// before measuring. `.textCase(nil)` turns an outer one off.
     public func winCreateWidget(in context: RenderContext) -> HWND? {
-        // Win32 has no native text-transform — pass through.
-        // Text content would need to be transformed at the string level,
-        // which requires access to the text content (not available here).
-        winRenderView(content, in: context)
+        var env = getCurrentEnvironment()
+        env.textCase = textCase
+        let prev = getCurrentEnvironment()
+        setCurrentEnvironment(env)
+        defer { setCurrentEnvironment(prev) }
+        return winRenderView(content, in: context)
     }
 }
 

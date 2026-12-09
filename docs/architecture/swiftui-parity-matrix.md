@@ -141,7 +141,7 @@ Last updated: 2026-12-04
 | .fontWeight() | Y | Y | Y | Y | Y | - | GTK4/Web: CSS font-weight 100-900; Win32: LOGFONTW lfWeight |
 | .underline() | Y | Y | Y | Y | Y | - | GTK4: Pango underline; Web: CSS underline; Win32: LOGFONTW lfUnderline |
 | .strikethrough() | Y | Y | Y | Y | Y | - | GTK4: Pango strikethrough; Web: CSS line-through; Win32: LOGFONTW lfStrikeOut |
-| .textCase() | Y | Y | Y | ~ | Y | - | GTK4: string transform (markup no-op); Web: CSS text-transform; Win32: pass-through |
+| .textCase() | Y | Y | Y | Y | Y | - | GTK4: string transform (markup no-op); Web: CSS text-transform; Win32: through the environment (`\.textCase`, core), each Text cased before it's measured |
 | .aspectRatio() | Y | Y | Y | Y | Y | - | GTK4/Web: CSS aspect-ratio + object-fit; Win32: SetWindowPos |
 | .scaledToFit() | Y | Y | Y | Y | Y | - | Convenience for .aspectRatio(nil, contentMode: .fit) |
 | .scaledToFill() | Y | Y | Y | Y | Y | - | Convenience for .aspectRatio(nil, contentMode: .fill) |
