@@ -109,6 +109,59 @@ void d2d1_SolidColorBrush_Release(D2DBrush brush) {
     if (brush) AS_SOLID_BRUSH(brush)->Release();
 }
 
+// --- Gradient brushes ---
+
+static HRESULT createStops(ID2D1RenderTarget *target, const float *positions, const float *rgba,
+                           UINT32 count, ID2D1GradientStopCollection **ppStops) {
+    D2D1_GRADIENT_STOP stack[16];
+    D2D1_GRADIENT_STOP *stops = count <= 16 ? stack : new D2D1_GRADIENT_STOP[count];
+    for (UINT32 i = 0; i < count; i++) {
+        stops[i].position = positions[i];
+        stops[i].color = D2D1::ColorF(rgba[4 * i], rgba[4 * i + 1], rgba[4 * i + 2], rgba[4 * i + 3]);
+    }
+    HRESULT hr = target->CreateGradientStopCollection(stops, count, D2D1_GAMMA_2_2,
+                                                      D2D1_EXTEND_MODE_CLAMP, ppStops);
+    if (stops != stack) delete[] stops;
+    return hr;
+}
+
+HRESULT d2d1_RenderTarget_CreateLinearGradientBrush(
+    D2DRenderTarget target,
+    const float *positions, const float *rgba, UINT32 count,
+    float startX, float startY, float endX, float endY,
+    D2DBrush *ppBrush
+) {
+    ID2D1GradientStopCollection *stops = nullptr;
+    HRESULT hr = createStops(AS_TARGET(target), positions, rgba, count, &stops);
+    if (FAILED(hr)) return hr;
+    hr = AS_TARGET(target)->CreateLinearGradientBrush(
+        D2D1::LinearGradientBrushProperties(D2D1::Point2F(startX, startY), D2D1::Point2F(endX, endY)),
+        stops, reinterpret_cast<ID2D1LinearGradientBrush **>(ppBrush));
+    stops->Release();
+    return hr;
+}
+
+HRESULT d2d1_RenderTarget_CreateRadialGradientBrush(
+    D2DRenderTarget target,
+    const float *positions, const float *rgba, UINT32 count,
+    float centerX, float centerY, float radiusX, float radiusY,
+    D2DBrush *ppBrush
+) {
+    ID2D1GradientStopCollection *stops = nullptr;
+    HRESULT hr = createStops(AS_TARGET(target), positions, rgba, count, &stops);
+    if (FAILED(hr)) return hr;
+    hr = AS_TARGET(target)->CreateRadialGradientBrush(
+        D2D1::RadialGradientBrushProperties(D2D1::Point2F(centerX, centerY), D2D1::Point2F(0, 0),
+                                            radiusX, radiusY),
+        stops, reinterpret_cast<ID2D1RadialGradientBrush **>(ppBrush));
+    stops->Release();
+    return hr;
+}
+
+void d2d1_Brush_Release(D2DBrush brush) {
+    if (brush) AS_BRUSH(brush)->Release();
+}
+
 // --- Fill shapes ---
 
 void d2d1_RenderTarget_FillRectangle(

@@ -62,6 +62,23 @@ HRESULT d2d1_RenderTarget_CreateSolidColorBrush(
 void d2d1_SolidColorBrush_SetColor(D2DBrush brush, float r, float g, float b, float a);
 void d2d1_SolidColorBrush_Release(D2DBrush brush);
 
+// Gradient brushes. `count` stops: `positions[i]` (0...1) and
+// `rgba[4*i ..< 4*i+4]`. Colors before the first stop and after the last
+// take the end stops' colors (clamp). Release with d2d1_Brush_Release.
+HRESULT d2d1_RenderTarget_CreateLinearGradientBrush(
+    D2DRenderTarget target,
+    const float *positions, const float *rgba, UINT32 count,
+    float startX, float startY, float endX, float endY,
+    D2DBrush *ppBrush
+);
+HRESULT d2d1_RenderTarget_CreateRadialGradientBrush(
+    D2DRenderTarget target,
+    const float *positions, const float *rgba, UINT32 count,
+    float centerX, float centerY, float radiusX, float radiusY,
+    D2DBrush *ppBrush
+);
+void d2d1_Brush_Release(D2DBrush brush);
+
 // Fill shapes
 void d2d1_RenderTarget_FillRectangle(
     D2DRenderTarget target,

@@ -33,8 +33,8 @@ Last updated: 2026-12-04
 | List | Y | Y | Y | Y | Y | Y | Content-based; no selection yet. Takes the space offered (Web: #149). Lazy rows (built as they scroll into view, with `onAppear`/`onDisappear` per row): GTK and Win32 (#287; on Win32 a `Section` is one row, and rows inserted above the visible ones move them down: the scroll offset stays, as in SwiftUI); Web/Android build every row |
 | ScrollView | Y | Y | Y | Y | Y | Y | Axis OptionSet; Web: CSS overflow. Win32 scrolls along `.horizontal` too: a horizontal scroll bar, Shift+wheel and the tilt wheel (the plain wheel over a horizontal-only ScrollView), and the offset kept across rebuilds; it used to scroll vertically only. Web sizing, as in SwiftUI: expands along its scroll axes; across them it hugs narrow content and takes the offered space when its content expands (a LazyVStack/LazyVGrid, `.frame(maxWidth: .infinity)`) (#308). Web limit: with several children directly inside (e.g. a `ForEach` of `Color`) it still hugs, where SwiftUI fills. Win32 limit: eager content taller than 32,767 px is cut off past that point; lazy stacks, grids and `List` aren't limited (#292) |
 | ScrollViewReader | Y | Y | Y | Y | Y | - | ScrollViewProxy + .id() modifier (global ID registry); GTK: grab_focus auto-scroll; Win32: scrolls by a 32-bit position, and reaches a lazy stack or grid's rows not built yet by their `ForEach` element id (#287; an `.id(_:)` inside a row only while the row is built); Web: scrollIntoView |
-| LinearGradient | Y | Y | Y | ~ | Y | - | GTK4: CSS linear-gradient; Web: CSS, takes the space offered (#153); Win32: solid first-stop (D2D deferred) |
-| RadialGradient | Y | Y | Y | ~ | Y | - | GTK4: CSS radial-gradient; Web: CSS (radii ignored), takes the space offered (#153); Win32: solid first-stop |
+| LinearGradient | Y | Y | Y | Y | Y | - | GTK4: CSS linear-gradient; Web: CSS, takes the space offered (#153); Win32: D2D linear gradient brush, startPoint to endPoint of the bounds |
+| RadialGradient | Y | Y | Y | Y | Y | - | GTK4: CSS radial-gradient; Web: CSS (radii ignored), takes the space offered (#153); Win32: D2D radial gradient brush, stops from startRadius to endRadius |
 | AnyView | Y | Y | Y | Y | Y | Y | |
 | EmptyView | Y | Y | Y | Y | Y | Y | |
 | NavigationStack | Y | Y | Y | Y | Y | Y | GtkStack / Win32 HWND stack / DOM stack |
@@ -98,7 +98,7 @@ Last updated: 2026-12-04
 | .focused() | Y | Y | Y | Y | Y | Y | Focus changes from code and from the user (click, Tab, blur) reach the view on GTK4, Win32 and Web (#276); a rebuild keeps the focused field's state. After a rebuild, Win32 and GTK4 give the focus back to the control of the same view (each text field also gets its selection back), or to none when it's gone, as on macOS (#291); Web still matches by position. Web: DOM focus/blur |
 | .modifier() | Y | Y | Y | Y | Y | Y | Custom ViewModifier |
 | withAnimation() | Y | Y | Y | Y | Y | ~ | GTK4/Win32/Web: working; Android: partial |
-| .clipShape() | Y | Y | Y | Y | Y | Y | GTK: CSS border-radius + overflow; Win32: SetWindowRgn (path region fallback for custom shapes); Web: CSS clip-path. Custom shapes: GTK/Web rectangular fallback, Win32 sampled-path region |
+| .clipShape() | Y | Y | Y | Y | Y | Y | GTK: CSS border-radius + overflow; Win32: SetWindowRgn, made again on every resize (path region fallback for custom shapes); Web: CSS clip-path. Custom shapes: GTK/Web rectangular fallback, Win32 sampled-path region |
 | .clipped() | Y | Y | Y | Y | Y | - | GTK/Web: overflow hidden; Win32: CreateRectRgn |
 | .hidden() | Y | Y | Y | Y | Y | - | GTK: wrapper with opacity 0 + interaction disabled (layout preserved); Win32: ShowWindow(SW_HIDE) (layout preservation observed but not explicitly guaranteed); Web: visibility hidden + pointer-events none |
 | .blur() | Y | Y | Y | ~ | Y | - | GTK/Web: CSS filter blur; Win32: pass-through (known limitation) |
