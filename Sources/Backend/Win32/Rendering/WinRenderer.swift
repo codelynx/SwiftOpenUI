@@ -982,6 +982,35 @@ private let win32ShortcutCleanupProc: SUBCLASSPROC = { (hwnd, uMsg, wParam, lPar
     return DefSubclassProc(hwnd, uMsg, wParam, lParam)
 }
 
+// MARK: - onExitCommand Win32 extension
+
+extension OnExitCommandView: WinRenderable {
+    /// `.onExitCommand` is an Escape handler: an Escape shortcut in the
+    /// window's registry, which the message pump dispatches whichever
+    /// control has the focus (as GTK4 does). The innermost, most recent one
+    /// wins. It goes when its view's window does.
+    public func winCreateWidget(in context: RenderContext) -> HWND? {
+        let windowID = getCurrentEnvironment().windowID
+        let regID = KeyboardShortcutRegistry.shared.register(
+            KeyboardShortcut(.escape, modifiers: []),
+            windowID: windowID,
+            action: bindActionToCurrentEnvironment(action)
+        )
+        guard let hwnd = winRenderView(content, in: context) else {
+            KeyboardShortcutRegistry.shared.unregister(id: regID)
+            return nil
+        }
+        let cleanup = Win32ShortcutCleanup(registrationID: regID)
+        // Its own subclass ID: a button's `.keyboardShortcut` uses 98 on
+        // the same proc, and the content may be that button.
+        SetWindowSubclass(hwnd, win32ShortcutCleanupProc, onExitCommandSubclassID,
+                          DWORD_PTR(UInt(bitPattern: Unmanaged.passRetained(cleanup).toOpaque())))
+        return hwnd
+    }
+}
+
+private let onExitCommandSubclassID: UINT_PTR = 0x45534301 // "ESC"
+
 // MARK: - focusedValue Win32 extension
 
 extension FocusedValueView: WinRenderable {
