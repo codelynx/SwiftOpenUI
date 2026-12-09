@@ -1,6 +1,6 @@
 # Win32: virtualized lazy containers (#287)
 
-**Status: Phase 1 done** (`LazyVStack` in a vertical `ScrollView`, `feat/win32-lazy-vstack`). **Phase 2: `List` done** (`feat/win32-lazy-list`): a List renders as a `LazyVStack` that is its `ScrollView`'s whole content, so it runs in virtual mode; a `Section` is one row. `LazyVGrid` and phase 3 not started.
+**Status: Phase 1 done** (`LazyVStack` in a vertical `ScrollView`, `feat/win32-lazy-vstack`). **Phase 2: `List` done** (`feat/win32-lazy-list`): a List renders as a `LazyVStack` that is its `ScrollView`'s whole content, so it runs in virtual mode; a `Section` is one row. **`LazyVGrid` done** (`feat/win32-lazy-grid`): in a vertical `ScrollView` it is built a line of cells at a time, by the same stack state laying its items out in lines of the columns' tracks; elsewhere it builds every cell. Phase 3 not started.
 
 ## Problem
 
@@ -9,7 +9,7 @@ In SwiftUI, a lazy container builds a row only when it is about to scroll into v
 On Win32, every lazy container is eager:
 - `LazyVStack` and `LazyHStack` render as a plain `VStack` / `HStack` (`WinRenderer.swift`, `extension LazyVStack`: "Non-virtualized").
 - `List` renders as a `VStack` inside a `ScrollView`.
-- `LazyVGrid` / `LazyHGrid` build every cell.
+- `LazyVGrid` / `LazyHGrid` build every cell. (Before phase 2.)
 
 So every row's `onAppear` runs at launch, nothing disappears while scrolling, and a large list builds one window per view per row.
 

@@ -15,8 +15,10 @@ import SwiftOpenUI
 // WM_SIZE, and when that changes its height (its width, for a LazyHGrid) it
 // tells the layouts above it (winPropagateNaturalSize).
 //
-// Win32 grids aren't virtualized: every cell is built, each at its item's
-// path, so a cell keeps its @State across rebuilds.
+// A LazyVGrid in a vertical ScrollView is virtualized, a line of cells at a
+// time (Win32LazyStack.swift, #287). Elsewhere, and a LazyHGrid always,
+// every cell is built, each at its item's path, so a cell keeps its @State
+// across rebuilds.
 
 /// One track across a lazy grid: where it starts and how long it is, in px,
 /// and how its cells are aligned in it.
@@ -112,7 +114,7 @@ func win32GridTracks(_ items: [GridItem], available: Int32?, natural: Int32 = 0,
 
 /// Where a cell goes in its slot, along x and y: 0 at the start, 1 at the
 /// end.
-private func win32AlignmentFractions(_ alignment: Alignment) -> (x: Int32, y: Int32) {
+func win32AlignmentFractions(_ alignment: Alignment) -> (x: Int32, y: Int32) {
     switch alignment {
     case .topLeading: return (0, 0)
     case .top: return (1, 0)
