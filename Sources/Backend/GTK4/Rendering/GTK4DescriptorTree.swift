@@ -326,6 +326,10 @@ public struct GTK4DescriptorNode: Equatable {
     /// For a leaf without a description: everything it shows, as a value, if
     /// known (`Image`). Without one, the leaf may show anything.
     var leafValue: String?
+    /// The child's path below its container (RFC #37): `.element(id)` for a
+    /// `ForEach` row, `.branch` for a conditional's. Part of the node's
+    /// identity, so a reorder isn't taken for an in-place update (#330).
+    public var elementPath: ViewPath?
 
     public init(kind: GTK4DescriptorKind,
                 typeName: String,
@@ -359,9 +363,14 @@ private func gtkKindIsFullyDescribed(_ kind: GTK4DescriptorKind) -> Bool {
 /// Structural identity by position. Keyed identity is a later step.
 public struct GTK4DescriptorIdentity: Equatable, Hashable {
     public let path: [Int]
+    /// Each node's element path below its container along `path`, where
+    /// known (#330): rows of a reordered `ForEach` keep their index path but
+    /// not this, so they aren't reused in place for one another.
+    public let elements: [ViewPath?]
 
-    public init(path: [Int]) {
+    public init(path: [Int], elements: [ViewPath?] = []) {
         self.path = path
+        self.elements = elements
     }
 }
 
@@ -626,7 +635,7 @@ public func gtkDescribeView<V: View>(_ view: V) -> GTK4DescriptorNode {
         var node = GTK4DescriptorNode(
             kind: .composite,
             typeName: String(describing: type(of: view)),
-            children: identifiedChildren(of: view).map { gtkDescribeAnyView($0.view) }
+            children: gtkDescribeElements(identifiedChildren(of: view))
         )
         node.isComplete = node.children.allSatisfy(\.isComplete)
         return node
@@ -634,11 +643,11 @@ public func gtkDescribeView<V: View>(_ view: V) -> GTK4DescriptorNode {
     if let describable = view as? GTKDescribable {
         return describable.gtkDescribeNode()
     }
-    if let multi = view as? MultiChildView {
+    if view is MultiChildView {
         var node = GTK4DescriptorNode(
             kind: .composite,
             typeName: String(describing: type(of: view)),
-            children: gtkDescribeChildren(multi)
+            children: gtkDescribeChildren(of: view)
         )
         // A plain child list, unlike GridRow or Form, has no properties.
         node.isComplete = view is any TransparentMultiChildView
@@ -705,16 +714,30 @@ public func gtkDescribeAnyView(_ view: any View) -> GTK4DescriptorNode {
 // MARK: - Identify
 
 public func gtkIdentifyDescriptorTree(_ descriptor: GTK4DescriptorNode) -> GTK4IdentifiedDescriptorNode {
-    gtkIdentifyNode(descriptor, path: [])
+    gtkIdentifyNode(descriptor, path: [], elements: [])
+}
+
+/// The descriptors of `elements`, each with its element path (#330).
+func gtkDescribeElements(_ elements: [(path: ViewPath, view: any View)]) -> [GTK4DescriptorNode] {
+    elements.map { element in
+        var node = gtkDescribeAnyView(element.view)
+        node.elementPath = element.path
+        return node
+    }
 }
 
 private func gtkIdentifyNode(_ descriptor: GTK4DescriptorNode,
-                              path: [Int]) -> GTK4IdentifiedDescriptorNode {
+                              path: [Int],
+                              elements: [ViewPath?]) -> GTK4IdentifiedDescriptorNode {
     GTK4IdentifiedDescriptorNode(
-        identity: GTK4DescriptorIdentity(path: path),
+        identity: GTK4DescriptorIdentity(path: path, elements: elements),
         descriptor: descriptor,
         children: descriptor.children.enumerated().map { index, child in
-            gtkIdentifyNode(child, path: path + [index])
+            // Without any element path on the way, the identity is the
+            // index path alone, as before #330.
+            let childElements = elements + [child.elementPath]
+            return gtkIdentifyNode(child, path: path + [index],
+                                   elements: childElements.allSatisfy { $0 == nil } ? [] : childElements)
         }
     )
 }

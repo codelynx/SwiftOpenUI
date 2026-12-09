@@ -93,7 +93,13 @@ public func gtkRenderView<V: View>(_ view: V) -> OpaquePointer {
 
     // Primitive views with known GTK rendering
     if let renderable = view as? GTKRenderable {
-        return renderable.gtkCreateWidget()
+        let widget = renderable.gtkCreateWidget()
+        // A focusable control is keyed by its identity, for focus and
+        // selection restore across rebuilds (#291).
+        if view is GTKKeyedInput {
+            gtkKeyInput(widgetFromOpaque(widget), V.self)
+        }
+        return widget
     }
 
     // MultiChildView (TupleView4-12, Group, ForEach, etc.) — render children
@@ -153,23 +159,24 @@ public func gtkRenderChildren<V: View>(_ view: V) -> [OpaquePointer] {
 /// elements (#5), a loose GridRow as its cells (#261).
 private func gtkDescribeStackChildren(_ content: any View) -> [GTK4DescriptorNode] {
     if isDistributedList(content) {
-        return identifiedChildren(of: content).map { gtkDescribeAnyView($0.view) }
+        return gtkDescribeElements(identifiedChildren(of: content))
     }
-    if let multi = content as? MultiChildView {
-        return gtkDescribeChildren(multi)
+    if content is MultiChildView {
+        return gtkDescribeChildren(of: content)
     }
     return [gtkDescribeAnyView(content)]
 }
 
 /// A multi-child view's children's descriptors, a loose GridRow as its
-/// cells, as gtkRenderChildren renders them (#261).
-func gtkDescribeChildren(_ multi: MultiChildView) -> [GTK4DescriptorNode] {
-    multi.children.flatMap { child -> [GTK4DescriptorNode] in
-        if isGridRow(child), let cells = stackElements(of: child) {
-            return cells.map { gtkDescribeAnyView($0.view) }
+/// cells, as gtkRenderChildren renders them (#261), each with the path it
+/// renders at (#330).
+func gtkDescribeChildren(of view: any View) -> [GTK4DescriptorNode] {
+    gtkDescribeElements(identifiedChildren(of: view).flatMap { child -> [(path: ViewPath, view: any View)] in
+        if isGridRow(child.view), let cells = stackElements(of: child.view) {
+            return cells.map { (child.path + $0.path, $0.view) }
         }
-        return [gtkDescribeAnyView(child)]
-    }
+        return [child]
+    })
 }
 
 /// Render an existential (any View).
@@ -7131,6 +7138,7 @@ extension SearchableView: GTKRenderable, GTKDescribable {
         let boxPtr = boxPointer(box)
 
         let entry = gtk_swift_search_entry_new()!
+        gtkKeyInput(entry, Self.self)
         if !prompt.isEmpty {
             g_object_set_property_string(entry, "placeholder-text", prompt)
         }
