@@ -158,6 +158,55 @@ private struct ParentOfChild: View {
     }
 }
 
+
+// MARK: - Other controls (phase 1b)
+
+private final class ControlProbe {
+    var clicked: [Int] = []
+    var order: Binding<[Int]>?
+    var showFirst: Binding<Bool>?
+}
+
+/// Buttons with one label: only their identity tells them apart.
+private struct SameLabelButtons: View {
+    let probe: ControlProbe
+    @State var order = [1, 2, 3]
+    var body: some View {
+        let _ = { probe.order = $order }()
+        VStack {
+            ForEach(order, id: \.self) { id in
+                Button("Go") { probe.clicked.append(id) }
+            }
+        }
+    }
+}
+
+private struct Sliders: View {
+    let probe: ControlProbe
+    @State var showFirst = true
+    var body: some View {
+        let _ = { probe.showFirst = $showFirst }()
+        VStack {
+            if showFirst { Slider(value: .constant(0.1), in: 0...1) }
+            Slider(value: .constant(0.2), in: 0...1)
+            Slider(value: .constant(0.3), in: 0...1)
+        }
+    }
+}
+
+private struct Steppers: View {
+    let probe: ControlProbe
+    @State var showFirst = true
+    var body: some View {
+        let _ = { probe.showFirst = $showFirst }()
+        VStack {
+            if showFirst { Stepper("s1", value: .constant(1)) }
+            Stepper("s2", value: .constant(2))
+            Stepper("s3", value: .constant(3))
+        }
+    }
+}
+
 final class Win32FocusByIdentityTests: XCTestCase {
     override func tearDown() {
         if let parent = testWindow {
@@ -261,5 +310,79 @@ final class Win32FocusByIdentityTests: XCTestCase {
         XCTAssertNil(win32InputKey(of: looseEdit))
         let root = try show(Fields(probe: Probe(), showFirst: false))
         XCTAssertNotNil(win32InputKey(of: try field("bee", in: root)))
+    }
+
+    // MARK: Other controls (phase 1b)
+
+    private func controls(_ name: String, in root: HWND) -> [HWND] {
+        descendants(of: root).filter { className(of: $0) == name }
+    }
+
+    /// Same-label buttons, the one above the focused one removed: the focus
+    /// stays on the button's view (the label match gave it to the button
+    /// now at its old position). A reorder alone takes the narrow path,
+    /// which keeps the windows in their slots, so it isn't tested here.
+    func testRemovingASameLabelButtonAboveKeepsFocus() throws {
+        let probe = ControlProbe()
+        let root = try show(SameLabelButtons(probe: probe))
+        let buttons = descendants(of: root).filter { winButtonLabelText($0) == "Go" }
+        XCTAssertEqual(buttons.count, 3)
+        SetFocus(buttons[1])
+        set(probe.order, [2, 3])
+        XCTAssertFalse(IsWindow(buttons[1]), "the narrow path kept the windows")
+        let focused = try XCTUnwrap(GetFocus())
+        XCTAssertEqual(winButtonLabelText(focused), "Go")
+        winCurrentButtonAction(focused)?()
+        XCTAssertEqual(probe.clicked, [2], "the focus moved to another button")
+    }
+
+    /// The focused button removed: no button gets the focus.
+    func testRemovingTheFocusedButtonFocusesNoButton() throws {
+        let probe = ControlProbe()
+        let root = try show(SameLabelButtons(probe: probe))
+        let buttons = descendants(of: root).filter { winButtonLabelText($0) == "Go" }
+        SetFocus(buttons[1])
+        set(probe.order, [1, 3])
+        let focused = GetFocus()
+        XCTAssertFalse(focused.map { winButtonLabelText($0) == "Go" } ?? false, "a button took the focus")
+    }
+
+    /// A slider above removed: the focus stays on the same slider.
+    func testRemovingASliderAboveKeepsFocus() throws {
+        let probe = ControlProbe()
+        let root = try show(Sliders(probe: probe))
+        let sliders = descendants(of: root).filter { winSliderValue($0) != nil }
+        XCTAssertEqual(sliders.count, 3)
+        SetFocus(sliders[1])
+        set(probe.showFirst, false)
+        let focused = try XCTUnwrap(GetFocus())
+        XCTAssertEqual(try XCTUnwrap(winSliderValue(focused)), 0.2, accuracy: 0.001)
+    }
+
+    /// A stepper's own button keeps the focus when a stepper above goes.
+    func testRemovingAStepperAboveKeepsFocusInTheStepper() throws {
+        let probe = ControlProbe()
+        let root = try show(Steppers(probe: probe))
+        func stepper(of hwnd: HWND) -> String? {
+            var current: HWND? = hwnd
+            while let c = current, c != root {
+                if let label = descendants(of: c).map(windowText).first(where: { $0.hasPrefix("s") }) {
+                    return label
+                }
+                current = GetParent(c)
+            }
+            return nil
+        }
+        let s2Buttons = descendants(of: root).filter {
+            className(of: $0) == "Button" && stepper(of: $0)?.hasPrefix("s2") == true
+        }
+        let plus = try XCTUnwrap(s2Buttons.last)
+        let plusText = windowText(of: plus)
+        SetFocus(plus)
+        set(probe.showFirst, false)
+        let focused = try XCTUnwrap(GetFocus())
+        XCTAssertEqual(className(of: focused), "Button")
+        XCTAssertEqual(stepper(of: focused).map { String($0.prefix(2)) }, "s2")
+        XCTAssertEqual(windowText(of: focused), plusText)
     }
 }
