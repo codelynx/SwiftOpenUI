@@ -1,6 +1,6 @@
 # Win32: virtualized lazy containers (#287)
 
-**Status: Phase 1 done** (`LazyVStack` in a vertical `ScrollView`, `feat/win32-lazy-vstack`). **Phase 2: `List` done** (`feat/win32-lazy-list`): a List renders as a `LazyVStack` that is its `ScrollView`'s whole content, so it runs in virtual mode; a `Section` is one row. **`LazyVGrid` done** (`feat/win32-lazy-grid`): in a vertical `ScrollView` it is built a line of cells at a time, by the same stack state laying its items out in lines of the columns' tracks; elsewhere it builds every cell. **Phase 3: `scrollTo` into unbuilt rows done** (`feat/win32-lazy-scrollto`): `scrollTo` with a `ForEach` element's id finds the row in a lazy stack or grid under the reader, built or not, scrolls to its estimated offset, and corrects the position as rows are built and measured. An `.id(_:)` inside a row is found only while the row is built. Row updates across parent rebuilds: designed ("Phase 3b" below); its first change, a cached offset table, done; steps 1–2, keeping the container and the rows that render the same, done (`feat/win32-lazy-keep-rows`); step 3, focus around kept rows, done (`feat/win32-lazy-keep-focus`); step 4 not started.
+**Status: Phase 1 done** (`LazyVStack` in a vertical `ScrollView`, `feat/win32-lazy-vstack`). **Phase 2: `List` done** (`feat/win32-lazy-list`): a List renders as a `LazyVStack` that is its `ScrollView`'s whole content, so it runs in virtual mode; a `Section` is one row. **`LazyVGrid` done** (`feat/win32-lazy-grid`): in a vertical `ScrollView` it is built a line of cells at a time, by the same stack state laying its items out in lines of the columns' tracks; elsewhere it builds every cell. **Phase 3: `scrollTo` into unbuilt rows done** (`feat/win32-lazy-scrollto`): `scrollTo` with a `ForEach` element's id finds the row in a lazy stack or grid under the reader, built or not, scrolls to its estimated offset, and corrects the position as rows are built and measured. An `.id(_:)` inside a row is found only while the row is built. Row updates across parent rebuilds: designed ("Phase 3b" below); its first change, a cached offset table, done; steps 1–2, keeping the container and the rows that render the same, done (`feat/win32-lazy-keep-rows`); step 3, focus around kept rows, done (`feat/win32-lazy-keep-focus`); step 4, keeping the visible rows in place on data changes above them, done (`feat/win32-lazy-anchor-inserts`).
 
 ## Problem
 
@@ -183,7 +183,18 @@ Limits:
 - A closure in the environment prints as `(Function)`, so a change to it alone doesn't rebuild a kept row. A view with its own host has the same limit under the narrow path.
 - A class inside an environment value (not an environment object) is compared by type only.
 - A row with a view the descriptors don't capture is always rebuilt. That includes `onAppear`, gestures, buttons and sliders: correct, only slower.
-- Not done yet: step 4's anchoring. Inserting above the viewport keeps the scroll offset, so the visible rows move down.
+
+### Step 4: done
+`feat/win32-lazy-anchor-inserts`. Measured on SwiftUI first: macOS 27.2.1, Xcode 27.2; the Mac agent's report is in `swiftopenui-share/68-swiftui-scroll-insert/`.
+- A `ScrollView` + `LazyVStack` keeps its visible rows in place when items are inserted or removed above them: 0 pt shift, the same with `defaultScrollAnchor` or `scrollPosition(id:)`.
+- A `List` keeps its scroll offset instead, so its rows move down when rows are inserted above.
+- Changes below the visible rows move nothing.
+
+Win32 now matches:
+- When parked, a stack records its built rows from the top of the visible area down (`recordAnchors`). On adoption, the first of them still in the data gives the shift: its new offset less its old one.
+- A recreated scroll view (the usual case) adds the shift to the offset it restores, in the same rebuild, so no frame shows the old position. It also saves that offset, so the next rebuild starts from it. A scroll view that stayed (the stack is in a child's body) scrolls by the shift directly.
+- A `List` (`win32RenderingListStack`) keeps its offset, its rows moving by the inserted rows' height. Not measured on SwiftUI: inserting while scrolled to the very top. Win32 keeps the top row in place there too.
+- Fixed with it: a host whose body is a lazy stack itself parked it and then destroyed it as its old child (#322). It is no longer destroyed.
 
 ### Step 3: done
 `feat/win32-lazy-keep-focus`. A focused field in a kept row already kept its window, focus and selection when its index among the host's controls stayed the same. A row inserted above it shifted the index, and `restoreFocus` moved the focus to the control now at the old index.

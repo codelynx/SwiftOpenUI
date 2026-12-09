@@ -43,6 +43,10 @@ import Foundation
 // describes the same as when it was built, in the same environment; a row
 // whose path left the data goes; any other row is rebuilt in place, as a
 // pass of its lifecycle (its state kept, nothing appears or disappears).
+// As in SwiftUI, a LazyVStack or LazyVGrid keeps its visible rows where they
+// are on screen when items are inserted or removed above them: the scroll
+// offset moves by as much as they did. A List keeps the offset instead, as
+// SwiftUI's does, so its rows move.
 
 // MARK: - Pass lifecycle
 
@@ -347,6 +351,15 @@ final class Win32LazyStackState: Win32ViewportObserver {
     private var isDestroyed = false
     private var isUpdating = false
     private var needsUpdate = false
+    /// Keeps its visible rows in place when the data changes above them
+    /// (a LazyVStack's or LazyVGrid's); false for a List's, which keeps its
+    /// scroll offset.
+    fileprivate var keepsVisibleRows = true
+    /// Recorded when parked: the built rows from the top of the visible
+    /// area down, by path, at their content y then; and the scroll view
+    /// they were in.
+    private var anchors: [(path: ViewPath, y: Int32)] = []
+    private var anchorScrollView: HWND?
     private var trimScheduled = false
 
     /// Its rows' width (a grid's: its natural columns'), and the height of
@@ -762,6 +775,35 @@ final class Win32LazyStackState: Win32ViewportObserver {
 
     // MARK: Adoption (#287 phase 3b)
 
+    /// Record where the visible rows are, before the stack is parked and
+    /// its scroll view goes: adoption keeps the first of them still in the
+    /// data in the same place on screen.
+    fileprivate func recordAnchors() {
+        anchors = []
+        anchorScrollView = scrollView
+        guard keepsVisibleRows, let visible = visibleRange() else { return }
+        let ys = offsets()
+        let perLine = self.perLine
+        for index in built.keys.sorted() {
+            let line = index / perLine
+            guard line < ys.count - 1, ys[line + 1] > visible.top else { continue }
+            anchors.append((paths[index], ys[line]))
+        }
+    }
+
+    /// How far the recorded rows moved in the new data: the first one
+    /// still built, its new offset less its old one.
+    private func anchorShift(_ ys: [Int32]) -> Int32 {
+        defer { anchors = [] }
+        let perLine = self.perLine
+        for anchor in anchors {
+            guard let index = built.first(where: { $0.value.path == anchor.path })?.key,
+                  index / perLine < ys.count - 1 else { continue }
+            return ys[index / perLine] - anchor.y
+        }
+        return 0
+    }
+
     /// Whether this stack lays its items out as `lines` would: a stack
     /// adopts a stack, a grid a grid.
     fileprivate func canAdopt(_ lines: Win32LazyLines) -> Bool {
@@ -843,6 +885,19 @@ final class Win32LazyStackState: Win32ViewportObserver {
         SetWindowPos(hwnd, nil, 0, 0, naturalSize.width, totalHeight,
                      UINT(SWP_NOZORDER | SWP_NOMOVE | SWP_NOACTIVATE))
         layoutRows(ys)
+        // Keep the visible rows in place: scroll by as much as they moved.
+        // A new scroll view (the usual case) applies it with the offset it
+        // restores; one that stayed (the stack is in a child host's body)
+        // scrolls now.
+        let shift = anchorShift(ys)
+        if shift != 0 {
+            if scrollView == anchorScrollView {
+                winScrollViewShiftOffset(scrollView, by: shift)
+            } else {
+                scrollState.anchorShift += shift
+            }
+        }
+        anchorScrollView = nil
         isCreating = false
     }
 
@@ -998,6 +1053,27 @@ func winLazyStackRow(withID id: AnyHashable, under root: HWND) -> (Win32LazyStac
     return nil
 }
 
+// MARK: - List marker
+
+/// Set by a List around rendering its lazy stack: that stack keeps its
+/// scroll offset when the data changes above the visible rows, as SwiftUI's
+/// List does, instead of keeping the rows in place. Render thread only.
+private var win32ListStackPending = false
+
+/// Render `body` (a List's ScrollView and lazy stack) with the marker set.
+func win32RenderingListStack<R>(_ body: () -> R) -> R {
+    win32ListStackPending = true
+    defer { win32ListStackPending = false }
+    return body()
+}
+
+/// Whether the lazy stack being created is a List's; clears the marker, so
+/// stacks inside its rows aren't.
+private func win32TakeListStackMarker() -> Bool {
+    defer { win32ListStackPending = false }
+    return win32ListStackPending
+}
+
 // MARK: - Parking across a host's full rebuild (#287 phase 3b)
 
 /// Stacks set aside by a host's full rebuild, by their rows: the render
@@ -1025,6 +1101,7 @@ func win32ParkLazyStacks(under root: HWND, hInstance: HINSTANCE) -> [HWND] {
     while let window = pending.popLast() {
         if let lazy = winLazyStackState(of: window) {
             if !lazy.ownsRows, let parking = win32ParkingParent(hInstance: hInstance) {
+                lazy.recordAnchors()
                 // No viewport updates until it's adopted (SetParent moves it).
                 lazy.isCreating = true
                 SetParent(window, parking)
@@ -1103,6 +1180,7 @@ private func winCreateVirtualizedLines<Data, Content: View>(
     }
     let describeRow: (Int) -> [String]? = { index in win32RowSignature(contentBuilder(items[index])) }
     let spacingPx = px(Double(resolveStackSpacing(spacing)), for: context.parent)
+    let keepsVisibleRows = !win32TakeListStackMarker()
 
     // The stack a full rebuild of the host set aside for these rows: adopt
     // it, keeping the rows that render the same (#287 phase 3b).
@@ -1135,6 +1213,7 @@ private func winCreateVirtualizedLines<Data, Content: View>(
         context: Win32DeferredRenderContext(), scrollView: scrollView,
         lines: lines, spacing: spacingPx
     )
+    state.keepsVisibleRows = keepsVisibleRows
     let statePtr = Unmanaged.passRetained(state).toOpaque()
     SetWindowSubclass(hwnd, lazyStackProc, lazyStackSubclassID, DWORD_PTR(UInt(bitPattern: statePtr)))
     state.scrollState = scrollState
