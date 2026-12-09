@@ -1,6 +1,8 @@
 # Proposal: Text wrapping on Win32 (#342)
 
-> **Status: Proposed (2026-12-09).** Win32 only. No core API change.
+> **Status: Phase 1 implemented (2026-12-09).** Win32 only. No core API change.
+>
+> Phase 1 has no "contains wrapping text" flag yet: containers always ask their children, and a text label answers at once when it gets its natural width. The full Windows suite ran in about the same time; the flag can follow if a large tree shows the cost.
 
 ## Problem
 
