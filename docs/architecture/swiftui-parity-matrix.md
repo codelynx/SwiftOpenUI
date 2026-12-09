@@ -133,7 +133,7 @@ Last updated: 2026-12-04
 | .id() | Y | Y | Y | Y | Y | - | Global ID registry for ScrollViewReader |
 | .tag() | Y | Y | Y | Y | Y | - | Thread-local tag propagation for selection controls |
 | .onSubmit() | Y | Y | Y | Y | Y | - | Environment-based SubmitAction. GTK4: activate signal; Win32: VK_RETURN subclass; Web: keydown Enter. TextField + SecureField wired, TextEditor excluded |
-| .onExitCommand() | Y | Y | Y | ~ | ~ | ~ | GTK4: Escape via the window KeyboardShortcutRegistry; Win32/Web/Android: body pass-through (deferred) |
+| .onExitCommand() | Y | Y | Y | Y | ~ | ~ | GTK4/Win32: Escape via the window KeyboardShortcutRegistry (Win32: dispatched at the message pump, whichever control has focus; innermost wins); Web/Android: body pass-through (deferred) |
 | .accessibilityLabel() | Y | Y | Y | ~ | ~ | ~ | GTK4: GTK_ACCESSIBLE_PROPERTY_LABEL (a value change forces a rebuild via the `.widgetProperty` descriptor); Win32/Web/Android: body pass-through (deferred) |
 | .accessibilityIdentifier() | Y | Y | ~ | ~ | ~ | ~ | Pass-through on every backend; no automation-id wiring yet |
 | .bold() | Y | Y | Y | Y | Y | - | GTK4/Web: CSS font-weight bold; Win32: LOGFONTW FW_BOLD |
