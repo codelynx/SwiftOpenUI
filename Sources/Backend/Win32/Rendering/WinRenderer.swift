@@ -4317,10 +4317,16 @@ extension ScrollView: WinRenderable {
            let identity = lifecycle.recorder.record(Self.self) {
             keptOffset = (lifecycle.restorable, identity)
         }
+        // The horizontal offset, kept the same way under its own identity.
+        var keptOffsetX: (store: RestorableStateStore, identity: ViewIdentity)?
+        if axes.contains(.horizontal), let lifecycle = win32CurrentPassLifecycle(),
+           let identity = lifecycle.recorder.record(Win32ScrollOffsetXMarker.self) {
+            keptOffsetX = (lifecycle.restorable, identity)
+        }
 
-        // Vertical scrolling only — horizontal scroll is not yet implemented.
         var style = DWORD(WS_CHILD | WS_VISIBLE | WS_CLIPCHILDREN)
         if axes.contains(.vertical) { style |= DWORD(WS_VSCROLL) }
+        if axes.contains(.horizontal) { style |= DWORD(WS_HSCROLL) }
 
         let container = CreateWindowExW(
             0, scrollViewClassName, nil,
@@ -4331,7 +4337,8 @@ extension ScrollView: WinRenderable {
 
         // The state exists before the content is rendered, so a lazy stack
         // in the content can register for viewport updates (#287).
-        let scrollState = ScrollViewState(scrollsHorizontally: axes.contains(.horizontal))
+        let scrollState = ScrollViewState(scrollsHorizontally: axes.contains(.horizontal),
+                                          scrollsVertically: axes.contains(.vertical))
         let statePtr = Unmanaged.passRetained(scrollState).toOpaque()
         win32_SetWindowLongPtrW(container, GWLP_USERDATA, LONG_PTR(Int(bitPattern: statePtr)))
 
@@ -4360,7 +4367,12 @@ extension ScrollView: WinRenderable {
         }
 
         // Set container natural size (clamped for layout)
-        let displayH = min(contentH, px(200, for: context.parent))  // max visible height (200pt) before scrolling
+        // A vertical ScrollView shows at most 200pt before scrolling. A
+        // horizontal-only one is as tall as its content, plus room for its
+        // scroll bar, which would otherwise cover the content's bottom.
+        let displayH = axes.contains(.vertical)
+            ? min(contentH, px(200, for: context.parent))
+            : contentH + GetSystemMetricsForDpi(SM_CYHSCROLL, win32_GetDpiForWindow(context.parent))
         SetWindowPos(container, nil, 0, 0, contentW, displayH, UINT(SWP_NOZORDER | SWP_NOMOVE))
 
         scrollState.child = child
@@ -4374,6 +4386,14 @@ extension ScrollView: WinRenderable {
             // Called only from this window's own WM_VSCROLL, so it's alive.
             scrollState.onUserScroll = { y in
                 store.set(Double(y) / dpiScaleFactor(for: container), for: identity)
+            }
+        }
+        if let (store, identity) = keptOffsetX {
+            if let points = store.value(Double.self, for: identity), points > 0 {
+                scrollState.requestedX = px(points, for: container)
+            }
+            scrollState.onUserScrollX = { x in
+                store.set(Double(x) / dpiScaleFactor(for: container), for: identity)
             }
         }
         // A lazy stack adopted in the content keeps its visible rows in
@@ -4393,7 +4413,7 @@ extension ScrollView: WinRenderable {
         // Set initial scroll range
         updateScrollRange(container, state: scrollState)
         // Apply a kept offset now, in case layout never resizes the window.
-        if scrollState.requestedY != nil {
+        if scrollState.requestedY != nil || scrollState.requestedX != nil {
             SendMessageW(container, UINT(WM_SIZE), 0, 0)
         }
 
@@ -4404,7 +4424,7 @@ extension ScrollView: WinRenderable {
         GetWindowRect(container, &windowRect)
         GetClientRect(container, &clientRect)
         let scrollbarW = (windowRect.right - windowRect.left) - (clientRect.right - clientRect.left)
-        if scrollbarW > 0 {
+        if scrollbarW > 0, axes.contains(.vertical) {
             SetWindowPos(container, nil, 0, 0, contentW + scrollbarW, displayH, UINT(SWP_NOZORDER | SWP_NOMOVE))
         }
 
@@ -4417,6 +4437,9 @@ extension ScrollView: WinRenderable {
         return container
     }
 }
+
+/// The type a horizontal ScrollView keeps its horizontal offset under.
+enum Win32ScrollOffsetXMarker {}
 
 /// A view a vertical `ScrollView` can show in virtual mode when it is the
 /// whole content (#287): a `LazyVStack` or a `LazyVGrid`.
@@ -4444,7 +4467,15 @@ final class ScrollViewState {
     /// Along a scrolling axis the content keeps its own size, at the leading
     /// edge; otherwise it fills the visible width.
     let scrollsHorizontally: Bool
+    /// False for a horizontal-only ScrollView: it never scrolls vertically.
+    let scrollsVertically: Bool
     var scrollY: Int32 = 0
+    /// The horizontal offset, when it scrolls horizontally.
+    var scrollX: Int32 = 0
+    /// A horizontal offset to restore, as `requestedY`.
+    var requestedX: Int32?
+    /// Called with the new horizontal offset when the user scrolls.
+    var onUserScrollX: ((Int32) -> Void)?
     /// An offset to restore (#220): applied, clamped to the content, on
     /// every resize until the user scrolls, so an early small layout
     /// doesn't cut it short.
@@ -4465,8 +4496,9 @@ final class ScrollViewState {
     var anchorShift: Int32 = 0
     var isVirtual: Bool { virtualContent != nil }
 
-    init(scrollsHorizontally: Bool) {
+    init(scrollsHorizontally: Bool, scrollsVertically: Bool = true) {
         self.scrollsHorizontally = scrollsHorizontally
+        self.scrollsVertically = scrollsVertically
     }
 
     func addViewportObserver(_ observer: Win32ViewportObserver) {
@@ -4540,7 +4572,7 @@ func winScrollViewScroll(_ hwnd: HWND, state: ScrollViewState, to y: Int32, noti
     state.scrollY = newPos
     state.onUserScroll?(newPos)
     if !state.isVirtual {
-        SetWindowPos(child, nil, 0, -newPos, 0, 0, UINT(SWP_NOZORDER | SWP_NOSIZE | SWP_NOACTIVATE))
+        SetWindowPos(child, nil, -state.scrollX, -newPos, 0, 0, UINT(SWP_NOZORDER | SWP_NOSIZE | SWP_NOACTIVATE))
     }
     var si = SCROLLINFO()
     si.cbSize = UINT(MemoryLayout<SCROLLINFO>.size)
@@ -4555,13 +4587,49 @@ private func updateScrollRange(_ hwnd: HWND, state: ScrollViewState) {
     GetClientRect(hwnd, &rect)
     let visibleH = rect.bottom - rect.top
 
+    // Only the axes it scrolls on: setting a range on the other would add
+    // a scroll bar the window doesn't have.
+    if state.scrollsVertically {
+        var si = SCROLLINFO()
+        si.cbSize = UINT(MemoryLayout<SCROLLINFO>.size)
+        si.fMask = UINT(SIF_RANGE | SIF_PAGE)
+        si.nMin = 0
+        si.nMax = state.contentHeight - 1
+        si.nPage = UINT(visibleH)
+        SetScrollInfo(hwnd, INT(SB_VERT), &si, true)
+    }
+    if state.scrollsHorizontally {
+        var si = SCROLLINFO()
+        si.cbSize = UINT(MemoryLayout<SCROLLINFO>.size)
+        si.fMask = UINT(SIF_RANGE | SIF_PAGE)
+        si.nMin = 0
+        si.nMax = state.contentWidth - 1
+        si.nPage = UINT(rect.right - rect.left)
+        SetScrollInfo(hwnd, INT(SB_HORZ), &si, true)
+    }
+}
+
+/// Scroll a ScrollView horizontally to `x` pixels of its content, clamped:
+/// move the content, update the scroll bar and the kept offset.
+func winScrollViewScrollX(_ hwnd: HWND, state: ScrollViewState, to x: Int32) {
+    guard state.scrollsHorizontally, let child = state.child else { return }
+    var rect = RECT()
+    GetClientRect(hwnd, &rect)
+    let maxScroll = max(0, state.contentWidth - (rect.right - rect.left))
+    let newPos = min(max(x, 0), maxScroll)
+    state.requestedX = nil
+    guard newPos != state.scrollX else { return }
+    state.scrollX = newPos
+    state.onUserScrollX?(newPos)
+    if !state.isVirtual {
+        SetWindowPos(child, nil, -newPos, -state.scrollY, 0, 0, UINT(SWP_NOZORDER | SWP_NOSIZE | SWP_NOACTIVATE))
+    }
     var si = SCROLLINFO()
     si.cbSize = UINT(MemoryLayout<SCROLLINFO>.size)
-    si.fMask = UINT(SIF_RANGE | SIF_PAGE)
-    si.nMin = 0
-    si.nMax = state.contentHeight - 1
-    si.nPage = UINT(visibleH)
-    SetScrollInfo(hwnd, INT(SB_VERT), &si, true)
+    si.fMask = UINT(SIF_POS)
+    si.nPos = newPos
+    SetScrollInfo(hwnd, INT(SB_HORZ), &si, true)
+    state.notifyViewport()
 }
 
 private let scrollViewClassName: UnsafePointer<WCHAR> = {
@@ -4605,7 +4673,8 @@ private let scrollViewWndProc: WNDPROC = { (hwnd, uMsg, wParam, lParam) in
             // unless the view also scrolls horizontally, where it keeps its
             // natural width at the leading edge, as in SwiftUI.
             let childW = state.scrollsHorizontally ? state.contentWidth : visibleW
-            let maxScroll = max(0, state.contentHeight - (rect.bottom - rect.top))
+            let maxScroll = state.scrollsVertically
+                ? max(0, state.contentHeight - (rect.bottom - rect.top)) : 0
             var setPosition = state.requestedY != nil
             if let requested = state.requestedY {
                 state.scrollY = min(max(requested, 0), maxScroll)
@@ -4614,14 +4683,30 @@ private let scrollViewWndProc: WNDPROC = { (hwnd, uMsg, wParam, lParam) in
                 state.scrollY = maxScroll
                 setPosition = true
             }
+            // The horizontal offset, the same way.
+            let maxScrollX = state.scrollsHorizontally ? max(0, state.contentWidth - visibleW) : 0
+            var setPositionX = state.requestedX != nil
+            if let requested = state.requestedX {
+                state.scrollX = min(max(requested, 0), maxScrollX)
+            } else if state.scrollX > maxScrollX {
+                state.scrollX = maxScrollX
+                setPositionX = true
+            }
             if state.isVirtual {
                 // The stack fills the visible area and places its rows
                 // relative to `scrollY` itself.
                 SetWindowPos(child, nil, 0, 0, visibleW, rect.bottom - rect.top, UINT(SWP_NOZORDER))
             } else {
-                SetWindowPos(child, nil, 0, -state.scrollY, childW, state.contentHeight, UINT(SWP_NOZORDER))
+                SetWindowPos(child, nil, -state.scrollX, -state.scrollY, childW, state.contentHeight, UINT(SWP_NOZORDER))
             }
             updateScrollRange(hwnd!, state: state)
+            if setPositionX {
+                var si = SCROLLINFO()
+                si.cbSize = UINT(MemoryLayout<SCROLLINFO>.size)
+                si.fMask = UINT(SIF_POS)
+                si.nPos = state.scrollX
+                SetScrollInfo(hwnd, INT(SB_HORZ), &si, true)
+            }
             if setPosition {
                 var si = SCROLLINFO()
                 si.cbSize = UINT(MemoryLayout<SCROLLINFO>.size)
@@ -4675,8 +4760,8 @@ private let scrollViewWndProc: WNDPROC = { (hwnd, uMsg, wParam, lParam) in
             state.scrollY = newPos
             state.onUserScroll?(newPos)
             if !state.isVirtual {
-                SetWindowPos(child, nil, 0, -newPos,
-                             rect.right - rect.left, state.contentHeight, UINT(SWP_NOZORDER))
+                SetWindowPos(child, nil, -state.scrollX, -newPos, 0, 0,
+                             UINT(SWP_NOZORDER | SWP_NOSIZE | SWP_NOACTIVATE))
             }
             var si = SCROLLINFO()
             si.cbSize = UINT(MemoryLayout<SCROLLINFO>.size)
@@ -4690,12 +4775,65 @@ private let scrollViewWndProc: WNDPROC = { (hwnd, uMsg, wParam, lParam) in
         // Forward mouse wheel to scroll
         let userData = win32_GetWindowLongPtrW(hwnd!, GWLP_USERDATA)
         guard userData != 0 else { return DefWindowProcW(hwnd, uMsg, wParam, lParam) }
+        let state = Unmanaged<ScrollViewState>.fromOpaque(
+            UnsafeMutableRawPointer(bitPattern: Int(userData))!
+        ).takeUnretainedValue()
         let delta = Int16(bitPattern: UInt16(win32_HIWORD(DWORD_PTR(wParam))))
-        let scrollAmount: WPARAM = delta > 0 ? WPARAM(SB_LINEUP) : WPARAM(SB_LINEDOWN)
         let steps = abs(Int32(delta)) / 120
+        // Shift+wheel, or the wheel over a horizontal-only ScrollView,
+        // scrolls horizontally.
+        let shift = Int32(win32_LOWORD(DWORD_PTR(wParam))) & Int32(MK_SHIFT) != 0
+        if state.scrollsHorizontally && (shift || !state.scrollsVertically) {
+            let amount: WPARAM = delta > 0 ? WPARAM(SB_LINELEFT) : WPARAM(SB_LINERIGHT)
+            for _ in 0..<max(steps, 1) { SendMessageW(hwnd, UINT(WM_HSCROLL), amount, 0) }
+            return 0
+        }
+        guard state.scrollsVertically else { return 0 }
+        let scrollAmount: WPARAM = delta > 0 ? WPARAM(SB_LINEUP) : WPARAM(SB_LINEDOWN)
         for _ in 0..<max(steps, 1) {
             SendMessageW(hwnd, UINT(WM_VSCROLL), scrollAmount, 0)
         }
+        return 0
+
+    case UINT(WM_MOUSEHWHEEL):
+        // A tilt wheel or a touchpad's sideways swipe.
+        let userData = win32_GetWindowLongPtrW(hwnd!, GWLP_USERDATA)
+        guard userData != 0 else { return DefWindowProcW(hwnd, uMsg, wParam, lParam) }
+        let delta = Int16(bitPattern: UInt16(win32_HIWORD(DWORD_PTR(wParam))))
+        let amount: WPARAM = delta > 0 ? WPARAM(SB_LINERIGHT) : WPARAM(SB_LINELEFT)
+        for _ in 0..<max(abs(Int32(delta)) / 120, 1) {
+            SendMessageW(hwnd, UINT(WM_HSCROLL), amount, 0)
+        }
+        return 0
+
+    case UINT(WM_HSCROLL):
+        let userData = win32_GetWindowLongPtrW(hwnd!, GWLP_USERDATA)
+        guard userData != 0 else { return DefWindowProcW(hwnd, uMsg, wParam, lParam) }
+        let state = Unmanaged<ScrollViewState>.fromOpaque(
+            UnsafeMutableRawPointer(bitPattern: Int(userData))!
+        ).takeUnretainedValue()
+        guard state.scrollsHorizontally else { return 0 }
+        var rect = RECT()
+        GetClientRect(hwnd, &rect)
+        let visibleW = rect.right - rect.left
+        var newPos = state.scrollX
+        switch Int32(win32_LOWORD(DWORD_PTR(wParam))) {
+        case SB_LINELEFT:  newPos -= px(20, for: hwnd!)
+        case SB_LINERIGHT: newPos += px(20, for: hwnd!)
+        case SB_PAGELEFT:  newPos -= visibleW
+        case SB_PAGERIGHT: newPos += visibleW
+        case SB_LEFT:      newPos = 0
+        case SB_RIGHT:     newPos = state.contentWidth
+        case SB_THUMBTRACK, SB_THUMBPOSITION:
+            // The 32-bit track position: HIWORD holds only 16 bits.
+            var si = SCROLLINFO()
+            si.cbSize = UINT(MemoryLayout<SCROLLINFO>.size)
+            si.fMask = UINT(SIF_TRACKPOS)
+            newPos = GetScrollInfo(hwnd, INT(SB_HORZ), &si)
+                ? si.nTrackPos : Int32(win32_HIWORD(DWORD_PTR(wParam)))
+        default: break
+        }
+        winScrollViewScrollX(hwnd!, state: state, to: newPos)
         return 0
 
     case UINT(WM_COMMAND):
