@@ -982,6 +982,52 @@ private let win32ShortcutCleanupProc: SUBCLASSPROC = { (hwnd, uMsg, wParam, lPar
     return DefSubclassProc(hwnd, uMsg, wParam, lParam)
 }
 
+// MARK: - accessibilityLabel Win32 extension
+
+private let accessibilityNameSubclassID: UINT_PTR = 0x41434331 // "ACC1"
+
+extension AccessibilityLabelView: WinRenderable, WinDescribable {
+    /// The label is the accessible name screen readers announce for the
+    /// content's window (Dynamic Annotation, which UI Automation reads
+    /// too), in place of its text or an icon's name. It's cleared when the
+    /// window goes, as Microsoft recommends.
+    public func winCreateWidget(in context: RenderContext) -> HWND? {
+        guard let hwnd = winRenderView(content, in: context) else { return nil }
+        win32SetAccessibleLabel(hwnd, label)
+        return hwnd
+    }
+
+    public func winDescribeNode() -> Win32DescriptorNode {
+        Win32DescriptorNode(
+            kind: .composite,
+            typeName: "AccessibilityLabelView",
+            props: .accessibilityLabel(label),
+            children: [winDescribeView(content)]
+        )
+    }
+}
+
+/// Set `label` as `hwnd`'s accessible name, cleared when it's destroyed.
+func win32SetAccessibleLabel(_ hwnd: HWND, _ label: String) {
+    _ = label.withCString(encodedAs: UTF16.self) { win32_SetAccessibleName(hwnd, $0) }
+    SetWindowSubclass(hwnd, accessibilityNameProc, accessibilityNameSubclassID, 0)
+}
+
+/// The accessible name a screen reader gets for `hwnd`, or nil.
+func win32AccessibleName(_ hwnd: HWND) -> String? {
+    var buffer = [WCHAR](repeating: 0, count: 512)
+    guard win32_GetAccessibleName(hwnd, &buffer, Int32(buffer.count)) >= 0 else { return nil }
+    return String(decodingCString: buffer, as: UTF16.self)
+}
+
+private let accessibilityNameProc: SUBCLASSPROC = { hwnd, uMsg, wParam, lParam, uIdSubclass, _ in
+    if uMsg == UINT(WM_NCDESTROY), let hwnd {
+        win32_ClearAccessibleName(hwnd)
+        RemoveWindowSubclass(hwnd, accessibilityNameProc, uIdSubclass)
+    }
+    return DefSubclassProc(hwnd, uMsg, wParam, lParam)
+}
+
 // MARK: - onExitCommand Win32 extension
 
 extension OnExitCommandView: WinRenderable {

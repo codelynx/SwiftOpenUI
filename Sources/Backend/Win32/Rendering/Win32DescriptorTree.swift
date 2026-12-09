@@ -170,6 +170,11 @@ public enum Win32DescriptorProps: Equatable {
     case slider(Win32SliderDescriptor)
     case vStack(Win32VStackDescriptor)
     case zStack(Win32ZStackDescriptor)
+    /// `.accessibilityLabel(_:)` over its content (a composite node: it has
+    /// no window of its own). The label can't be updated in place: a
+    /// different one has no update intent, so the host rebuilds and the
+    /// create path sets the new one.
+    case accessibilityLabel(String)
 }
 
 public struct Win32DescriptorNode: Equatable {

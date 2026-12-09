@@ -1,0 +1,74 @@
+// Accessibility COM wrappers for Swift interop (see acc_shim.h).
+
+#define UNICODE
+#define _UNICODE
+#define WIN32_LEAN_AND_MEAN
+
+#include <windows.h>
+#include <ole2.h>
+#include <oleacc.h>
+#include "include/acc_shim.h"
+
+// Defined here, so the shim doesn't depend on how the SDK libraries
+// provide them. Values from oleacc.h.
+//
+// Annotating PROPID_ACC_NAME is enough for UI Automation too: the native
+// UIA core (what Narrator uses) reads it through its MSAA proxy. The
+// managed System.Windows.Automation client doesn't (its own client-side
+// proxies), which is a limit of that client, not of the name.
+static const CLSID kCLSID_AccPropServices =
+    {0xb5f8350b, 0x0548, 0x48b1, {0xa6, 0xee, 0x88, 0xbd, 0x00, 0xb4, 0xa5, 0xe7}};
+static const MSAAPROPID kPROPID_ACC_NAME =
+    {0x608d3df8, 0x8128, 0x4aa7, {0xa4, 0x28, 0xf5, 0x5e, 0x49, 0x26, 0x72, 0x91}};
+
+static IAccPropServices *accPropServices(void) {
+    static IAccPropServices *services = NULL;
+    if (!services) {
+        // Already initialized on the UI thread in the usual case (S_FALSE).
+        CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
+        CoCreateInstance(kCLSID_AccPropServices, NULL, CLSCTX_INPROC_SERVER,
+                         __uuidof(IAccPropServices), reinterpret_cast<void **>(&services));
+    }
+    return services;
+}
+
+extern "C" int win32_SetAccessibleName(HWND hwnd, const wchar_t *name) {
+    IAccPropServices *services = accPropServices();
+    if (!services || !hwnd || !name) return 0;
+    HRESULT hr = services->SetHwndPropStr(hwnd, (DWORD)OBJID_CLIENT, CHILDID_SELF,
+                                          kPROPID_ACC_NAME, name);
+    return SUCCEEDED(hr) ? 1 : 0;
+}
+
+extern "C" void win32_ClearAccessibleName(HWND hwnd) {
+    IAccPropServices *services = accPropServices();
+    if (!services || !hwnd) return;
+    MSAAPROPID props[1] = {kPROPID_ACC_NAME};
+    services->ClearHwndProps(hwnd, (DWORD)OBJID_CLIENT, CHILDID_SELF, props, 1);
+}
+
+extern "C" int win32_GetAccessibleName(HWND hwnd, wchar_t *buffer, int capacity) {
+    if (!hwnd || !buffer || capacity <= 0) return -1;
+    IAccessible *acc = NULL;
+    if (FAILED(AccessibleObjectFromWindow(hwnd, (DWORD)OBJID_CLIENT, __uuidof(IAccessible),
+                                          reinterpret_cast<void **>(&acc))) || !acc) {
+        return -1;
+    }
+    VARIANT self;
+    VariantInit(&self);
+    self.vt = VT_I4;
+    self.lVal = CHILDID_SELF;
+    BSTR name = NULL;
+    HRESULT hr = acc->get_accName(self, &name);
+    acc->Release();
+    if (FAILED(hr) || !name) {
+        buffer[0] = 0;
+        return hr == S_FALSE ? 0 : -1;
+    }
+    int length = (int)SysStringLen(name);
+    int copied = length < capacity - 1 ? length : capacity - 1;
+    for (int i = 0; i < copied; i++) buffer[i] = name[i];
+    buffer[copied] = 0;
+    SysFreeString(name);
+    return length;
+}

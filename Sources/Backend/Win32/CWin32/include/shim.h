@@ -2,6 +2,8 @@
 
 // Include Direct2D shim
 #include "d2d1_shim.h"
+// Include accessibility shim
+#include "acc_shim.h"
 
 // Win32 shim layer for Swift.
 // Swift's C importer cannot handle Win32 macros. This header provides
