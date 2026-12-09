@@ -1,13 +1,21 @@
 # Proposal: Restore focus by view identity after a rebuild (#291)
 
-> **Status: Accepted (2026-12-09, #327). Phase 1 done (core + Win32).**
+> **Status: Accepted (2026-12-09, #327). Phase 1 done (core + Win32, #328),
+> plus phase 1b: Win32 keys its other focusable controls too.**
 > GTK4 goes to the Linux agent; Web and Android go to the Mac agent.
 >
 > Phase 1 notes:
 > - **Keyed:** Win32 keys its text inputs (`TextField`, `SecureField`,
->   `TextEditor`, the `.searchable` field) with `win32KeyInput`
->   (`Win32InputKeys.swift`). Non-text controls aren't keyed yet (open
->   question 2): they keep the label and index match.
+>   `TextEditor`, the `.searchable` field) with `win32KeyInput`, and, in
+>   phase 1b, `Button`, `Link`, `Toggle`, `Slider`, `Stepper`, `Picker` and
+>   `DatePicker` with `win32KeyControl` (`Win32InputKeys.swift`). A
+>   control's windows below it (a stepper's buttons, a picker's combo box)
+>   get its identity plus their index below it. Open question 2 is answered
+>   yes.
+> - **Narrow path:** a reorder that Win32's narrow path applies in place
+>   (same-label buttons in a reordered `ForEach`) keeps the windows in their
+>   slots, so the focus stays with the slot, not the element. No rebuild
+>   runs, so focus restore isn't involved. That's a narrow-path follow-up.
 > - **Collisions:** two new inputs with one key are detected at restore,
 >   not at recording. Such a key falls back to the index match.
 > - **Stale handles:** a dead window's key is dropped after each rebuild.

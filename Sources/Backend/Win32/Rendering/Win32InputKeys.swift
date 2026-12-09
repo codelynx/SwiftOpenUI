@@ -46,3 +46,32 @@ func win32PruneInputKeys() {
         win32InputKeys[hwnd] = nil
     }
 }
+
+/// Key a focusable control of `type` just created (a button, toggle,
+/// slider, stepper, picker, date picker, link; phase 1b of #291): `root`
+/// by its identity in the current pass, and each window below it without a
+/// key of its own (a stepper's buttons, a picker's combo box) by that
+/// identity plus its index below `root`. Outside a pass, their keys are
+/// cleared.
+func win32KeyControl(_ root: HWND, _ type: Any.Type) {
+    var below: [HWND] = []
+    func collect(_ parent: HWND) {
+        var child = GetWindow(parent, UINT(GW_CHILD))
+        while let c = child {
+            below.append(c)
+            collect(c)
+            child = GetWindow(c, UINT(GW_HWNDNEXT))
+        }
+    }
+    collect(root)
+    guard let lifecycle = win32CurrentPassLifecycle(),
+          let identity = lifecycle.recorder.record(type) else {
+        win32InputKeys[root] = nil
+        return
+    }
+    win32InputKeys[root] = InputKey(owner: lifecycle, identity: identity)
+    for (index, hwnd) in below.enumerated() where win32InputKeys[hwnd]?.owner == nil {
+        let part = ViewIdentity(path: identity.path.appending(.child(index)), type: type)
+        win32InputKeys[hwnd] = InputKey(owner: lifecycle, identity: part)
+    }
+}

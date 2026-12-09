@@ -897,6 +897,8 @@ extension Button: WinRenderable {
         // Lets the narrow path find this button and refresh it in place (#72).
         if let hwnd {
             markHostedNodeKind(hwnd, .button)
+            // Focus finds it again by identity (#291).
+            win32KeyControl(hwnd, Self.self)
             // Matches winDescribeNode: a label described by signature has no
             // descriptors for its HWNDs, so slot capture must skip them.
             if !(label is Text), !winDescribeButtonLabel(label).signature.isEmpty {
@@ -3818,6 +3820,7 @@ extension Toggle: WinRenderable {
         }
 
         guard let hwnd = hwnd else { return nil }
+        win32KeyControl(hwnd, Self.self)  // #291
         // Draw with the font the size was measured with; a BUTTON without
         // WM_SETFONT uses its class default font, which ignores the DPI.
         assignOwnedFont(createHFont(for: .body, hwnd: hwnd), to: hwnd)
@@ -4071,6 +4074,7 @@ extension Slider: WinRenderable {
         )
 
         guard let hwnd = hwnd else { return nil }
+        win32KeyControl(hwnd, Self.self)  // #291
         markHostedNodeKind(hwnd, .slider)
 
         let state = D2DSliderState(hwnd: hwnd, binding: value, range: range, step: step)
@@ -5201,6 +5205,7 @@ extension Stepper: WinRenderable {
         let totalW = buttonsX + 2 * buttonW + px(2, for: context.parent)
         SetWindowPos(container, nil, 0, 0, totalW, rowH, UINT(SWP_NOZORDER | SWP_NOMOVE))
 
+        win32KeyControl(container, Self.self)  // #291
         return container
     }
 }
@@ -5247,13 +5252,15 @@ extension Label: WinRenderable {
 extension Link: WinRenderable {
     public func winCreateWidget(in context: RenderContext) -> HWND? {
         let url = destination
-        return createNativeButton(title: title, action: {
+        let hwnd = createNativeButton(title: title, action: {
             url.withCString(encodedAs: UTF16.self) { urlPtr in
                 "open".withCString(encodedAs: UTF16.self) { verbPtr in
                     _ = ShellExecuteW(nil, verbPtr, urlPtr, nil, nil, SW_SHOWNORMAL)
                 }
             }
         }, context: context)
+        if let hwnd { win32KeyControl(hwnd, Self.self) }  // #291
+        return hwnd
     }
 }
 
@@ -6379,12 +6386,15 @@ extension Picker: WinMeasurable {
 
 extension Picker: WinRenderable {
     public func winCreateWidget(in context: RenderContext) -> HWND? {
+        let hwnd: HWND?
         switch style {
         case .segmented, .palette:
-            return winCreateSegmentedWidget(in: context)
+            hwnd = winCreateSegmentedWidget(in: context)
         case .automatic:
-            return winCreateDropdownWidget(in: context)
+            hwnd = winCreateDropdownWidget(in: context)
         }
+        if let hwnd { win32KeyControl(hwnd, Self.self) }  // #291
+        return hwnd
     }
 
     /// True iff the caller wrapped us in `.labelsHidden()`. Mirrors the
@@ -7098,6 +7108,7 @@ extension DatePicker: WinRenderable {
             let infoPtr = Unmanaged.passRetained(info).toOpaque()
             SetWindowSubclass(container, datePickerNotifyProc, 43, DWORD_PTR(UInt(bitPattern: infoPtr)))
         }
+        win32KeyControl(container, Self.self)  // #291
         return container
     }
 }
