@@ -1407,3 +1407,113 @@ final class Win32LazyKeepRowsTests: XCTestCase {
         XCTAssertTrue(texts(in: root).contains("row 0 c"))
     }
 }
+
+// MARK: - Focus in kept rows (#287 phase 3b, step 3)
+
+/// A row with its own text, so it's kept across parent rebuilds.
+private struct EditRow: View {
+    let id: Int
+    @State var text = ""
+    var body: some View {
+        TextField("field \(id)", text: $text)
+    }
+}
+
+private struct EditFeed: View {
+    let probe: Probe
+    @State var tick = 0
+    @State var items = (0..<200).map(Item.init)
+    var body: some View {
+        let _ = { probe.tick = $tick; probe.items = $items }()
+        VStack {
+            Text("tick \(tick)")
+            ScrollView {
+                LazyVStack {
+                    ForEach(items) { EditRow(id: $0.id) }
+                }
+            }
+        }
+    }
+}
+
+final class Win32LazyKeepFocusTests: XCTestCase {
+    override func tearDown() {
+        if let parent = testWindow {
+            while let child = GetWindow(parent, UINT(GW_CHILD)) { DestroyWindow(child) }
+        }
+        pump()
+        super.tearDown()
+    }
+
+    private func edits(in root: HWND) -> [HWND] {
+        descendants(of: root).filter { className(of: $0) == "Edit" }
+    }
+
+    /// A focused field in a kept row keeps its window, the focus and its
+    /// selection through a parent rebuild.
+    func testFocusedFieldInKeptRowKeepsFocus() throws {
+        let probe = Probe()
+        let root = try show(EditFeed(probe: probe))
+        SetFocus(edits(in: root)[3])
+        "hello".withCString(encodedAs: UTF16.self) { SetWindowTextW(edits(in: root)[3], $0) }
+        pump()
+        // Typing rebuilt the row's own host: the field is a new window.
+        let field = edits(in: root)[3]
+        XCTAssertEqual(GetFocus(), field)
+        SendMessageW(field, UINT(EM_SETSEL), 1, 3)
+
+        probe.tick.wrappedValue += 1
+        pump()
+        XCTAssertTrue(texts(in: root).contains("tick 1"))
+        XCTAssertTrue(IsWindow(field), "the field's window was recreated")
+        XCTAssertEqual(GetFocus(), field, "focus moved")
+        var start: DWORD = 0, end: DWORD = 0
+        SendMessageW(field, UINT(EM_GETSEL), WPARAM(UInt(bitPattern: Int(bitPattern: withUnsafeMutablePointer(to: &start) { $0 })))
+                     , LPARAM(Int(bitPattern: withUnsafeMutablePointer(to: &end) { $0 })))
+        XCTAssertEqual([start, end], [1, 3], "the selection changed")
+    }
+
+    /// A row inserted above the focused one: the focus and the text stay
+    /// with the kept field, not with the control now at its old position.
+    func testInsertAboveKeepsFocusAndText() throws {
+        let probe = Probe()
+        let root = try show(EditFeed(probe: probe))
+        SetFocus(edits(in: root)[3])
+        "hello".withCString(encodedAs: UTF16.self) { SetWindowTextW(edits(in: root)[3], $0) }
+        pump()
+        let field = edits(in: root)[3]
+        XCTAssertEqual(GetFocus(), field)
+
+        probe.items.wrappedValue.insert(Item(id: -1), at: 0)
+        pump()
+        let now = edits(in: root)
+        XCTAssertTrue(IsWindow(field), "the field's window was recreated")
+        XCTAssertEqual(GetFocus(), field, "focus moved to \(now.firstIndex(of: GetFocus()!) ?? -1)")
+        XCTAssertEqual(now.firstIndex(of: field), 4)
+        XCTAssertEqual(now.map { windowText(of: $0) }.filter { $0 == "hello" }.count, 1, "the text was copied: \(now.map { windowText(of: $0) })")
+        XCTAssertEqual(windowText(of: field), "hello")
+    }
+
+    /// A composition in a row's field holds a parent rebuild back (#249);
+    /// once it ends, the rebuild runs and keeps the field: its window and
+    /// the focus.
+    func testCompositionInKeptRowThenParentRebuild() throws {
+        let probe = Probe()
+        let root = try show(EditFeed(probe: probe))
+        SetFocus(edits(in: root)[2])
+        let field = edits(in: root)[2]
+        XCTAssertEqual(GetFocus(), field)
+        SendMessageW(field, UINT(WM_IME_STARTCOMPOSITION), 0, 0)
+
+        probe.tick.wrappedValue += 1
+        pump()
+        XCTAssertFalse(texts(in: root).contains("tick 1"), "the rebuild didn't wait for the composition")
+        XCTAssertTrue(winIsComposing(field), "the composition ended")
+
+        SendMessageW(field, UINT(WM_IME_ENDCOMPOSITION), 0, 0)
+        pump()
+        XCTAssertTrue(texts(in: root).contains("tick 1"), "the parent didn't rebuild after the composition")
+        XCTAssertTrue(IsWindow(field), "the field was recreated")
+        XCTAssertEqual(GetFocus(), field)
+    }
+}

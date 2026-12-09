@@ -1,6 +1,6 @@
 # Win32: virtualized lazy containers (#287)
 
-**Status: Phase 1 done** (`LazyVStack` in a vertical `ScrollView`, `feat/win32-lazy-vstack`). **Phase 2: `List` done** (`feat/win32-lazy-list`): a List renders as a `LazyVStack` that is its `ScrollView`'s whole content, so it runs in virtual mode; a `Section` is one row. **`LazyVGrid` done** (`feat/win32-lazy-grid`): in a vertical `ScrollView` it is built a line of cells at a time, by the same stack state laying its items out in lines of the columns' tracks; elsewhere it builds every cell. **Phase 3: `scrollTo` into unbuilt rows done** (`feat/win32-lazy-scrollto`): `scrollTo` with a `ForEach` element's id finds the row in a lazy stack or grid under the reader, built or not, scrolls to its estimated offset, and corrects the position as rows are built and measured. An `.id(_:)` inside a row is found only while the row is built. Row updates across parent rebuilds: designed ("Phase 3b" below); its first change, a cached offset table, done; steps 1–2, keeping the container and the rows that render the same, done (`feat/win32-lazy-keep-rows`); steps 3–4 not started.
+**Status: Phase 1 done** (`LazyVStack` in a vertical `ScrollView`, `feat/win32-lazy-vstack`). **Phase 2: `List` done** (`feat/win32-lazy-list`): a List renders as a `LazyVStack` that is its `ScrollView`'s whole content, so it runs in virtual mode; a `Section` is one row. **`LazyVGrid` done** (`feat/win32-lazy-grid`): in a vertical `ScrollView` it is built a line of cells at a time, by the same stack state laying its items out in lines of the columns' tracks; elsewhere it builds every cell. **Phase 3: `scrollTo` into unbuilt rows done** (`feat/win32-lazy-scrollto`): `scrollTo` with a `ForEach` element's id finds the row in a lazy stack or grid under the reader, built or not, scrolls to its estimated offset, and corrects the position as rows are built and measured. An `.id(_:)` inside a row is found only while the row is built. Row updates across parent rebuilds: designed ("Phase 3b" below); its first change, a cached offset table, done; steps 1–2, keeping the container and the rows that render the same, done (`feat/win32-lazy-keep-rows`); step 3, focus around kept rows, done (`feat/win32-lazy-keep-focus`); step 4 not started.
 
 ## Problem
 
@@ -183,7 +183,13 @@ Limits:
 - A closure in the environment prints as `(Function)`, so a change to it alone doesn't rebuild a kept row. A view with its own host has the same limit under the narrow path.
 - A class inside an environment value (not an environment object) is compared by type only.
 - A row with a view the descriptors don't capture is always rebuilt. That includes `onAppear`, gestures, buttons and sliders: correct, only slower.
-- Not done yet: step 3, focus and input-state restore around kept rows; and step 4's anchoring, where inserting above the viewport keeps the scroll offset, so the visible rows move down.
+- Not done yet: step 4's anchoring. Inserting above the viewport keeps the scroll offset, so the visible rows move down.
+
+### Step 3: done
+`feat/win32-lazy-keep-focus`. A focused field in a kept row already kept its window, focus and selection when its index among the host's controls stayed the same. A row inserted above it shifted the index, and `restoreFocus` moved the focus to the control now at the old index.
+- `saveInputState` now records the focused window and each `Edit` too.
+- On restore, a window the rebuild kept keeps the focus and its own selection, and no other control's selection is applied to it. Controls not kept are restored by index, as before; a rebuild that keeps nothing behaves exactly as before.
+- An IME composition in a row already holds back the parent's full rebuild until it ends (#249). The rebuild that follows keeps the field.
 
 ### Tests
 - Changing a label beside the list: no built row's window changes (same HWNDs), and no row view appears or disappears.
