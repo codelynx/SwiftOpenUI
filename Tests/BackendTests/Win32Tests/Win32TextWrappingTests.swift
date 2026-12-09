@@ -278,4 +278,47 @@ final class Win32TextWrappingTests: XCTestCase {
         let spaced = try wrappedHeight(VStack { HStack { Text(long) } }.lineSpacing(10))
         XCTAssertGreaterThan(spaced, plain)
     }
+
+    // MARK: - Lazy rows (phase 4)
+
+    private func lazyList(width: Int32) throws -> HWND {
+        try render(ScrollView {
+            LazyVStack(alignment: .leading, spacing: 0) {
+                ForEach(0..<40, id: \.self) { i in Text("\(i) \(long)") }
+            }
+        }, width: width, height: 300)
+    }
+
+    func testLazyRowsWrapAndStack() throws {
+        let root = try lazyList(width: 150)
+        let first = try label("0 \(long)", in: root), second = try label("1 \(long)", in: root)
+        let one = try XCTUnwrap(winRenderView(Text("0"), in: testContext()))
+        XCTAssertGreaterThan(height(first), height(one) + 10, "the row wraps")
+        XCTAssertGreaterThanOrEqual(rect(second).top, rect(first).bottom, "the next row is below it")
+    }
+
+    func testLazyRowsUnwrapWhenWidened() throws {
+        let root = try lazyList(width: 150)
+        let first = try label("0 \(long)", in: root)
+        let wrapped = height(first)
+        SetWindowPos(root, nil, 0, 0, 1200, 300, UINT(SWP_NOZORDER))
+        pump()
+        let row = try label("0 \(long)", in: root)
+        XCTAssertLessThan(height(row), wrapped)
+        let second = try label("1 \(long)", in: root)
+        XCTAssertLessThanOrEqual(rect(second).top - rect(row).bottom, 2, "the rows closed up")
+    }
+
+    func testLazyGridCellsWrapToTheirColumn() throws {
+        let root = try render(ScrollView {
+            LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 0) {
+                ForEach(0..<6, id: \.self) { i in Text("\(i) \(long)") }
+            }
+        }, width: 300, height: 300)
+        let first = try label("0 \(long)", in: root), third = try label("2 \(long)", in: root)
+        XCTAssertLessThanOrEqual(width(first), 160)
+        let one = try XCTUnwrap(winRenderView(Text("0"), in: testContext()))
+        XCTAssertGreaterThan(height(first), height(one) + 10, "the cell wraps")
+        XCTAssertGreaterThanOrEqual(rect(third).top, rect(first).bottom, "the next line is below it")
+    }
 }

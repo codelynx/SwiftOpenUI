@@ -379,6 +379,9 @@ private final class Win32LazyBuiltRow {
     let isThrowaway: Bool
     /// Its natural length across the lines.
     let naturalCross: Int32
+    /// Its natural length along the axis; it's measured at the width it
+    /// gets, taller when text in it wraps (#342).
+    var naturalMain: Int32 = 0
     /// Where its line was last laid out along the axis.
     var offset: Int32 = 0
 
@@ -728,10 +731,11 @@ final class Win32LazyStackState: Win32ViewportObserver {
         let (rowHwnd, actions) = isCreating ? build() : context.render(build)
 
         var width: Int32 = 0
+        var naturalMain: Int32 = 0
         if let rowHwnd {
             let size = windowSize(of: rowHwnd)
             width = cross(size)
-            setMeasuredHeight(main(size), at: index)
+            naturalMain = main(size)
             // A grid's header doesn't widen its natural tracks.
             if !spansLine(index) { naturalCross = max(naturalCross, width) }
             // Keep the rows' windows in index order (tab order, and the
@@ -742,9 +746,12 @@ final class Win32LazyStackState: Win32ViewportObserver {
         } else {
             setMeasuredHeight(0, at: index)
         }
-        built[index] = Win32LazyBuiltRow(hwnd: rowHwnd, lifecycle: lifecycle, path: path,
-                                         signature: signature, isThrowaway: kept == nil,
-                                         naturalCross: width)
+        let row = Win32LazyBuiltRow(hwnd: rowHwnd, lifecycle: lifecycle, path: path,
+                                    signature: signature, isThrowaway: kept == nil,
+                                    naturalCross: width)
+        row.naturalMain = naturalMain
+        built[index] = row
+        if rowHwnd != nil { setMeasuredHeight(measuredMain(index, row), at: index) }
         win32PostAppearanceActions(actions, from: hwnd)
     }
 
@@ -1102,10 +1109,46 @@ final class Win32LazyStackState: Win32ViewportObserver {
         }
     }
 
+    /// A built row's length along the axis: in a vertical stack or grid,
+    /// its height at the width it gets, so text in it wraps (#342).
+    private func measuredMain(_ index: Int, _ row: Win32LazyBuiltRow) -> Int32 {
+        guard isVertical, let rowHwnd = row.hwnd else { return row.naturalMain }
+        let cross = crossExtent
+        guard cross > 0 else { return row.naturalMain }
+        let trackLength: Int32
+        if spansLine(index) {
+            trackLength = cross
+        } else {
+            let tracks = self.tracks(across: cross)
+            let table = lineTable()
+            let perLine = max(tracks.count, 1)
+            trackLength = tracks[(index - table.range(of: table.line(of: index)).lowerBound) % perLine].length
+        }
+        let width = shouldExpandWidth(rowHwnd) ? trackLength : min(row.naturalCross, trackLength)
+        return win32HeightForWidth(rowHwnd, width, natural: (row.naturalCross, row.naturalMain))
+    }
+
+    /// The width it was last measured at.
+    private var measuredCross: Int32 = 0
+
+    /// When the stack's width changed, measure its built rows again at
+    /// their new widths (#342).
+    fileprivate func remeasureIfCrossChanged() {
+        guard isVertical, !isCreating else { return }
+        let cross = crossExtent
+        guard cross > 0, cross != measuredCross else { return }
+        measuredCross = cross
+        for (index, row) in built where row.hwnd != nil {
+            setMeasuredHeight(measuredMain(index, row), at: index)
+        }
+    }
+
     /// A built row's natural size changed (its host rebuilt).
     func rowNaturalSizeChanged(_ child: HWND, to natural: WinSize) {
-        guard let index = built.first(where: { $0.value.hwnd == child })?.key else { return }
-        setMeasuredHeight(main(natural), at: index)
+        guard let index = built.first(where: { $0.value.hwnd == child })?.key,
+              let row = built[index] else { return }
+        row.naturalMain = main(natural)
+        setMeasuredHeight(measuredMain(index, row), at: index)
         if !spansLine(index) { naturalCross = max(naturalCross, cross(natural)) }
         totalLength = offsets().last ?? 0
     }
@@ -1136,6 +1179,7 @@ private let lazyStackProc: SUBCLASSPROC = { (hwnd, uMsg, wParam, lParam, uIdSubc
             let state = Unmanaged<Win32LazyStackState>.fromOpaque(
                 UnsafeMutableRawPointer(bitPattern: UInt(dwRefData))!
             ).takeUnretainedValue()
+            state.remeasureIfCrossChanged()
             state.layoutRows()
             state.update()
         }
