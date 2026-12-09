@@ -95,7 +95,7 @@ Last updated: 2026-12-04
 | .environment() | Y | Y | Y | Y | Y | Y | |
 | .navigationTitle() | Y | Y | Y | Y | Y | Y | |
 | .navigationDestination() | Y | Y | Y | Y | Y | Y | Type-based registry |
-| .focused() | Y | Y | Y | Y | Y | Y | Focus changes from code and from the user (click, Tab, blur) reach the view on GTK4, Win32 and Web (#276); a rebuild keeps the focused field's state. Web: DOM focus/blur |
+| .focused() | Y | Y | Y | Y | Y | Y | Focus changes from code and from the user (click, Tab, blur) reach the view on GTK4, Win32 and Web (#276); a rebuild keeps the focused field's state. After a rebuild, Win32 gives the focus and each field's selection back to the text field of the same view, or to none when it's gone (#291); GTK4 and Web still match by position. Web: DOM focus/blur |
 | .modifier() | Y | Y | Y | Y | Y | Y | Custom ViewModifier |
 | withAnimation() | Y | Y | Y | Y | Y | ~ | GTK4/Win32/Web: working; Android: partial |
 | .clipShape() | Y | Y | Y | Y | Y | Y | GTK: CSS border-radius + overflow; Win32: SetWindowRgn (path region fallback for custom shapes); Web: CSS clip-path. Custom shapes: GTK/Web rectangular fallback, Win32 sampled-path region |
