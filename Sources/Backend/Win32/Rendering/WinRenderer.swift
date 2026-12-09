@@ -55,12 +55,14 @@ public func winRenderChildren<V: View>(_ view: V, in context: RenderContext) -> 
     if let multi = view as? WinMultiChildRenderable {
         return multi.winRenderChildren(in: context)
     }
-    // A modifier over list content contributes its modified elements,
-    // each at the element's path (#5).
-    if view is MultiChildView || isDistributedList(view) {
+    // List content contributes its elements, a modifier over it its
+    // modified elements (#5), a GridRow outside a Grid its cells (#261).
+    // A real container (a stack, a Form) is one child, laid out by itself
+    // (#311).
+    if let elements = stackElements(of: view) {
         // Each child inside its path, so its identity survives an `if`
         // above it showing or hiding (#173).
-        return identifiedChildren(of: view).flatMap { child -> [HWND] in
+        return elements.flatMap { child -> [HWND] in
             // A GridRow outside a Grid acts like a Group: its cells join
             // this container, each at its own path (#261).
             if isGridRow(child.view), let cells = stackElements(of: child.view) {
@@ -7179,10 +7181,9 @@ extension Grid: WinRenderable {
             // splitting it would make each of its cells a row of its own
             // (GTK4's gtkCollectGridRows stops at GridRow the same way).
             contentChildren = [content]
-        } else if let multi = content as? MultiChildView {
-            contentChildren = multi.children
         } else if let elements = listElements(of: content) {
-            // A modifier over list content: one row or cell per element (#5).
+            // List content (a modifier over it too, #5): one row or cell per
+            // element. A real container is one row or cell (#311).
             contentChildren = elements.map(\.view)
         } else {
             contentChildren = [content]

@@ -71,12 +71,8 @@ extension Group: _IdentifiedChildrenProvider {
     /// As `children`: the content's children when it has several, else
     /// the content itself.
     public var _identifiedChildren: [(path: ViewPath, view: any View)] {
-        if content is any MultiChildView {
-            return identifiedChildren(of: content)
-        }
-        if let elements = listElements(of: content) {
-            return elements
-        }
-        return [(ViewPath([.child(0)]), content)]
+        // List content's elements, a loose GridRow's cells; any other view,
+        // a stack included, is the one child (#311).
+        stackElements(of: content) ?? [(ViewPath([.child(0)]), content)]
     }
 }

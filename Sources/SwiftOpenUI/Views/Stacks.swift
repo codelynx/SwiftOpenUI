@@ -33,14 +33,7 @@ public struct VStack<Content: View>: View, MultiChildView, PrimitiveView {
     public var body: Never { fatalError("VStack is a primitive view") }
 
     public var children: [any View] {
-        if let multi = content as? MultiChildView {
-            return multi.children
-        }
-        // A modifier over a list applies to each element (#5).
-        if let elements = listElements(of: content) {
-            return elements.map(\.view)
-        }
-        return [content]
+        containerChildren(of: content)
     }
 }
 
@@ -66,14 +59,7 @@ public struct HStack<Content: View>: View, MultiChildView, PrimitiveView {
     public var body: Never { fatalError("HStack is a primitive view") }
 
     public var children: [any View] {
-        if let multi = content as? MultiChildView {
-            return multi.children
-        }
-        // A modifier over a list applies to each element (#5).
-        if let elements = listElements(of: content) {
-            return elements.map(\.view)
-        }
-        return [content]
+        containerChildren(of: content)
     }
 }
 
@@ -95,13 +81,6 @@ public struct ZStack<Content: View>: View, MultiChildView, PrimitiveView {
     public var body: Never { fatalError("ZStack is a primitive view") }
 
     public var children: [any View] {
-        if let multi = content as? MultiChildView {
-            return multi.children
-        }
-        // A modifier over a list applies to each element (#5).
-        if let elements = listElements(of: content) {
-            return elements.map(\.view)
-        }
-        return [content]
+        containerChildren(of: content)
     }
 }

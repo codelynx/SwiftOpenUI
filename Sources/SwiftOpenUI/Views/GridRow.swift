@@ -15,14 +15,9 @@ public struct GridRow<Content: View>: View, MultiChildView {
     /// `GridRow { Text("only") }`, and only the inner view for
     /// `GridRow { Text("a").padding() }`.
     public var children: [any View] {
-        if let multi = content as? MultiChildView {
-            return multi.children
-        }
-        // A modifier over a list applies to each element (#5).
-        if let elements = listElements(of: content) {
-            return elements.map(\.view)
-        }
-        return [content]
+        // List content (a modifier over a list too, #5) gives a cell per
+        // element; any other view, a stack included, is one cell (#311).
+        listElements(of: content)?.map(\.view) ?? [content]
     }
 
     public var body: Never { fatalError("GridRow is a primitive view") }
