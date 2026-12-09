@@ -116,4 +116,19 @@ final class LazyStackSectionTests: XCTestCase {
         }
         XCTAssertEqual(hgrid.items.map(\.role), [.sectionHeader, .item])
     }
+
+    /// SwiftUI's view-builder footer forms, and a view footer splits into
+    /// its own row.
+    func testViewFooterForms() {
+        let both = Section { Text("a") } header: { Text("H") } footer: { Text("F") }
+        XCTAssertNotNil(both.headerView)
+        XCTAssertNotNil(both.footerView)
+        let footerOnly = Section { Text("a") } footer: { Text("F") }
+        XCTAssertNil(footerOnly.headerView)
+        XCTAssertNotNil(footerOnly.footerView)
+        let stack = LazyVStack {
+            Section { Text("a") } header: { Text("H") } footer: { Text("F") }
+        }
+        XCTAssertEqual(stack.items.map(\.role), [.sectionHeader, .item, .sectionFooter])
+    }
 }

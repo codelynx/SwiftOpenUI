@@ -10,8 +10,9 @@
 >   its own id. A grid header's alignment across the line follows the grid's
 >   default alignment until open question 1 is measured.
 > - **Pinning (phase 3)** and the GTK4, Web and Android phases: not started.
-> - **Gap found:** `Section` has no `Section { } header: { } footer: { }`
->   view-builder form yet: a footer can only be a string.
+> - **Gap found and fixed:** `Section` had no view-builder footer form;
+>   `Section { } footer: { }` and `Section { } header: { } footer: { }` now
+>   exist, and Win32 shows view headers and footers.
 
 ## Problem
 
