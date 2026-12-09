@@ -168,6 +168,7 @@ private final class Probe {
     var counters: [Int: Binding<Int>] = [:]
     var tabEvents: [String] = []
     var proxy: ScrollViewProxy?
+    var expanders: [Int: Binding<Bool>] = [:]
 
     func appeared(_ id: Int) -> Int { events.filter { $0 == .appear(id) }.count }
     func disappeared(_ id: Int) -> Int { events.filter { $0 == .disappear(id) }.count }
@@ -1217,5 +1218,79 @@ final class Win32LazyScrollToTests: XCTestCase {
         let lineTop = try rowTop(1999, in: root) - px(18, for: root)
         XCTAssertLessThanOrEqual(abs(lineTop), 2, "cell 2000's line isn't at the top (at \(lineTop))")
         XCTAssertEqual(probe.checkPaired(), Set(try lazyStack(in: root).builtIndices))
+    }
+}
+
+// MARK: - Row height changes after it's built
+
+/// A row that grows a second line when its state says so.
+private struct GrowingRow: View {
+    let probe: Probe
+    let id: Int
+    @State var expanded = false
+    var body: some View {
+        let _ = { probe.expanders[id] = $expanded }()
+        VStack(spacing: 0) {
+            Text("row \(id)")
+            if expanded { Text("more \(id)") }
+        }
+    }
+}
+
+private struct GrowingFeed: View {
+    let probe: Probe
+    var grid = false
+    var body: some View {
+        if grid {
+            ScrollView {
+                LazyVGrid(columns: [GridItem(), GridItem()]) {
+                    ForEach((0..<500).map(Item.init)) { GrowingRow(probe: probe, id: $0.id) }
+                }
+            }
+        } else {
+            ScrollView {
+                LazyVStack {
+                    ForEach((0..<500).map(Item.init)) { GrowingRow(probe: probe, id: $0.id) }
+                }
+            }
+        }
+    }
+}
+
+final class Win32LazyRowHeightTests: XCTestCase {
+    override func tearDown() {
+        if let parent = testWindow {
+            while let child = GetWindow(parent, UINT(GW_CHILD)) { DestroyWindow(child) }
+        }
+        pump()
+        super.tearDown()
+    }
+
+    /// A built row that grows pushes the rows below it down, and shrinking
+    /// brings them back: the cached offsets follow its new height.
+    func testGrowingRowMovesTheRowsBelow() throws {
+        let probe = Probe()
+        let root = try show(GrowingFeed(probe: probe))
+        let before = try textTop("row 1", in: root)
+        try XCTUnwrap(probe.expanders[0]).wrappedValue = true
+        pump()
+        XCTAssertTrue(texts(in: root).contains("more 0"))
+        let grown = try textTop("row 1", in: root)
+        XCTAssertGreaterThan(grown, before, "row 1 didn't move down")
+        XCTAssertGreaterThanOrEqual(grown, try textTop("more 0", in: root) + 1, "row 1 overlaps row 0")
+        try XCTUnwrap(probe.expanders[0]).wrappedValue = false
+        pump()
+        XCTAssertEqual(try textTop("row 1", in: root), before, "row 1 didn't move back")
+    }
+
+    /// In a grid, a cell that grows makes its line taller and moves the
+    /// next line down.
+    func testGrowingCellMovesTheNextLine() throws {
+        let probe = Probe()
+        let root = try show(GrowingFeed(probe: probe, grid: true))
+        let before = try textTop("row 2", in: root)
+        try XCTUnwrap(probe.expanders[1]).wrappedValue = true
+        pump()
+        XCTAssertGreaterThan(try textTop("row 2", in: root), before, "the next line didn't move down")
     }
 }

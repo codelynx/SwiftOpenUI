@@ -317,6 +317,44 @@ final class Win32LazyStackState: Win32ViewportObserver {
         self.scrollView = scrollView
         self.lines = lines
         self.spacing = spacing
+        // One pass over the kept heights (a parent rebuild); after this the
+        // geometry reads `measured`, not the path-keyed dictionary.
+        measured = [Int32?](repeating: nil, count: paths.count)
+        if !rows.heights.isEmpty {
+            for (i, path) in paths.enumerated() {
+                if let h = rows.heights[path] {
+                    measured[i] = h
+                    measuredSum += Int64(h)
+                    measuredCount += 1
+                }
+            }
+        }
+    }
+
+    /// Each row's measured height in pixels, by index (nil: not measured
+    /// yet), mirroring `rows.heights` for this stack's paths. The geometry
+    /// reads this array: hashing a `ViewPath` per item on every offset
+    /// computation made scrolling and rebuilds slow in proportion to the
+    /// data (13 µs per item at 10,000 items).
+    private var measured: [Int32?]
+    private var measuredSum: Int64 = 0
+    private var measuredCount: Int64 = 0
+    /// The lines' offsets, while no height and not the items per line
+    /// changed (`offsets()`).
+    private var cachedOffsets: (perLine: Int, ys: [Int32])?
+
+    /// Record row `index`'s measured height.
+    private func setMeasuredHeight(_ height: Int32, at index: Int) {
+        rows.heights[paths[index]] = height
+        if let old = measured[index] {
+            guard old != height else { return }
+            measuredSum -= Int64(old)
+            measuredCount -= 1
+        }
+        measured[index] = height
+        measuredSum += Int64(height)
+        measuredCount += 1
+        cachedOffsets = nil
     }
 
     /// How the items sit in lines (#296).
@@ -353,13 +391,8 @@ final class Win32LazyStackState: Win32ViewportObserver {
     /// The height used for rows not measured: the average measured height,
     /// or 44 pt before any row is measured.
     private func estimatedHeight() -> Int32 {
-        var sum: Int64 = 0
-        var count: Int64 = 0
-        for path in paths {
-            if let h = rows.heights[path] { sum += Int64(h); count += 1 }
-        }
-        guard count > 0 else { return px(44, for: hwnd) }
-        return Int32(max(1, sum / count))
+        guard measuredCount > 0 else { return px(44, for: hwnd) }
+        return Int32(max(1, measuredSum / measuredCount))
     }
 
     /// Line `line`'s height with `perLine` items a line: its tallest
@@ -367,16 +400,19 @@ final class Win32LazyStackState: Win32ViewportObserver {
     private func lineHeight(_ line: Int, perLine: Int, estimate: Int32) -> Int32 {
         var height: Int32?
         for i in line * perLine..<min((line + 1) * perLine, paths.count) {
-            if let h = rows.heights[paths[i]] { height = max(height ?? 0, h) }
+            if let h = measured[i] { height = max(height ?? 0, h) }
         }
         return height ?? estimate
     }
 
     /// Each line's top, plus the total height at the end. The spacing goes
-    /// between lines, not after the last.
+    /// between lines, not after the last. Cached until a height or the
+    /// items per line change, so a scroll step that builds nothing doesn't
+    /// walk every row.
     private func offsets() -> [Int32] {
-        let estimate = estimatedHeight()
         let perLine = self.perLine
+        if let cached = cachedOffsets, cached.perLine == perLine { return cached.ys }
+        let estimate = estimatedHeight()
         let count = (paths.count + perLine - 1) / perLine
         var ys = [Int32](repeating: 0, count: count + 1)
         var y: Int32 = 0
@@ -386,6 +422,7 @@ final class Win32LazyStackState: Win32ViewportObserver {
             y += lineHeight(line, perLine: perLine, estimate: estimate)
         }
         ys[count] = y
+        cachedOffsets = (perLine, ys)
         return ys
     }
 
@@ -474,7 +511,7 @@ final class Win32LazyStackState: Win32ViewportObserver {
         if let rowHwnd {
             let size = windowSize(of: rowHwnd)
             width = size.width
-            rows.heights[path] = size.height
+            setMeasuredHeight(size.height, at: index)
             naturalWidth = max(naturalWidth, size.width)
             // Keep the rows' windows in index order (tab order, and the
             // order focus restore counts controls in).
@@ -482,7 +519,7 @@ final class Win32LazyStackState: Win32ViewportObserver {
             SetWindowPos(rowHwnd, previous?.value.hwnd, 0, 0, 0, 0,
                          UINT(SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE))
         } else {
-            rows.heights[path] = 0
+            setMeasuredHeight(0, at: index)
         }
         built[index] = Win32LazyBuiltRow(hwnd: rowHwnd, lifecycle: lifecycle,
                                          isThrowaway: kept == nil, naturalWidth: width)
@@ -541,7 +578,7 @@ final class Win32LazyStackState: Win32ViewportObserver {
 
         // The first row in view keeps its place on screen when rows above
         // it are measured.
-        let anchor = built.filter { $0.value.hwnd != nil && $0.value.y + (rows.heights[paths[$0.key]] ?? 0) > visible.top }
+        let anchor = built.filter { $0.value.hwnd != nil && $0.value.y + (measured[$0.key] ?? 0) > visible.top }
             .min { $0.key < $1.key }
         let anchorIndex = anchor?.key
         let anchorY = anchor?.value.y
@@ -552,9 +589,9 @@ final class Win32LazyStackState: Win32ViewportObserver {
         var measuredDifferently = false
         let estimate = estimatedHeight()
         for index in wanted where built[index] == nil {
-            let before = rows.heights[paths[index]] ?? estimate
+            let before = measured[index] ?? estimate
             buildRow(index)
-            if rows.heights[paths[index]] != before { measuredDifferently = true }
+            if measured[index] != before { measuredDifferently = true }
         }
         if measuredDifferently {
             ys = offsets()
@@ -623,7 +660,7 @@ final class Win32LazyStackState: Win32ViewportObserver {
             guard let rowHwnd = row.hwnd else { continue }
             let track = tracks[index % perLine]
             let lineH = lineHeight(line, perLine: perLine, estimate: estimate)
-            let natural = rows.heights[paths[index]] ?? 0
+            let natural = measured[index] ?? 0
             let height = shouldExpandHeight(rowHwnd) && perLine > 1 ? lineH : min(natural, lineH)
             let width = shouldExpandWidth(rowHwnd) ? track.length : min(row.naturalWidth, track.length)
             let fractions = win32AlignmentFractions(track.alignment ?? defaultAlignment)
@@ -689,7 +726,7 @@ final class Win32LazyStackState: Win32ViewportObserver {
     /// A built row's natural size changed (its host rebuilt).
     func rowNaturalSizeChanged(_ child: HWND, to natural: WinSize) {
         guard let index = built.first(where: { $0.value.hwnd == child })?.key else { return }
-        rows.heights[paths[index]] = natural.height
+        setMeasuredHeight(natural.height, at: index)
         naturalWidth = max(naturalWidth, natural.width)
         totalHeight = offsets().last ?? 0
     }
