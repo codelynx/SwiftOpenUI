@@ -1013,6 +1013,36 @@ func win32SetAccessibleLabel(_ hwnd: HWND, _ label: String) {
     SetWindowSubclass(hwnd, accessibilityNameProc, accessibilityNameSubclassID, 0)
 }
 
+// MARK: - accessibilityIdentifier Win32 extension
+
+extension AccessibilityIdentifierView: WinRenderable, WinDescribable {
+    /// The identifier is the content window's UI Automation AutomationId
+    /// (Dynamic Annotation), which test tools find it by.
+    public func winCreateWidget(in context: RenderContext) -> HWND? {
+        guard let hwnd = winRenderView(content, in: context) else { return nil }
+        _ = identifier.withCString(encodedAs: UTF16.self) { win32_SetAutomationId(hwnd, $0) }
+        SetWindowSubclass(hwnd, accessibilityNameProc, accessibilityNameSubclassID, 0)
+        return hwnd
+    }
+
+    /// As `.accessibilityLabel`: a changed identifier rebuilds the host.
+    public func winDescribeNode() -> Win32DescriptorNode {
+        Win32DescriptorNode(
+            kind: .composite,
+            typeName: "AccessibilityIdentifierView",
+            props: .accessibilityIdentifier(identifier),
+            children: [winDescribeView(content)]
+        )
+    }
+}
+
+/// `hwnd`'s AutomationId as UI Automation reports it, or nil.
+func win32AutomationId(_ hwnd: HWND) -> String? {
+    var buffer = [WCHAR](repeating: 0, count: 512)
+    guard win32_GetAutomationId(hwnd, &buffer, Int32(buffer.count)) >= 0 else { return nil }
+    return String(decodingCString: buffer, as: UTF16.self)
+}
+
 /// The accessible name a screen reader gets for `hwnd`, or nil.
 func win32AccessibleName(_ hwnd: HWND) -> String? {
     var buffer = [WCHAR](repeating: 0, count: 512)
@@ -1022,7 +1052,7 @@ func win32AccessibleName(_ hwnd: HWND) -> String? {
 
 private let accessibilityNameProc: SUBCLASSPROC = { hwnd, uMsg, wParam, lParam, uIdSubclass, _ in
     if uMsg == UINT(WM_NCDESTROY), let hwnd {
-        win32_ClearAccessibleName(hwnd)
+        win32_ClearAccessibilityProps(hwnd)
         RemoveWindowSubclass(hwnd, accessibilityNameProc, uIdSubclass)
     }
     return DefSubclassProc(hwnd, uMsg, wParam, lParam)
