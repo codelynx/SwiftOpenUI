@@ -4401,9 +4401,10 @@ extension ScrollView: WinRenderable {
 }
 
 /// A view a vertical `ScrollView` can show in virtual mode when it is the
-/// whole content (#287): a `LazyVStack`.
+/// whole content (#287): a `LazyVStack` or a `LazyVGrid`.
 protocol Win32VirtualScrollContent {}
 extension LazyVStack: Win32VirtualScrollContent {}
+extension LazyVGrid: Win32VirtualScrollContent {}
 
 /// Told by an enclosing `ScrollView` when its visible area may have moved
 /// over the content (#287): after a scroll, a resize or a layout.
@@ -7303,9 +7304,15 @@ extension GridCellSpanView: WinRenderable {
 }
 
 extension LazyVGrid: WinRenderable {
-    /// Columns from the GridItems across the grid's width (#296).
+    /// Columns from the GridItems across the grid's width (#296). In a
+    /// vertical ScrollView, lines are built as they scroll into view (#287).
     public func winCreateWidget(in context: RenderContext) -> HWND? {
-        winCreateLazyGrid(items: items, contentBuilder: contentBuilder, gridItems: gridItems,
+        if let lazy = winCreateVirtualizedLazyVGrid(
+            items: items, contentBuilder: contentBuilder, columns: gridItems,
+            defaultAlignment: win32GridAlignment(alignment), spacing: spacing, in: context) {
+            return lazy
+        }
+        return winCreateLazyGrid(items: items, contentBuilder: contentBuilder, gridItems: gridItems,
                           trackAxis: .horizontal, defaultAlignment: win32GridAlignment(alignment),
                           spacing: spacing, in: context)
     }

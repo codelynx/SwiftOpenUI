@@ -617,8 +617,8 @@ final class Win32LazyStackSwiftUIInitTests: XCTestCase {
         XCTAssertEqual(spaced - tight, px(12, for: try XCTUnwrap(testWindow)))
     }
 
-    /// SwiftUI's grid initializers render every cell (Win32 grids are
-    /// eager), each from its `ForEach` element (#296).
+    /// SwiftUI's grid initializers render their cells, each from its
+    /// `ForEach` element (#296); a short grid shows them all.
     func testSwiftUIGridsRenderTheirCells() throws {
         let vgrid = try show(ScrollView {
             LazyVGrid(columns: [GridItem(.flexible()), GridItem(.fixed(80))], spacing: 4) {
@@ -969,5 +969,112 @@ final class Win32LazyListTests: XCTestCase {
         for text in ["one", "two", "three", "four"] {
             XCTAssertTrue(shown.contains(text), "\(text) is missing from \(shown.sorted())")
         }
+    }
+}
+
+// MARK: - Virtualized LazyVGrid (#287 phase 2)
+
+/// A grid of 3,000 stateful cells in three columns, with a static line
+/// above it in the same host.
+private struct GridScrollFeed: View {
+    let probe: Probe
+    var columns = [GridItem(), GridItem(), GridItem()]
+    var count = 3000
+    var body: some View {
+        ScrollView {
+            LazyVGrid(columns: columns, spacing: 4) {
+                ForEach((0..<count).map(Item.init)) { CounterRow(probe: probe, id: $0.id) }
+            }
+        }
+    }
+}
+
+final class Win32LazyGridVirtualizationTests: XCTestCase {
+    override func tearDown() {
+        if let parent = testWindow {
+            while let child = GetWindow(parent, UINT(GW_CHILD)) { DestroyWindow(child) }
+        }
+        pump()
+        super.tearDown()
+    }
+
+    /// In a vertical ScrollView, a LazyVGrid runs in virtual mode: only
+    /// about a screen of lines is built, whole lines, from the top, and
+    /// their views appeared.
+    func testOnlyVisibleLinesAreBuilt() throws {
+        let probe = Probe()
+        let root = try show(GridScrollFeed(probe: probe))
+        let scroll = try scrollView(in: root)
+        XCTAssertEqual(winScrollViewState(of: scroll)?.isVirtual, true, "the grid isn't in virtual mode")
+        let built = try lazyStack(in: root).builtIndices
+        XCTAssertEqual(built.first, 0)
+        XCTAssertGreaterThan(built.count, 15)
+        XCTAssertLessThan(built.count, 180, "built \(built.count) of 3000 cells")
+        XCTAssertEqual(built.count % 3, 0, "a line is built in part")
+        XCTAssertEqual(built, Array(0..<built.count))
+        XCTAssertEqual(probe.checkPaired(), Set(built))
+    }
+
+    /// Cells sit in their columns' tracks, a line at a time.
+    func testCellsAreInTheirColumns() throws {
+        let columns = [GridItem(alignment: .leading), GridItem(alignment: .leading), GridItem(alignment: .leading)]
+        let root = try show(GridScrollFeed(probe: Probe(), columns: columns, count: 30))
+        let grid = try lazyStack(in: root).hwnd
+        var client = RECT()
+        GetClientRect(grid, &client)
+        let expected = win32GridTracks(columns, available: client.right, px: { px($0, for: grid) }).map(\.offset)
+        for id in 0..<6 {
+            XCTAssertEqual(try textLeft("counter \(id): 0", in: root, relativeTo: grid), expected[id % 3], "cell \(id)")
+        }
+        XCTAssertEqual(try textTop("counter 0: 0", in: root), try textTop("counter 2: 0", in: root))
+        XCTAssertEqual(try textTop("counter 3: 0", in: root) - textTop("counter 0: 0", in: root),
+                       try textTop("counter 6: 0", in: root) - textTop("counter 3: 0", in: root))
+        XCTAssertGreaterThan(try textTop("counter 3: 0", in: root), try textTop("counter 0: 0", in: root))
+    }
+
+    /// Scrolling to the end and back is balanced, the last cell is built,
+    /// and a cell keeps its state by its element's id.
+    func testScrollingIsBalancedAndKeepsCellState() throws {
+        let probe = Probe()
+        let root = try show(GridScrollFeed(probe: probe))
+        let scroll = try scrollView(in: root)
+        try XCTUnwrap(probe.counters[4]).wrappedValue = 9
+        pump()
+        XCTAssertTrue(texts(in: root).contains("counter 4: 9"))
+
+        send(scroll, SB_BOTTOM)
+        pump()
+        send(scroll, SB_BOTTOM)
+        pump()
+        XCTAssertTrue(texts(in: root).contains("counter 2999: 0"), "the last cell isn't built")
+        XCTAssertFalse(texts(in: root).contains("counter 4: 9"), "cell 4 wasn't destroyed")
+        XCTAssertEqual(probe.disappeared(4), 1)
+
+        pageToTop(scroll)
+        XCTAssertTrue(texts(in: root).contains("counter 4: 9"), "cell 4 lost its state")
+        XCTAssertEqual(probe.checkPaired(), Set(try lazyStack(in: root).builtIndices))
+    }
+
+    /// An adaptive grid fits its columns to the width: narrowed, it has
+    /// fewer columns, and the cells move to new lines.
+    func testAdaptiveColumnsFollowTheWidth() throws {
+        let root = try show(GridScrollFeed(probe: Probe(), columns: [GridItem(.adaptive(minimum: 90))], count: 200))
+        XCTAssertEqual(try textTop("counter 0: 0", in: root), try textTop("counter 1: 0", in: root),
+                       "the wide grid has one column")
+        SetWindowPos(root, nil, 0, 0, 120, 300, UINT(SWP_NOZORDER | SWP_NOMOVE))
+        pump()
+        XCTAssertGreaterThan(try textTop("counter 1: 0", in: root), try textTop("counter 0: 0", in: root),
+                             "the narrow grid still has several columns")
+        let built = try lazyStack(in: root).builtIndices
+        XCTAssertLessThan(built.count, 60)
+    }
+
+    /// A LazyVGrid not in a ScrollView builds every cell, as before.
+    func testGridOutsideScrollViewIsEager() throws {
+        let root = try show(LazyVGrid(columns: [GridItem(), GridItem()]) {
+            ForEach((0..<40).map(Item.init)) { Text("e\($0.id)") }
+        })
+        XCTAssertNotNil(([root] + descendants(of: root)).lazy.compactMap(winLazyGridState(of:)).first)
+        XCTAssertEqual(texts(in: root).filter { $0.hasPrefix("e") }.count, 40)
     }
 }
