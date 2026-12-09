@@ -205,6 +205,7 @@ Evidence: `docs/evidence/win32-default-text-font/`. Not yet checked at 125% or 1
 
 | Fix | Commit | Impact |
 |-----|--------|--------|
+| An HStack too narrow for its children squeezes the texts in it (lowest `layoutPriority` first, down to the longest word), which wrap (#342 phase 2) | `9b84bb7` | Checked with a "Note:" + caption row at 380 px: the label keeps its width, the caption wraps onto three lines |
 | Text wraps to the width it gets (was one line, cut off): height for width in stacks, frames, padding and ScrollView content; `.lineLimit(n)` caps lines (#342 phase 1) | `1ae8dc8` | ParityAccessibility at 380 px: both long captions wrap onto two lines and push the rows below down |
 | LinearGradient/RadialGradient drawn with D2D gradient brushes (were the first color only); `.clipShape` region follows resizes (was cut at the creation size) | `4ee9e7d` | GradientDemo (not in the capture set): all three gradients match macOS, the rounded one spans the full width |
 | Bounded expansion for finite maxWidth/maxHeight frames | `bfb6862` | Modifiers A- -> A |
