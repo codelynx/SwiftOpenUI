@@ -1,6 +1,6 @@
 # Proposal: Text wrapping on Win32 (#342)
 
-> **Status: Phases 1 and 2 implemented (2026-12-09).** Win32 only. No core API change.
+> **Status: Phases 1–3 implemented (2026-12-09).** Win32 only. No core API change.
 >
 > Phase 1 has no "contains wrapping text" flag yet: containers always ask their children, and a text label answers at once when it gets its natural width. The full Windows suite ran in about the same time; the flag can follow if a large tree shows the cost.
 
@@ -70,7 +70,7 @@ When a stack's height at its width changes, its parent must lay out again. That 
 |---|---|
 | 1 (done) | `win32HeightForWidth`; text labels wrap; VStack, wrappers, ZStack, root host and `ScrollView` content use it; `.lineLimit` and `.fixedSize` folded in |
 | 2 (done) | HStack compression: a text in an HStack that doesn't fit gets less than its natural width, down to its longest word, by `layoutPriority`, and wraps. Today an HStack never shrinks a text. |
-| 3 | `.lineSpacing()`: wrapped text is drawn by the label's own paint handler, line by line with the extra spacing, and its height for width includes it |
+| 3 (done) | `.lineSpacing()`: wrapped text is drawn by the label's own paint handler, line by line with the extra spacing, and its height for width includes it |
 | 4 | Lazy stacks and grids: a row's height is its height at the row's width (`Win32LazyStackState.buildRow` measures the window today) |
 
 ## Tests

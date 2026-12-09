@@ -213,6 +213,8 @@ extension Text: WinRenderable {
         if let hwnd {
             markHostedNodeKind(hwnd, .text)
             win32EnableTextWrapping(hwnd)
+            let spacing = getCurrentEnvironment().lineSpacing
+            if spacing > 0 { win32SetLineSpacing(hwnd, px(spacing, for: hwnd)) }
             // Always assign a font: without WM_SETFONT a Static control draws
             // with the legacy bitmap System font (aliased, not the face we
             // measured with). Emoji text gets Segoe UI Emoji for color glyphs.
@@ -9139,9 +9141,14 @@ extension TruncationModeView: WinRenderable {
 
 extension LineSpacingView: WinRenderable {
     public func winCreateWidget(in context: RenderContext) -> HWND? {
-        // Win32 Static controls don't support line spacing natively.
-        // Pass through unchanged — documented as a known limitation.
-        winRenderView(content, in: context)
+        // Down in the environment, as in SwiftUI: each Text below records
+        // it, and spaces its lines when it wraps (#342 phase 3).
+        var env = getCurrentEnvironment()
+        env.lineSpacing = spacing
+        let previous = getCurrentEnvironment()
+        setCurrentEnvironment(env)
+        defer { setCurrentEnvironment(previous) }
+        return winRenderView(content, in: context)
     }
 }
 
