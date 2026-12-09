@@ -212,6 +212,7 @@ extension Text: WinRenderable {
 
         if let hwnd {
             markHostedNodeKind(hwnd, .text)
+            win32EnableTextWrapping(hwnd)
             // Always assign a font: without WM_SETFONT a Static control draws
             // with the legacy bitmap System font (aliased, not the face we
             // measured with). Emoji text gets Segoe UI Emoji for color glyphs.
@@ -2755,8 +2756,14 @@ func layoutFrameChild(in container: HWND, info: FrameLayoutInfo) {
     // Place child within the actual container size.
     // Use the actual container as the frame (width/height) so placement
     // is always relative to the real HWND, not a phantom clamped size.
+    // The child is as tall as it is at the width it gets: a wrapping text
+    // grows (#342).
+    var childNatural = info.childNaturalSize
+    let naturalPair = (width: Int32(ceil(childNatural.width)), height: Int32(ceil(childNatural.height)))
+    let childWidth = info.expandsToFillWidth ? Int32(containerW) : min(naturalPair.width, Int32(containerW))
+    childNatural.height = Double(win32HeightForWidth(info.child, childWidth, natural: naturalPair))
     let result = computeFrameLayout(
-        childNaturalSize: info.childNaturalSize,
+        childNaturalSize: childNatural,
         width: containerW,
         height: containerH,
         alignment: info.alignment,
@@ -4487,6 +4494,9 @@ final class ScrollViewState {
     /// The content's height. A lazy stack in the content changes it as its
     /// rows are measured (through natural-size propagation).
     var contentHeight: Int32 = 0
+    /// The content's natural height; `contentHeight` is its height at the
+    /// visible width, taller when text in it wraps (#342).
+    var naturalContentHeight: Int32?
     /// Along a scrolling axis the content keeps its own size, at the leading
     /// edge; otherwise it fills the visible width.
     let scrollsHorizontally: Bool
@@ -4703,6 +4713,14 @@ private let scrollViewWndProc: WNDPROC = { (hwnd, uMsg, wParam, lParam) in
             // unless the view also scrolls horizontally, where it keeps its
             // natural width at the leading edge, as in SwiftUI.
             let childW = state.scrollsHorizontally ? state.contentWidth : visibleW
+            // Content as tall as it is at that width: wrapping text grows
+            // it (#342).
+            if !state.isVirtual, !state.scrollsHorizontally {
+                let natural = state.naturalContentHeight ?? state.contentHeight
+                state.naturalContentHeight = natural
+                state.contentHeight = win32HeightForWidth(child, childW,
+                                                          natural: (state.contentWidth, natural))
+            }
             let maxScroll = state.scrollsVertically
                 ? max(0, state.contentHeight - (rect.bottom - rect.top)) : 0
             var setPosition = state.requestedY != nil
@@ -8999,7 +9017,14 @@ extension LineLimitView: WinRenderable {
         let hwnd = winRenderView(content, in: context)
         guard let hwnd else { return hwnd }
         for label in findAllStaticLabels(in: hwnd) {
-            winApplyLineLimit(to: label, root: hwnd)
+            if hostedNodeKind(of: label) == .text {
+                // A Text wraps by itself (#342): record the limit, which its
+                // height for a width and its wrap style read.
+                win32SetLineLimit(label, lineLimit)
+                win32UpdateTextWrapStyle(label)
+            } else {
+                winApplyLineLimit(to: label, root: hwnd)
+            }
         }
         return hwnd
     }
@@ -9833,10 +9858,12 @@ extension LayoutPriorityView: WinRenderable {
 
 extension FixedSizeView: WinRenderable {
     public func winCreateWidget(in context: RenderContext) -> HWND? {
-        // Pass through — Win32 controls already render at their natural size
-        // unless explicitly resized. fixedSize prevents compression, which
-        // the current layout model doesn't implement yet.
-        winRenderView(content, in: context)
+        // Win32 controls already render at their natural size unless
+        // explicitly resized. Horizontally fixed, text in it doesn't wrap
+        // (#342); compression itself isn't modelled yet.
+        let hwnd = winRenderView(content, in: context)
+        if horizontal, let hwnd { win32MarkFixedSize(hwnd) }
+        return hwnd
     }
 }
 

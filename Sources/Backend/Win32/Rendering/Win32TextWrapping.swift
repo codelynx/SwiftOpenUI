@@ -1,0 +1,251 @@
+import WinSDK
+import CWin32
+import SwiftOpenUI
+
+// MARK: - Text wrapping (#342)
+//
+// A wrapping text's height depends on the width it gets, so one natural
+// size per view isn't enough. Layout code that sets a child's height from
+// its natural height asks `win32HeightForWidth` instead, at the width it is
+// giving the child. Natural widths don't change: a text's natural width is
+// still its single line. See docs/proposals/win32-text-wrapping.md.
+
+typealias Win32NaturalPair = (width: Int32, height: Int32)
+
+private func makeWrapPropName(_ name: String) -> UnsafePointer<WCHAR> {
+    name.withCString(encodedAs: UTF16.self) { ptr in
+        let len = wcslen(ptr) + 1
+        let buf = UnsafeMutablePointer<WCHAR>.allocate(capacity: len)
+        buf.initialize(from: ptr, count: len)
+        return UnsafePointer(buf)
+    }
+}
+
+private let lineLimitPropName = makeWrapPropName("SwiftUI_LineLimit")
+private let fixedSizePropName = makeWrapPropName("SwiftUI_FixedSizeH")
+private let textWrapSubclassID: UINT_PTR = 0x57524150 // "WRAP"
+
+/// `.lineLimit(n)` on a text label: at most `n` lines (stored as n + 1, so
+/// 0 means "no prop"). `nil` removes the limit.
+func win32SetLineLimit(_ label: HWND, _ limit: Int?) {
+    if let limit, limit > 0 {
+        SetPropW(label, lineLimitPropName, HANDLE(bitPattern: limit + 1))
+    } else {
+        RemovePropW(label, lineLimitPropName)
+    }
+}
+
+func win32LineLimit(_ label: HWND) -> Int? {
+    guard let raw = GetPropW(label, lineLimitPropName) else { return nil }
+    return Int(bitPattern: raw) - 1
+}
+
+/// `.fixedSize()` (horizontally): the subtree keeps its natural size and
+/// doesn't wrap.
+func win32MarkFixedSize(_ hwnd: HWND) {
+    SetPropW(hwnd, fixedSizePropName, HANDLE(bitPattern: 1))
+}
+
+private func isFixedSize(_ hwnd: HWND) -> Bool {
+    GetPropW(hwnd, fixedSizePropName) != nil
+}
+
+/// How tall `hwnd` is when it is `width` px wide. `natural` is its natural
+/// size, as its parent recorded it. Views that can't wrap return their
+/// natural height.
+func win32HeightForWidth(_ hwnd: HWND, _ width: Int32, natural: Win32NaturalPair) -> Int32 {
+    // Not only a text narrower than its line wraps: a container at its
+    // natural width can still hold one (a `.frame(width:)` narrower than
+    // its text), so containers always ask their children.
+    guard width > 0, !isFixedSize(hwnd) else { return natural.height }
+
+    var ref: DWORD_PTR = 0
+    if GetWindowSubclass(hwnd, stackLayoutProc, 1, &ref), ref != 0 {
+        let info = Unmanaged<StackLayoutInfo>
+            .fromOpaque(UnsafeMutableRawPointer(bitPattern: UInt(ref))!).takeUnretainedValue()
+        return stackHeightForWidth(info, width)
+    }
+    if GetWindowSubclass(hwnd, zStackLayoutProc, 1, &ref), ref != 0 {
+        let info = Unmanaged<ZStackLayoutInfo>
+            .fromOpaque(UnsafeMutableRawPointer(bitPattern: UInt(ref))!).takeUnretainedValue()
+        var tallest: Int32 = 0
+        for (i, child) in info.children.enumerated() where i < info.naturalSizes.count {
+            let n = info.naturalSizes[i]
+            tallest = max(tallest, win32HeightForWidth(child, min(n.width, width), natural: n))
+        }
+        return max(tallest, 0)
+    }
+    if GetWindowSubclass(hwnd, paddingLayoutProc, 2, &ref), ref != 0 {
+        let info = Unmanaged<PaddingLayoutInfo>
+            .fromOpaque(UnsafeMutableRawPointer(bitPattern: UInt(ref))!).takeUnretainedValue()
+        let n = info.childNaturalSize
+        let inner = win32HeightForWidth(info.child, max(0, width - info.leading - info.trailing),
+                                        natural: (n.width, n.height))
+        return inner + info.top + info.bottom
+    }
+    if GetWindowSubclass(hwnd, frameLayoutProc, 3, &ref), ref != 0 {
+        let info = Unmanaged<FrameLayoutInfo>
+            .fromOpaque(UnsafeMutableRawPointer(bitPattern: UInt(ref))!).takeUnretainedValue()
+        // A fixed height stays.
+        if info.frameHeight != nil { return natural.height }
+        let n = (width: Int32(ceil(info.childNaturalSize.width)), height: Int32(ceil(info.childNaturalSize.height)))
+        let childWidth = info.expandsToFillWidth ? width : min(n.width, width)
+        var height = win32HeightForWidth(info.child, childWidth, natural: n)
+        if let minH = info.frameMinHeight, minH.isFinite { height = max(height, Int32(ceil(minH))) }
+        if let maxH = info.frameMaxHeight, maxH.isFinite { height = min(height, Int32(ceil(maxH))) }
+        // An expanding frame is at least as tall as it was measured.
+        return info.expandsToFillHeight ? max(height, natural.height) : height
+    }
+    if let host = win32ViewHost(ofContainer: hwnd) {
+        guard let child = GetWindow(hwnd, UINT(GW_CHILD)) else { return natural.height }
+        let n = host.childNaturalSize.map { (width: $0.width, height: $0.height) } ?? natural
+        return win32HeightForWidth(child, width, natural: n)
+    }
+    switch hostedNodeKind(of: hwnd) {
+    case .text:
+        return textHeightForWidth(hwnd, width, natural: natural)
+    case .foregroundColor, .background, .border:
+        // Fills its child into its client rect minus fixed insets.
+        guard let child = GetWindow(hwnd, UINT(GW_CHILD)) else { return natural.height }
+        let outer = windowSize(of: hwnd), inner = windowSize(of: child)
+        let insetW = max(0, outer.width - inner.width), insetH = max(0, outer.height - inner.height)
+        return win32HeightForWidth(child, width - insetW,
+                                   natural: (natural.width - insetW, natural.height - insetH)) + insetH
+    default:
+        return natural.height
+    }
+}
+
+/// A stack's height at `width`: a VStack sums its children's heights at the
+/// widths it gives them; an HStack takes the tallest.
+private func stackHeightForWidth(_ info: StackLayoutInfo, _ width: Int32) -> Int32 {
+    switch info.direction {
+    case .vertical:
+        let lengths = vStackChildLengths(info: info, width: width)
+        let spacers = info.children.map(isSpacerHwnd)
+        var total: Int32 = 0
+        for i in info.children.indices {
+            total += spacers[i] ? spacerMinLength(info.children[i]) : lengths[i]
+        }
+        return total + stackGaps(isSpacer: spacers, spacing: info.spacing).reduce(0, +)
+    case .horizontal:
+        let (_, widths) = stackMainAxisLayout(info: info, available: width, axis: .horizontal)
+        var tallest: Int32 = 0
+        for (i, child) in info.children.enumerated() where i < info.naturalSizes.count {
+            let n = info.naturalSizes[i]
+            tallest = max(tallest, win32HeightForWidth(child, widths[i], natural: n))
+        }
+        return tallest
+    }
+}
+
+/// The width a VStack gives child `i` when it is `totalWidth` wide, and
+/// where it puts it (as `performVerticalLayout` does).
+func vStackChildWidth(info: StackLayoutInfo, index i: Int, totalWidth: Int32) -> (x: Int32, width: Int32) {
+    let child = info.children[i]
+    let naturalW = info.naturalSizes[i].width
+    func aligned(_ w: Int32) -> Int32 {
+        switch info.crossAlignment {
+        case 0: return 0
+        case 2: return totalWidth - w
+        default: return (totalWidth - w) / 2
+        }
+    }
+    if shouldExpandWidth(child), let cap = expandMaxWidth(child), cap < totalWidth {
+        return (aligned(cap), cap)
+    } else if shouldExpandWidth(child) || naturalW == 0 || info.flexibleIndices.contains(i) {
+        return (0, totalWidth)
+    } else {
+        let w = min(naturalW, totalWidth)
+        return (aligned(w), w)
+    }
+}
+
+/// Each VStack child's height at the width the stack gives it.
+func vStackChildLengths(info: StackLayoutInfo, width: Int32) -> [Int32] {
+    info.children.indices.map { i in
+        let n = info.naturalSizes[i]
+        return win32HeightForWidth(info.children[i], vStackChildWidth(info: info, index: i, totalWidth: width).width,
+                                   natural: n)
+    }
+}
+
+// MARK: - Text labels
+
+/// The label's text and font, measured with GDI as the Static control
+/// draws it: the height of one line, and of the text wrapped at `width`.
+private func measureLabel(_ label: HWND, width: Int32) -> (lineHeight: Int32, wrappedHeight: Int32)? {
+    let length = GetWindowTextLengthW(label)
+    guard length > 0 else { return nil }
+    var buffer = [WCHAR](repeating: 0, count: Int(length) + 1)
+    GetWindowTextW(label, &buffer, length + 1)
+
+    let hdc = GetDC(label)
+    defer { ReleaseDC(label, hdc) }
+    let hfont = HFONT(bitPattern: UInt(bitPattern: Int(SendMessageW(label, UINT(WM_GETFONT), 0, 0))))
+    let oldFont = hfont.map { SelectObject(hdc, $0) }
+    defer { if let oldFont { SelectObject(hdc, oldFont) } }
+
+    var line = RECT(left: 0, top: 0, right: 100_000, bottom: 100_000)
+    DrawTextW(hdc, buffer, -1, &line, UINT(DT_SINGLELINE | DT_CALCRECT | DT_NOPREFIX))
+    var wrapped = RECT(left: 0, top: 0, right: max(1, width), bottom: 100_000)
+    DrawTextW(hdc, buffer, -1, &wrapped, UINT(DT_WORDBREAK | DT_CALCRECT | DT_NOPREFIX))
+    guard line.bottom > 0 else { return nil }
+    return (line.bottom, wrapped.bottom)
+}
+
+/// The number of lines a label shows at `width`, within its line limit.
+private func labelLines(_ label: HWND, width: Int32) -> (lines: Int32, lineHeight: Int32)? {
+    guard let m = measureLabel(label, width: width) else { return nil }
+    var lines = max(1, (m.wrappedHeight + m.lineHeight - 1) / m.lineHeight)
+    if let limit = win32LineLimit(label) { lines = min(lines, Int32(limit)) }
+    return (lines, m.lineHeight)
+}
+
+private func textHeightForWidth(_ label: HWND, _ width: Int32, natural: Win32NaturalPair) -> Int32 {
+    // At its natural width or wider, it's one line.
+    guard width < natural.width else { return natural.height }
+    guard let (lines, lineHeight) = labelLines(label, width: width), lines > 1 else { return natural.height }
+    return natural.height + (lines - 1) * lineHeight
+}
+
+/// Make a text label wrap when it gets less width than its line and room
+/// for more than one line; it keeps the single-line style otherwise.
+func win32EnableTextWrapping(_ label: HWND) {
+    SetWindowSubclass(label, textWrapProc, textWrapSubclassID, 0)
+}
+
+/// Pick the label's style for its current size: wrapping (`SS_LEFT`, no
+/// `SS_CENTERIMAGE`, which draws one line) or a single centered line.
+func win32UpdateTextWrapStyle(_ label: HWND) {
+    var rect = RECT()
+    GetClientRect(label, &rect)
+    let width = rect.right - rect.left, height = rect.bottom - rect.top
+    var wraps = false
+    if let (lines, lineHeight) = labelLines(label, width: width), lines > 1 {
+        wraps = height >= 2 * lineHeight
+    }
+    let style = win32_GetWindowLongPtrW(label, GWL_STYLE)
+    let kind = style & LONG_PTR(0xF)
+    var newStyle = style
+    if wraps {
+        newStyle &= ~LONG_PTR(SS_CENTERIMAGE)
+        if kind == LONG_PTR(SS_LEFTNOWORDWRAP) { newStyle = (newStyle & ~LONG_PTR(0xF)) | LONG_PTR(SS_LEFT) }
+    } else {
+        newStyle |= LONG_PTR(SS_CENTERIMAGE)
+        if kind == LONG_PTR(SS_LEFT) { newStyle = (newStyle & ~LONG_PTR(0xF)) | LONG_PTR(SS_LEFTNOWORDWRAP) }
+    }
+    if newStyle != style {
+        win32_SetWindowLongPtrW(label, GWL_STYLE, newStyle)
+        InvalidateRect(label, nil, true)
+    }
+}
+
+private let textWrapProc: SUBCLASSPROC = { hwnd, uMsg, wParam, lParam, _, _ in
+    if uMsg == UINT(WM_SIZE), let hwnd {
+        win32UpdateTextWrapStyle(hwnd)
+    } else if uMsg == UINT(WM_NCDESTROY), let hwnd {
+        RemoveWindowSubclass(hwnd, textWrapProc, textWrapSubclassID)
+    }
+    return DefSubclassProc(hwnd, uMsg, wParam, lParam)
+}
