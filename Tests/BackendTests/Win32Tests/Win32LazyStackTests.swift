@@ -541,11 +541,8 @@ final class Win32LazyStackTests: XCTestCase {
         XCTAssertEqual(probe.tabEvents.filter { $0 == "appear a0" }.count, 1)
         XCTAssertEqual(probe.tabEvents.filter { $0 == "disappear a0" }.count, 1)
         XCTAssertTrue(probe.tabEvents.contains("appear a199"))
-        // The unselected tab: Win32's TabView builds every tab's page (hidden),
-        // so its views follow the row as the selected tab's do; whatever
-        // they get, they come in pairs.
-        let b0 = probe.tabEvents.filter { $0.hasSuffix(" b0") }
-        XCTAssertTrue(b0 == [] || b0 == ["appear b0", "disappear b0"], "\(b0)")
+        // The unselected tab's views never appear (#290).
+        XCTAssertFalse(probe.tabEvents.contains { $0.hasSuffix(" b0") }, "\(probe.tabEvents)")
     }
 
     /// A LazyVStack outside a ScrollView builds every row.

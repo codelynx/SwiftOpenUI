@@ -274,6 +274,11 @@ final class Win32ChildStateTests: XCTestCase {
         set(probe.parent, 1)
         let shown = texts(in: root)
         XCTAssertTrue(shown.contains("t1=1"), "\(shown)")
-        XCTAssertTrue(shown.contains("t2=2"), "\(shown)")
+        // Only the selected tab has windows (#290): show tab Two.
+        let two = try XCTUnwrap(descendants(of: root).first { windowText(of: $0) == "Two" })
+        XCTAssertTrue(dispatchCommand(wParam: WPARAM(GetDlgCtrlID(two))))
+        pump()
+        let afterSwitch = texts(in: root)
+        XCTAssertTrue(afterSwitch.contains("t2=2"), "\(afterSwitch)")
     }
 }

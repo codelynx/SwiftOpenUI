@@ -116,7 +116,7 @@ Summary: 89 total, 54 implemented, 0 partial, 35 missing.
 | `NavigationStack` | Both | iOS, macOS 13, watchOS 9, tvOS 16, visionOS 1 | Current | Implemented | `Sources/SwiftOpenUI/Navigation/NavigationStack.swift` | GtkStack / Win32 HWND stack / DOM stack |
 | `NavigationView` | Both | iOS, macOS 10.15, watchOS 7, tvOS 13, visionOS 1 | Deprecated | Missing | `-` | Yes (iOS 16) — use NavigationStack/NavigationSplitView |
 | `Tab` | Curated only | iOS, macOS 15, watchOS 11, tvOS 18, visionOS 2 | Current | Implemented | `Sources/SwiftOpenUI/Views/TabView.swift` | - |
-| `TabView` | Both | iOS, macOS 10.15, watchOS 7, tvOS 13, visionOS 1 | Current | Implemented | `Sources/SwiftOpenUI/Views/TabView.swift` | GTK: Stack+Switcher; Win32: button bar; Web: tab bar+panels |
+| `TabView` | Both | iOS, macOS 10.15, watchOS 7, tvOS 13, visionOS 1 | Current | Implemented | `Sources/SwiftOpenUI/Views/TabView.swift` | GTK: Stack+Switcher; Win32: button bar; Web: tab bar+panels. Win32: only the selected tab's views appear, and switching tabs runs onDisappear/onAppear (#290) |
 
 ## Drawing & Graphics
 
