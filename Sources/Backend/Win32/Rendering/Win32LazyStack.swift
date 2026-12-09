@@ -35,6 +35,14 @@ import Foundation
 //
 // A LazyVStack or LazyVGrid not in a vertical ScrollView builds every row
 // (cell), as before.
+//
+// A host's full rebuild doesn't recreate its lazy stacks (#287 phase 3b).
+// It sets them aside before destroying its old tree (`win32ParkLazyStacks`),
+// and the new render adopts the stack kept for the same rows (its identity
+// in the pass) with the new data. A built row stays as it is when its view
+// describes the same as when it was built, in the same environment; a row
+// whose path left the data goes; any other row is rebuilt in place, as a
+// pass of its lifecycle (its state kept, nothing appears or disappears).
 
 // MARK: - Pass lifecycle
 
@@ -193,6 +201,11 @@ final class Win32DeferredRenderContext {
     /// The host whose pass rendered the container.
     private(set) weak var host: Win32ViewHost?
 
+    /// The environment as a value, for telling whether rows rendered under
+    /// this context would render the same under another
+    /// (`win32EnvironmentSignature`).
+    private(set) lazy var environmentSignature = win32EnvironmentSignature(environment)
+
     init() {
         environment = getCurrentEnvironment()
         animation = getCurrentAnimation()
@@ -217,6 +230,41 @@ final class Win32DeferredRenderContext {
     }
 }
 
+// MARK: - Environment signature
+
+/// `environment` as a value: each entry by its value, an object by its
+/// identity. A closure prints as `(Function)`, so two environments that
+/// differ only in a closure compare equal; a view with its own host already
+/// keeps such a closure from its environment when its parent updates
+/// narrowly. An object inside a value (a struct holding a class) is
+/// compared by its type only.
+func win32EnvironmentSignature(_ environment: EnvironmentValues) -> String {
+    var parts: [String] = []
+    for child in Mirror(reflecting: environment).children {
+        guard let entries = child.value as? [ObjectIdentifier: Any] else {
+            parts.append("\(child.label ?? "") \(String(reflecting: child.value))")
+            continue
+        }
+        for key in entries.keys.sorted() {
+            let value = entries[key]!
+            let described = type(of: value) is AnyObject.Type
+                ? "@\(ObjectIdentifier(value as AnyObject))"
+                : String(reflecting: value)
+            parts.append("\(child.label ?? "") \(key) \(described)")
+        }
+    }
+    return parts.joined(separator: "\n")
+}
+
+/// What a row's view shows, as a value (`winStructure`), when it can be
+/// compared: nil when it has a view the descriptors don't capture, or a
+/// button's action or a slider's binding (not values).
+func win32RowSignature<V: View>(_ view: V) -> [String]? {
+    let described = winDescribeView(view)
+    guard winLabelIsComparedByValue(described) else { return nil }
+    return winStructure(of: described)
+}
+
 // MARK: - Stack
 
 /// How a virtualized lazy container places its items: in lines down the
@@ -234,6 +282,10 @@ enum Win32LazyLines {
 private final class Win32LazyBuiltRow {
     let hwnd: HWND?
     let lifecycle: Win32Lifecycle
+    let path: ViewPath
+    /// What its view showed when it was built (`win32RowSignature`); nil
+    /// when that can't be compared, so it's rebuilt on adoption.
+    let signature: [String]?
     /// The lifecycle isn't kept in the rows (a duplicate path): its views
     /// disappear when this window goes, whatever the reason.
     let isThrowaway: Bool
@@ -241,9 +293,12 @@ private final class Win32LazyBuiltRow {
     /// Where the row was last laid out.
     var y: Int32 = 0
 
-    init(hwnd: HWND?, lifecycle: Win32Lifecycle, isThrowaway: Bool, naturalWidth: Int32) {
+    init(hwnd: HWND?, lifecycle: Win32Lifecycle, path: ViewPath, signature: [String]?,
+         isThrowaway: Bool, naturalWidth: Int32) {
         self.hwnd = hwnd
         self.lifecycle = lifecycle
+        self.path = path
+        self.signature = signature
         self.isThrowaway = isThrowaway
         self.naturalWidth = naturalWidth
     }
@@ -253,15 +308,19 @@ private final class Win32LazyBuiltRow {
 final class Win32LazyStackState: Win32ViewportObserver {
     let hwnd: HWND
     private let hInstance: HINSTANCE
-    private let paths: [ViewPath]
-    private let makeRow: (Int, RenderContext) -> HWND?
-    private let rows: Win32LazyRows
+    private var paths: [ViewPath]
+    /// Builds row `index` in a context: its window, and its view's
+    /// signature (`win32RowSignature`).
+    private var makeRow: (Int, RenderContext) -> (HWND?, [String]?)
+    /// Row `index`'s view's signature, without building it.
+    private var describeRow: (Int) -> [String]?
+    fileprivate let rows: Win32LazyRows
     /// The rows belong to this window (rendered outside any pass): they go
     /// with it.
-    private let ownsRows: Bool
-    private let context: Win32DeferredRenderContext
+    fileprivate let ownsRows: Bool
+    private var context: Win32DeferredRenderContext
     /// The enclosing vertical ScrollView's window.
-    let scrollView: HWND
+    private(set) var scrollView: HWND
     /// Its state. In virtual mode (`scrollState.virtualContent` is this
     /// stack) this window fills the visible area, and the rows sit at their
     /// content y minus the scroll position.
@@ -281,7 +340,10 @@ final class Win32LazyStackState: Win32ViewportObserver {
     /// The widest row (cell) built so far.
     private var naturalWidth: Int32 = 0
     private var totalHeight: Int32 = 0
-    private var isCreating = true
+    /// While the stack is created, adopted or parked, viewport updates
+    /// wait: a parked stack isn't under its scroll view, and rows it built
+    /// would post their actions to the parking window.
+    fileprivate var isCreating = true
     private var isDestroyed = false
     private var isUpdating = false
     private var needsUpdate = false
@@ -303,7 +365,8 @@ final class Win32LazyStackState: Win32ViewportObserver {
     var builtIndices: [Int] { built.keys.sorted() }
 
     fileprivate init(hwnd: HWND, hInstance: HINSTANCE, paths: [ViewPath],
-                     makeRow: @escaping (Int, RenderContext) -> HWND?,
+                     makeRow: @escaping (Int, RenderContext) -> (HWND?, [String]?),
+                     describeRow: @escaping (Int) -> [String]?,
                      rows: Win32LazyRows, ownsRows: Bool,
                      context: Win32DeferredRenderContext, scrollView: HWND,
                      lines: Win32LazyLines, spacing: Int32) {
@@ -311,22 +374,30 @@ final class Win32LazyStackState: Win32ViewportObserver {
         self.hInstance = hInstance
         self.paths = paths
         self.makeRow = makeRow
+        self.describeRow = describeRow
         self.rows = rows
         self.ownsRows = ownsRows
         self.context = context
         self.scrollView = scrollView
         self.lines = lines
         self.spacing = spacing
-        // One pass over the kept heights (a parent rebuild); after this the
-        // geometry reads `measured`, not the path-keyed dictionary.
+        loadMeasuredHeights()
+    }
+
+    /// Read the kept heights of the current paths, once (a parent rebuild);
+    /// after this the geometry reads `measured`, not the path-keyed
+    /// dictionary.
+    private func loadMeasuredHeights() {
         measured = [Int32?](repeating: nil, count: paths.count)
-        if !rows.heights.isEmpty {
-            for (i, path) in paths.enumerated() {
-                if let h = rows.heights[path] {
-                    measured[i] = h
-                    measuredSum += Int64(h)
-                    measuredCount += 1
-                }
+        measuredSum = 0
+        measuredCount = 0
+        cachedOffsets = nil
+        guard !rows.heights.isEmpty else { return }
+        for (i, path) in paths.enumerated() {
+            if let h = rows.heights[path] {
+                measured[i] = h
+                measuredSum += Int64(h)
+                measuredCount += 1
             }
         }
     }
@@ -336,7 +407,7 @@ final class Win32LazyStackState: Win32ViewportObserver {
     /// reads this array: hashing a `ViewPath` per item on every offset
     /// computation made scrolling and rebuilds slow in proportion to the
     /// data (13 µs per item at 10,000 items).
-    private var measured: [Int32?]
+    private var measured: [Int32?] = []
     private var measuredSum: Int64 = 0
     private var measuredCount: Int64 = 0
     /// The lines' offsets, while no height and not the items per line
@@ -358,9 +429,9 @@ final class Win32LazyStackState: Win32ViewportObserver {
     }
 
     /// How the items sit in lines (#296).
-    private let lines: Win32LazyLines
+    private var lines: Win32LazyLines
     /// The space between lines, in pixels (#296).
-    private let spacing: Int32
+    private var spacing: Int32
 
     // MARK: Geometry
 
@@ -500,8 +571,13 @@ final class Win32LazyStackState: Win32ViewportObserver {
         let lifecycle = kept ?? Win32Lifecycle()
         let rowContext = RenderContext(parent: hwnd, hInstance: hInstance)
         let owner = context.host
+        var signature: [String]?
         let build = { [makeRow] in
-            win32BuildLazyRow(lifecycle, owner: owner) { makeRow(index, rowContext) }
+            win32BuildLazyRow(lifecycle, owner: owner) { () -> HWND? in
+                let (rowHwnd, described) = makeRow(index, rowContext)
+                signature = described
+                return rowHwnd
+            }
         }
         // While the stack is created, the rendering pass's context is the
         // current one; later, the captured one.
@@ -521,8 +597,9 @@ final class Win32LazyStackState: Win32ViewportObserver {
         } else {
             setMeasuredHeight(0, at: index)
         }
-        built[index] = Win32LazyBuiltRow(hwnd: rowHwnd, lifecycle: lifecycle,
-                                         isThrowaway: kept == nil, naturalWidth: width)
+        built[index] = Win32LazyBuiltRow(hwnd: rowHwnd, lifecycle: lifecycle, path: path,
+                                         signature: signature, isThrowaway: kept == nil,
+                                         naturalWidth: width)
         win32PostAppearanceActions(actions, from: hwnd)
     }
 
@@ -627,7 +704,7 @@ final class Win32LazyStackState: Win32ViewportObserver {
 
     /// Destroy the rows out of the viewport plus overscan, unless pinned.
     private func trim() {
-        guard !isDestroyed, !isUpdating, let visible = visibleRange() else { return }
+        guard !isDestroyed, !isUpdating, !isCreating, let visible = visibleRange() else { return }
         let overscan = (visible.bottom - visible.top) / 2
         let wanted = indices(from: visible.top - overscan, to: visible.bottom + overscan, ys: offsets())
         for (index, row) in built where !wanted.contains(index) && !isPinned(row) {
@@ -681,6 +758,92 @@ final class Win32LazyStackState: Win32ViewportObserver {
         for f in frames {
             SetWindowPos(f.hwnd, nil, f.x, f.y, f.width, f.height, flags)
         }
+    }
+
+    // MARK: Adoption (#287 phase 3b)
+
+    /// Whether this stack lays its items out as `lines` would: a stack
+    /// adopts a stack, a grid a grid.
+    fileprivate func canAdopt(_ lines: Win32LazyLines) -> Bool {
+        switch (self.lines, lines) {
+        case (.stack, .stack), (.grid, .grid): return true
+        default: return false
+        }
+    }
+
+    /// Take this stack, set aside by its host's full rebuild, into the new
+    /// render: under `parent`, in `scrollView`, with the new data, closures,
+    /// configuration and context. Built rows stay if their path is still in
+    /// the data and they render the same; the others go or are rebuilt.
+    /// Runs in the parent's body pass, so describing the kept rows records
+    /// their state reads in its dependency tracking.
+    fileprivate func adopt(parent: HWND, scrollView: HWND, scrollState: ScrollViewState,
+                           paths newPaths: [ViewPath],
+                           makeRow: @escaping (Int, RenderContext) -> (HWND?, [String]?),
+                           describeRow: @escaping (Int) -> [String]?,
+                           lines: Win32LazyLines, spacing: Int32,
+                           context newContext: Win32DeferredRenderContext) {
+        isCreating = true
+        SetParent(hwnd, parent)
+        win32PostAppearanceActions(rows.beginGeneration(rows: newPaths), from: hwnd)
+        let sameEnvironment = context.environmentSignature == newContext.environmentSignature
+        self.paths = newPaths
+        self.makeRow = makeRow
+        self.describeRow = describeRow
+        self.lines = lines
+        self.spacing = spacing
+        self.context = newContext
+        self.scrollView = scrollView
+        self.scrollState = scrollState
+        scrollState.addViewportObserver(self)
+        loadMeasuredHeights()
+
+        // Where each built row's path is in the new data, in order (a
+        // duplicate path takes its occurrences in turn).
+        let old = built.sorted { $0.key < $1.key }.map(\.value)
+        built = [:]
+        let wanted = Set(old.map(\.path))
+        var newIndices: [ViewPath: [Int]] = [:]
+        if !wanted.isEmpty {
+            for (i, path) in newPaths.enumerated() where wanted.contains(path) {
+                newIndices[path, default: []].append(i)
+            }
+        }
+
+        isCreating = true
+        var rebuild: [Int] = []
+        for row in old {
+            let index = newIndices[row.path]?.isEmpty == false ? newIndices[row.path]!.removeFirst() : nil
+            let kept = index.flatMap { rows.row(at: row.path, index: $0) }
+            if let index, let kept, kept === row.lifecycle, !row.isThrowaway, sameEnvironment,
+               let signature = row.signature, describeRow(index) == signature {
+                built[index] = row
+                continue
+            }
+            // Gone, or not the same: its windows go. Its views disappear
+            // only if its path left the data (the generation tore it down)
+            // or it was a throwaway; a rebuilt row keeps them appeared.
+            if let rowHwnd = row.hwnd { DestroyWindow(rowHwnd) }
+            if row.isThrowaway { win32PostAppearanceActions(row.lifecycle.endAppearance(), from: hwnd) }
+            if let index { rebuild.append(index) }
+        }
+        for index in rebuild { buildRow(index) }
+
+        // Keep the rows' windows in index order (tab order, focus restore).
+        var previous: HWND?
+        for index in built.keys.sorted() {
+            guard let rowHwnd = built[index]?.hwnd else { continue }
+            SetWindowPos(rowHwnd, previous ?? HWND(bitPattern: 0), 0, 0, 0, 0,
+                         UINT(SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE))
+            previous = rowHwnd
+        }
+        naturalWidth = built.values.map(\.naturalWidth).max() ?? 0
+        let ys = offsets()
+        totalHeight = ys[ys.count - 1]
+        SetWindowPos(hwnd, nil, 0, 0, naturalSize.width, totalHeight,
+                     UINT(SWP_NOZORDER | SWP_NOMOVE | SWP_NOACTIVATE))
+        layoutRows(ys)
+        isCreating = false
     }
 
     // MARK: Scrolling to a row
@@ -835,6 +998,61 @@ func winLazyStackRow(withID id: AnyHashable, under root: HWND) -> (Win32LazyStac
     return nil
 }
 
+// MARK: - Parking across a host's full rebuild (#287 phase 3b)
+
+/// Stacks set aside by a host's full rebuild, by their rows: the render
+/// that follows adopts the one kept for its rows. Render thread only.
+private var win32ParkedStacks: [ObjectIdentifier: Win32LazyStackState] = [:]
+
+/// A hidden window the parked stacks wait under, so destroying the old tree
+/// doesn't destroy them.
+private var win32ParkingWindow: HWND?
+
+private func win32ParkingParent(hInstance: HINSTANCE) -> HWND? {
+    if let window = win32ParkingWindow, IsWindow(window) { return window }
+    registerStackClassIfNeeded(hInstance: hInstance)
+    win32ParkingWindow = CreateWindowExW(0, stackContainerClassName, nil, DWORD(WS_POPUP),
+                                         0, 0, 0, 0, nil, nil, hInstance, nil)
+    return win32ParkingWindow
+}
+
+/// Set aside the lazy stacks under `root` whose rows a pass keeps (not
+/// those inside another stack: they go with its rows), before a host's full
+/// rebuild destroys `root`. Returns them, for `win32DestroyUnadoptedLazyStacks`.
+func win32ParkLazyStacks(under root: HWND, hInstance: HINSTANCE) -> [HWND] {
+    var parked: [HWND] = []
+    var pending: [HWND] = [root]
+    while let window = pending.popLast() {
+        if let lazy = winLazyStackState(of: window) {
+            if !lazy.ownsRows, let parking = win32ParkingParent(hInstance: hInstance) {
+                // No viewport updates until it's adopted (SetParent moves it).
+                lazy.isCreating = true
+                SetParent(window, parking)
+                win32ParkedStacks[ObjectIdentifier(lazy.rows)] = lazy
+                parked.append(window)
+            }
+            continue
+        }
+        var child = GetWindow(window, UINT(GW_CHILD))
+        while let c = child {
+            pending.append(c)
+            child = GetWindow(c, UINT(GW_HWNDNEXT))
+        }
+    }
+    return parked
+}
+
+/// Destroy the stacks `win32ParkLazyStacks` set aside that the rebuild
+/// didn't adopt, as if the rebuild had destroyed them.
+func win32DestroyUnadoptedLazyStacks(_ parked: [HWND]) {
+    for window in parked {
+        guard let lazy = winLazyStackState(of: window),
+              win32ParkedStacks[ObjectIdentifier(lazy.rows)] === lazy else { continue }
+        win32ParkedStacks[ObjectIdentifier(lazy.rows)] = nil
+        DestroyWindow(window)
+    }
+}
+
 /// The nearest ScrollView window above `hwnd` (inclusive), if it scrolls
 /// vertically.
 private func winEnclosingVerticalScrollView(from hwnd: HWND) -> HWND? {
@@ -877,6 +1095,28 @@ private func winCreateVirtualizedLines<Data, Content: View>(
 ) -> HWND? {
     guard let scrollView = winEnclosingVerticalScrollView(from: context.parent),
           let scrollState = winScrollViewState(of: scrollView) else { return nil }
+    let paths = win32LazyRowPaths(items)
+    let passRows = win32CurrentPassLifecycle()?.lazyRows()
+    let makeRow: (Int, RenderContext) -> (HWND?, [String]?) = { index, rowContext in
+        let view = contentBuilder(items[index])
+        return (winRenderView(view, in: rowContext), win32RowSignature(view))
+    }
+    let describeRow: (Int) -> [String]? = { index in win32RowSignature(contentBuilder(items[index])) }
+    let spacingPx = px(Double(resolveStackSpacing(spacing)), for: context.parent)
+
+    // The stack a full rebuild of the host set aside for these rows: adopt
+    // it, keeping the rows that render the same (#287 phase 3b).
+    if let passRows, let parked = win32ParkedStacks.removeValue(forKey: ObjectIdentifier(passRows)) {
+        if parked.canAdopt(lines) {
+            parked.adopt(parent: context.parent, scrollView: scrollView, scrollState: scrollState,
+                         paths: paths, makeRow: makeRow, describeRow: describeRow,
+                         lines: lines, spacing: spacingPx, context: Win32DeferredRenderContext())
+            markExpandWidth(parked.hwnd)
+            return parked.hwnd
+        }
+        DestroyWindow(parked.hwnd)
+    }
+
     registerStackClassIfNeeded(hInstance: context.hInstance)
     let hwnd = CreateWindowExW(
         0, stackContainerClassName, nil,
@@ -885,17 +1125,15 @@ private func winCreateVirtualizedLines<Data, Content: View>(
         context.parent, nil, context.hInstance, nil
     )!
 
-    let paths = win32LazyRowPaths(items)
-    let passRows = win32CurrentPassLifecycle()?.lazyRows()
     let rows = passRows ?? Win32LazyRows()
     win32PostAppearanceActions(rows.beginGeneration(rows: paths), from: hwnd)
 
     let state = Win32LazyStackState(
         hwnd: hwnd, hInstance: context.hInstance, paths: paths,
-        makeRow: { index, rowContext in winRenderView(contentBuilder(items[index]), in: rowContext) },
+        makeRow: makeRow, describeRow: describeRow,
         rows: rows, ownsRows: passRows == nil,
         context: Win32DeferredRenderContext(), scrollView: scrollView,
-        lines: lines, spacing: px(Double(resolveStackSpacing(spacing)), for: context.parent)
+        lines: lines, spacing: spacingPx
     )
     let statePtr = Unmanaged.passRetained(state).toOpaque()
     SetWindowSubclass(hwnd, lazyStackProc, lazyStackSubclassID, DWORD_PTR(UInt(bitPattern: statePtr)))

@@ -1,6 +1,6 @@
 # Win32: virtualized lazy containers (#287)
 
-**Status: Phase 1 done** (`LazyVStack` in a vertical `ScrollView`, `feat/win32-lazy-vstack`). **Phase 2: `List` done** (`feat/win32-lazy-list`): a List renders as a `LazyVStack` that is its `ScrollView`'s whole content, so it runs in virtual mode; a `Section` is one row. **`LazyVGrid` done** (`feat/win32-lazy-grid`): in a vertical `ScrollView` it is built a line of cells at a time, by the same stack state laying its items out in lines of the columns' tracks; elsewhere it builds every cell. **Phase 3: `scrollTo` into unbuilt rows done** (`feat/win32-lazy-scrollto`): `scrollTo` with a `ForEach` element's id finds the row in a lazy stack or grid under the reader, built or not, scrolls to its estimated offset, and corrects the position as rows are built and measured. An `.id(_:)` inside a row is found only while the row is built. Row updates across parent rebuilds: designed ("Phase 3b" below); its first change, a cached offset table, done.
+**Status: Phase 1 done** (`LazyVStack` in a vertical `ScrollView`, `feat/win32-lazy-vstack`). **Phase 2: `List` done** (`feat/win32-lazy-list`): a List renders as a `LazyVStack` that is its `ScrollView`'s whole content, so it runs in virtual mode; a `Section` is one row. **`LazyVGrid` done** (`feat/win32-lazy-grid`): in a vertical `ScrollView` it is built a line of cells at a time, by the same stack state laying its items out in lines of the columns' tracks; elsewhere it builds every cell. **Phase 3: `scrollTo` into unbuilt rows done** (`feat/win32-lazy-scrollto`): `scrollTo` with a `ForEach` element's id finds the row in a lazy stack or grid under the reader, built or not, scrolls to its estimated offset, and corrects the position as rows are built and measured. An `.id(_:)` inside a row is found only while the row is built. Row updates across parent rebuilds: designed ("Phase 3b" below); its first change, a cached offset table, done; steps 1–2, keeping the container and the rows that render the same, done (`feat/win32-lazy-keep-rows`); steps 3–4 not started.
 
 ## Problem
 
@@ -161,6 +161,29 @@ What's left per item on a rebuild, about 17 ms at 10,000, is building the paths,
 2. Per-row descriptors, and rule 2: keep the rows that describe the same.
 3. Focus and input-state restore around kept rows; a focused `TextField` in a row keeps its window and its composition (#249).
 4. Data changes: insert and remove around built rows, by path, keeping the visible rows in place.
+
+### Steps 1–2: done
+`feat/win32-lazy-keep-rows`:
+- `Win32ViewHost.rebuild` parks the lazy stacks under its old child before destroying it (`win32ParkLazyStacks`). The render adopts the stack parked for its `Win32LazyRows`, and the rebuild destroys any stack left unadopted.
+- A parked stack takes no viewport updates until it is adopted. Otherwise `SetParent`'s move would build rows against the old scroll view, and their `onAppear` would be posted to the parking window and lost.
+- Each built row keeps the signature its view had when it was built (`win32RowSignature`: `winStructure` when `winLabelIsComparedByValue`). A row is kept when its path is still in the data, its lifecycle is the one kept for it, its new view has the same signature, and the environment is the same (`win32EnvironmentSignature`: values by `String(reflecting:)`, objects by identity).
+- `.font` is applied to the windows after the render (`applyFontRecursively`), so kept rows get it too. Foreground color and backgrounds come through the window tree.
+
+Measured as in the baseline:
+
+| Case | Offset cache only | Keeping rows |
+|---|---|---|
+| 1,000 items; label beside the list | 19 ms | 9.3 ms |
+| 1,000 items; 20 appended | 20 ms | 9.0 ms |
+| 64 rows built; label | 58 ms | 17 ms |
+| 10,000 items; label beside the list | 36 ms | 26 ms |
+| Rows with `onAppear` (not comparable, all rebuilt); label | 19 ms | 18 ms |
+
+Limits:
+- A closure in the environment prints as `(Function)`, so a change to it alone doesn't rebuild a kept row. A view with its own host has the same limit under the narrow path.
+- A class inside an environment value (not an environment object) is compared by type only.
+- A row with a view the descriptors don't capture is always rebuilt. That includes `onAppear`, gestures, buttons and sliders: correct, only slower.
+- Not done yet: step 3, focus and input-state restore around kept rows; and step 4's anchoring, where inserting above the viewport keeps the scroll offset, so the visible rows move down.
 
 ### Tests
 - Changing a label beside the list: no built row's window changes (same HWNDs), and no row view appears or disappears.

@@ -169,6 +169,7 @@ private final class Probe {
     var tabEvents: [String] = []
     var proxy: ScrollViewProxy?
     var expanders: [Int: Binding<Bool>] = [:]
+    var suffix: Binding<String>!
 
     func appeared(_ id: Int) -> Int { events.filter { $0 == .appear(id) }.count }
     func disappeared(_ id: Int) -> Int { events.filter { $0 == .disappear(id) }.count }
@@ -1292,5 +1293,117 @@ final class Win32LazyRowHeightTests: XCTestCase {
         try XCTUnwrap(probe.expanders[1]).wrappedValue = true
         pump()
         XCTAssertGreaterThan(try textTop("row 2", in: root), before, "the next line didn't move down")
+    }
+}
+
+// MARK: - Keeping rows across parent rebuilds (#287 phase 3b)
+
+/// Rows of plain text that read a value only the rows read, beside a
+/// label of the parent's own.
+private struct SuffixFeed: View {
+    let probe: Probe
+    var list = false
+    @State var tick = 0
+    @State var suffix = "a"
+    var body: some View {
+        let _ = { probe.tick = $tick; probe.suffix = $suffix }()
+        VStack {
+            Text("tick \(tick)")
+            if list {
+                List {
+                    ForEach((0..<300).map(Item.init)) { Text("row \($0.id) \(suffix)") }
+                }
+            } else {
+                ScrollView {
+                    LazyVStack {
+                        ForEach((0..<300).map(Item.init)) { Text("row \($0.id) \(suffix)") }
+                    }
+                }
+            }
+        }
+    }
+}
+
+final class Win32LazyKeepRowsTests: XCTestCase {
+    override func tearDown() {
+        if let parent = testWindow {
+            while let child = GetWindow(parent, UINT(GW_CHILD)) { DestroyWindow(child) }
+        }
+        pump()
+        super.tearDown()
+    }
+
+    /// The windows of the built rows whose text starts with `prefix`.
+    private func rowWindows(_ prefix: String, in root: HWND) -> Set<HWND> {
+        Set(descendants(of: root).filter { className(of: $0) == "Static" && windowText(of: $0).hasPrefix(prefix) })
+    }
+
+    /// A label beside the list changes: the parent rebuilds, but the list
+    /// keeps its window and every built row keeps its windows, and no row
+    /// appears or disappears.
+    func testLabelChangeKeepsRows() throws {
+        let probe = Probe()
+        let root = try show(Feed(probe: probe, stateful: true))
+        let stack = try lazyStack(in: root).hwnd
+        let before = rowWindows("counter", in: root)
+        XCTAssertGreaterThan(before.count, 5)
+        let events = probe.events.count
+        probe.tick.wrappedValue += 1
+        pump()
+        XCTAssertTrue(texts(in: root).contains("tick 1"), "the parent didn't rebuild")
+        XCTAssertEqual(try lazyStack(in: root).hwnd, stack, "the stack window was recreated")
+        XCTAssertEqual(rowWindows("counter", in: root), before, "rows were rebuilt")
+        XCTAssertEqual(probe.events.count, events, "rows appeared or disappeared")
+    }
+
+    /// Plain rows that describe the same are kept too; when what they show
+    /// changes, they're rebuilt and show it. Their state reads stay tracked
+    /// across a rebuild that kept them.
+    func testRowsReadingParentStateUpdate() throws {
+        let probe = Probe()
+        let root = try show(SuffixFeed(probe: probe))
+        let before = rowWindows("row", in: root)
+        probe.tick.wrappedValue += 1
+        pump()
+        XCTAssertEqual(rowWindows("row", in: root), before, "plain rows weren't kept")
+        // Read only by the rows, which the last rebuild didn't render again.
+        probe.suffix.wrappedValue = "b"
+        pump()
+        XCTAssertTrue(texts(in: root).contains("row 0 b"), "rows didn't update")
+        XCTAssertFalse(texts(in: root).contains { $0.hasSuffix(" a") && $0.hasPrefix("row ") }, "a row kept the old value")
+    }
+
+    /// Appending items keeps the built rows' windows; removing the first
+    /// row moves the rows below up into its place.
+    func testDataChangesKeepTheOtherRows() throws {
+        let probe = Probe()
+        let root = try show(Feed(probe: probe, count: 100, stateful: true))
+        let before = rowWindows("counter", in: root)
+        probe.items.wrappedValue = (0..<120).map(Item.init)
+        pump()
+        XCTAssertEqual(rowWindows("counter", in: root), before, "appending rebuilt the visible rows")
+
+        let top0 = try textTop("counter 0: 0", in: root)
+        let row1 = try textWindow("counter 1: 0", in: root)
+        probe.items.wrappedValue = (1..<120).map(Item.init)
+        pump()
+        XCTAssertEqual(probe.disappeared(0), 1)
+        XCTAssertEqual(try textWindow("counter 1: 0", in: root), row1, "row 1 was rebuilt")
+        XCTAssertEqual(try textTop("counter 1: 0", in: root), top0, "row 1 didn't move up")
+        XCTAssertEqual(probe.checkPaired(), Set(try lazyStack(in: root).builtIndices.map { $0 + 1 }))
+    }
+
+    /// A List keeps its rows the same way.
+    func testListKeepsRows() throws {
+        let probe = Probe()
+        let root = try show(SuffixFeed(probe: probe, list: true))
+        let before = rowWindows("row", in: root)
+        XCTAssertGreaterThan(before.count, 5)
+        probe.tick.wrappedValue += 1
+        pump()
+        XCTAssertEqual(rowWindows("row", in: root), before)
+        probe.suffix.wrappedValue = "c"
+        pump()
+        XCTAssertTrue(texts(in: root).contains("row 0 c"))
     }
 }

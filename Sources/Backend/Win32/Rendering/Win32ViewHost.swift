@@ -581,10 +581,15 @@ public class Win32ViewHost: AnyViewHost, DependencyTrackingHost {
         }
         lock.unlock()
 
+        // Lazy stacks are set aside, not destroyed: the new render adopts
+        // them with their built rows (#287 phase 3b).
+        var parkedStacks: [HWND] = []
         if let oldChild = currentChild {
+            parkedStacks = win32ParkLazyStacks(under: oldChild, hInstance: context.hInstance)
             winWithFocusLossesHeld { _ = DestroyWindow(oldChild) }
             currentChild = nil
         }
+        defer { win32DestroyUnadoptedLazyStacks(parkedStacks) }
 
         let childContext = RenderContext(parent: container, hInstance: context.hInstance)
 
