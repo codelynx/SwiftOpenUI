@@ -1,6 +1,6 @@
 # Win32: virtualized lazy containers (#287)
 
-**Status: Phase 1 done** (`LazyVStack` in a vertical `ScrollView`, `feat/win32-lazy-vstack`). **Phase 2: `List` done** (`feat/win32-lazy-list`): a List renders as a `LazyVStack` that is its `ScrollView`'s whole content, so it runs in virtual mode; a `Section` is one row. **`LazyVGrid` done** (`feat/win32-lazy-grid`): in a vertical `ScrollView` it is built a line of cells at a time, by the same stack state laying its items out in lines of the columns' tracks; elsewhere it builds every cell. **Phase 3: `scrollTo` into unbuilt rows done** (`feat/win32-lazy-scrollto`): `scrollTo` with a `ForEach` element's id finds the row in a lazy stack or grid under the reader, built or not, scrolls to its estimated offset, and corrects the position as rows are built and measured. An `.id(_:)` inside a row is found only while the row is built. Row updates across parent rebuilds: designed ("Phase 3b" below), not started.
+**Status: Phase 1 done** (`LazyVStack` in a vertical `ScrollView`, `feat/win32-lazy-vstack`). **Phase 2: `List` done** (`feat/win32-lazy-list`): a List renders as a `LazyVStack` that is its `ScrollView`'s whole content, so it runs in virtual mode; a `Section` is one row. **`LazyVGrid` done** (`feat/win32-lazy-grid`): in a vertical `ScrollView` it is built a line of cells at a time, by the same stack state laying its items out in lines of the columns' tracks; elsewhere it builds every cell. **Phase 3: `scrollTo` into unbuilt rows done** (`feat/win32-lazy-scrollto`): `scrollTo` with a `ForEach` element's id finds the row in a lazy stack or grid under the reader, built or not, scrolls to its estimated offset, and corrects the position as rows are built and measured. An `.id(_:)` inside a row is found only while the row is built. Row updates across parent rebuilds: designed ("Phase 3b" below); its first change, a cached offset table, done.
 
 ## Problem
 
@@ -141,6 +141,19 @@ So the first change is a **cached offset table**:
 - The table is invalidated when the width (items per line) or the paths change.
 
 This comes before phase 3b's steps.
+
+**Done** (`perf/win32-lazy-offset-cache`). Measured heights live in an array by index, with a running sum and count for the estimate. The lines' offsets are cached until a height or the items per line change. (Offsets are recomputed in full then, but as plain array arithmetic, not a dictionary lookup per item.) Same setup as above:
+
+| Case | Before | After |
+|---|---|---|
+| 1,000 items; label beside the list | 31 ms | 19 ms |
+| 10,000 items; label beside the list | 157 ms | 36 ms |
+| 10,000 items; 20 appended | – | 33 ms |
+| 64 rows built; label | 67 ms | 58 ms |
+| One line of scrolling, 1,000 items | 3.4 ms | 1.5 ms |
+| One line of scrolling, 10,000 items | 22 ms (max 86) | 3.3 ms (max 4.0) |
+
+What's left per item on a rebuild, about 17 ms at 10,000, is building the paths, starting the generation and reading the kept heights once. The per-row cost is what phase 3b addresses.
 
 ### Steps
 0. Measure first: a 1,000-row list with 40 rows built. Time a parent rebuild that changes a label beside the list, and one that appends 20 items. That gives the baseline the change must beat.
