@@ -78,8 +78,9 @@ func win32CurrentPassHost() -> Win32ViewHost? {
 }
 
 /// Build a lazy row as a pass of its lifecycle. Returns the row's window
-/// and the pass's actions, to run once it is in place.
-private func win32BuildLazyRow(_ row: Win32Lifecycle, owner: Win32ViewHost?,
+/// and the pass's actions, to run once it is in place. A TabView builds its
+/// pages this way too (#290).
+func win32BuildLazyRow(_ row: Win32Lifecycle, owner: Win32ViewHost?,
                                _ build: () -> HWND?) -> (HWND?, ViewAppearanceActions) {
     row.recorder.beginPass()
     win32LazyRowStack.append((row, Win32ViewHost.current, owner))
@@ -90,10 +91,23 @@ private func win32BuildLazyRow(_ row: Win32Lifecycle, owner: Win32ViewHost?,
     return (hwnd, actions)
 }
 
+/// While above zero, views rendered now are built only to be measured and
+/// thrown away (a TabView's hidden page, #290): their appearance actions
+/// don't run. Render thread only.
+var win32AppearanceSuppression = 0
+
+/// Build in `body` views that are only measured and thrown away: their
+/// appearance actions, and their stateful children's, don't run.
+func win32WithoutAppearance<R>(_ body: () -> R) -> R {
+    win32AppearanceSuppression += 1
+    defer { win32AppearanceSuppression -= 1 }
+    return body()
+}
+
 /// Run `actions` from the message loop of `hwnd`'s root window, after the
 /// current work. Posted, so they keep their order with the other actions.
-private func win32PostAppearanceActions(_ actions: ViewAppearanceActions, from hwnd: HWND) {
-    guard !actions.isEmpty else { return }
+func win32PostAppearanceActions(_ actions: ViewAppearanceActions, from hwnd: HWND) {
+    guard !actions.isEmpty, win32AppearanceSuppression == 0 else { return }
     runOnMainThread(hwnd: findRootWindow(from: hwnd)) { actions.run() }
 }
 

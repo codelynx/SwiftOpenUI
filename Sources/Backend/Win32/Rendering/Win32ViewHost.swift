@@ -375,7 +375,8 @@ public class Win32ViewHost: AnyViewHost, DependencyTrackingHost {
         let passResult = lifecycle.recorder.endPass()
         Win32ViewHost.rendering.removeLast()
         let actions = lifecycle.commit(passResult)
-        if !actions.isEmpty {
+        // A build only to measure (a TabView's hidden page) runs nothing.
+        if !actions.isEmpty, win32AppearanceSuppression == 0 {
             runOnMainThread(hwnd: rootWindow ?? container) { actions.run() }
         }
         return result

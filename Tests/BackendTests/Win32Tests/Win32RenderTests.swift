@@ -3307,7 +3307,9 @@ final class Win32RenderTests: XCTestCase {
             count += 1
             child = GetWindow(child!, UINT(GW_HWNDNEXT))
         }
-        XCTAssertGreaterThanOrEqual(count, 4, "TabView with 2 tabs should have buttons + pages")
+        // Two buttons and the selected page; a hidden page has no windows
+        // (#290).
+        XCTAssertEqual(count, 3, "TabView with 2 tabs should have buttons + the selected page")
     }
 
     func testTabViewSwitchesPages() {

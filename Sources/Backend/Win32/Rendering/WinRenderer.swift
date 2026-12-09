@@ -5848,6 +5848,32 @@ extension Form: WinRenderable {
     }
 }
 
+/// A TabView's pages across tab switches (#290). Each page has a lifecycle
+/// of its own, as a lazy row does (`Win32LazyRows`, kept in the host's pass
+/// by the TabView's identity): building a page is a pass of it.
+///
+/// - Only the selected page has windows, and only its views appear. The
+///   TabView is as large as its largest page, so every other page is built
+///   too, to be measured, then destroyed: its appearance actions don't run
+///   (`win32WithoutAppearance`), and its appearance ends at once.
+/// - Switching tabs destroys the old page and ends its appearance (its
+///   `onDisappear`s run, its state stays), and builds the new page as a
+///   pass, so its `onAppear`s run.
+/// - A host rebuild builds the selected page as a pass of the same
+///   lifecycle, so nothing appears again.
+private final class Win32TabPages {
+    /// The selected page's window.
+    var hwnd: HWND
+    let lifecycles: [Win32Lifecycle]
+    var selected: Int
+
+    init(hwnd: HWND, lifecycles: [Win32Lifecycle], selected: Int) {
+        self.hwnd = hwnd
+        self.lifecycles = lifecycles
+        self.selected = selected
+    }
+}
+
 extension TabView: WinRenderable {
     public func winCreateWidget(in context: RenderContext) -> HWND? {
         registerStackClassIfNeeded(hInstance: context.hInstance)
@@ -5869,26 +5895,70 @@ extension TabView: WinRenderable {
             keptSelection = (lifecycle.restorable, identity)
         }
 
-        let childContext = RenderContext(parent: container, hInstance: context.hInstance)
-        var tabPages: [(label: String, hwnd: HWND)] = []
-        // Each tab at its own path, so tabs of one type are distinct views.
-        for (index, tab) in tabs.enumerated() {
-            if let pageHwnd = withViewPathComponent(.child(index), {
-                winRenderAnyView(tab.wrapped, in: childContext)
-            }) {
-                tabPages.append((label: tab.title, hwnd: pageHwnd))
-            }
-        }
-
-        guard !tabPages.isEmpty else { return container }
-
-        let validTabs = tabPages.indices
+        let validTabs = tabs.indices
+        guard !validTabs.isEmpty else { return container }
         var shownTab = 0
         if let initialTab, validTabs.contains(initialTab) { shownTab = initialTab }
         if let (store, identity) = keptSelection,
            let kept = store.value(Int.self, for: identity), validTabs.contains(kept) {
             shownTab = kept
         }
+
+        // Each page has a lifecycle, by its path (each tab at its own path,
+        // so tabs of one type are distinct views). Outside a host's pass the
+        // lifecycles are this TabView's own.
+        let paths = validTabs.map { ViewPath([.child($0)]) }
+        let rows = win32CurrentPassLifecycle()?.lazyRows() ?? Win32LazyRows()
+        win32PostAppearanceActions(rows.beginGeneration(rows: paths), from: container)
+        let lifecycles = validTabs.map { rows.row(at: paths[$0], index: $0) ?? Win32Lifecycle() }
+        let deferred = Win32DeferredRenderContext()
+        let owner = deferred.host
+
+        let childContext = RenderContext(parent: container, hInstance: context.hInstance)
+        let pageViews = tabs.map(\.wrapped)
+        func buildPage(_ index: Int) -> (HWND, ViewAppearanceActions) {
+            let (hwnd, actions) = win32BuildLazyRow(lifecycles[index], owner: owner) {
+                winRenderAnyView(pageViews[index], in: childContext)
+            }
+            // A page that renders nothing still needs a window to show.
+            return (hwnd ?? CreateWindowExW(0, stackContainerClassName, nil, DWORD(WS_CHILD),
+                                            0, 0, 0, 0, container, nil, context.hInstance, nil)!,
+                    actions)
+        }
+
+        // The largest page's size; the hidden pages are measured, then go.
+        var pageW: Int32 = 0
+        var pageH: Int32 = 0
+        func measure(_ hwnd: HWND) {
+            var r = RECT()
+            GetWindowRect(hwnd, &r)
+            pageW = max(pageW, r.right - r.left)
+            pageH = max(pageH, r.bottom - r.top)
+        }
+        var shownHwnd: HWND?
+        for index in validTabs {
+            let lifecycle = lifecycles[index]
+            if index == shownTab {
+                let (hwnd, actions) = buildPage(index)
+                measure(hwnd)
+                shownHwnd = hwnd
+                win32PostAppearanceActions(actions, from: container)
+            } else {
+                // A page that was shown, now hidden without a click (the
+                // selection moved another way): its views go.
+                if lifecycle.lazyRowAlive {
+                    win32PostAppearanceActions(lifecycle.endAppearance(), from: container)
+                }
+                win32WithoutAppearance {
+                    let (hwnd, _) = buildPage(index)
+                    measure(hwnd)
+                    DestroyWindow(hwnd)
+                    _ = lifecycle.endAppearance()
+                }
+                lifecycle.lazyRowAlive = false
+            }
+        }
+        let pages = Win32TabPages(hwnd: shownHwnd!, lifecycles: lifecycles, selected: shownTab)
 
         // Create tab buttons at the top
         // Tab bar is 28pt with a 2pt gap above the page.
@@ -5897,12 +5967,12 @@ extension TabView: WinRenderable {
         var buttonX: Int32 = 0
         var tabButtonIDs: [(id: WORD, index: Int)] = []
 
-        for (i, tab) in tabPages.enumerated() {
-            let measured = measureText(tab.label, hwnd: context.parent)
+        for (i, tab) in tabs.enumerated() {
+            let measured = measureText(tab.title, hwnd: context.parent)
             let btnW = measured.width + px(16, for: context.parent)
             let controlID = nextControlID()
 
-            let btn = tab.label.withCString(encodedAs: UTF16.self) { wstr in
+            let btn = tab.title.withCString(encodedAs: UTF16.self) { wstr in
                 win32_CreateChildWindow(
                     win32_WC_BUTTON(), wstr, DWORD(BS_PUSHBUTTON),
                     buttonX, 0, btnW, tabBarHeight,
@@ -5918,42 +5988,39 @@ extension TabView: WinRenderable {
             buttonX += btnW + 2
         }
 
-        // Position tab pages below buttons, show only first
-        // Size all pages to the max dimensions for consistent switching
-        var maxW: Int32 = buttonX
-        var maxH: Int32 = 0
-        for tab in tabPages {
-            var r = RECT()
-            GetWindowRect(tab.hwnd, &r)
-            maxW = max(maxW, r.right - r.left)
-            maxH = max(maxH, r.bottom - r.top)
-        }
-        for (i, tab) in tabPages.enumerated() {
-            SetWindowPos(tab.hwnd, nil, 0, tabBarHeight + barGap, maxW, maxH, UINT(SWP_NOZORDER))
-            ShowWindow(tab.hwnd, i == shownTab ? SW_SHOW : SW_HIDE)
-        }
+        // The page below the buttons, as large as the largest page, so
+        // switching doesn't resize the TabView.
+        let maxW = max(buttonX, pageW)
+        let maxH = pageH
+        SetWindowPos(pages.hwnd, nil, 0, tabBarHeight + barGap, maxW, maxH, UINT(SWP_NOZORDER))
+        ShowWindow(pages.hwnd, SW_SHOW)
 
         SetWindowPos(container, nil, 0, 0, maxW, tabBarHeight + barGap + maxH,
                      UINT(SWP_NOZORDER | SWP_NOMOVE))
 
-        // Wire tab buttons to show/hide pages + resize selected page
+        // Wire tab buttons: the old page's views disappear, the new page is
+        // built again as a pass of its lifecycle, so its views appear.
         let pageAreaW = maxW
         let pageAreaH = maxH
+        let barH = tabBarHeight
+        let kept = keptSelection
         for entry in tabButtonIDs {
-            let pages = tabPages
             let selectedIndex = entry.index
-            let barH = tabBarHeight
-            let kept = keptSelection
             registerCommandHandler(controlID: entry.id) {
                 if let (store, identity) = kept { store.set(selectedIndex, for: identity) }
-                for (i, page) in pages.enumerated() {
-                    if i == selectedIndex {
-                        SetWindowPos(page.hwnd, nil, 0, barH + barGap, pageAreaW, pageAreaH, UINT(SWP_NOZORDER))
-                        ShowWindow(page.hwnd, SW_SHOW)
-                    } else {
-                        ShowWindow(page.hwnd, SW_HIDE)
-                    }
-                }
+                guard selectedIndex != pages.selected, IsWindow(container) else { return }
+                let old = pages.selected
+                DestroyWindow(pages.hwnd)
+                pages.lifecycles[old].lazyRowAlive = false
+                win32PostAppearanceActions(pages.lifecycles[old].endAppearance(), from: container)
+
+                let (hwnd, actions) = deferred.render { buildPage(selectedIndex) }
+                SetWindowPos(hwnd, nil, 0, barH + barGap, pageAreaW, pageAreaH,
+                             UINT(SWP_NOZORDER | SWP_NOACTIVATE))
+                ShowWindow(hwnd, SW_SHOW)
+                pages.hwnd = hwnd
+                pages.selected = selectedIndex
+                win32PostAppearanceActions(actions, from: container)
             }
         }
 
