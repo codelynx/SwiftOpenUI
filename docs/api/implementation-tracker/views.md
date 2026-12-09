@@ -129,9 +129,9 @@ Summary: 89 total, 54 implemented, 0 partial, 35 missing.
 | `Color` | Both | iOS, macOS 10.15, watchOS 6, tvOS 13, visionOS 1 | Current | Implemented | `Sources/SwiftOpenUI/Views/Color.swift` | RGBA, hex, HSB constructors |
 | `ContainerRelativeShape` | Curated only | iOS, macOS 11, watchOS 7, tvOS 14, visionOS 1 | Current | Missing | `-` | - |
 | `EllipticalGradient` | Both | iOS, macOS 12, watchOS 8, tvOS 15, visionOS 1 | Current | Missing | `-` | - |
-| `LinearGradient` | Both | iOS, macOS 10.15, watchOS 6, tvOS 13, visionOS 1 | Current | Implemented | `Sources/SwiftOpenUI/Views/Gradients.swift` | GTK4: CSS linear-gradient; Web: CSS, takes the space offered (#153); Win32: solid first-stop (D2D deferred) |
+| `LinearGradient` | Both | iOS, macOS 10.15, watchOS 6, tvOS 13, visionOS 1 | Current | Implemented | `Sources/SwiftOpenUI/Views/Gradients.swift` | GTK4: CSS linear-gradient; Web: CSS, takes the space offered (#153); Win32: D2D linear gradient brush, startPoint to endPoint of the bounds |
 | `MeshGradient` | Both | iOS, macOS 15, watchOS 11, tvOS 18, visionOS 2 | Current | Missing | `-` | - |
-| `RadialGradient` | Both | iOS, macOS 10.15, watchOS 6, tvOS 13, visionOS 1 | Current | Implemented | `Sources/SwiftOpenUI/Views/Gradients.swift` | GTK4: CSS radial-gradient; Web: CSS (radii ignored), takes the space offered (#153); Win32: solid first-stop |
+| `RadialGradient` | Both | iOS, macOS 10.15, watchOS 6, tvOS 13, visionOS 1 | Current | Implemented | `Sources/SwiftOpenUI/Views/Gradients.swift` | GTK4: CSS radial-gradient; Web: CSS (radii ignored), takes the space offered (#153); Win32: D2D radial gradient brush, stops from startRadius to endRadius |
 | `TimelineView` | Both | iOS, macOS 12, watchOS 8, tvOS 15, visionOS 1 | Current | Missing | `-` | - |
 
 ## Shapes

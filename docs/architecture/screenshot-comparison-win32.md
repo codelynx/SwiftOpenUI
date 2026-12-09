@@ -205,6 +205,7 @@ Evidence: `docs/evidence/win32-default-text-font/`. Not yet checked at 125% or 1
 
 | Fix | Commit | Impact |
 |-----|--------|--------|
+| LinearGradient/RadialGradient drawn with D2D gradient brushes (were the first color only); `.clipShape` region follows resizes (was cut at the creation size) | `4ee9e7d` | GradientDemo (not in the capture set): all three gradients match macOS, the rounded one spans the full width |
 | Bounded expansion for finite maxWidth/maxHeight frames | `bfb6862` | Modifiers A- -> A |
 | D2D views (Divider) clear to the inherited background, not white | `b3fcf03` | Stopwatch/ColorStudio dividers subtle on dark backgrounds |
 | SimplePaint: border the non-macOS canvas (example only had it on macOS) | `4a161bd` | SimplePaint B+ -> A- |
