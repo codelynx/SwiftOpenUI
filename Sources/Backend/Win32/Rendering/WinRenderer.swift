@@ -9207,8 +9207,18 @@ extension IdView: WinRenderable {
 extension ScrollViewReader: WinRenderable {
     public func winCreateWidget(in context: RenderContext) -> HWND? {
         var proxy = ScrollViewProxy()
+        // The reader's content window, set once it is rendered.
+        var root: HWND?
         proxy.scrollToAction = { anyID, anchor in
-            guard let target = lookupViewID(anyID) as? HWND else { return }
+            // A lazy stack's row, by its ForEach element's id: built or not,
+            // the stack scrolls to it and builds it (#287 phase 3).
+            if let root, IsWindow(root), let (lazy, index) = winLazyStackRow(withID: anyID, under: root) {
+                lazy.scrollToRow(index)
+                return
+            }
+            // A view rendered with `.id(_:)`; its window is gone if it was in
+            // a lazy row that scrolled out.
+            guard let target = lookupViewID(anyID) as? HWND, IsWindow(target) else { return }
             // Find the enclosing scroll container and scroll to make target visible
             var targetRect = RECT()
             GetWindowRect(target, &targetRect)
@@ -9245,7 +9255,8 @@ extension ScrollViewReader: WinRenderable {
                 parent = GetParent(p)
             }
         }
-        return winRenderView(content(proxy), in: context)
+        root = winRenderView(content(proxy), in: context)
+        return root
     }
 }
 
