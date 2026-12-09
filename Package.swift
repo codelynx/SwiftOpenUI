@@ -116,6 +116,8 @@ targets += [
             .linkedLibrary("dwrite"),
             .linkedLibrary("windowscodecs"),
             .linkedLibrary("ole32"),
+            .linkedLibrary("oleacc"),
+            .linkedLibrary("oleaut32"),
         ]
     ),
     .target(

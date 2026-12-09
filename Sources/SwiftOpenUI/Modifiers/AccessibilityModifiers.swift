@@ -15,8 +15,11 @@ extension View {
 /// - GTK4: sets `GTK_ACCESSIBLE_PROPERTY_LABEL` on the content's widget
 ///   so screen readers announce the label instead of the raw contents
 ///   (e.g. an icon's symbol name).
-/// - Win32 / other backends: currently pass through via `body` (parity
-///   matrix note) — inert until a backend implements it.
+/// - Win32: sets the content window's accessible name by Dynamic
+///   Annotation (`PROPID_ACC_NAME`), which MSAA and UI Automation report
+///   (and so Narrator announces); the text shown is unchanged.
+/// - Web / Android: currently pass through via `body` (parity matrix
+///   note) — inert until a backend implements it.
 ///
 /// Reconcile-safe: the label is represented in the GTK4 descriptor tree
 /// (kind `.widgetProperty`), so a *changed* label is not silently reused —

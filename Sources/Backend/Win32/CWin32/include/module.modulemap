@@ -5,5 +5,7 @@ module CWin32 [system] {
     link "gdi32"
     link "d2d1"
     link "dwrite"
+    link "oleacc"
+    link "oleaut32"
     export *
 }
