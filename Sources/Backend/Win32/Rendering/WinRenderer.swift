@@ -8543,45 +8543,83 @@ extension ClippedView: WinRenderable {
     }
 }
 
+/// A clipped window's shape, applied at its current size (`ClipShapeView`).
+final class Win32ClipShapeState {
+    let makeRegion: (HWND, Int32, Int32) -> HRGN?
+    private var size: (Int32, Int32) = (-1, -1)
+
+    init(_ makeRegion: @escaping (HWND, Int32, Int32) -> HRGN?) {
+        self.makeRegion = makeRegion
+    }
+
+    /// Set the window's region for its size, if the size changed.
+    func apply(to hwnd: HWND) {
+        let current = windowSize(of: hwnd)
+        guard (current.width, current.height) != size else { return }
+        size = (current.width, current.height)
+        if let region = makeRegion(hwnd, current.width, current.height) {
+            // The window owns the region from here.
+            SetWindowRgn(hwnd, region, true)
+        }
+    }
+}
+
+private let clipShapeSubclassID: UINT_PTR = 0x434C4950  // "CLIP"
+
+private let clipShapeProc: SUBCLASSPROC = { (hwnd, uMsg, wParam, lParam, uIdSubclass, dwRefData) in
+    switch uMsg {
+    case UINT(WM_SIZE):
+        if dwRefData != 0, let hwnd {
+            Unmanaged<Win32ClipShapeState>.fromOpaque(UnsafeMutableRawPointer(bitPattern: UInt(dwRefData))!)
+                .takeUnretainedValue().apply(to: hwnd)
+        }
+    case UINT(WM_NCDESTROY):
+        if dwRefData != 0 {
+            Unmanaged<Win32ClipShapeState>.fromOpaque(UnsafeMutableRawPointer(bitPattern: UInt(dwRefData))!).release()
+        }
+        RemoveWindowSubclass(hwnd, clipShapeProc, uIdSubclass)
+    default:
+        break
+    }
+    return DefSubclassProc(hwnd, uMsg, wParam, lParam)
+}
+
 extension ClipShapeView: WinRenderable {
+    /// Clips the content's window to the shape with a window region, made
+    /// again whenever the window is resized: a region made once, at the
+    /// size the content was created with, cut off whatever layout later
+    /// added (a gradient widened by its parent showed only its start).
     public func winCreateWidget(in context: RenderContext) -> HWND? {
         guard let hwnd = winRenderView(content, in: context) else { return nil }
-
-        var r = RECT()
-        GetWindowRect(hwnd, &r)
-        let w = r.right - r.left
-        let h = r.bottom - r.top
-
-        let rgn: HRGN?
-
-        // Use optimized Win32 region APIs for known shape types
-        if shape is Circle {
-            // Inscribe circle in smaller dimension, centered
-            let side = min(w, h)
-            let ox = (w - side) / 2
-            let oy = (h - side) / 2
-            rgn = CreateEllipticRgn(ox, oy, ox + side, oy + side)
-        } else if shape is Ellipse {
-            rgn = CreateEllipticRgn(0, 0, w, h)
-        } else if let rr = shape as? RoundedRectangle {
-            let cr = px(Double(rr.cornerRadius), for: hwnd)
-            rgn = CreateRoundRectRgn(0, 0, w + 1, h + 1, cr * 2, cr * 2)
-        } else if shape is Capsule {
-            let cr = min(w, h)
-            rgn = CreateRoundRectRgn(0, 0, w + 1, h + 1, cr, cr)
-        } else if shape is SwiftOpenUI.Rectangle {
-            rgn = CreateRectRgn(0, 0, w, h)
-        } else {
-            // Generic shape: build path and create polygon region
-            let rect = CGRect(x: 0, y: 0, width: CGFloat(w), height: CGFloat(h))
-            let path = shape.path(in: rect)
-            rgn = createRegionFromPath(path, width: w, height: h)
+        let shape = self.shape
+        let makeRegion: (HWND, Int32, Int32) -> HRGN? = { hwnd, w, h in
+            // Use optimized Win32 region APIs for known shape types
+            if shape is Circle {
+                // Inscribe circle in smaller dimension, centered
+                let side = min(w, h)
+                let ox = (w - side) / 2
+                let oy = (h - side) / 2
+                return CreateEllipticRgn(ox, oy, ox + side, oy + side)
+            } else if shape is Ellipse {
+                return CreateEllipticRgn(0, 0, w, h)
+            } else if let rr = shape as? RoundedRectangle {
+                let cr = px(Double(rr.cornerRadius), for: hwnd)
+                return CreateRoundRectRgn(0, 0, w + 1, h + 1, cr * 2, cr * 2)
+            } else if shape is Capsule {
+                let cr = min(w, h)
+                return CreateRoundRectRgn(0, 0, w + 1, h + 1, cr, cr)
+            } else if shape is SwiftOpenUI.Rectangle {
+                return CreateRectRgn(0, 0, w, h)
+            } else {
+                // Generic shape: build path and create polygon region
+                let rect = CGRect(x: 0, y: 0, width: CGFloat(w), height: CGFloat(h))
+                return createRegionFromPath(shape.path(in: rect), width: w, height: h)
+            }
         }
-
-        if let rgn = rgn {
-            SetWindowRgn(hwnd, rgn, true)
-        }
-
+        let state = Win32ClipShapeState(makeRegion)
+        state.apply(to: hwnd)
+        SetWindowSubclass(hwnd, clipShapeProc, clipShapeSubclassID,
+                          DWORD_PTR(UInt(bitPattern: Unmanaged.passRetained(state).toOpaque())))
         return hwnd
     }
 }
@@ -9367,34 +9405,73 @@ extension AspectRatioView: WinRenderable {
 
 // MARK: - Gradient Win32 extensions
 
+/// A gradient's stops for the D2D shim: positions, and RGBA four floats a
+/// stop. `map` moves a position (a radial gradient's radii).
+func win32GradientStops(_ stops: [Gradient.Stop], map: (Double) -> Double = { $0 })
+    -> (positions: [Float], rgba: [Float]) {
+    let sorted = stops.sorted { $0.location < $1.location }
+    return (sorted.map { Float(map($0.location)) },
+            sorted.flatMap { [Float($0.color.red), Float($0.color.green), Float($0.color.blue), Float($0.color.alpha)] })
+}
+
+/// Fill the `w` x `h` target with a gradient brush `make` creates from the
+/// stops, falling back to the first stop's color if D2D can't make it.
+private func win32FillGradient(_ rt: D2DRenderTarget, solid: D2DBrush, w: Float, h: Float,
+                               stops: [Gradient.Stop], positions: [Float], rgba: [Float],
+                               make: (UnsafePointer<Float>, UnsafePointer<Float>, UINT32,
+                                      UnsafeMutablePointer<D2DBrush?>) -> HRESULT) {
+    guard let first = stops.min(by: { $0.location < $1.location }) else { return }
+    var gradient: D2DBrush?
+    let hr = positions.withUnsafeBufferPointer { p in
+        rgba.withUnsafeBufferPointer { c in make(p.baseAddress!, c.baseAddress!, UINT32(positions.count), &gradient) }
+    }
+    if hr >= 0, let gradient {
+        d2d1_RenderTarget_FillRectangle(rt, gradient, 0, 0, w, h)
+        d2d1_Brush_Release(gradient)
+    } else {
+        let c = first.color
+        d2d1_SolidColorBrush_SetColor(solid, Float(c.red), Float(c.green), Float(c.blue), Float(c.alpha))
+        d2d1_RenderTarget_FillRectangle(rt, solid, 0, 0, w, h)
+    }
+}
+
 extension LinearGradient: WinRenderable {
+    /// A D2D linear gradient from `startPoint` to `endPoint` of the view's
+    /// bounds, as SwiftUI's.
     public func winCreateWidget(in context: RenderContext) -> HWND? {
-        // Render as a D2D surface with gradient fill
         let stops = gradient.stops
-        _ = startPoint  // TODO: use for D2D linear gradient brush
-        _ = endPoint    // TODO: use for D2D linear gradient brush
+        let (positions, rgba) = win32GradientStops(stops)
+        let start = startPoint, end = endPoint
         return createShapeSurface(draw: { rt, brush, w, h in
-            // For now, fill with the first color as a solid approximation.
-            // Full D2D linear gradient brush requires ID2D1LinearGradientBrush
-            // which needs gradient stop collection — deferred to platform worker.
-            guard let first = stops.first else { return }
-            let c = first.color
-            d2d1_SolidColorBrush_SetColor(brush, Float(c.red), Float(c.green), Float(c.blue), Float(c.alpha))
-            d2d1_RenderTarget_FillRectangle(rt, brush, 0, 0, w, h)
+            win32FillGradient(rt, solid: brush, w: w, h: h, stops: stops, positions: positions, rgba: rgba) {
+                d2d1_RenderTarget_CreateLinearGradientBrush(
+                    rt, $0, $1, $2,
+                    Float(start.x) * w, Float(start.y) * h, Float(end.x) * w, Float(end.y) * h, $3)
+            }
         }, context: context)
     }
 }
 
 extension RadialGradient: WinRenderable {
+    /// A D2D radial gradient around `center`, its stops running from
+    /// `startRadius` to `endRadius` (points), as SwiftUI's: inside the
+    /// start radius the first color, past the end radius the last.
     public func winCreateWidget(in context: RenderContext) -> HWND? {
-        // Solid color approximation — same as LinearGradient.
-        // Full D2D radial gradient brush deferred to platform worker.
         let stops = gradient.stops
+        let startR = max(0, startRadius), endR = max(startRadius, endRadius)
+        // D2D's stops run from the center to the radius: move them into
+        // startRadius...endRadius.
+        let (positions, rgba) = win32GradientStops(stops) { location in
+            endR > 0 ? (startR + location * (endR - startR)) / endR : location
+        }
+        let center = self.center
+        let scale = Float(dpiScaleFactor(for: context.parent))
         return createShapeSurface(draw: { rt, brush, w, h in
-            guard let first = stops.first else { return }
-            let c = first.color
-            d2d1_SolidColorBrush_SetColor(brush, Float(c.red), Float(c.green), Float(c.blue), Float(c.alpha))
-            d2d1_RenderTarget_FillRectangle(rt, brush, 0, 0, w, h)
+            let radius = max(Float(endR) * scale, 0.5)
+            win32FillGradient(rt, solid: brush, w: w, h: h, stops: stops, positions: positions, rgba: rgba) {
+                d2d1_RenderTarget_CreateRadialGradientBrush(
+                    rt, $0, $1, $2, Float(center.x) * w, Float(center.y) * h, radius, radius, $3)
+            }
         }, context: context)
     }
 }
