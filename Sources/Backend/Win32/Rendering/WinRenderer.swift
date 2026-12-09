@@ -4138,7 +4138,7 @@ extension VStack: WinDescribable {
                     alignment: winHorizontalAlignmentDescriptor(alignment)
                 )
             ),
-            children: children.map(winDescribeAnyView)
+            children: winDescribeContainerContent(content)
         )
     }
 }
@@ -4154,7 +4154,7 @@ extension HStack: WinDescribable {
                     alignment: winVerticalAlignmentDescriptor(alignment)
                 )
             ),
-            children: children.map(winDescribeAnyView)
+            children: winDescribeContainerContent(content)
         )
     }
 }
@@ -4169,7 +4169,7 @@ extension ZStack: WinDescribable {
                     alignment: winAlignmentDescriptor(alignment)
                 )
             ),
-            children: children.map(winDescribeAnyView)
+            children: winDescribeContainerContent(content)
         )
     }
 }
