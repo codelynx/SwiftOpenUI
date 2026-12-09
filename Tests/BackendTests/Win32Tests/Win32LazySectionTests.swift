@@ -293,4 +293,22 @@ final class Win32LazySectionTests: XCTestCase {
         XCTAssertNil(([root] + descendants(of: root)).lazy.compactMap(winLazyStackState(of:)).first)
         try checkGridLines(root)
     }
+
+    /// An eager Section shows a view header and a footer, view or string.
+    func testEagerSectionShowsViewHeaderAndFooters() throws {
+        let root = try show(VStack {
+            Section { Text("body 1") } header: { Text("view header") } footer: { Text("view footer") }
+            Section(header: "text header", footer: "text footer") { Text("body 2") }
+            Section { Text("body 3") } footer: { Text("footer only") }
+        })
+        let shown = texts(in: root)
+        for text in ["view header", "view footer", "body 1", "text header", "text footer", "body 2",
+                     "body 3", "footer only"] {
+            XCTAssertTrue(shown.contains(text), "\(text) is missing from \(shown)")
+        }
+        let scrollless = try XCTUnwrap(GetParent(try textWindow("body 1", in: root)))
+        func top(_ text: String) throws -> Int32 { frame(of: try textWindow(text, in: root), in: scrollless).top }
+        XCTAssertLessThan(try top("view header"), try top("body 1"))
+        XCTAssertLessThan(try top("body 1"), try top("view footer"))
+    }
 }

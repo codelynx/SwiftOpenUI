@@ -5985,15 +5985,24 @@ let overlayProc: SUBCLASSPROC = { (hwnd, uMsg, wParam, lParam, uIdSubclass, dwRe
 }
 
 extension Section: WinRenderable {
+    /// [Header (a view, or bold text)] [Divider] [Content] [Footer (a view,
+    /// or small dimmed text)]. With neither header nor footer, the content
+    /// alone.
     public func winCreateWidget(in context: RenderContext) -> HWND? {
-        // Render as: [Header text (bold)] [Divider] [Content]
-        guard let header, !header.isEmpty else {
+        let headerView: AnyView? = self.headerView
+            ?? header.flatMap { $0.isEmpty ? nil : AnyView(Text($0).font(.headline)) }
+        let footerView: AnyView? = self.footerView
+            ?? footer.flatMap { $0.isEmpty ? nil : AnyView(Text($0).font(.caption).foregroundColor(.gray)) }
+        guard headerView != nil || footerView != nil else {
             return winRenderView(content, in: context)
         }
         let section = VStack(alignment: .leading, spacing: 4) {
-            Text(header).font(.headline)
-            Divider()
+            if let headerView {
+                headerView
+                Divider()
+            }
             content
+            if let footerView { footerView }
         }
         return winRenderView(section, in: context)
     }

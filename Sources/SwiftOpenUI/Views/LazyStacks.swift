@@ -188,7 +188,7 @@ public protocol _LazySectionSource {
 extension Section: _LazySectionSource {
     public var _lazySectionHeader: (any View)? { headerView ?? header.map { Text($0) } }
     public var _lazySectionContent: any View { content }
-    public var _lazySectionFooter: (any View)? { footer.map { Text($0) } }
+    public var _lazySectionFooter: (any View)? { footerView ?? footer.map { Text($0) } }
 }
 
 /// Content that hands a lazy stack one row per element without building
