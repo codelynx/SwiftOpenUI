@@ -4344,10 +4344,13 @@ extension ScrollView: WinRenderable {
 
         // Render content into the scroll container
         let childContext = RenderContext(parent: container, hInstance: context.hInstance)
-        // Content that is exactly a LazyVStack is rendered as is, so its
-        // stack can be this window's direct child in virtual mode (#287).
+        // Content that is exactly a lazy stack or grid along the one axis
+        // it scrolls on is rendered as is, so the stack can be this window's
+        // direct child in virtual mode (#287).
         let virtualCandidate = axes.contains(.vertical) && !axes.contains(.horizontal)
-            && content is Win32VirtualScrollContent
+            ? content is Win32VirtualScrollContent
+            : axes.contains(.horizontal) && !axes.contains(.vertical)
+                && content is Win32HorizontalVirtualScrollContent
         let rendered = virtualCandidate
             ? winRenderView(content, in: childContext)
             : winRenderView(VStack(spacing: 0) { content }, in: childContext)
@@ -4360,7 +4363,7 @@ extension ScrollView: WinRenderable {
         var contentH = childRect.bottom - childRect.top
         if virtualCandidate, let lazy = winLazyStackState(of: child), lazy.scrollView == container {
             scrollState.virtualContent = lazy
-            // The window can't be as tall as a long list: take the stack's
+            // The window can't be as long as a long list: take the stack's
             // own size.
             contentW = lazy.naturalSize.width
             contentH = lazy.naturalSize.height
@@ -4405,10 +4408,16 @@ extension ScrollView: WinRenderable {
             // Kept as the offset, so the next rebuild starts from it.
             scrollState.onUserScroll?(shifted)
         }
+        if scrollState.anchorShiftX != 0 {
+            let shifted = max(0, (scrollState.requestedX ?? 0) + scrollState.anchorShiftX)
+            scrollState.requestedX = shifted
+            scrollState.anchorShiftX = 0
+            scrollState.onUserScrollX?(shifted)
+        }
 
         // Size child to its natural width, full content height (in virtual
-        // mode, the visible height).
-        SetWindowPos(child, nil, 0, 0, contentW, scrollState.isVirtual ? displayH : contentH, UINT(SWP_NOZORDER))
+        // mode, the visible area; the first resize sets it exactly).
+        SetWindowPos(child, nil, 0, 0, contentW, scrollState.isVirtual ? min(contentH, displayH) : contentH, UINT(SWP_NOZORDER))
 
         // Set initial scroll range
         updateScrollRange(container, state: scrollState)
@@ -4446,6 +4455,12 @@ enum Win32ScrollOffsetXMarker {}
 protocol Win32VirtualScrollContent {}
 extension LazyVStack: Win32VirtualScrollContent {}
 extension LazyVGrid: Win32VirtualScrollContent {}
+
+/// A view a horizontal `ScrollView` can show in virtual mode when it is the
+/// whole content (#287): a `LazyHStack` or a `LazyHGrid`.
+protocol Win32HorizontalVirtualScrollContent {}
+extension LazyHStack: Win32HorizontalVirtualScrollContent {}
+extension LazyHGrid: Win32HorizontalVirtualScrollContent {}
 
 /// Told by an enclosing `ScrollView` when its visible area may have moved
 /// over the content (#287): after a scroll, a resize or a layout.
@@ -4494,6 +4509,8 @@ final class ScrollViewState {
     /// (#287): added to the offset this new scroll view restores, so the
     /// rows stay in place.
     var anchorShift: Int32 = 0
+    /// The same along x, for a horizontal lazy stack.
+    var anchorShiftX: Int32 = 0
     var isVirtual: Bool { virtualContent != nil }
 
     init(scrollsHorizontally: Bool, scrollsVertically: Bool = true) {
@@ -4551,11 +4568,16 @@ func winScrollViewState(of hwnd: HWND) -> ScrollViewState? {
 /// Move a ScrollView's content by `delta` pixels without the user
 /// scrolling: a lazy stack keeps the first visible row in place when rows
 /// above it are measured (#287). Not while a kept offset is being restored.
-func winScrollViewShiftOffset(_ hwnd: HWND, by delta: Int32) {
-    guard delta != 0, let state = winScrollViewState(of: hwnd),
-          state.requestedY == nil else { return }
+func winScrollViewShiftOffset(_ hwnd: HWND, by delta: Int32, along axis: Axis = .vertical) {
+    guard delta != 0, let state = winScrollViewState(of: hwnd) else { return }
     // The stack that asked lays its rows out again itself.
-    winScrollViewScroll(hwnd, state: state, to: state.scrollY + delta, notify: false)
+    if axis == .vertical {
+        guard state.requestedY == nil else { return }
+        winScrollViewScroll(hwnd, state: state, to: state.scrollY + delta, notify: false)
+    } else {
+        guard state.requestedX == nil else { return }
+        winScrollViewScrollX(hwnd, state: state, to: state.scrollX + delta, notify: false)
+    }
 }
 
 /// Scroll a ScrollView to `y` pixels of its content, clamped: move the
@@ -4611,7 +4633,7 @@ private func updateScrollRange(_ hwnd: HWND, state: ScrollViewState) {
 
 /// Scroll a ScrollView horizontally to `x` pixels of its content, clamped:
 /// move the content, update the scroll bar and the kept offset.
-func winScrollViewScrollX(_ hwnd: HWND, state: ScrollViewState, to x: Int32) {
+func winScrollViewScrollX(_ hwnd: HWND, state: ScrollViewState, to x: Int32, notify: Bool = true) {
     guard state.scrollsHorizontally, let child = state.child else { return }
     var rect = RECT()
     GetClientRect(hwnd, &rect)
@@ -4629,7 +4651,7 @@ func winScrollViewScrollX(_ hwnd: HWND, state: ScrollViewState, to x: Int32) {
     si.fMask = UINT(SIF_POS)
     si.nPos = newPos
     SetScrollInfo(hwnd, INT(SB_HORZ), &si, true)
-    state.notifyViewport()
+    if notify { state.notifyViewport() }
 }
 
 private let scrollViewClassName: UnsafePointer<WCHAR> = {
@@ -7339,6 +7361,12 @@ extension LazyVStack: WinRenderable {
 
 extension LazyHStack: WinRenderable {
     public func winCreateWidget(in context: RenderContext) -> HWND? {
+        // In a horizontal ScrollView: virtualized, items built as they
+        // scroll into view (#287).
+        if let lazy = winCreateVirtualizedLazyHStack(items: items, contentBuilder: contentBuilder,
+                                                     alignment: alignment, spacing: spacing, in: context) {
+            return lazy
+        }
         let hstack = HStack(alignment: alignment, spacing: spacing) {
             ForEach(0..<items.count) { i in contentBuilder(items[i]) }
         }
@@ -7583,9 +7611,15 @@ extension LazyVGrid: WinRenderable {
 
 extension LazyHGrid: WinRenderable {
     /// Rows from the GridItems down the grid's height, filled a column at
-    /// a time (#296).
+    /// a time (#296). In a horizontal ScrollView, columns are built as they
+    /// scroll into view (#287).
     public func winCreateWidget(in context: RenderContext) -> HWND? {
-        winCreateLazyGrid(items: items, contentBuilder: contentBuilder, gridItems: gridItems,
+        if let lazy = winCreateVirtualizedLazyHGrid(
+            items: items, contentBuilder: contentBuilder, rows: gridItems,
+            defaultAlignment: win32GridAlignment(alignment), spacing: spacing, in: context) {
+            return lazy
+        }
+        return winCreateLazyGrid(items: items, contentBuilder: contentBuilder, gridItems: gridItems,
                           trackAxis: .vertical, defaultAlignment: win32GridAlignment(alignment),
                           spacing: spacing, in: context)
     }
