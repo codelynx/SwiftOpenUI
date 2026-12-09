@@ -117,6 +117,31 @@ Rows not built yet just use the new data when they are built. Row heights are ke
 - **Focus and input state.** A kept row keeps its windows, so its focus, IME composition and edit state stay as they are. `saveInputState` / `restoreFocus` count controls by index across the whole host. A kept row's controls must be left out of that count, or skipped on restore, so that restoring doesn't move focus to another control.
 - **What doesn't change:** the narrow path still rejects lazy containers. A full rebuild only gets cheaper. Lazy rows don't need to be added to the descriptor or executor trees.
 
+### Baseline (step 0, measured 2026-12-09)
+Debug build, Windows on ARM VM, a 400 × 300 window, rows of one `Text` (or a stateful row with one `Text`). Each time is one parent rebuild (`Win32ViewHost.rebuild()`), median of 20 runs:
+
+| Case | Rows built | Rebuild |
+|---|---|---|
+| A host with two labels, no list (floor) | – | 0.5 ms |
+| 100 items; a label beside the list changes | 18 | 21 ms |
+| 1,000 items; a label beside the list changes | 18 | 31 ms |
+| 1,000 items; 20 items appended | 18 | 34–38 ms |
+| 1,000 items, 400 × 1000 window; a label changes | 64 | 67 ms |
+| 10,000 items; a label beside the list changes | 18 | 157 ms |
+
+And one line of scrolling (`SB_LINEDOWN`), median of 40: 3.4 ms at 1,000 items, **22 ms at 10,000** (up to 86 ms).
+
+Two costs add up:
+- **Per built row, about 0.8 ms:** recreating the row's windows. Phase 3b removes this for rows that didn't change.
+- **Per item, about 13 µs, on every rebuild and every scroll step:** the stack recomputes every row's offset from scratch. `offsets()` and `estimatedHeight()` each walk all paths through a `ViewPath`-keyed dictionary (about 5 ms per walk at 10,000 items), and several run per update, layout and resize. Building the paths and starting a generation add about 7 ms at 10,000 items. This cost grows with the data, not with the screen, and it also slows scrolling. Phase 3b doesn't fix it.
+
+So the first change is a **cached offset table**:
+- Row offsets are kept as prefix sums, with a running sum and count of measured heights for the estimate.
+- A change to one row's height updates its line onward; scrolling then costs O(log n) to find the visible lines.
+- The table is invalidated when the width (items per line) or the paths change.
+
+This comes before phase 3b's steps.
+
 ### Steps
 0. Measure first: a 1,000-row list with 40 rows built. Time a parent rebuild that changes a label beside the list, and one that appends 20 items. That gives the baseline the change must beat.
 1. Parking and adoption, with every kept row rebuilt (rule 3 for all). This already keeps the window, the scroll state and the row lifecycles; the tests must show no `onAppear`/`onDisappear` and no flicker.
