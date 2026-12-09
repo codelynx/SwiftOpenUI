@@ -1,8 +1,17 @@
 # Proposal: Sections in lazy stacks, and pinned headers and footers (#287)
 
-> **Status: Proposed (2026-12-09).** Core API change; the backends follow
-> in their own phases. Needs the measurements in "Open questions" before
-> phase 2.
+> **Status: Accepted (2026-12-09, #337).**
+> - **Phase 1 (core): done.** `lazyStackRows` splits sections;
+>   `LazyStackRow` has `role`, `section` and `scrollID`. A `ForEach` whose
+>   content type is `Section` is split without building any item view.
+> - **Win32 phase 2: done.** Header and footer rows in stacks; grids (lazy
+>   and eager) break their lines at sections (`Win32LazyLineTable`), a header
+>   or footer across every track. `ScrollViewReader` finds a section item by
+>   its own id. A grid header's alignment across the line follows the grid's
+>   default alignment until open question 1 is measured.
+> - **Pinning (phase 3)** and the GTK4, Web and Android phases: not started.
+> - **Gap found:** `Section` has no `Section { } header: { } footer: { }`
+>   view-builder form yet: a footer can only be a string.
 
 ## Problem
 

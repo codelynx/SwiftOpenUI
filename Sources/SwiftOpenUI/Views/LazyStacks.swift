@@ -106,7 +106,8 @@ extension LazyHStack where Data == LazyStackRow, Content == AnyView {
 }
 
 /// Which parts of a lazy stack's sections stay pinned while scrolling.
-/// Accepted for SwiftUI source compatibility; not applied yet.
+/// Accepted for SwiftUI source compatibility; not applied yet (the rows
+/// carry their role for it: `LazyStackRow.role`).
 public struct PinnedScrollableViews: OptionSet, Sendable {
     public let rawValue: UInt32
     public init(rawValue: UInt32) { self.rawValue = rawValue }
@@ -123,13 +124,37 @@ public struct PinnedScrollableViews: OptionSet, Sendable {
 /// A `ForEach` element's id is the element's id, as with the data
 /// initializer, so its row keeps its state across renders the same way.
 /// Another view's id is its path in the content (`ViewPath`).
+///
+/// A `Section` in the content is split into rows of its own (#287,
+/// docs/proposals/lazy-sections-pinned-views.md): its header, its items
+/// and its footer, each with its `role` and `section`.
 public struct LazyStackRow: Identifiable {
-    public let id: AnyHashable
-    private let make: () -> any View
+    /// What the row is in its section.
+    public enum Role: Equatable, Sendable {
+        case item
+        case sectionHeader
+        case sectionFooter
+    }
 
-    public init(id: AnyHashable, view make: @escaping () -> any View) {
+    public let id: AnyHashable
+    public let role: Role
+    /// The section the row belongs to, counted from 0 in the stack; nil
+    /// outside any section.
+    public let section: Int?
+    fileprivate let make: () -> any View
+
+    public init(id: AnyHashable, role: Role = .item, section: Int? = nil,
+                view make: @escaping () -> any View) {
         self.id = id
+        self.role = role
+        self.section = section
         self.make = make
+    }
+
+    /// The id `ScrollViewProxy.scrollTo` finds the row by: a section
+    /// item's own id, else `id`.
+    public var scrollID: AnyHashable {
+        (id.base as? LazySectionItemID)?.element ?? id
     }
 
     /// The row's view, built now.
@@ -139,13 +164,52 @@ public struct LazyStackRow: Identifiable {
     }
 }
 
+/// An item's id in a section of a lazy stack: the section's id and the
+/// item's own, so two sections can each have an item with id 1.
+public struct LazySectionItemID: Hashable, @unchecked Sendable {
+    public let section: AnyHashable
+    public let element: AnyHashable
+}
+
+/// A section's header or footer's id in a lazy stack.
+public struct LazySectionPartID: Hashable, @unchecked Sendable {
+    public enum Part: Hashable, Sendable { case header, footer }
+    public let section: AnyHashable
+    public let part: Part
+}
+
+/// A `Section`, as a lazy stack splits it.
+public protocol _LazySectionSource {
+    var _lazySectionHeader: (any View)? { get }
+    var _lazySectionContent: any View { get }
+    var _lazySectionFooter: (any View)? { get }
+}
+
+extension Section: _LazySectionSource {
+    public var _lazySectionHeader: (any View)? { headerView ?? header.map { Text($0) } }
+    public var _lazySectionContent: any View { content }
+    public var _lazySectionFooter: (any View)? { footer.map { Text($0) } }
+}
+
 /// Content that hands a lazy stack one row per element without building
 /// the elements' views: a `ForEach`.
 public protocol _LazyStackRowSource {
     var _lazyStackRows: [LazyStackRow] { get }
+    /// When each element is a `Section` (known from the content's type,
+    /// without building anything): the sections, by element id.
+    var _lazyStackSections: [(id: AnyHashable, section: any _LazySectionSource)]? { get }
 }
 
 extension ForEach: _LazyStackRowSource {
+    public var _lazyStackSections: [(id: AnyHashable, section: any _LazySectionSource)]? {
+        guard Content.self is any _LazySectionSource.Type else { return nil }
+        let content = self.content
+        let id = self.id
+        return data.map { item in
+            (AnyHashable(item[keyPath: id]), content(item) as! any _LazySectionSource)
+        }
+    }
+
     public var _lazyStackRows: [LazyStackRow] {
         let content = self.content
         let id = self.id
@@ -161,18 +225,67 @@ extension ForEach: _LazyStackRowSource {
 /// only when the row is. Content with several statements is already
 /// spliced into one list by the view builder, `ForEach` rows included, so
 /// its elements are taken as they are, each at its path (`listElements`).
+///
+/// A `Section` (directly in the content, or each element of a `ForEach`
+/// whose content is one) is split into its header, its items (found the
+/// same way, so a `ForEach` in it stays lazy) and its footer. A section in
+/// a section's content stays one row.
 public func lazyStackRows(of content: any View) -> [LazyStackRow] {
-    if let source = content as? any _LazyStackRowSource {
-        return source._lazyStackRows
+    var builder = LazyStackRowBuilder()
+    builder.append(content, splittingSections: true)
+    return builder.rows
+}
+
+private struct LazyStackRowBuilder {
+    var rows: [LazyStackRow] = []
+    var sectionCount = 0
+
+    mutating func append(_ content: any View, splittingSections: Bool) {
+        if let source = content as? any _LazyStackRowSource {
+            if splittingSections, let sections = source._lazyStackSections {
+                for (id, section) in sections { appendSection(section, id: id) }
+            } else {
+                rows += source._lazyStackRows
+            }
+            return
+        }
+        if splittingSections, let section = content as? any _LazySectionSource {
+            appendSection(section, id: lazyStackRowID(ViewPath([.child(0)])))
+            return
+        }
+        if let elements = listElements(of: content) {
+            for element in elements {
+                if splittingSections, let section = element.view as? any _LazySectionSource {
+                    appendSection(section, id: lazyStackRowID(element.path))
+                    continue
+                }
+                let view = element.view
+                rows.append(LazyStackRow(id: lazyStackRowID(element.path)) { view })
+            }
+            return
+        }
+        if content is EmptyView { return }
+        rows.append(LazyStackRow(id: lazyStackRowID(ViewPath([.child(0)]))) { content })
     }
-    if let elements = listElements(of: content) {
-        return elements.map { element in
-            let view = element.view
-            return LazyStackRow(id: lazyStackRowID(element.path)) { view }
+
+    mutating func appendSection(_ section: any _LazySectionSource, id: AnyHashable) {
+        let index = sectionCount
+        sectionCount += 1
+        if let header = section._lazySectionHeader {
+            rows.append(LazyStackRow(id: LazySectionPartID(section: id, part: .header),
+                                     role: .sectionHeader, section: index) { header })
+        }
+        var items = LazyStackRowBuilder()
+        items.append(section._lazySectionContent, splittingSections: false)
+        for row in items.rows {
+            rows.append(LazyStackRow(id: LazySectionItemID(section: id, element: row.id),
+                                     role: .item, section: index, view: row.make))
+        }
+        if let footer = section._lazySectionFooter {
+            rows.append(LazyStackRow(id: LazySectionPartID(section: id, part: .footer),
+                                     role: .sectionFooter, section: index) { footer })
         }
     }
-    if content is EmptyView { return [] }
-    return [LazyStackRow(id: lazyStackRowID(ViewPath([.child(0)]))) { content }]
 }
 
 /// A `ForEach` element directly in the content keeps its element id;
