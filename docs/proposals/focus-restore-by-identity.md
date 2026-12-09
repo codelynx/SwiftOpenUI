@@ -1,8 +1,14 @@
 # Proposal: Restore focus by view identity after a rebuild (#291)
 
-> **Status: Accepted (2026-12-09, #327). Phase 1 done (core + Win32, #328),
-> plus phase 1b: Win32 keys its other focusable controls too.**
-> GTK4 goes to the Linux agent; Web and Android go to the Mac agent.
+> **Status: Accepted (2026-12-09, #327).**
+> - **Win32: done.** Text inputs in #328; the other focusable controls in
+>   #329 (phase 1b).
+> - **GTK4: done** (#332, phase 2). It also fixed #330 on GTK4, and
+>   unfocused fields now keep their selections there.
+> - **Web** (phase 3) and **Android** (phase 4): with the Mac agent.
+> - **Open question 1 answered** by the Mac agent's measurement (report 69,
+>   macOS 27.2.1, Xcode 27.2): when the focused view is removed, nothing is
+>   focused, as Win32 and GTK4 do.
 >
 > Phase 1 notes:
 > - **Keyed:** Win32 keys its text inputs (`TextField`, `SecureField`,
@@ -137,6 +143,9 @@ code.
    focused a neighbour).
 5. **Selection:** a non-focused field's selection is restored on the same
    field after an insert above it.
+   This goes beyond SwiftUI: on macOS a field that loses focus doesn't keep
+   its selection, and focusing it again selects all its text (report 69).
+   Keeping it does no harm, so the backends keep it.
 6. **Nested lifecycles:** a field in a stateful child, and a field in a lazy
    row (Win32/GTK4), keep focus across the parent's rebuild.
 7. **Fallback:** a field rendered outside any pass still gets the position
@@ -158,10 +167,12 @@ Each backend lands on its own. Until one does, it keeps the position match.
 
 ## Open questions
 
-1. **When the focused view is gone:** does SwiftUI on macOS really leave
-   nothing focused, or does it move focus to the next key view? The Mac
-   agent can measure this with the issue's repro plus a third field after B,
-   removing B itself. The default here is "nothing focused".
+1. **When the focused view is gone:** *answered.* On macOS 27.2.1, removing
+   the focused field (in the middle, last, or the only one) leaves nothing
+   focused; typing goes nowhere. Focus, caret and selection follow the view
+   for test-plan items 1 to 4. SwiftUI's `@FocusState` still reads the
+   removed field when it was in the middle (nil when it was the last or
+   only one); that looks like a SwiftUI bug, and the backends don't copy it.
 2. **Non-text controls:** should a focused `Button` or `Toggle` that moved
    keep focus by key too? Yes by this rule. It costs one record per
    control per pass.
