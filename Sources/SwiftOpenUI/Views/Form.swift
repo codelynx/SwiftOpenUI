@@ -9,12 +9,13 @@ public struct Form<Content: View>: View, MultiChildView {
     }
 
     public var children: [any View] {
-        if let multi = content as? MultiChildView {
-            return multi.children
-        }
-        // A modifier over a list applies to each element (#5).
-        if let elements = listElements(of: content) {
+        // List content contributes its elements; a real container is one
+        // row (#311).
+        if let elements = stackElements(of: content) {
             return elements.map(\.view)
+        }
+        if content is any MultiChildView {
+            return [content]
         }
         let mirror = Mirror(reflecting: content)
         if mirror.children.isEmpty {

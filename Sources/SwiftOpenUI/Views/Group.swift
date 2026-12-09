@@ -13,13 +13,6 @@ public struct Group<Content: View>: View, TransparentMultiChildView {
     public var body: Never { fatalError("Group is a primitive view") }
 
     public var children: [any View] {
-        if let multi = content as? MultiChildView {
-            return multi.children
-        }
-        // A modifier over a list applies to each element (#5).
-        if let elements = listElements(of: content) {
-            return elements.map(\.view)
-        }
-        return [content]
+        containerChildren(of: content)
     }
 }

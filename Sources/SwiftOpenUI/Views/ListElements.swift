@@ -66,6 +66,19 @@ public func stackElements(of view: any View) -> [(path: ViewPath, view: any View
     return listElements(of: view)
 }
 
+/// The views a container (a stack, `Group`, `Form`) lays out for its
+/// `content`: its elements when it's list content (`TupleView`, `ViewList`,
+/// `ForEach`, `Group`, a conditional, or a modifier over one, #5), a loose
+/// GridRow's cells (#261), else the content itself as one child.
+///
+/// A real container is one child, whatever it holds: `VStack { HStack { a;
+/// b } }` lays out one HStack, not `a` above `b` (#311). Its children are
+/// its own, laid out by it. Backends splice a container's content by the
+/// same rule (`stackElements`).
+public func containerChildren(of content: any View) -> [any View] {
+    stackElements(of: content)?.map(\.view) ?? [content]
+}
+
 /// Whether `view` is a distributable modifier over list content: a view
 /// that a backend must lay out as its elements, not render as one view.
 public func isDistributedList(_ view: any View) -> Bool {
