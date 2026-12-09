@@ -1,6 +1,6 @@
 # Win32: virtualized lazy containers (#287)
 
-**Status: Phase 1 done** (`LazyVStack` in a vertical `ScrollView`, `feat/win32-lazy-vstack`). **Phase 2: `List` done** (`feat/win32-lazy-list`): a List renders as a `LazyVStack` that is its `ScrollView`'s whole content, so it runs in virtual mode; a `Section` is one row. **`LazyVGrid` done** (`feat/win32-lazy-grid`): in a vertical `ScrollView` it is built a line of cells at a time, by the same stack state laying its items out in lines of the columns' tracks; elsewhere it builds every cell. Phase 3 not started.
+**Status: Phase 1 done** (`LazyVStack` in a vertical `ScrollView`, `feat/win32-lazy-vstack`). **Phase 2: `List` done** (`feat/win32-lazy-list`): a List renders as a `LazyVStack` that is its `ScrollView`'s whole content, so it runs in virtual mode; a `Section` is one row. **`LazyVGrid` done** (`feat/win32-lazy-grid`): in a vertical `ScrollView` it is built a line of cells at a time, by the same stack state laying its items out in lines of the columns' tracks; elsewhere it builds every cell. **Phase 3: `scrollTo` into unbuilt rows done** (`feat/win32-lazy-scrollto`): `scrollTo` with a `ForEach` element's id finds the row in a lazy stack or grid under the reader, built or not, scrolls to its estimated offset, and corrects the position as rows are built and measured. An `.id(_:)` inside a row is found only while the row is built. Row-level narrow path not started.
 
 ## Problem
 

@@ -167,6 +167,7 @@ private final class Probe {
     var tick: Binding<Int>!
     var counters: [Int: Binding<Int>] = [:]
     var tabEvents: [String] = []
+    var proxy: ScrollViewProxy?
 
     func appeared(_ id: Int) -> Int { events.filter { $0 == .appear(id) }.count }
     func disappeared(_ id: Int) -> Int { events.filter { $0 == .disappear(id) }.count }
@@ -1076,5 +1077,145 @@ final class Win32LazyGridVirtualizationTests: XCTestCase {
         })
         XCTAssertNotNil(([root] + descendants(of: root)).lazy.compactMap(winLazyGridState(of:)).first)
         XCTAssertEqual(texts(in: root).filter { $0.hasPrefix("e") }.count, 40)
+    }
+}
+
+// MARK: - ScrollViewReader into unbuilt rows (#287 phase 3)
+
+/// A row whose height varies with its id, so estimated offsets are wrong
+/// until rows are measured.
+private struct TallRow: View {
+    let probe: Probe
+    let id: Int
+    var body: some View {
+        Text("row \(id)")
+            .padding(.vertical, (id % 4) * 6)
+            .onAppear { probe.events.append(.appear(id)) }
+            .onDisappear { probe.events.append(.disappear(id)) }
+    }
+}
+
+/// A reader around a lazy stack (or grid) of `count` rows; with a header,
+/// the scroll view isn't in virtual mode.
+private struct ReaderFeed: View {
+    let probe: Probe
+    var count = 1000
+    var header = false
+    var grid = false
+    var body: some View {
+        ScrollViewReader { proxy in
+            let _ = { probe.proxy = proxy }()
+            // Each its own ScrollView: a lazy stack or grid that is the
+            // whole content runs in virtual mode.
+            if header {
+                ScrollView {
+                    VStack {
+                        Text("header")
+                        LazyVStack {
+                            ForEach((0..<count).map(Item.init)) { TallRow(probe: probe, id: $0.id) }
+                        }
+                    }
+                }
+            } else if grid {
+                ScrollView {
+                    LazyVGrid(columns: [GridItem(), GridItem(), GridItem()]) {
+                        ForEach((0..<count).map(Item.init)) { TallRow(probe: probe, id: $0.id) }
+                    }
+                }
+            } else {
+                ScrollView {
+                    LazyVStack {
+                        ForEach((0..<count).map(Item.init)) { TallRow(probe: probe, id: $0.id) }
+                    }
+                }
+            }
+        }
+    }
+}
+
+final class Win32LazyScrollToTests: XCTestCase {
+    override func tearDown() {
+        if let parent = testWindow {
+            while let child = GetWindow(parent, UINT(GW_CHILD)) { DestroyWindow(child) }
+        }
+        pump()
+        super.tearDown()
+    }
+
+    /// The top of row `id`'s text in the scroll view's client area.
+    private func rowTop(_ id: Int, in root: HWND) throws -> Int32 {
+        let scroll = try scrollView(in: root)
+        var r = RECT()
+        GetWindowRect(try textWindow("row \(id)", in: root), &r)
+        var pt = POINT(x: r.left, y: r.top)
+        ScreenToClient(scroll, &pt)
+        return pt.y
+    }
+
+    private func scroll(_ probe: Probe, to id: Int) throws {
+        try XCTUnwrap(probe.proxy).scrollTo(id)
+        pump()
+    }
+
+    /// Scrolling to a row far below, never built, builds it and puts it at
+    /// the top, though the rows above have other heights than the estimate.
+    /// (Target rows have no padding: their text is at the row's top.)
+    func testScrollToUnbuiltRow() throws {
+        let probe = Probe()
+        let root = try show(ReaderFeed(probe: probe))
+        XCTAssertEqual(winScrollViewState(of: try scrollView(in: root))?.isVirtual, true)
+        XCTAssertEqual(probe.appeared(700), 0)
+        try scroll(probe, to: 700)
+        XCTAssertEqual(probe.appeared(700), 1)
+        let top = try rowTop(700, in: root)
+        XCTAssertGreaterThanOrEqual(top, -2)
+        XCTAssertLessThanOrEqual(top, 2, "row 700 isn't at the top (at \(top))")
+        XCTAssertFalse(try lazyStack(in: root).builtIndices.contains(0))
+        XCTAssertEqual(probe.checkPaired(), Set(try lazyStack(in: root).builtIndices))
+
+        // And back up.
+        try scroll(probe, to: 4)
+        XCTAssertLessThanOrEqual(abs(try rowTop(4, in: root)), 2)
+        XCTAssertEqual(probe.checkPaired(), Set(try lazyStack(in: root).builtIndices))
+    }
+
+    /// The last row: the scroll stops at the end, with the row in view.
+    func testScrollToLastRow() throws {
+        let probe = Probe()
+        let root = try show(ReaderFeed(probe: probe))
+        try scroll(probe, to: 999)
+        let scroll = try scrollView(in: root)
+        var client = RECT()
+        GetClientRect(scroll, &client)
+        let top = try rowTop(999, in: root)
+        XCTAssertGreaterThanOrEqual(top, 0)
+        XCTAssertLessThan(top, client.bottom, "the last row isn't in view")
+    }
+
+    /// Not in virtual mode (a header above the stack), scrolling to an
+    /// unbuilt row works too.
+    func testScrollToUnbuiltRowWithHeader() throws {
+        let probe = Probe()
+        let root = try show(ReaderFeed(probe: probe, count: 400, header: true))
+        XCTAssertEqual(winScrollViewState(of: try scrollView(in: root))?.isVirtual, false)
+        try scroll(probe, to: 300)
+        XCTAssertEqual(probe.appeared(300), 1)
+        let top = try rowTop(300, in: root)
+        XCTAssertGreaterThanOrEqual(top, -2)
+        XCTAssertLessThanOrEqual(top, 2, "row 300 isn't at the top (at \(top))")
+    }
+
+    /// In a lazy grid, scrolling to a cell brings its line to the top.
+    func testScrollToUnbuiltGridCell() throws {
+        let probe = Probe()
+        let root = try show(ReaderFeed(probe: probe, count: 3000, grid: true))
+        XCTAssertEqual(winScrollViewState(of: try scrollView(in: root))?.isVirtual, true)
+        try scroll(probe, to: 2000)
+        XCTAssertEqual(probe.appeared(2000), 1)
+        // Its line (1998-2000) is as tall as cell 1999, whose text is 18 pt
+        // below the line's top; the shorter cells are centered in it.
+        let lineTop = try rowTop(1999, in: root) - px(18, for: root)
+        XCTAssertLessThanOrEqual(abs(lineTop), 2, "cell 2000's line isn't at the top (at \(lineTop))")
+        XCTAssertEqual(probe.checkPaired(), Set(try lazyStack(in: root).builtIndices))
     }
 }

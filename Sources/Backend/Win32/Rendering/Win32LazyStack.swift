@@ -646,6 +646,46 @@ final class Win32LazyStackState: Win32ViewportObserver {
         }
     }
 
+    // MARK: Scrolling to a row
+
+    /// The index of the row whose element id is `id` (a `ForEach`
+    /// element's), if there is one.
+    func index(ofElement id: AnyHashable) -> Int? {
+        paths.firstIndex(of: ViewPath([.element(id)]))
+    }
+
+    /// Where this window's top is in the scroll view's content: 0 in
+    /// virtual mode (the rows' offsets are content offsets), else its
+    /// place in the content window.
+    private func contentTop() -> Int32 {
+        guard !isVirtual, let content = scrollState?.child, IsWindow(content) else { return 0 }
+        var point = POINT(x: 0, y: 0)
+        MapWindowPoints(hwnd, content, &point, 1)
+        return point.y
+    }
+
+    /// Scroll the enclosing ScrollView so row `index` is at the top of the
+    /// visible area (or as near as the end allows), building it if it isn't
+    /// built (#287 phase 3). Until the row and those above it are measured,
+    /// its offset is estimated; each scroll builds and measures the rows it
+    /// shows, and the next corrects the position.
+    func scrollToRow(_ index: Int) {
+        guard index < paths.count, let scrollState, IsWindow(scrollView) else { return }
+        scrollState.requestedY = nil
+        for _ in 0..<6 where !isDestroyed {
+            let ys = offsets()
+            let line = index / perLine
+            guard line < ys.count - 1 else { return }
+            let target = contentTop() + ys[line]
+            let before = scrollState.scrollY
+            winScrollViewScroll(scrollView, state: scrollState, to: target)
+            update()
+            // Done when the row is built and the scroll position no longer
+            // moves (it's at the row, or clamped at the end).
+            if built[index] != nil, scrollState.scrollY == before { return }
+        }
+    }
+
     /// A built row's natural size changed (its host rebuilt).
     func rowNaturalSizeChanged(_ child: HWND, to natural: WinSize) {
         guard let index = built.first(where: { $0.value.hwnd == child })?.key else { return }
@@ -739,6 +779,23 @@ func winLazyStackState(of hwnd: HWND) -> Win32LazyStackState? {
     return Unmanaged<Win32LazyStackState>
         .fromOpaque(UnsafeMutableRawPointer(bitPattern: UInt(ref))!)
         .takeUnretainedValue()
+}
+
+/// The virtualized lazy stack at or below `root` with a row whose element
+/// id is `id`, and the row's index.
+func winLazyStackRow(withID id: AnyHashable, under root: HWND) -> (Win32LazyStackState, Int)? {
+    var pending: [HWND] = [root]
+    while let window = pending.popLast() {
+        if let lazy = winLazyStackState(of: window), let index = lazy.index(ofElement: id) {
+            return (lazy, index)
+        }
+        var child = GetWindow(window, UINT(GW_CHILD))
+        while let c = child {
+            pending.append(c)
+            child = GetWindow(c, UINT(GW_HWNDNEXT))
+        }
+    }
+    return nil
 }
 
 /// The nearest ScrollView window above `hwnd` (inclusive), if it scrolls
