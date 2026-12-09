@@ -244,4 +244,38 @@ final class Win32TextWrappingTests: XCTestCase {
         let alone = try XCTUnwrap(winRenderView(Text("Fixed text here"), in: testContext()))
         XCTAssertEqual(width(fixed), width(alone))
     }
+
+    // MARK: - Line spacing (phase 3)
+
+    private func wrappedHeight(_ view: some View, width: Int32 = 150) throws -> Int32 {
+        let root = try render(VStack { view }, width: width)
+        let text = try label(long, in: root)
+        // Paint it: a spaced label draws its own lines.
+        InvalidateRect(text, nil, true)
+        UpdateWindow(text)
+        return height(text)
+    }
+
+    func testLineSpacingAddsSpaceBetweenWrappedLines() throws {
+        let plain = try wrappedHeight(Text(long))
+        let spaced = try wrappedHeight(Text(long).lineSpacing(10))
+        let step = px(10, for: testWindow)
+        XCTAssertGreaterThan(spaced, plain)
+        XCTAssertEqual((spaced - plain) % step, 0, "\(spaced) - \(plain): a whole number of gaps")
+        XCTAssertGreaterThanOrEqual((spaced - plain) / step, 2, "three or more lines at 150 px")
+    }
+
+    func testLineSpacingLeavesOneLineAlone() throws {
+        let root = try render(VStack(spacing: 0) {
+            Text("Short").lineSpacing(10)
+            Text("below")
+        }, width: 400)
+        XCTAssertEqual(height(try label("Short", in: root)), height(try label("below", in: root)))
+    }
+
+    func testLineSpacingReachesNestedText() throws {
+        let plain = try wrappedHeight(VStack { HStack { Text(long) } })
+        let spaced = try wrappedHeight(VStack { HStack { Text(long) } }.lineSpacing(10))
+        XCTAssertGreaterThan(spaced, plain)
+    }
 }

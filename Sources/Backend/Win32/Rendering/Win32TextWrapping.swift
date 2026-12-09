@@ -23,7 +23,18 @@ private func makeWrapPropName(_ name: String) -> UnsafePointer<WCHAR> {
 
 private let lineLimitPropName = makeWrapPropName("SwiftUI_LineLimit")
 private let fixedSizePropName = makeWrapPropName("SwiftUI_FixedSizeH")
+private let lineSpacingPropName = makeWrapPropName("SwiftUI_LineSpacing")
 private let textWrapSubclassID: UINT_PTR = 0x57524150 // "WRAP"
+
+/// `.lineSpacing(_:)` on a text label, in px (stored as px + 1).
+func win32SetLineSpacing(_ label: HWND, _ spacing: Int32) {
+    SetPropW(label, lineSpacingPropName, HANDLE(bitPattern: Int(max(0, spacing)) + 1))
+}
+
+func win32LineSpacing(_ label: HWND) -> Int32 {
+    guard let raw = GetPropW(label, lineSpacingPropName) else { return 0 }
+    return Int32(Int(bitPattern: raw) - 1)
+}
 
 /// `.lineLimit(n)` on a text label: at most `n` lines (stored as n + 1, so
 /// 0 means "no prop"). `nil` removes the limit.
@@ -194,19 +205,115 @@ private func measureLabel(_ label: HWND, width: Int32) -> (lineHeight: Int32, wr
     return (line.bottom, wrapped.bottom)
 }
 
-/// The number of lines a label shows at `width`, within its line limit.
+/// The number of lines a label shows at `width`, within its line limit,
+/// and the height of one line plus the spacing between lines.
 private func labelLines(_ label: HWND, width: Int32) -> (lines: Int32, lineHeight: Int32)? {
-    guard let m = measureLabel(label, width: width) else { return nil }
-    var lines = max(1, (m.wrappedHeight + m.lineHeight - 1) / m.lineHeight)
+    let spacing = win32LineSpacing(label)
+    var lines: Int32
+    let lineHeight: Int32
+    if spacing > 0 {
+        // Spaced text is drawn by `paintSpacedLabel`; count its lines.
+        guard let layout = spacedLayout(label, width: width) else { return nil }
+        lines = Int32(layout.lines.count)
+        lineHeight = layout.lineHeight
+    } else {
+        guard let m = measureLabel(label, width: width) else { return nil }
+        lines = max(1, (m.wrappedHeight + m.lineHeight - 1) / m.lineHeight)
+        lineHeight = m.lineHeight
+    }
     if let limit = win32LineLimit(label) { lines = min(lines, Int32(limit)) }
-    return (lines, m.lineHeight)
+    return (lines, lineHeight)
 }
 
 private func textHeightForWidth(_ label: HWND, _ width: Int32, natural: Win32NaturalPair) -> Int32 {
     // At its natural width or wider, it's one line.
     guard width < natural.width else { return natural.height }
     guard let (lines, lineHeight) = labelLines(label, width: width), lines > 1 else { return natural.height }
-    return natural.height + (lines - 1) * lineHeight
+    return natural.height + (lines - 1) * (lineHeight + win32LineSpacing(label))
+}
+
+// MARK: - Line spacing (phase 3)
+
+/// The label's text broken into lines at `width` (words kept whole, as
+/// `DT_WORDBREAK` does), in its own font.
+private func spacedLayout(_ label: HWND, width: Int32) -> (lines: [String], lineHeight: Int32)? {
+    let length = GetWindowTextLengthW(label)
+    guard length > 0 else { return nil }
+    var buffer = [WCHAR](repeating: 0, count: Int(length) + 1)
+    GetWindowTextW(label, &buffer, length + 1)
+    let text = String(decodingCString: buffer, as: UTF16.self)
+
+    let hdc = GetDC(label)
+    defer { ReleaseDC(label, hdc) }
+    let hfont = HFONT(bitPattern: UInt(bitPattern: Int(SendMessageW(label, UINT(WM_GETFONT), 0, 0))))
+    let oldFont = hfont.map { SelectObject(hdc, $0) }
+    defer { if let oldFont { SelectObject(hdc, oldFont) } }
+    return (wrapText(text, width: width, hdc: hdc), measureLine("Ag", hdc: hdc).height)
+}
+
+private func measureLine(_ s: String, hdc: HDC?) -> (width: Int32, height: Int32) {
+    let w = Array(s.utf16) + [0]
+    var r = RECT(left: 0, top: 0, right: 100_000, bottom: 100_000)
+    DrawTextW(hdc, w, -1, &r, UINT(DT_SINGLELINE | DT_CALCRECT | DT_NOPREFIX))
+    return (r.right, r.bottom)
+}
+
+/// Greedy word wrap: each line takes as many words as fit; a word wider
+/// than the line gets a line of its own.
+private func wrapText(_ text: String, width: Int32, hdc: HDC?) -> [String] {
+    var lines: [String] = []
+    for paragraph in text.split(separator: "\n", omittingEmptySubsequences: false) {
+        var current = ""
+        for word in paragraph.split(separator: " ") {
+            let candidate = current.isEmpty ? String(word) : current + " " + word
+            if current.isEmpty || measureLine(candidate, hdc: hdc).width <= width {
+                current = candidate
+            } else {
+                lines.append(current)
+                current = String(word)
+            }
+        }
+        lines.append(current)
+    }
+    return lines
+}
+
+/// Draw a wrapped label with spacing between its lines, in the colors its
+/// parent gives a Static control.
+private func paintSpacedLabel(_ label: HWND) {
+    var ps = PAINTSTRUCT()
+    guard let hdc = BeginPaint(label, &ps) else { return }
+    defer { EndPaint(label, &ps) }
+    var rect = RECT()
+    GetClientRect(label, &rect)
+
+    // The parent sets the text color and returns the background brush.
+    let brush = SendMessageW(GetParent(label), UINT(WM_CTLCOLORSTATIC),
+                             WPARAM(UInt(bitPattern: Int(bitPattern: hdc))), LPARAM(Int(bitPattern: label)))
+    if brush != 0, let hbrush = HBRUSH(bitPattern: Int(brush)) {
+        FillRect(hdc, &rect, hbrush)
+    }
+    SetBkMode(hdc, TRANSPARENT)
+    let hfont = HFONT(bitPattern: UInt(bitPattern: Int(SendMessageW(label, UINT(WM_GETFONT), 0, 0))))
+    let oldFont = hfont.map { SelectObject(hdc, $0) }
+    defer { if let oldFont { SelectObject(hdc, oldFont) } }
+
+    let width = rect.right - rect.left
+    let length = GetWindowTextLengthW(label)
+    var buffer = [WCHAR](repeating: 0, count: Int(length) + 1)
+    GetWindowTextW(label, &buffer, length + 1)
+    var lines = wrapText(String(decodingCString: buffer, as: UTF16.self), width: width, hdc: hdc)
+    if let limit = win32LineLimit(label), lines.count > limit { lines = Array(lines.prefix(limit)) }
+    let lineHeight = measureLine("Ag", hdc: hdc).height
+    let spacing = win32LineSpacing(label)
+    let kind = win32_GetWindowLongPtrW(label, GWL_STYLE) & LONG_PTR(0xF)
+    let align = kind == LONG_PTR(SS_CENTER) ? DT_CENTER : kind == LONG_PTR(SS_RIGHT) ? DT_RIGHT : DT_LEFT
+    var y: Int32 = 0
+    for line in lines {
+        var lineRect = RECT(left: 0, top: y, right: width, bottom: y + lineHeight)
+        DrawTextW(hdc, Array(line.utf16) + [0], -1, &lineRect, UINT(Int32(align) | DT_SINGLELINE | DT_NOPREFIX))
+        y += lineHeight + spacing
+    }
 }
 
 /// Make a text label wrap when it gets less width than its line and room
@@ -244,6 +351,12 @@ func win32UpdateTextWrapStyle(_ label: HWND) {
 private let textWrapProc: SUBCLASSPROC = { hwnd, uMsg, wParam, lParam, _, _ in
     if uMsg == UINT(WM_SIZE), let hwnd {
         win32UpdateTextWrapStyle(hwnd)
+    } else if uMsg == UINT(WM_PAINT), let hwnd, win32LineSpacing(hwnd) > 0,
+              win32_GetWindowLongPtrW(hwnd, GWL_STYLE) & LONG_PTR(SS_CENTERIMAGE) == 0 {
+        // Wrapped (one line keeps SS_CENTERIMAGE) with spacing: a Static
+        // control can't space its lines.
+        paintSpacedLabel(hwnd)
+        return 0
     } else if uMsg == UINT(WM_NCDESTROY), let hwnd {
         RemoveWindowSubclass(hwnd, textWrapProc, textWrapSubclassID)
     }

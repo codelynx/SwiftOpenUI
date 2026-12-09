@@ -60,6 +60,19 @@ public struct MultilineTextAlignmentView<Content: View>: View, PrimitiveView {
     public var body: Never { fatalError() }
 }
 
+// MARK: - Environment
+
+struct LineSpacingKey: EnvironmentKey { static let defaultValue: Double = 0 }
+
+extension EnvironmentValues {
+    /// The extra space between lines of text, in points, set by
+    /// `.lineSpacing(_:)` (SwiftUI's `\.lineSpacing`).
+    public var lineSpacing: Double {
+        get { self[LineSpacingKey.self] }
+        set { self[LineSpacingKey.self] = newValue }
+    }
+}
+
 // MARK: - View Extensions
 
 extension View {
