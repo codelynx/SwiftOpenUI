@@ -92,29 +92,26 @@ final class Win32ShadowTests: XCTestCase {
                        "at its own size")
     }
 
-    func testShadowDrawsPastTheSlotAndPassesClicksThrough() throws {
+    /// The content draws from a lifted layer at its own size; the shadow
+    /// from a see-through halo just below it, 3 sigma plus the offset past
+    /// the slot on every side. Clicks on the halo go to the views beneath.
+    func testShadowDrawsInAHaloPastTheSlotAndPassesClicksThrough() throws {
         let slot = try XCTUnwrap(winRenderView(Color.blue.frame(width: 80, height: 30)
             .shadow(color: .black, radius: 6, x: 4, y: 3), in: testContext()))
-        let layer = try XCTUnwrap(win32LiftedLayer(placeholder: slot), "the shadow is lifted")
-        let container = try XCTUnwrap(layer.content)
+        let layer = try XCTUnwrap(win32LiftedLayer(placeholder: slot), "the content is lifted")
+        let halo = try XCTUnwrap(layer.halo?.hwnd, "with a halo")
         let reach = px(22, for: testWindow)  // 3 sigma of radius 6 + max offset 4
-        let s = screenRect(slot), drawn = screenRect(container)
+        let s = screenRect(slot), drawn = screenRect(halo), lifted = screenRect(layer.lifted)
         XCTAssertEqual(s.right - s.left, px(80, for: testWindow), "the slot is the content's size")
+        XCTAssertEqual(lifted.left, s.left, "the content sits over the slot")
+        XCTAssertEqual(lifted.right, s.right)
         XCTAssertEqual(drawn.left, s.left - reach)
         XCTAssertEqual(drawn.top, s.top - reach)
         XCTAssertEqual(drawn.right, s.right + reach)
         XCTAssertEqual(drawn.bottom, s.bottom + reach)
-        let content = screenRect(try XCTUnwrap(GetWindow(container, UINT(GW_CHILD))))
-        XCTAssertEqual(content.left, s.left, "the content sits over the slot")
-        XCTAssertEqual(content.top, s.top)
-        XCTAssertEqual(content.right, s.right)
-        XCTAssertEqual(content.bottom, s.bottom)
-
-        func hit(_ x: Int32, _ y: Int32) -> LRESULT {
-            SendMessageW(container, UINT(WM_NCHITTEST), 0, LPARAM((Int(y) << 16) | (Int(x) & 0xFFFF)))
-        }
-        XCTAssertEqual(hit(drawn.right - 2, drawn.bottom - 2), LRESULT(HTTRANSPARENT), "the shadow")
-        XCTAssertNotEqual(hit(s.left + 5, s.top + 5), LRESULT(HTTRANSPARENT), "the content")
+        XCTAssertNotEqual(win32_GetWindowLongPtrW(halo, GWL_EXSTYLE) & LONG_PTR(WS_EX_LAYERED), 0, "see-through")
+        XCTAssertEqual(GetWindow(layer.lifted, UINT(GW_HWNDNEXT)), halo, "just below the content")
+        XCTAssertEqual(SendMessageW(halo, UINT(WM_NCHITTEST), 0, 0), LRESULT(HTTRANSPARENT), "clicks pass through")
     }
 
     /// Paints a shadow into a bitmap: the content's rectangle, moved by the
@@ -166,27 +163,25 @@ final class Win32ShadowTests: XCTestCase {
         XCTAssertLessThan(gray(shifted[30 * width + 62]), gray(shifted[30 * width + 17]))
     }
 
-    /// A view beside the shadow shows through its halo: the lifted window's
-    /// region leaves out the view's window, but keeps the rest of the halo.
-    func testANeighborShowsThroughTheHalo() throws {
-        let stack = try XCTUnwrap(winRenderView(HStack(spacing: 2) {
-            Color.blue.frame(width: 80, height: 30).shadow(color: .black, radius: 6, x: 0, y: 0)
-            Text("neighbor")
-        }, in: testContext()))
-        defer { DestroyWindow(stack) }
-        var msg = MSG()
-        while PeekMessageW(&msg, nil, 0, 0, UINT(PM_REMOVE)) { DispatchMessageW(&msg) }
-
-        let slot = try XCTUnwrap(descendants(of: testWindow).first { win32LiftedLayer(placeholder: $0) != nil })
-        let layer = try XCTUnwrap(win32LiftedLayer(placeholder: slot))
-        let neighbor = screenRect(try XCTUnwrap(descendants(of: testWindow).first { windowText(of: $0) == "neighbor" }))
-        let lifted = screenRect(layer.lifted), s = screenRect(slot)
-        let region = CreateRectRgn(0, 0, 0, 0)!
-        defer { DeleteObject(region) }
-        XCTAssertNotEqual(GetWindowRgn(layer.lifted, region), ERROR, "the halo has a region")
-        func drawn(_ x: Int32, _ y: Int32) -> Bool { PtInRegion(region, x - lifted.left, y - lifted.top) }
-        XCTAssertFalse(drawn(neighbor.left + 2, (neighbor.top + neighbor.bottom) / 2), "the neighbor shows")
-        XCTAssertTrue(drawn(s.left - 4, (s.top + s.bottom) / 2), "the halo on the other side draws")
-        XCTAssertTrue(drawn((s.left + s.right) / 2, (s.top + s.bottom) / 2), "the slot draws")
+    /// The halo's pixels are premultiplied, opaque in the shadow's color
+    /// under the content and see-through far from it, so the views beside
+    /// the shadow show through it.
+    func testHaloPixelsFadeToSeeThrough() throws {
+        let width = 40, height = 20, reach = 12
+        let pixels = win32ShadowHaloPixels(width: width, height: height, reach: reach, color: (0, 0, 0, 1),
+                                           radius: 3, offsetX: 0, offsetY: 0)
+        let full = width + 2 * reach
+        XCTAssertEqual(pixels.count, full * (height + 2 * reach))
+        func alpha(_ x: Int, _ y: Int) -> Int { Int(pixels[y * full + x] >> 24) }
+        XCTAssertEqual(alpha(full / 2, reach + height / 2), 255, "under the content")
+        XCTAssertEqual(alpha(0, 0), 0, "see-through far away")
+        XCTAssertGreaterThan(alpha(reach - 2, reach + height / 2), 20, "a soft edge past the content")
+        XCTAssertLessThan(alpha(reach - 2, reach + height / 2), 230)
+        XCTAssertEqual(alpha(reach - 2, reach + height / 2), alpha(full - reach + 1, reach + height / 2), accuracy: 2,
+                       "as much on the left as on the right")
+        let gray = win32ShadowHaloPixels(width: width, height: height, reach: reach, color: (0.5, 0.5, 0.5, 0.5),
+                                         radius: 3, offsetX: 0, offsetY: 0)[(reach + height / 2) * full + full / 2]
+        XCTAssertEqual(Int(gray >> 24), 128, "the color's alpha")
+        XCTAssertEqual(Int(gray & 0xFF), 64, "premultiplied")
     }
 }
