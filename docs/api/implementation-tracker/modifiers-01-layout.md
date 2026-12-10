@@ -24,7 +24,7 @@ Summary: 24 total, 8 implemented, 2 partial, 14 missing.
 | `listRowInsets` | Both | iOS 13 / macOS 10.15 / watchOS 6 / tvOS 13 / visionOS 1 | Current | Missing | `-` | - |
 | `listRowSpacing` | Both | iOS 17 / macOS 14 / watchOS 10 / tvOS 17 / visionOS 1 | Current | Missing | `-` | New iOS 17 |
 | `listSectionSpacing` | Both | iOS 17 / macOS 14 / watchOS 10 / tvOS 17 / visionOS 1 | Current | Missing | `-` | New iOS 17 |
-| `offset` | Both | iOS 13 / macOS 10.15 / watchOS 6 / tvOS 13 / visionOS 1 | Current | Partial | `Sources/SwiftOpenUI/Modifiers/AnimationModifier.swift` | Public surface exists, but only 1 overload(s) are present vs 3 in the curated reference families. \| CSS transform on GTK4 |
+| `offset` | Both | iOS 13 / macOS 10.15 / watchOS 6 / tvOS 13 / visionOS 1 | Current | Partial | `Sources/SwiftOpenUI/Modifiers/AnimationModifier.swift` | Public surface exists, but only 1 overload(s) are present vs 3 in the curated reference families. \| CSS transform on GTK4; Win32: moves the content inside a wrapper of its size, so the moved part past the wrapper is clipped |
 | `padding` | Both | iOS 13 / macOS 10.15 / watchOS 6 / tvOS 13 / visionOS 1 | Current | Implemented | `Sources/SwiftOpenUI/Modifiers/PaddingModifier.swift` | Edge-specific variants |
 | `padding3D` | Curated only | visionOS 1 | Current | Missing | `-` | 3D padding |
 | `position` | Both | iOS 13 / macOS 10.15 / watchOS 6 / tvOS 13 / visionOS 1 | Current | Implemented | `Sources/SwiftOpenUI/Modifiers/LayoutModifiers.swift` | GTK: GtkFixed; Win32: SetWindowPos; Web: CSS absolute positioning |

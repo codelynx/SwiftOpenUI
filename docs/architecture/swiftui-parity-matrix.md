@@ -83,7 +83,7 @@ Last updated: 2026-12-04
 | .font() | Y | Y | Y | Y | Y | Y | Preset + custom |
 | .border() | Y | Y | Y | Y | Y | Y | |
 | .opacity() | Y | Y | Y | Y | Y | Y | |
-| .offset() | Y | Y | Y | Y | Y | Y | CSS transform on GTK4 |
+| .offset() | Y | Y | Y | Y | Y | Y | CSS transform on GTK4; Win32: moves the content inside a wrapper of its size, so the moved part past the wrapper is clipped |
 | .scaleEffect() | Y | Y | Y | ~ | Y | Y | Win32: scales content drawn on a D2D surface (Text, Color, shapes: a `Text` at 2× is twice the size); native controls such as Button keep their size |
 | .animation() | Y | Y | Y | ~ | Y | Y | GTK4: CSS transitions + descriptors; Win32: D2D only; Web: CSS transition with two-phase rebuild; Android: JSON node |
 | .imageScale() | Y | Y | Y | Y | - | - | Win32: sizes symbol images, Material Symbols glyphs and stock icons alike (small < medium < large). Core: a `View` modifier setting `\.imageScale` for the images below, as in SwiftUI; an image's own `.imageScale` wins |
