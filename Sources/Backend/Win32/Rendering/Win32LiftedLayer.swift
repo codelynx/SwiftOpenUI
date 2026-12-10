@@ -149,6 +149,7 @@ func win32SyncLiftedLayer(_ layer: Win32LiftedLayer) {
     if let content = layer.content {
         SetWindowPos(content, nil, outset, outset, width, height, UINT(SWP_NOZORDER | SWP_NOACTIVATE))
     }
+    clipSiblingsBelow(layer.lifted)
 
     // Follow every ancestor below the root; the root moving moves the
     // lifted window with it.
@@ -156,6 +157,20 @@ func win32SyncLiftedLayer(_ layer: Win32LiftedLayer) {
     while let a = ancestor, a != root {
         SetWindowSubclass(a, liftAncestorProc, liftAncestorSubclassID, 0)
         ancestor = GetParent(a)
+    }
+}
+
+/// Windows paint over a sibling above them unless they have
+/// WS_CLIPSIBLINGS: give it to the root's other children, so the content
+/// they hold doesn't paint over the lifted window.
+private func clipSiblingsBelow(_ lifted: HWND) {
+    var sibling = GetWindow(lifted, UINT(GW_HWNDNEXT))
+    while let s = sibling {
+        let style = win32_GetWindowLongPtrW(s, GWL_STYLE)
+        if style & LONG_PTR(WS_CLIPSIBLINGS) == 0 {
+            win32_SetWindowLongPtrW(s, GWL_STYLE, style | LONG_PTR(WS_CLIPSIBLINGS))
+        }
+        sibling = GetWindow(s, UINT(GW_HWNDNEXT))
     }
 }
 

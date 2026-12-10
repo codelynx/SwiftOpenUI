@@ -9081,88 +9081,13 @@ extension OpacityView: WinRenderable {
 
 extension OffsetView: WinRenderable {
     public func winCreateWidget(in context: RenderContext) -> HWND? {
-        registerStackClassIfNeeded(hInstance: context.hInstance)
-
-        let container = CreateWindowExW(
-            0, stackContainerClassName, nil,
-            DWORD(WS_CHILD | WS_VISIBLE | WS_CLIPCHILDREN),
-            0, 0, 0, 0,
-            context.parent, nil, context.hInstance, nil
-        )!
-
-        let childContext = RenderContext(parent: container, hInstance: context.hInstance)
-        guard let child = winRenderView(content, in: childContext) else { return container }
-
-        var childRect = RECT()
-        GetWindowRect(child, &childRect)
-        let childW = childRect.right - childRect.left
-        let childH = childRect.bottom - childRect.top
-
-        let offsetX = px(Double(x), for: context.parent)
-        let offsetY = px(Double(y), for: context.parent)
-        SetWindowPos(container, nil, 0, 0, childW, childH, UINT(SWP_NOZORDER | SWP_NOMOVE))
-        SetWindowPos(child, nil, offsetX, offsetY, childW, childH, UINT(SWP_NOZORDER))
-
-        // Keep the offset stable when the wrapper is resized by parent layout.
-        let offsetInfo = OffsetLayoutInfo(
-            child: child,
-            offsetX: offsetX,
-            offsetY: offsetY,
-            childWidth: childW,
-            childHeight: childH
-        )
-        let infoPtr = Unmanaged.passRetained(offsetInfo).toOpaque()
-        SetWindowSubclass(container, offsetLayoutProc, 70, DWORD_PTR(UInt(bitPattern: infoPtr)))
-
-        return container
-    }
-}
-
-private class OffsetLayoutInfo {
-    let child: HWND
-    let offsetX: Int32
-    let offsetY: Int32
-    let childWidth: Int32
-    let childHeight: Int32
-    init(child: HWND, offsetX: Int32, offsetY: Int32, childWidth: Int32, childHeight: Int32) {
-        self.child = child
-        self.offsetX = offsetX
-        self.offsetY = offsetY
-        self.childWidth = childWidth
-        self.childHeight = childHeight
-    }
-}
-
-private let offsetLayoutProc: SUBCLASSPROC = { (hwnd, uMsg, wParam, lParam, uIdSubclass, dwRefData) in
-    switch uMsg {
-    case UINT(WM_SIZE):
-        if dwRefData != 0 {
-            let info = Unmanaged<OffsetLayoutInfo>.fromOpaque(
-                UnsafeMutableRawPointer(bitPattern: UInt(dwRefData))!
-            ).takeUnretainedValue()
-            SetWindowPos(info.child, nil, info.offsetX, info.offsetY,
-                         info.childWidth, info.childHeight, UINT(SWP_NOZORDER))
+        // The slot keeps the content's size; the content draws from a
+        // lifted window moved by the offset, so it isn't clipped at the
+        // slot's edge and doesn't move its siblings
+        // (docs/proposals/win32-visual-overflow.md, phase 2).
+        win32CreateLiftedLayer(in: context, geometry: Win32LiftGeometry(dx: Double(x), dy: Double(y))) {
+            winRenderView(content, in: $0)
         }
-        return 0
-    case UINT(WM_ERASEBKGND):
-        return eraseWithInheritedBackground(hwnd: hwnd!, wParam: wParam)
-    case UINT(WM_CTLCOLORSTATIC), UINT(WM_CTLCOLORBTN):
-        // Ask the parent chain, as a stack does, so the moved text shows the
-        // background behind it rather than the default gray.
-        if let parent = GetParent(hwnd!) {
-            return SendMessageW(parent, uMsg, wParam, lParam)
-        }
-        return DefSubclassProc(hwnd, uMsg, wParam, lParam)
-    case UINT(WM_NCDESTROY):
-        if dwRefData != 0 {
-            Unmanaged<OffsetLayoutInfo>.fromOpaque(
-                UnsafeMutableRawPointer(bitPattern: UInt(dwRefData))!
-            ).release()
-            RemoveWindowSubclass(hwnd, offsetLayoutProc, uIdSubclass)
-        }
-        return DefSubclassProc(hwnd, uMsg, wParam, lParam)
-    default:
-        return DefSubclassProc(hwnd, uMsg, wParam, lParam)
     }
 }
 
