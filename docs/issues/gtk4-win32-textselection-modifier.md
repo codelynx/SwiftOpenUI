@@ -1,5 +1,10 @@
 # GTK4/Win32: `.textSelection(.enabled)` not available
 
+> **Status (2026-12-09):** implemented on both. GTK4: `gtk_label_set_selectable`
+> on subtree labels. Win32: each Text below is a read-only multi-line Edit
+> (mouse selection, Ctrl+C, Copy menu), set through the environment so a
+> rebuilt child keeps it.
+
 ## Summary
 
 `.textSelection(.enabled)` is macOS-only, so shared code that wants

@@ -106,7 +106,7 @@ Last updated: 2026-12-04
 | .shadow() | Y | Y | Y | Y | Y | - | GTK/Web: CSS; Win32: layered shadow with alpha |
 | .lineLimit() | Y | Y | Y | Y | Y | - | GTK: GtkLabel wrap/lines; Win32: wraps by height for width (#342), caps lines; Web: -webkit-line-clamp |
 | .truncationMode() | Y | Y | Y | ~ | Y | - | GTK: Pango ellipsize (all 3 modes); Win32: SS_ENDELLIPSIS/PATHELLIPSIS (head→tail fallback); Web: text-overflow ellipsis; `.middle` cuts single-line text in the middle (#130), multi-line text at the end |
-| .textSelection() | Y | Y | Y | ~ | ~ | ~ | GTK4: gtk_label_set_selectable on subtree labels; Win32/Web/Android: body pass-through (deferred) |
+| .textSelection() | Y | Y | Y | Y | ~ | ~ | GTK4: gtk_label_set_selectable on subtree labels; Win32: through the environment, each Text below is a read-only multi-line Edit (mouse selection, Ctrl+C, Copy menu; `.truncationMode` and `.lineSpacing` don't apply to it); Web/Android: body pass-through (deferred) |
 | .lineSpacing() | Y | Y | Y | Y | Y | - | GTK/Web: CSS line-height; Win32: through the environment (`\.lineSpacing`, core); a wrapped label paints its spaced lines itself |
 | .multilineTextAlignment() | Y | Y | Y | Y | Y | - | GTK: justify + xalign; Win32: SS_LEFT/CENTER/RIGHT; Web: text-align |
 | .rotationEffect() | Y | Y | Y | Y | Y | - | GTK/Web: CSS transform; Win32: D2D SetTransform |

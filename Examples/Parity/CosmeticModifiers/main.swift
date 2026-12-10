@@ -7,9 +7,10 @@
 // On macOS these render their native SwiftUI effect. On GTK4/Win32 the
 // cosmetic ones are accepted no-ops (API parity), except that GTK4 gives
 // .monospacedDigit (tabular figures) and .textSelection (selectable
-// label) real behavior. On Win32 both are still no-ops: Segoe UI digits
-// are already tabular, so the rows below align anyway, and text is not
-// yet selectable. The point of this example is that the SAME
+// label) real behavior, and Win32 .textSelection (a read-only Edit you
+// can select in and copy from). .monospacedDigit is still a no-op on
+// Win32: Segoe UI digits are already tabular, so the rows below align
+// anyway. The point of this example is that the SAME
 // source compiles and runs everywhere with no #if os() guards.
 
 #if os(macOS)
