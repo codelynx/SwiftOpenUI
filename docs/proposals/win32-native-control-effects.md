@@ -1,13 +1,15 @@
 # Win32: effects on native controls
 
-Status: phases 0 and 1 done, phase 2 done for shadows (2026-12-10); blur spreads and phase 3 next. Owner: Win32 backend.
+Status: phases 0, 1 and 2 done (2026-12-10); phase 3 next. Owner: Win32 backend.
 
 Phase 2 as built, for shadows: the content draws from a lifted layer at its own size, and the shadow from a halo. The halo is a per-pixel alpha window (`UpdateLayeredWindow`) just below the lifted window (`Win32LiftHalo`). A spike confirmed three things:
 - per-pixel alpha works on child windows;
 - a neighbor shows through (red under 50% black reads (127, 0, 0));
 - a layered window's own children don't draw, which is why the halo is a separate window.
 
-`PrintWindow` doesn't capture layered child windows, so captures of halos must be screen grabs. Blur spreads still paint an opaque background: to use a halo, a blur would draw its content with alpha into the halo, and redraw it on each frame while its radius animates.
+`PrintWindow` doesn't capture layered child windows, so captures of halos must be screen grabs. Blur spreads use the halo too. The surface draws the content with alpha, blurs it with a 3-radius margin and pushes it to the halo. The lifted window keeps the slot's size with an empty region: it shows nothing itself, and clicks go to the slot.
+
+The surface doesn't push from `WM_PAINT`. A push repaints the window, which looped. And a child of a layered window inside a hidden parent receives `WM_PAINT` without end. So the surface pushes on creation, on each animation tick and on resize, and only when the drawn values or size changed.
 
 Phase 1 as built: `.opacity` over content not drawn with Direct2D makes the content's own window layered (`win32FadeWindow`), with no wrapper, so layout is unchanged. Nested opacities on one window multiply. The last value is kept by identity and animates on a timer started in the rebuild. Content in a lifted layer fades its lifted window.
 

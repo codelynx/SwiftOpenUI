@@ -417,6 +417,16 @@ class D2DSurfaceState {
     /// the blur's spread fills: set when the surface is a lifted layer's
     /// whole window (docs/proposals/win32-visual-overflow.md).
     var contentInset: Double = 0
+    /// Logical points of blur spread drawn into the lifted layer's halo
+    /// instead of this window: the blurred content is pushed there with
+    /// its alpha, so the views around it show through
+    /// (docs/proposals/win32-native-control-effects.md, phase 2). The
+    /// window itself isn't shown, so it pushes on creation, on each
+    /// animation tick and on resize (`refreshHalo`), not on paint.
+    var haloSpread: Double = 0
+    /// What the halo shows, so it is pushed only when something drawn
+    /// changed.
+    private var haloDrawn: (values: D2DEffectValues, width: Int, height: Int, halo: HWND)?
     /// The background behind the surface (an ancestor's `.background`, or
     /// the window color), which it clears to so it doesn't show a box.
     var backgroundCache = InheritedBackgroundCache()
@@ -470,6 +480,7 @@ class D2DSurfaceState {
             KillTimer(hwnd, d2dAnimTimerID)
             current = target
         }
+        if haloSpread > 0 { refreshHalo() }
     }
 
     func ensureTarget(width: UInt32, height: UInt32) {
@@ -502,6 +513,10 @@ class D2DSurfaceState {
         guard w > 0, h > 0 else { return }
         // A blur, or room for one that is animating to 0, draws through a
         // bitmap the blur runs over.
+        if haloSpread > 0 {
+            refreshHalo()
+            return
+        }
         if blurSigma > 0 || contentInset > 0 {
             paintBlurred(width: Int(w), height: Int(h))
             return
@@ -577,6 +592,58 @@ class D2DSurfaceState {
         BitBlt(screen, 0, 0, Int32(width), Int32(height), memory, Int32(margin), Int32(margin), DWORD(SRCCOPY))
     }
 
+    /// Draws the content with its alpha into a bitmap `haloSpread` larger
+    /// on every side, blurs it and pushes it to the lifted layer's halo,
+    /// if something drawn changed.
+    func refreshHalo() {
+        var rect = RECT()
+        GetClientRect(hwnd, &rect)
+        let width = Int(rect.right - rect.left), height = Int(rect.bottom - rect.top)
+        guard width > 0, height > 0 else { return }
+        guard let lifted = GetParent(hwnd), let halo = win32LiftedLayer(lifted: lifted)?.halo else { return }
+        if let drawn = haloDrawn, drawn.values == current, drawn.width == width, drawn.height == height,
+           drawn.halo == halo.hwnd { return }
+        haloDrawn = (current, width, height, halo.hwnd)
+        let margin = Int(px(haloSpread, for: hwnd))
+        let fullWidth = width + 2 * margin, fullHeight = height + 2 * margin
+        guard let factory = D2DRenderer.shared.d2dFactory else { return }
+        var target: D2DRenderTarget?
+        guard d2d1_Factory_CreateDCRenderTarget(factory, &target) >= 0, let target else { return }
+        defer { d2d1_DCRenderTarget_Release(target) }
+        let screen = GetDC(nil)
+        defer { ReleaseDC(nil, screen) }
+        guard let memory = CreateCompatibleDC(screen) else { return }
+        defer { DeleteDC(memory) }
+        var info = BITMAPINFO()
+        info.bmiHeader.biSize = DWORD(MemoryLayout<BITMAPINFOHEADER>.size)
+        info.bmiHeader.biWidth = LONG(fullWidth)
+        info.bmiHeader.biHeight = -LONG(fullHeight)  // top-down rows
+        info.bmiHeader.biPlanes = 1
+        info.bmiHeader.biBitCount = 32
+        info.bmiHeader.biCompression = DWORD(BI_RGB)
+        var bits: UnsafeMutableRawPointer?
+        guard let dib = CreateDIBSection(memory, &info, UINT(DIB_RGB_COLORS), &bits, nil, 0),
+              let bits else { return }
+        defer { DeleteObject(dib) }
+        let previous = SelectObject(memory, dib)
+        defer { SelectObject(memory, previous) }
+        guard d2d1_DCRenderTarget_BindDC(target, memory, Int32(fullWidth), Int32(fullHeight)) >= 0,
+              let brush = D2DRenderer.shared.createBrush(target, r: 0, g: 0, b: 0) else { return }
+        defer { D2DRenderer.shared.releaseBrush(brush) }
+        d2d1_RenderTarget_BeginDraw(target)
+        d2d1_RenderTarget_Clear(target, 0, 0, 0, 0)  // see-through
+        d2dWithTransform(target, .translation(Float(margin), Float(margin))) {
+            drawContent(target, brush, Float(width), Float(height), current)
+        }
+        guard d2d1_RenderTarget_EndDraw(target) >= 0 else { return }
+        GdiFlush()
+        let count = fullWidth * fullHeight
+        let pixels = UnsafeMutableBufferPointer(start: bits.bindMemory(to: UInt32.self, capacity: count), count: count)
+        // Premultiplied pixels blur correctly channel by channel.
+        win32GaussianBlur(pixels, width: fullWidth, height: fullHeight, sigma: blurSigma)
+        win32PushHalo(halo, pixels: Array(pixels), width: fullWidth, height: fullHeight)
+    }
+
     func cleanup() {
         if let b = brush { D2DRenderer.shared.releaseBrush(b); brush = nil }
         if let rt = renderTarget { D2DRenderer.shared.releaseRenderTarget(rt); renderTarget = nil }
@@ -595,7 +662,7 @@ class D2DSurfaceState {
 /// is then a lifted layer larger than the slot.
 func createD2DSurface<V: View>(
     view: V, opacity: Float = 1.0, scale: Float = 1.0, angle: Float = 0, blurRadius: Double = 0,
-    contentInset: Double = 0, slotSize: (width: Float, height: Float)? = nil,
+    contentInset: Double = 0, haloSpread: Double = 0, slotSize: (width: Float, height: Float)? = nil,
     centerScaled: Bool = false, from: D2DEffectValues? = nil, context: RenderContext
 ) -> HWND? {
     // Prefer scoped animation from .animation() wrapper (survives the
@@ -642,6 +709,7 @@ func createD2DSurface<V: View>(
 
     state.dpiScale = dpiScale
     state.contentInset = contentInset
+    state.haloSpread = haloSpread
     let ptr = Unmanaged.passRetained(state).toOpaque()
     SetWindowSubclass(container, d2dSurfaceProc, 80, DWORD_PTR(UInt(bitPattern: ptr)))
     // The clock starts now, in the rebuild that made the change, as a
@@ -709,6 +777,7 @@ private let d2dSurfaceProc: SUBCLASSPROC = { (hwnd, uMsg, wParam, lParam, uIdSub
         GetClientRect(hwnd, &rect)
         state.ensureTarget(width: UInt32(rect.right), height: UInt32(rect.bottom))
         state.resize(width: UInt32(rect.right), height: UInt32(rect.bottom))
+        if state.haloSpread > 0 { state.refreshHalo() }
         return DefSubclassProc(hwnd, uMsg, wParam, lParam)
     case UINT(WM_PAINT):
         state.paint()
@@ -811,3 +880,5 @@ private func win32BoxBlurPass(from source: UnsafeMutableBufferPointer<UInt32>,
         }
     }
 }
+
+
