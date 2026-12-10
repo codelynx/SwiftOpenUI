@@ -111,12 +111,14 @@ final class Win32SurfaceBackgroundTests: XCTestCase {
     }
 
     func testOffsetTextGetsTheBackgroundBehindIt() throws {
-        let root = try XCTUnwrap(winRenderView(VStack {
+        _ = try XCTUnwrap(winRenderView(VStack {
             Text("moved").offset(x: 10, y: 5)
         }.background(yellow), in: testContext()))
-        let text = try XCTUnwrap(descendants(of: root).first { windowText(of: $0) == "moved" })
-        let wrapper = try XCTUnwrap(GetParent(text))
-        XCTAssertEqual(ctlColor(of: wrapper, for: text), yellowRef, "not the default gray")
+        // The moved text draws from a lifted window in the root, which asks
+        // the slot's parent chain for its colors.
+        let text = try XCTUnwrap(descendants(of: testWindow).first { windowText(of: $0) == "moved" })
+        let lifted = try XCTUnwrap(GetParent(text))
+        XCTAssertEqual(ctlColor(of: lifted, for: text), yellowRef, "not the default gray")
     }
 
     func testSurfaceResolvesTheBackgroundBehindIt() throws {

@@ -1477,7 +1477,7 @@ final class Win32RenderTests: XCTestCase {
         XCTAssertEqual(h, 80, "Frame height should be 80")
     }
 
-    func testOffsetPositionsChildWithinWrapper() {
+    func testOffsetKeepsTheSlotAndMovesTheContent() {
         let ctx = testContext()
         let plain = winRenderView(Text("offset"), in: ctx)!
         var plainRect = RECT()
@@ -1486,25 +1486,24 @@ final class Win32RenderTests: XCTestCase {
         let plainH = plainRect.bottom - plainRect.top
 
         let hwnd = winRenderView(Text("offset").offset(x: 12, y: 8), in: ctx)
-        XCTAssertNotNil(hwnd)
-
-        guard let wrapper = hwnd else { return }
-        guard let child = GetWindow(wrapper, UINT(GW_CHILD)) else {
-            XCTFail("OffsetView should wrap its content in a container")
+        guard let placeholder = hwnd, let layer = win32LiftedLayer(placeholder: placeholder),
+              let content = layer.content else {
+            XCTFail("OffsetView should lift its content")
             return
         }
 
-        var wrapperRect = RECT()
-        var childRect = RECT()
-        GetWindowRect(wrapper, &wrapperRect)
-        GetWindowRect(child, &childRect)
+        var slotRect = RECT()
+        var contentRect = RECT()
+        GetWindowRect(placeholder, &slotRect)
+        GetWindowRect(content, &contentRect)
 
-        XCTAssertEqual(wrapperRect.right - wrapperRect.left, plainW,
-                       "Offset wrapper should preserve the original layout width")
-        XCTAssertEqual(wrapperRect.bottom - wrapperRect.top, plainH,
-                       "Offset wrapper should preserve the original layout height")
-        XCTAssertEqual(childRect.left - wrapperRect.left, 12, "Offset child x should be preserved")
-        XCTAssertEqual(childRect.top - wrapperRect.top, 8, "Offset child y should be preserved")
+        XCTAssertEqual(slotRect.right - slotRect.left, plainW,
+                       "The slot keeps the original layout width")
+        XCTAssertEqual(slotRect.bottom - slotRect.top, plainH,
+                       "The slot keeps the original layout height")
+        XCTAssertEqual(contentRect.left - slotRect.left, px(12, for: ctx.parent), "Moved right by x")
+        XCTAssertEqual(contentRect.top - slotRect.top, px(8, for: ctx.parent), "Moved down by y")
+        XCTAssertEqual(contentRect.right - contentRect.left, plainW, "Not clipped: full width")
     }
 
     func testForegroundColorWrapsChild() {

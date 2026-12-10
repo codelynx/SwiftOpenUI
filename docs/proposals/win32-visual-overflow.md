@@ -1,6 +1,6 @@
 # Win32: drawing outside the layout slot
 
-Status: phase 1 implemented (2026-12-10); phases 2-5 proposed. Owner: Win32 backend.
+Status: phases 1-2 implemented (2026-12-10); phases 3-5 proposed. Owner: Win32 backend.
 
 ## Problem
 
@@ -89,6 +89,10 @@ every modifier's layout code.
   (`outset`, `outset`) with the placeholder's size.
 - **Visibility:** the lifted window is shown when the placeholder and its
   ancestors below the root are.
+- **Painting:** being on top of the z-order isn't enough. A sibling below
+  it paints over it unless the sibling has `WS_CLIPSIBLINGS`, so the sync
+  gives that style to the root's other children. Phase 2 found this: in
+  ParityModifiers the offset text was hidden under the content stack.
 - **Lifetime:** the placeholder's `WM_NCDESTROY` destroys the lifted
   window and removes the layer.
 - **The lifted window** forwards `WM_CTLCOLOR*`, `WM_COMMAND`,

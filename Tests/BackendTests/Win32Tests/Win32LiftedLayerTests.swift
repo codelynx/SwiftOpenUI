@@ -158,6 +158,13 @@ final class Win32LiftedLayerTests: XCTestCase {
             XCTAssertTrue(isShown(layer.lifted), message)
         }
         check("after creation")
+        // Later siblings must not paint over it.
+        var sibling = GetWindow(layer.lifted, UINT(GW_HWNDNEXT))
+        while let s = sibling {
+            XCTAssertNotEqual(win32_GetWindowLongPtrW(s, GWL_STYLE) & LONG_PTR(WS_CLIPSIBLINGS), 0,
+                              "\(className(of: s)) clips the lifted window out")
+            sibling = GetWindow(s, UINT(GW_HWNDNEXT))
+        }
         SetWindowPos(root, nil, 37, 21, 300, 200, UINT(SWP_NOZORDER))
         check("after the stack moves and relays out")
     }

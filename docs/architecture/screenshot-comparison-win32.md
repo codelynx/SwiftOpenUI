@@ -205,6 +205,7 @@ Evidence: `docs/evidence/win32-default-text-font/`. Not yet checked at 125% or 1
 
 | Fix | Commit | Impact |
 |-----|--------|--------|
+| `.offset` draws outside its slot (lifted layer) instead of being clipped by it | `08c0453` | ParityModifiers: "Offset(10,5)" shows in full. ParityAnimation, after Toggle: "Slide" moves 60 px right (before: it vanished, clipped away) |
 | `.offset` text no longer sits on a gray box; D2D surfaces (`.opacity`, `.scaleEffect`, `.blur`) clear to the background behind them, not white | `1862cad` | ParityModifiers `.offset()` row: the orange text is on white. Still clipped at its wrapper's edge (an offset doesn't draw outside its layout slot yet) |
 | `.blur(radius:)` blurs Text, Color and Divider (was a pass-through) | `7bb6db0` | ParityModifiers (now in a ScrollView), `.blur()` row: radius 1 is soft, radius 3 unreadable, a blurred solid Color has soft edges (fades into the background inside its bounds) |
 | `.textSelection(.enabled)` text is selectable: a read-only Edit (was a Static) | `de662c9` | ParityCosmeticModifiers: a mouse drag selects part of the path; the text is at the same x as before, about 2 px higher (an Edit draws from the top) |
