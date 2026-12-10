@@ -1,0 +1,277 @@
+import WinSDK
+import CWin32
+import SwiftOpenUI
+
+// MARK: - Lifted layers (docs/proposals/win32-visual-overflow.md)
+//
+// A modifier that draws outside its layout slot (`.offset`, a blur's
+// spread, a shadow) keeps a *placeholder* of its layout size in the slot,
+// and renders its content into a *lifted* window parented to the nearest
+// *lift root*: an ancestor that bounds drawing anyway. The lifted window is
+// placed over the placeholder, moved by `dx`/`dy` and enlarged by `outset`
+// on every side.
+//
+// Layout only ever sees the placeholder. Every ancestor between the
+// placeholder and the root is subclassed so that when it moves, resizes,
+// shows or hides, the lifted windows beneath it follow.
+
+/// Where a lifted window goes relative to its placeholder, in logical
+/// points.
+struct Win32LiftGeometry: Equatable {
+    var dx: Double = 0
+    var dy: Double = 0
+    /// Extra room on every side, e.g. for a blur's spread.
+    var outset: Double = 0
+}
+
+final class Win32LiftedLayer {
+    let placeholder: HWND
+    let lifted: HWND
+    /// The content, inside `lifted`.
+    var content: HWND?
+    var geometry: Win32LiftGeometry
+
+    init(placeholder: HWND, lifted: HWND, geometry: Win32LiftGeometry) {
+        self.placeholder = placeholder
+        self.lifted = lifted
+        self.geometry = geometry
+    }
+}
+
+/// A window being shown or hidden (WM_SHOWWINDOW), before its style says so.
+private var pendingVisibility: [HWND: Bool] = [:]
+
+/// Live layers by placeholder. UI thread only.
+private var liftedLayers: [HWND: Win32LiftedLayer] = [:]
+
+/// The layer whose placeholder is `hwnd`.
+func win32LiftedLayer(placeholder hwnd: HWND) -> Win32LiftedLayer? { liftedLayers[hwnd] }
+
+/// The layer whose lifted window is `hwnd`.
+func win32LiftedLayer(lifted hwnd: HWND) -> Win32LiftedLayer? {
+    liftedLayers.values.first { $0.lifted == hwnd }
+}
+
+/// Creates a placeholder in `context.parent` and renders `render`'s content
+/// into a lifted window. Returns the placeholder, sized to the content: it
+/// is what layout places.
+func win32CreateLiftedLayer(in context: RenderContext, geometry: Win32LiftGeometry,
+                            render: (RenderContext) -> HWND?) -> HWND? {
+    registerLiftClassesIfNeeded(hInstance: context.hInstance)
+    guard let placeholder = CreateWindowExW(
+        0, liftPlaceholderClassName, nil, DWORD(WS_CHILD | WS_VISIBLE),
+        0, 0, 0, 0, context.parent, nil, context.hInstance, nil
+    ) else { return nil }
+    // Hidden until the first sync places it.
+    guard let lifted = CreateWindowExW(
+        0, liftedClassName, nil, DWORD(WS_CHILD | WS_CLIPCHILDREN),
+        0, 0, 0, 0, placeholder, nil, context.hInstance, nil
+    ) else { return placeholder }
+
+    let layer = Win32LiftedLayer(placeholder: placeholder, lifted: lifted, geometry: geometry)
+    liftedLayers[placeholder] = layer
+
+    if let content = render(RenderContext(parent: lifted, hInstance: context.hInstance)) {
+        layer.content = content
+        var r = RECT()
+        GetWindowRect(content, &r)
+        SetWindowPos(placeholder, nil, 0, 0, r.right - r.left, r.bottom - r.top,
+                     UINT(SWP_NOZORDER | SWP_NOMOVE | SWP_NOACTIVATE))
+    }
+    win32SyncLiftedLayer(layer)
+    return placeholder
+}
+
+/// The ancestor a lifted window is parented to: the nearest view host
+/// container, scroll view content, window with a clip region, or the
+/// top-level window.
+func win32LiftRoot(for placeholder: HWND) -> HWND {
+    var current = placeholder
+    while let parent = GetParent(current) {
+        if isLiftRoot(parent) { return parent }
+        current = parent
+    }
+    return current
+}
+
+private func isLiftRoot(_ hwnd: HWND) -> Bool {
+    // A top-level window (no WS_CHILD) ends the chain.
+    if win32_GetWindowLongPtrW(hwnd, GWL_STYLE) & LONG_PTR(WS_CHILD) == 0 { return true }
+    let name = className(of: hwnd)
+    if name == "SwiftUIContainer" { return true }
+    if let parent = GetParent(hwnd), className(of: parent) == "SwiftUIScrollView" { return true }
+    // A clip region (.clipped(), .clipShape()) bounds what's drawn inside.
+    if let region = CreateRectRgn(0, 0, 0, 0) {
+        defer { DeleteObject(region) }
+        if GetWindowRgn(hwnd, region) != ERROR { return true }
+    }
+    return false
+}
+
+private func className(of hwnd: HWND) -> String {
+    var buffer = [WCHAR](repeating: 0, count: 64)
+    GetClassNameW(hwnd, &buffer, 64)
+    return String(decodingCString: buffer, as: UTF16.self)
+}
+
+/// Places `layer`'s lifted window over its placeholder, in its lift root,
+/// shown when the placeholder is, and hooks the ancestors in between.
+func win32SyncLiftedLayer(_ layer: Win32LiftedLayer) {
+    guard IsWindow(layer.placeholder), IsWindow(layer.lifted) else { return }
+    let root = win32LiftRoot(for: layer.placeholder)
+    if GetParent(layer.lifted) != root {
+        SetParent(layer.lifted, root)
+        invalidateInheritedBackgrounds()
+    }
+
+    var rect = RECT()
+    GetWindowRect(layer.placeholder, &rect)
+    var origin = POINT(x: rect.left, y: rect.top)
+    ScreenToClient(root, &origin)
+    let width = rect.right - rect.left, height = rect.bottom - rect.top
+    let dx = px(layer.geometry.dx, for: root), dy = px(layer.geometry.dy, for: root)
+    let outset = px(layer.geometry.outset, for: root)
+
+    // Shown when the placeholder and its ancestors below the root are; the
+    // root hides the lifted window with itself.
+    var visible = true
+    var node: HWND? = layer.placeholder
+    while let n = node, n != root {
+        let shown = pendingVisibility[n]
+            ?? (win32_GetWindowLongPtrW(n, GWL_STYLE) & LONG_PTR(WS_VISIBLE) != 0)
+        if !shown { visible = false; break }
+        node = GetParent(n)
+    }
+    SetWindowPos(layer.lifted, nil,  // nil == HWND_TOP
+                 origin.x + dx - outset, origin.y + dy - outset,
+                 width + 2 * outset, height + 2 * outset,
+                 UINT(SWP_NOACTIVATE) | UINT(visible ? SWP_SHOWWINDOW : SWP_HIDEWINDOW))
+    if let content = layer.content {
+        SetWindowPos(content, nil, outset, outset, width, height, UINT(SWP_NOZORDER | SWP_NOACTIVATE))
+    }
+
+    // Follow every ancestor below the root; the root moving moves the
+    // lifted window with it.
+    var ancestor = GetParent(layer.placeholder)
+    while let a = ancestor, a != root {
+        SetWindowSubclass(a, liftAncestorProc, liftAncestorSubclassID, 0)
+        ancestor = GetParent(a)
+    }
+}
+
+/// Syncs every layer whose placeholder is `hwnd` or below it.
+func win32SyncLiftedLayers(under hwnd: HWND) {
+    guard !liftedLayers.isEmpty else { return }
+    for layer in Array(liftedLayers.values)
+    where layer.placeholder == hwnd || IsChild(hwnd, layer.placeholder) {
+        win32SyncLiftedLayer(layer)
+    }
+}
+
+private let liftAncestorSubclassID: UINT_PTR = 0x4C494654  // "LIFT"
+
+private let liftAncestorProc: SUBCLASSPROC = { (hwnd, uMsg, wParam, lParam, uIdSubclass, _) in
+    switch uMsg {
+    case UINT(WM_WINDOWPOSCHANGED):
+        let result = DefSubclassProc(hwnd, uMsg, wParam, lParam)
+        if let hwnd { win32SyncLiftedLayers(under: hwnd) }
+        return result
+    case UINT(WM_SHOWWINDOW):
+        // Sent before the style changes, and (while the top-level window
+        // isn't on screen) without a WM_WINDOWPOSCHANGED: sync with the
+        // new state given here.
+        let result = DefSubclassProc(hwnd, uMsg, wParam, lParam)
+        if let hwnd {
+            pendingVisibility[hwnd] = wParam != 0
+            win32SyncLiftedLayers(under: hwnd)
+            pendingVisibility[hwnd] = nil
+        }
+        return result
+    case UINT(WM_NCDESTROY):
+        RemoveWindowSubclass(hwnd, liftAncestorProc, uIdSubclass)
+        return DefSubclassProc(hwnd, uMsg, wParam, lParam)
+    default:
+        return DefSubclassProc(hwnd, uMsg, wParam, lParam)
+    }
+}
+
+// MARK: - Window classes
+
+private let liftPlaceholderClassName: UnsafePointer<WCHAR> = wideLiteral("SwiftUILiftPlaceholder")
+private let liftedClassName: UnsafePointer<WCHAR> = wideLiteral("SwiftUILifted")
+
+private func wideLiteral(_ string: String) -> UnsafePointer<WCHAR> {
+    string.withCString(encodedAs: UTF16.self) { ptr in
+        let len = wcslen(ptr) + 1
+        let buf = UnsafeMutablePointer<WCHAR>.allocate(capacity: len)
+        buf.initialize(from: ptr, count: len)
+        return UnsafePointer(buf)
+    }
+}
+
+private var liftClassesRegistered = false
+
+private func registerLiftClassesIfNeeded(hInstance: HINSTANCE) {
+    guard !liftClassesRegistered else { return }
+    liftClassesRegistered = true
+    for (name, proc) in [(liftPlaceholderClassName, liftPlaceholderWndProc),
+                         (liftedClassName, liftedWndProc)] {
+        var wc = WNDCLASSEXW()
+        wc.cbSize = UINT(MemoryLayout<WNDCLASSEXW>.size)
+        wc.lpfnWndProc = proc
+        wc.hInstance = hInstance
+        wc.lpszClassName = name
+        RegisterClassExW(&wc)
+    }
+}
+
+/// The placeholder: empty, painted as the background behind it. Its own
+/// moves and size changes move the lifted window; destroying it destroys
+/// the lifted window.
+private let liftPlaceholderWndProc: WNDPROC = { (hwnd, uMsg, wParam, lParam) in
+    switch uMsg {
+    case UINT(WM_ERASEBKGND):
+        return eraseWithInheritedBackground(hwnd: hwnd!, wParam: wParam)
+    case UINT(WM_WINDOWPOSCHANGED):
+        if let hwnd, let layer = liftedLayers[hwnd] { win32SyncLiftedLayer(layer) }
+        return DefWindowProcW(hwnd, uMsg, wParam, lParam)
+    case UINT(WM_NCDESTROY):
+        if let hwnd, let layer = liftedLayers.removeValue(forKey: hwnd), IsWindow(layer.lifted) {
+            DestroyWindow(layer.lifted)
+        }
+        return DefWindowProcW(hwnd, uMsg, wParam, lParam)
+    default:
+        return DefWindowProcW(hwnd, uMsg, wParam, lParam)
+    }
+}
+
+/// The lifted window: forwards control colors and commands to the
+/// placeholder's parent chain, where the content's layout slot is, so
+/// backgrounds and actions behave as if the content were still there.
+private let liftedWndProc: WNDPROC = { (hwnd, uMsg, wParam, lParam) in
+    func slotParent() -> HWND? {
+        guard let hwnd, let layer = win32LiftedLayer(lifted: hwnd) else { return nil }
+        return GetParent(layer.placeholder)
+    }
+    switch uMsg {
+    case UINT(WM_ERASEBKGND):
+        // The background behind the slot, over the whole lifted window.
+        let hdc = HDC(bitPattern: Int(bitPattern: UInt(wParam)))
+        var rect = RECT()
+        GetClientRect(hwnd, &rect)
+        if let parent = slotParent(), let hwnd, let layer = win32LiftedLayer(lifted: hwnd),
+           let brush = HBRUSH(bitPattern: Int(SendMessageW(parent, UINT(WM_CTLCOLORSTATIC), wParam,
+                                                           LPARAM(Int(bitPattern: layer.placeholder))))) {
+            FillRect(hdc, &rect, brush)
+        } else {
+            FillRect(hdc, &rect, GetSysColorBrush(COLOR_WINDOW))
+        }
+        return 1
+    case UINT(WM_CTLCOLORSTATIC), UINT(WM_CTLCOLORBTN), UINT(WM_COMMAND), UINT(WM_NOTIFY),
+         UINT(WM_HSCROLL), UINT(WM_VSCROLL):
+        if let parent = slotParent() { return SendMessageW(parent, uMsg, wParam, lParam) }
+        return DefWindowProcW(hwnd, uMsg, wParam, lParam)
+    default:
+        return DefWindowProcW(hwnd, uMsg, wParam, lParam)
+    }
+}

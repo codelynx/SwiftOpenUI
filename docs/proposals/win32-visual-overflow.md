@@ -1,6 +1,6 @@
 # Win32: drawing outside the layout slot
 
-Status: proposal (2026-12-10). Owner: Win32 backend.
+Status: phase 1 implemented (2026-12-10); phases 2-5 proposed. Owner: Win32 backend.
 
 ## Problem
 
@@ -52,33 +52,49 @@ geometry: moved by the offset, or enlarged by the blur or shadow margin.
 
 The lifted window's parent is the nearest ancestor of the placeholder
 that is a lift root. That's any window that bounds where content may
-draw anyway:
+draw anyway. Roots are found by inspecting the ancestor chain, so nothing
+has to be marked when it's created:
 
 - the view host's container (`SwiftUIContainer`);
-- a scroll view's content window, so lifted content scrolls with it;
-- a clip container (`.clipped()`, `.clipShape()`), so clipping still
-  applies;
-- a page that is shown and hidden as a unit: a tab page, a navigation
-  page, or a sheet's root.
+- a scroll view's content window (the child of `SwiftUIScrollView`), so
+  lifted content scrolls with it;
+- a window with a clip region (`.clipped()`, `.clipShape()`), so clipping
+  still applies;
+- the top-level window.
 
-Each of these gets a `SwiftUILiftRoot` window property when it's created.
+Pages that are shown and hidden as a unit (tabs, navigation, sheets)
+don't need to be roots: hiding them hides the lifted windows through the
+ancestor hooks below.
 
 ### Keeping the lifted window in place
 
-- **Registry:** the lift root keeps a list of its placeholders.
-- **Sync:** after every layout pass that ends at or below the root, the
-  root recomputes each lifted window's rectangle: the placeholder's
-  rectangle mapped into the root's coordinates, plus the effect's
-  geometry. The hook goes into the shared layout code, at the end of a
-  stack/ZStack layout and the root's `WM_SIZE`, rather than into every
-  modifier.
-  - A placeholder doesn't get `WM_WINDOWPOSCHANGED` when only an ancestor
-    moves, so per-placeholder messages aren't enough.
-- **Visibility:** the sync also hides the lifted window when the
-  placeholder isn't visible (`IsWindowVisible`). Hiding a page is already
-  covered, because pages are lift roots.
+*Implemented in phase 1 (`Win32LiftedLayer.swift`).* This replaces the
+layout-end sync proposed at first: an ancestor that moves doesn't
+notify its descendants, and hooking every layout routine would touch
+every modifier's layout code.
+
+- **Registry:** live layers are kept by placeholder.
+- **Ancestor hooks:** every window between the placeholder and its root
+  is subclassed. On `WM_WINDOWPOSCHANGED` (moved, resized, shown or
+  hidden) it syncs the layers beneath it.
+  - `WM_SHOWWINDOW` is handled too. While the top-level window isn't on
+    screen, Windows sends only that message for a hide or show, before
+    the style changes, so the sync takes the new state from the message.
+- **The placeholder's own moves** sync its layer. The sync re-resolves
+  the root and the hooks every time, so a subtree that was built
+  detached and attached later still settles.
+- **Sync:** places the lifted window at the placeholder's rectangle in
+  the root's coordinates, plus `dx`/`dy`, enlarged by `outset`, and on
+  top of the root's children. The content inside is placed at
+  (`outset`, `outset`) with the placeholder's size.
+- **Visibility:** the lifted window is shown when the placeholder and its
+  ancestors below the root are.
 - **Lifetime:** the placeholder's `WM_NCDESTROY` destroys the lifted
-  window and removes it from the registry.
+  window and removes the layer.
+- **The lifted window** forwards `WM_CTLCOLOR*`, `WM_COMMAND`,
+  `WM_NOTIFY` and scroll messages to the placeholder's parent. It erases
+  with the brush of the slot's parent chain, so its content behaves as if
+  it were still in the slot.
 
 ### Drawing order and input
 
