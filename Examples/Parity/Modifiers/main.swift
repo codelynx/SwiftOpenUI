@@ -220,8 +220,8 @@ struct ParityModifiersView: View {
                 // MARK: - .blur()
 
                 // Win32 blurs content it draws with Direct2D (Text, Color, a
-                // fixed frame around them) inside its own bounds; native
-                // controls stay sharp.
+                // fixed frame around them); the blur fades inside the view's
+                // bounds rather than past them. Native controls stay sharp.
                 VStack(alignment: .leading, spacing: 4) {
                     Text(".blur()")
                         .font(.subheadline)
@@ -230,6 +230,7 @@ struct ParityModifiersView: View {
                         Text("radius 0").blur(radius: 0)
                         Text("radius 1").blur(radius: 1)
                         Text("radius 3").blur(radius: 3)
+                        Color.blue.frame(width: 40, height: 20).blur(radius: 3)
                     }
                 }
 

@@ -428,7 +428,15 @@ class D2DSurfaceState {
     /// Draws the content into a 32-bit DIB through a DC render target,
     /// blurs its pixels and copies them to the window: Direct2D 1.0 has no
     /// blur effect.
+    ///
+    /// The DIB has a margin of background around the content, so its edges
+    /// fade into the background as SwiftUI's do, instead of repeating the
+    /// border pixels (a solid fill would stay unchanged). Only the view's
+    /// own bounds are shown: layout reads window sizes, so the window can't
+    /// grow to show the fade outside them.
     private func paintBlurred(width: Int, height: Int) {
+        let margin = Int((3 * blurSigma).rounded(.up))
+        let fullWidth = width + 2 * margin, fullHeight = height + 2 * margin
         guard let factory = D2DRenderer.shared.d2dFactory else { return }
         var target: D2DRenderTarget?
         guard d2d1_Factory_CreateDCRenderTarget(factory, &target) >= 0, let target else { return }
@@ -440,8 +448,8 @@ class D2DSurfaceState {
         defer { DeleteDC(memory) }
         var info = BITMAPINFO()
         info.bmiHeader.biSize = DWORD(MemoryLayout<BITMAPINFOHEADER>.size)
-        info.bmiHeader.biWidth = LONG(width)
-        info.bmiHeader.biHeight = -LONG(height)  // top-down rows
+        info.bmiHeader.biWidth = LONG(fullWidth)
+        info.bmiHeader.biHeight = -LONG(fullHeight)  // top-down rows
         info.bmiHeader.biPlanes = 1
         info.bmiHeader.biBitCount = 32
         info.bmiHeader.biCompression = DWORD(BI_RGB)
@@ -452,7 +460,7 @@ class D2DSurfaceState {
         let previous = SelectObject(memory, dib)
         defer { SelectObject(memory, previous) }
 
-        guard d2d1_DCRenderTarget_BindDC(target, memory, Int32(width), Int32(height)) >= 0,
+        guard d2d1_DCRenderTarget_BindDC(target, memory, Int32(fullWidth), Int32(fullHeight)) >= 0,
               let brush = D2DRenderer.shared.createBrush(target, r: 0, g: 0, b: 0) else { return }
         defer { D2DRenderer.shared.releaseBrush(brush) }
         d2d1_RenderTarget_BeginDraw(target)
@@ -461,14 +469,17 @@ class D2DSurfaceState {
             Float(win32_GetRValue(bgColor)) / 255.0,
             Float(win32_GetGValue(bgColor)) / 255.0,
             Float(win32_GetBValue(bgColor)) / 255.0, 1.0)
+        d2d1_RenderTarget_SetTransform(target, 1, 0, 0, 1, Float(margin), Float(margin))
         drawContent(target, brush, Float(width), Float(height), currentOpacity, currentScale)
+        d2d1_RenderTarget_SetTransformIdentity(target)
         guard d2d1_RenderTarget_EndDraw(target) >= 0 else { return }
 
         GdiFlush()
-        let pixels = bits.bindMemory(to: UInt32.self, capacity: width * height)
-        win32GaussianBlur(UnsafeMutableBufferPointer(start: pixels, count: width * height),
-                          width: width, height: height, sigma: blurSigma)
-        BitBlt(screen, 0, 0, Int32(width), Int32(height), memory, 0, 0, DWORD(SRCCOPY))
+        let count = fullWidth * fullHeight
+        let pixels = bits.bindMemory(to: UInt32.self, capacity: count)
+        win32GaussianBlur(UnsafeMutableBufferPointer(start: pixels, count: count),
+                          width: fullWidth, height: fullHeight, sigma: blurSigma)
+        BitBlt(screen, 0, 0, Int32(width), Int32(height), memory, Int32(margin), Int32(margin), DWORD(SRCCOPY))
     }
 
     func cleanup() {
