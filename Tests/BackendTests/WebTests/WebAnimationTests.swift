@@ -99,11 +99,24 @@ final class WebAnimationTests: XCTestCase {
         XCTAssertEqual(snapshot.transform, "translate(10px, 20px)")
     }
 
-    func testAnimatableSnapshotKeyFormat() {
-        // Key is "role@depth"
-        let snapshot = WebAnimatableSnapshot(
-            key: "scale@5", role: "scale", opacity: nil, transform: "scale(2)")
-        XCTAssertEqual(snapshot.key, "scale@5")
+    func testAnimatableKeyFormat() {
+        // Key is the role and the DOM index path.
+        XCTAssertEqual(webAnimatableKey(role: "scale", path: [0, 2, 1]), "scale@0.2.1")
+        XCTAssertEqual(webAnimatableKey(role: "opacity", path: []), "opacity@")
+    }
+
+    /// ParityAnimation: the offset row's `.offset` and the withAnimation
+    /// row's `.offset` sit at the same depth. Keyed by depth they collided
+    /// and the guard gave up, so nothing animated; by path they pair.
+    func testSameRoleAtSameDepthInDifferentRowsPairs() {
+        let keys = [webAnimatableKey(role: "offset", path: [0, 3, 1, 0]),
+                    webAnimatableKey(role: "offset", path: [0, 7, 1, 0])]
+        XCTAssertNotEqual(keys[0], keys[1])
+        XCTAssertTrue(webAnimationKeysMatch(old: keys, new: keys))
+    }
+
+    func testCSSTransition() {
+        XCTAssertEqual(webCSSTransition(.easeInOut), "all \(Animation.easeInOut.duration)s ease-in-out")
     }
 
     // MARK: - Strict match guard logic (key-based)
@@ -111,28 +124,28 @@ final class WebAnimationTests: XCTestCase {
     func testKeySequenceMatchIdentical() {
         let oldKeys = ["opacity@2", "offset@3", "scale@3"]
         let newKeys = ["opacity@2", "offset@3", "scale@3"]
-        let keysMatch = oldKeys == newKeys && Set(oldKeys).count == oldKeys.count
+        let keysMatch = webAnimationKeysMatch(old: oldKeys, new: newKeys)
         XCTAssertTrue(keysMatch)
     }
 
     func testKeySequenceMismatchDifferentCount() {
         let oldKeys = ["opacity@2", "offset@3"]
         let newKeys = ["opacity@2", "offset@3", "scale@3"]
-        let keysMatch = oldKeys == newKeys && Set(oldKeys).count == oldKeys.count
+        let keysMatch = webAnimationKeysMatch(old: oldKeys, new: newKeys)
         XCTAssertFalse(keysMatch)
     }
 
     func testKeySequenceMismatchDifferentOrder() {
         let oldKeys = ["opacity@2", "scale@3"]
         let newKeys = ["scale@3", "opacity@2"]
-        let keysMatch = oldKeys == newKeys && Set(oldKeys).count == oldKeys.count
+        let keysMatch = webAnimationKeysMatch(old: oldKeys, new: newKeys)
         XCTAssertFalse(keysMatch)
     }
 
     func testKeySequenceMismatchDifferentRole() {
         let oldKeys = ["opacity@2"]
         let newKeys = ["rotation@2"]
-        let keysMatch = oldKeys == newKeys && Set(oldKeys).count == oldKeys.count
+        let keysMatch = webAnimationKeysMatch(old: oldKeys, new: newKeys)
         XCTAssertFalse(keysMatch)
     }
 
@@ -140,7 +153,7 @@ final class WebAnimationTests: XCTestCase {
         // Same roles but different depths → different nodes, must not pair.
         let oldKeys = ["opacity@2"]
         let newKeys = ["opacity@4"]
-        let keysMatch = oldKeys == newKeys && Set(oldKeys).count == oldKeys.count
+        let keysMatch = webAnimationKeysMatch(old: oldKeys, new: newKeys)
         XCTAssertFalse(keysMatch, "Same role at different depth must not match")
     }
 
@@ -148,7 +161,7 @@ final class WebAnimationTests: XCTestCase {
         // Two opacity wrappers at depth 3 — if one is removed, count differs.
         let oldKeys = ["opacity@3", "opacity@3"]
         let newKeys = ["opacity@3"]
-        let keysMatch = oldKeys == newKeys && Set(oldKeys).count == oldKeys.count
+        let keysMatch = webAnimationKeysMatch(old: oldKeys, new: newKeys)
         XCTAssertFalse(keysMatch)
     }
 
@@ -157,7 +170,7 @@ final class WebAnimationTests: XCTestCase {
         // looks identical, duplicate keys mean we cannot pair reliably.
         let oldKeys = ["opacity@3", "opacity@3"]
         let newKeys = ["opacity@3", "opacity@3"]
-        let keysMatch = oldKeys == newKeys && Set(oldKeys).count == oldKeys.count
+        let keysMatch = webAnimationKeysMatch(old: oldKeys, new: newKeys)
         XCTAssertFalse(keysMatch,
             "Duplicate keys must bail — cannot distinguish reordered same-role siblings")
     }
@@ -165,7 +178,7 @@ final class WebAnimationTests: XCTestCase {
     func testEmptyKeySequencesMatch() {
         let oldKeys: [String] = []
         let newKeys: [String] = []
-        let keysMatch = oldKeys == newKeys && Set(oldKeys).count == oldKeys.count
+        let keysMatch = webAnimationKeysMatch(old: oldKeys, new: newKeys)
         XCTAssertTrue(keysMatch, "Empty sequences match but animation is skipped (no wrappers)")
     }
 

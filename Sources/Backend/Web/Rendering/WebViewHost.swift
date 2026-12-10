@@ -429,8 +429,11 @@ public class WebViewHost: AnyViewHost, DependencyTrackingHost {
             return
         }
 
+        // Snapshot the effects to animate from: all of them under
+        // withAnimation, and those an .animation(_:value:) marked last pass.
         var oldSnapshots: [WebAnimatableSnapshot] = []
-        if rebuildAnim != nil {
+        let hasMarkedEffects = !container.querySelector("[\(webAnimTransitionAttribute)]").isNull
+        if rebuildAnim != nil || hasMarkedEffects {
             if let oldChild = container.firstChild.object {
                 oldSnapshots = webCollectAnimatableSnapshots(from: JSValue.object(oldChild))
             }
@@ -494,28 +497,24 @@ public class WebViewHost: AnyViewHost, DependencyTrackingHost {
         setCurrentAnimation(previousAnim)
 
         // --- Animation: two-phase CSS transition ---
-        if let anim = rebuildAnim, !oldSnapshots.isEmpty {
+        if !oldSnapshots.isEmpty {
             if let newChild = container.firstChild.object {
                 let newWrappers = webCollectAnimatableWrappers(from: JSValue.object(newChild))
 
                 // STRICT GUARD: only animate when key sequences match exactly
-                // AND all keys are unique. Keys are "role@depth" — if any two
-                // wrappers share the same key (same-role siblings at the same
-                // depth), we cannot reliably pair old↔new, so bail out.
-                let oldKeys = oldSnapshots.map { $0.key }
-                let newKeys = newWrappers.map { $0.key }
-                let keysMatch = oldKeys == newKeys
-                    && Set(oldKeys).count == oldKeys.count
-
-                if keysMatch {
-                    let timing = webCSSTimingFunction(anim.curve)
-                    let transitionValue = "all \(anim.duration)s \(timing)"
-
+                // AND all keys are unique (see webAnimationKeysMatch).
+                if webAnimationKeysMatch(old: oldSnapshots.map { $0.key },
+                                         new: newWrappers.map { $0.key }) {
                     // Phase 1: save new computed values, apply old values + transition.
+                    // Only wrappers rendered under an animation animate.
+                    var animated: [(element: JSValue, role: String)] = []
                     var savedNewValues: [(opacity: String, transform: String)] = []
                     for (i, wrapper) in newWrappers.enumerated() {
                         let el = wrapper.element
                         let old = oldSnapshots[i]
+                        guard let transitionValue = el.getAttribute(webAnimTransitionAttribute).string
+                        else { continue }
+                        animated.append((el, wrapper.role))
 
                         // Read the new (renderer-set) computed values before overwriting
                         let computed = JSObject.global.getComputedStyle!(el)
@@ -523,24 +522,29 @@ public class WebViewHost: AnyViewHost, DependencyTrackingHost {
                         let newTransform = computed.transform.string ?? "none"
                         savedNewValues.append((opacity: newOpacity, transform: newTransform))
 
-                        // Apply old values
+                        // Apply old values with no transition and flush them,
+                        // so the element starts from the old value; setting
+                        // the transition in the same style pass would animate
+                        // new → old instead.
+                        _ = el.style.setProperty("transition", "none")
                         if let opacity = old.opacity {
                             _ = el.style.setProperty("opacity", opacity)
                         }
                         if let transform = old.transform {
                             _ = el.style.setProperty("transform", transform)
                         }
+                        _ = JSObject.global.getComputedStyle!(el).opacity.string
                         _ = el.style.setProperty("transition", transitionValue)
                     }
 
                     // Phase 2: on next frame, apply saved new values explicitly.
                     // CSS transition interpolates from old → new.
-                    let refs = newWrappers.map { $0.element }
+                    let refs = animated
                     let saved = savedNewValues
                     let callback = webMakeClosure { _ in
-                        for (i, el) in refs.enumerated() {
+                        for (i, (el, role)) in refs.enumerated() {
                             let newVals = saved[i]
-                            if oldSnapshots[i].role == "opacity" {
+                            if role == "opacity" {
                                 _ = el.style.setProperty("opacity", newVals.opacity)
                             } else {
                                 _ = el.style.setProperty("transform", newVals.transform)
@@ -618,7 +622,8 @@ func webDismissedSheets(previous: [AnyHashable: (() -> Void)?],
 
 /// Snapshot of an animatable wrapper's identity and computed style values.
 struct WebAnimatableSnapshot {
-    /// Composite key: "role@depth" (e.g. "opacity@3") for pairing old↔new.
+    /// Composite key: role and DOM index path (e.g. "opacity@0.2.1") for
+    /// pairing old↔new (see `webAnimatableKey`).
     let key: String
     let role: String
     /// Computed opacity string (e.g. "0.5") — only for role "opacity".
@@ -629,29 +634,40 @@ struct WebAnimatableSnapshot {
 
 /// Wrapper reference with its identity key, for post-rebuild pairing.
 struct WebAnimatableWrapper {
-    /// Composite key: "role@depth" — must match the snapshot key for pairing.
+    /// Composite key (`webAnimatableKey`) — must match the snapshot key for pairing.
     let key: String
     let role: String
     let element: JSValue
 }
 
+/// An animatable wrapper's key: its role and its index path in the host's
+/// DOM. Two effects never share a path, so same-role effects at the same
+/// depth (one row's `.offset` and another's) pair with their own old value.
+func webAnimatableKey(role: String, path: [Int]) -> String {
+    "\(role)@" + path.map(String.init).joined(separator: ".")
+}
+
+/// Whether old and new wrappers pair one to one: the same keys in the same
+/// order, none repeated. Otherwise the rebuild doesn't animate.
+func webAnimationKeysMatch(old: [String], new: [String]) -> Bool {
+    old == new && Set(old).count == old.count
+}
+
 /// Collect animatable snapshots from the old DOM subtree before teardown.
 /// Only considers elements explicitly marked with `data-anim-role`.
-/// Uses DOM depth as an additional identity signal to distinguish
-/// duplicate roles at different tree positions.
 func webCollectAnimatableSnapshots(from root: JSValue) -> [WebAnimatableSnapshot] {
     var result: [WebAnimatableSnapshot] = []
-    webCollectAnimatableSnapshotsRecursive(root, depth: 0, into: &result)
+    webCollectAnimatableSnapshotsRecursive(root, path: [], into: &result)
     return result
 }
 
 private func webCollectAnimatableSnapshotsRecursive(
-    _ node: JSValue, depth: Int, into result: inout [WebAnimatableSnapshot]
+    _ node: JSValue, path: [Int], into result: inout [WebAnimatableSnapshot]
 ) {
     if let role = node.getAttribute.function.flatMap({ _ in node.getAttribute("data-anim-role").string }) {
         let computed = JSObject.global.getComputedStyle!(node)
         let snapshot = WebAnimatableSnapshot(
-            key: "\(role)@\(depth)",
+            key: webAnimatableKey(role: role, path: path),
             role: role,
             opacity: role == "opacity" ? computed.opacity.string : nil,
             transform: (role == "offset" || role == "scale" || role == "rotation")
@@ -663,7 +679,7 @@ private func webCollectAnimatableSnapshotsRecursive(
     let childrenVal = obj.children
     let count = Int(childrenVal.length.number ?? 0)
     for i in 0..<count {
-        webCollectAnimatableSnapshotsRecursive(childrenVal[i], depth: depth + 1, into: &result)
+        webCollectAnimatableSnapshotsRecursive(childrenVal[i], path: path + [i], into: &result)
     }
 }
 
@@ -671,21 +687,22 @@ private func webCollectAnimatableSnapshotsRecursive(
 /// Only considers elements explicitly marked with `data-anim-role`.
 func webCollectAnimatableWrappers(from root: JSValue) -> [WebAnimatableWrapper] {
     var result: [WebAnimatableWrapper] = []
-    webCollectAnimatableWrappersRecursive(root, depth: 0, into: &result)
+    webCollectAnimatableWrappersRecursive(root, path: [], into: &result)
     return result
 }
 
 private func webCollectAnimatableWrappersRecursive(
-    _ node: JSValue, depth: Int, into result: inout [WebAnimatableWrapper]
+    _ node: JSValue, path: [Int], into result: inout [WebAnimatableWrapper]
 ) {
     if let role = node.getAttribute.function.flatMap({ _ in node.getAttribute("data-anim-role").string }) {
-        result.append(WebAnimatableWrapper(key: "\(role)@\(depth)", role: role, element: node))
+        result.append(WebAnimatableWrapper(key: webAnimatableKey(role: role, path: path),
+                                           role: role, element: node))
     }
     guard let obj = node.object else { return }
     let childrenVal = obj.children
     let count = Int(childrenVal.length.number ?? 0)
     for i in 0..<count {
-        webCollectAnimatableWrappersRecursive(childrenVal[i], depth: depth + 1, into: &result)
+        webCollectAnimatableWrappersRecursive(childrenVal[i], path: path + [i], into: &result)
     }
 }
 

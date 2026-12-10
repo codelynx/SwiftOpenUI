@@ -413,12 +413,32 @@ func webCSSTimingFunction(_ curve: Animation.Curve) -> String {
     }
 }
 
+/// Marks an effect's wrapper for the two-phase rebuild animation
+/// (docs/architecture/web-animation-two-phase-rebuild.md). Rendered under an
+/// animation (`.animation(_:value:)` around it, or the rebuild's
+/// `withAnimation`), it also records that animation's CSS transition, and
+/// the next rebuild animates it from the value it has now.
+func webMarkAnimatable(_ wrapper: JSValue, role: String) {
+    _ = wrapper.setAttribute("data-anim-role", role)
+    if let anim = getCurrentAnimation() {
+        _ = wrapper.setAttribute(webAnimTransitionAttribute, webCSSTransition(anim))
+    }
+}
+
+/// The attribute holding the CSS transition a marked wrapper animates with.
+let webAnimTransitionAttribute = "data-anim-transition"
+
+/// `transition` for an animation: every property, its duration and curve.
+func webCSSTransition(_ anim: Animation) -> String {
+    "all \(anim.duration)s \(webCSSTimingFunction(anim.curve))"
+}
+
 extension OpacityView: WebRenderable {
     public func webCreateElement() -> JSValue {
         let child = webRenderView(content)
         let wrapper = document.createElement("div")
         wrapper.style = .string("display: inline-block; opacity: \(opacity);")
-        _ = wrapper.setAttribute("data-anim-role", "opacity")
+        webMarkAnimatable(wrapper, role: "opacity")
         _ = wrapper.appendChild(child)
         return wrapper
     }
@@ -429,7 +449,7 @@ extension OffsetView: WebRenderable {
         let child = webRenderView(content)
         let wrapper = document.createElement("div")
         wrapper.style = .string("display: inline-block; transform: translate(\(x)px, \(y)px);")
-        _ = wrapper.setAttribute("data-anim-role", "offset")
+        webMarkAnimatable(wrapper, role: "offset")
         _ = wrapper.appendChild(child)
         return wrapper
     }
@@ -441,7 +461,7 @@ extension ScaleEffectView: WebRenderable {
         let wrapper = document.createElement("div")
         let scale = scaleX == scaleY ? "scale(\(scaleX))" : "scale(\(scaleX), \(scaleY))"
         wrapper.style = .string("display: inline-block; transform: \(scale); transform-origin: center;")
-        _ = wrapper.setAttribute("data-anim-role", "scale")
+        webMarkAnimatable(wrapper, role: "scale")
         _ = wrapper.appendChild(child)
         return wrapper
     }
@@ -3353,7 +3373,7 @@ extension RotationView: WebRenderable {
         let child = webRenderView(content)
         let wrapper = document.createElement("div")
         wrapper.style = .string("display: inline-block; transform: rotate(\(angle)deg); transform-origin: center;")
-        _ = wrapper.setAttribute("data-anim-role", "rotation")
+        webMarkAnimatable(wrapper, role: "rotation")
         _ = wrapper.appendChild(child)
         return wrapper
     }
