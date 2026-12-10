@@ -46,6 +46,10 @@ extension PaddedView: _D2DContentAccess {
     var _isContentD2DRenderable: Bool { isD2DRenderable(content) }
 }
 
+extension BackgroundView: _D2DContentAccess {
+    var _isContentD2DRenderable: Bool { isD2DRenderable(content) && isD2DRenderable(background) }
+}
+
 extension ScaleEffectView: _D2DContentAccess {
     var _isContentD2DRenderable: Bool { isD2DRenderable(content) }
 }
@@ -58,10 +62,95 @@ extension RotationView: _D2DContentAccess {
     var _isContentD2DRenderable: Bool { isD2DRenderable(content) }
 }
 
+// MARK: - Drawing state
+
+/// A 2D affine transform in Direct2D's layout (row vectors: a point maps
+/// to (x*a + y*c + dx, x*b + y*d + dy)).
+struct D2DMatrix: Equatable {
+    var a: Float = 1, b: Float = 0, c: Float = 0, d: Float = 1, dx: Float = 0, dy: Float = 0
+
+    static let identity = D2DMatrix()
+
+    static func translation(_ x: Float, _ y: Float) -> D2DMatrix { D2DMatrix(dx: x, dy: y) }
+
+    /// Scales by `s` about (`cx`, `cy`).
+    static func scale(_ s: Float, aboutX cx: Float, y cy: Float) -> D2DMatrix {
+        D2DMatrix(a: s, d: s, dx: cx - cx * s, dy: cy - cy * s)
+    }
+
+    /// Rotates by `radians` about (`cx`, `cy`).
+    static func rotation(_ radians: Float, aboutX cx: Float, y cy: Float) -> D2DMatrix {
+        let cosA = cos(radians), sinA = sin(radians)
+        return D2DMatrix(a: cosA, b: sinA, c: -sinA, d: cosA,
+                         dx: cx - cx * cosA + cy * sinA, dy: cy - cx * sinA - cy * cosA)
+    }
+
+    /// This transform, then `outer`.
+    func then(_ outer: D2DMatrix) -> D2DMatrix {
+        D2DMatrix(a: a * outer.a + b * outer.c, b: a * outer.b + b * outer.d,
+                  c: c * outer.a + d * outer.c, d: c * outer.b + d * outer.d,
+                  dx: dx * outer.a + dy * outer.c + outer.dx, dy: dx * outer.b + dy * outer.d + outer.dy)
+    }
+}
+
+/// What modifiers pass down to the content they wrap while a surface
+/// measures or draws, as the environment does for native views. Surfaces
+/// draw on the UI thread, one at a time.
+struct D2DDrawState {
+    var foreground: Color?
+    var font: Font?
+    var opacity: Float = 1
+    var transform = D2DMatrix.identity
+}
+
+var d2dState = D2DDrawState()
+
+/// Runs `body` with the drawing state changed by `change`, then restores it.
+func withD2DState<T>(_ change: (inout D2DDrawState) -> Void, _ body: () -> T) -> T {
+    let saved = d2dState
+    change(&d2dState)
+    defer { d2dState = saved }
+    return body()
+}
+
+/// Runs `body` with `transform` applied inside the current one.
+func d2dWithTransform(_ target: D2DRenderTarget, _ transform: D2DMatrix, _ body: () -> Void) {
+    let saved = d2dState.transform
+    d2dState.transform = transform.then(saved)
+    applyD2DTransform(target, d2dState.transform)
+    body()
+    d2dState.transform = saved
+    applyD2DTransform(target, saved)
+}
+
+private func applyD2DTransform(_ target: D2DRenderTarget, _ m: D2DMatrix) {
+    d2d1_RenderTarget_SetTransform(target, m.a, m.b, m.c, m.d, m.dx, m.dy)
+}
+
+/// Sets the brush's color, faded by the current opacity.
+private func d2dSetColor(_ brush: D2DBrush, _ r: Float, _ g: Float, _ b: Float, _ a: Float) {
+    d2d1_SolidColorBrush_SetColor(brush, r, g, b, a * d2dState.opacity)
+}
+
+private func d2dSetColor(_ brush: D2DBrush, _ color: Color) {
+    d2dSetColor(brush, Float(color.red), Float(color.green), Float(color.blue), Float(color.alpha))
+}
+
+/// The text format for the current font (body by default).
+private func d2dTextFormat(dpiScale: Float) -> DWriteTextFormat? {
+    guard let font = d2dState.font else {
+        return D2DRenderer.shared.textFormat(fontSize: Float(defaultBodyFontSize) * dpiScale)
+    }
+    let (fontSize, bold, italic) = fontParametersForD2D(font)
+    return D2DRenderer.shared.textFormat(fontSize: fontSize * dpiScale, bold: bold, italic: italic)
+}
+
+// MARK: - Measuring and drawing
+
 /// Measure a D2D-renderable view's size.
 func d2dMeasure<V: View>(_ view: V, dpiScale: Float) -> (width: Float, height: Float) {
     if let text = view as? Text {
-        guard let fmt = D2DRenderer.shared.textFormat(fontSize: Float(defaultBodyFontSize) * dpiScale) else { return (0, 0) }
+        guard let fmt = d2dTextFormat(dpiScale: dpiScale) else { return (0, 0) }
         let (w, h) = D2DRenderer.shared.measureText(text.content, format: fmt)
         return (w + 4 * dpiScale, h + 2 * dpiScale)
     }
@@ -74,31 +163,51 @@ func d2dMeasure<V: View>(_ view: V, dpiScale: Float) -> (width: Float, height: F
     if view is EmptyView {
         return (0, 0)
     }
-    if let fg = view as? ForegroundColorView<Text> {
-        return d2dMeasure(fg.content, dpiScale: dpiScale)
-    }
-    if let font = view as? FontModifiedView<Text> {
-        let (fontSize, bold, italic) = fontParametersForD2D(font.font)
-        guard let fmt = D2DRenderer.shared.textFormat(fontSize: fontSize * dpiScale, bold: bold, italic: italic) else {
-            return d2dMeasure(font.content, dpiScale: dpiScale)
-        }
-        let (w, h) = D2DRenderer.shared.measureText(font.content.content, format: fmt)
-        return (w + 4 * dpiScale, h + 2 * dpiScale)
-    }
-    if let padded = view as? PaddedView<Text> {
-        let inner = d2dMeasure(padded.content, dpiScale: dpiScale)
-        // Insets are logical points; scale to the surface's pixels.
-        return (inner.width + Float(padded.leading + padded.trailing) * dpiScale,
-                inner.height + Float(padded.top + padded.bottom) * dpiScale)
-    }
-    // Walk through wrapper modifiers that don't change measurement
+    // Walk through wrapper modifiers
     if let v = view as? any _D2DMeasurable {
         return v._d2dMeasureContent(dpiScale: dpiScale)
     }
     return (0, 0)
 }
 
+/// Draw a D2D-renderable view onto a render target.
+func d2dDraw<V: View>(_ view: V, target: D2DRenderTarget, brush: D2DBrush,
+                       x: Float, y: Float, width: Float, height: Float, dpiScale: Float) {
+    if let text = view as? Text {
+        guard let fmt = d2dTextFormat(dpiScale: dpiScale) else { return }
+        d2dSetColor(brush, d2dState.foreground ?? Color(red: 0, green: 0, blue: 0))
+        D2DRenderer.shared.drawText(text.content, target: target, format: fmt,
+                                     brush: brush, x: x, y: y, width: width, height: height)
+        return
+    }
+    if let color = view as? Color {
+        d2dSetColor(brush, color)
+        d2d1_RenderTarget_FillRectangle(target, brush, x, y, width, height)
+        return
+    }
+    if view is Divider {
+        d2dSetColor(brush, 210.0/255, 210.0/255, 215.0/255, 1)
+        let lineY = y + height / 2
+        d2d1_RenderTarget_FillRectangle(target, brush, x, lineY, width, 1)
+        return
+    }
+    if let v = view as? any _D2DDrawable {
+        v._d2dDrawContent(target: target, brush: brush, x: x, y: y, width: width, height: height, dpiScale: dpiScale)
+        return
+    }
+}
+
 /// Internal protocol for measuring through wrapper modifiers.
+protocol _D2DMeasurable {
+    func _d2dMeasureContent(dpiScale: Float) -> (width: Float, height: Float)
+}
+
+/// Internal protocol for drawing through wrapper modifiers.
+protocol _D2DDrawable {
+    func _d2dDrawContent(target: D2DRenderTarget, brush: D2DBrush,
+                         x: Float, y: Float, width: Float, height: Float, dpiScale: Float)
+}
+
 /// A fixed `.frame(width:height:)` (both set, no min/max, centered) over
 /// Direct2D content draws in Direct2D too, so `.blur`, `.opacity` and
 /// `.scaleEffect` reach it: the frame is its size, a Color fills it, and
@@ -129,146 +238,118 @@ extension FrameView: _D2DContentAccess, _D2DMeasurable, _D2DDrawable {
     }
 }
 
-protocol _D2DMeasurable {
-    func _d2dMeasureContent(dpiScale: Float) -> (width: Float, height: Float)
-}
-
-extension ScaleEffectView: _D2DMeasurable {
-    func _d2dMeasureContent(dpiScale: Float) -> (width: Float, height: Float) {
-        let inner = d2dMeasure(content, dpiScale: dpiScale)
-        return (inner.width * Float(scaleX), inner.height * Float(scaleY))
-    }
-}
-
-extension OpacityView: _D2DMeasurable {
+/// `.foregroundColor` colors the text inside it.
+extension ForegroundColorView: _D2DMeasurable, _D2DDrawable {
     func _d2dMeasureContent(dpiScale: Float) -> (width: Float, height: Float) {
         d2dMeasure(content, dpiScale: dpiScale)
     }
-}
 
-extension RotationView: _D2DMeasurable {
-    func _d2dMeasureContent(dpiScale: Float) -> (width: Float, height: Float) {
-        let inner = d2dMeasure(content, dpiScale: dpiScale)
-        // Compute rotated bounding box
-        let rad = Float(angle) * .pi / 180.0
-        let cosA = abs(cos(rad))
-        let sinA = abs(sin(rad))
-        let w = inner.width * cosA + inner.height * sinA
-        let h = inner.width * sinA + inner.height * cosA
-        return (w, h)
-    }
-}
-
-/// Draw a D2D-renderable view onto a render target.
-func d2dDraw<V: View>(_ view: V, target: D2DRenderTarget, brush: D2DBrush,
-                       x: Float, y: Float, width: Float, height: Float, dpiScale: Float) {
-    if let text = view as? Text {
-        guard let fmt = D2DRenderer.shared.textFormat(fontSize: Float(defaultBodyFontSize) * dpiScale) else { return }
-        d2d1_SolidColorBrush_SetColor(brush, 0, 0, 0, 1) // black text
-        D2DRenderer.shared.drawText(text.content, target: target, format: fmt,
-                                     brush: brush, x: x, y: y, width: width, height: height)
-        return
-    }
-    if let color = view as? Color {
-        d2d1_SolidColorBrush_SetColor(brush, Float(color.red), Float(color.green),
-                                       Float(color.blue), Float(color.alpha))
-        d2d1_RenderTarget_FillRectangle(target, brush, x, y, width, height)
-        return
-    }
-    if view is Divider {
-        d2d1_SolidColorBrush_SetColor(brush, 210.0/255, 210.0/255, 215.0/255, 1)
-        let lineY = y + height / 2
-        d2d1_RenderTarget_FillRectangle(target, brush, x, lineY, width, 1)
-        return
-    }
-    if let fg = view as? ForegroundColorView<Text> {
-        d2d1_SolidColorBrush_SetColor(brush, Float(fg.color.red), Float(fg.color.green),
-                                       Float(fg.color.blue), Float(fg.color.alpha))
-        guard let fmt = D2DRenderer.shared.textFormat(fontSize: Float(defaultBodyFontSize) * dpiScale) else { return }
-        D2DRenderer.shared.drawText(fg.content.content, target: target, format: fmt,
-                                     brush: brush, x: x, y: y, width: width, height: height)
-        return
-    }
-    if let font = view as? FontModifiedView<Text> {
-        let (fontSize, bold, italic) = fontParametersForD2D(font.font)
-        guard let fmt = D2DRenderer.shared.textFormat(fontSize: fontSize * dpiScale, bold: bold, italic: italic) else { return }
-        d2d1_SolidColorBrush_SetColor(brush, 0, 0, 0, 1)
-        D2DRenderer.shared.drawText(font.content.content, target: target, format: fmt,
-                                     brush: brush, x: x, y: y, width: width, height: height)
-        return
-    }
-    if let padded = view as? PaddedView<Text> {
-        d2dDraw(padded.content, target: target, brush: brush,
-                x: x + Float(padded.leading) * dpiScale, y: y + Float(padded.top) * dpiScale,
-                width: width - Float(padded.leading + padded.trailing) * dpiScale,
-                height: height - Float(padded.top + padded.bottom) * dpiScale, dpiScale: dpiScale)
-        return
-    }
-    // ScaleEffectView: draw content with scaled font size for text
-    if let v = view as? any _D2DDrawable {
-        v._d2dDrawContent(target: target, brush: brush, x: x, y: y, width: width, height: height, dpiScale: dpiScale)
-        return
-    }
-}
-
-/// Internal protocol for drawing through wrapper modifiers.
-protocol _D2DDrawable {
-    func _d2dDrawContent(target: D2DRenderTarget, brush: D2DBrush,
-                         x: Float, y: Float, width: Float, height: Float, dpiScale: Float)
-}
-
-extension ScaleEffectView: _D2DDrawable {
     func _d2dDrawContent(target: D2DRenderTarget, brush: D2DBrush,
                          x: Float, y: Float, width: Float, height: Float, dpiScale: Float) {
-        // For text content, approximate scale via font size
-        if let text = content as? Text {
-            let scale = max(scaleX, scaleY)
-            let (baseFontSize, bold, italic) = fontParametersForD2D(.body)
-            let scaledSize = baseFontSize * Float(scale) * dpiScale
-            guard let fmt = D2DRenderer.shared.textFormat(fontSize: scaledSize, bold: bold, italic: italic) else { return }
-            D2DRenderer.shared.drawText(text.content, target: target, format: fmt,
-                                         brush: brush, x: x, y: y, width: width, height: height)
-        } else {
-            // For non-text, just draw at natural size (scale not fully supported)
+        withD2DState({ $0.foreground = color }) {
             d2dDraw(content, target: target, brush: brush, x: x, y: y, width: width, height: height, dpiScale: dpiScale)
         }
     }
 }
 
-extension OpacityView: _D2DDrawable {
+/// `.font` sets the font of the text inside it.
+extension FontModifiedView: _D2DMeasurable, _D2DDrawable {
+    func _d2dMeasureContent(dpiScale: Float) -> (width: Float, height: Float) {
+        withD2DState({ $0.font = font }) { d2dMeasure(content, dpiScale: dpiScale) }
+    }
+
     func _d2dDrawContent(target: D2DRenderTarget, brush: D2DBrush,
                          x: Float, y: Float, width: Float, height: Float, dpiScale: Float) {
-        // Opacity is handled by the D2DSurfaceState, just draw content
+        withD2DState({ $0.font = font }) {
+            d2dDraw(content, target: target, brush: brush, x: x, y: y, width: width, height: height, dpiScale: dpiScale)
+        }
+    }
+}
+
+/// `.padding` insets its content; insets are logical points.
+extension PaddedView: _D2DMeasurable, _D2DDrawable {
+    func _d2dMeasureContent(dpiScale: Float) -> (width: Float, height: Float) {
+        let inner = d2dMeasure(content, dpiScale: dpiScale)
+        return (inner.width + Float(leading + trailing) * dpiScale,
+                inner.height + Float(top + bottom) * dpiScale)
+    }
+
+    func _d2dDrawContent(target: D2DRenderTarget, brush: D2DBrush,
+                         x: Float, y: Float, width: Float, height: Float, dpiScale: Float) {
+        d2dDraw(content, target: target, brush: brush,
+                x: x + Float(leading) * dpiScale, y: y + Float(top) * dpiScale,
+                width: width - Float(leading + trailing) * dpiScale,
+                height: height - Float(top + bottom) * dpiScale, dpiScale: dpiScale)
+    }
+}
+
+/// `.background` fills the content's bounds behind it.
+extension BackgroundView: _D2DMeasurable, _D2DDrawable {
+    func _d2dMeasureContent(dpiScale: Float) -> (width: Float, height: Float) {
+        d2dMeasure(content, dpiScale: dpiScale)
+    }
+
+    func _d2dDrawContent(target: D2DRenderTarget, brush: D2DBrush,
+                         x: Float, y: Float, width: Float, height: Float, dpiScale: Float) {
+        // The background doesn't take the content's foreground color.
+        withD2DState({ $0.foreground = nil }) {
+            d2dDraw(background, target: target, brush: brush, x: x, y: y, width: width, height: height, dpiScale: dpiScale)
+        }
         d2dDraw(content, target: target, brush: brush, x: x, y: y, width: width, height: height, dpiScale: dpiScale)
     }
 }
 
-extension RotationView: _D2DDrawable {
+/// `.scaleEffect` keeps the content's size in layout, as in SwiftUI, and
+/// draws it scaled about the center.
+extension ScaleEffectView: _D2DMeasurable, _D2DDrawable {
+    func _d2dMeasureContent(dpiScale: Float) -> (width: Float, height: Float) {
+        d2dMeasure(content, dpiScale: dpiScale)
+    }
+
     func _d2dDrawContent(target: D2DRenderTarget, brush: D2DBrush,
                          x: Float, y: Float, width: Float, height: Float, dpiScale: Float) {
-        let rad = Float(angle) * .pi / 180.0
-        let cosA = cos(rad)
-        let sinA = sin(rad)
+        let scale = Float(max(scaleX, scaleY))
+        d2dWithTransform(target, .scale(scale, aboutX: x + width / 2, y: y + height / 2)) {
+            d2dDraw(content, target: target, brush: brush, x: x, y: y, width: width, height: height, dpiScale: dpiScale)
+        }
+    }
+}
 
-        // Rotate around center of the drawing area
-        let cx = x + width / 2
-        let cy = y + height / 2
+/// `.opacity` fades everything inside it.
+extension OpacityView: _D2DMeasurable, _D2DDrawable {
+    func _d2dMeasureContent(dpiScale: Float) -> (width: Float, height: Float) {
+        d2dMeasure(content, dpiScale: dpiScale)
+    }
 
-        // Build rotation matrix around center:
-        // Translate(-cx,-cy) * Rotate * Translate(cx,cy)
-        let dx = cx - cx * cosA + cy * sinA
-        let dy = cy - cx * sinA - cy * cosA
-        d2d1_RenderTarget_SetTransform(target, cosA, sinA, -sinA, cosA, dx, dy)
+    func _d2dDrawContent(target: D2DRenderTarget, brush: D2DBrush,
+                         x: Float, y: Float, width: Float, height: Float, dpiScale: Float) {
+        withD2DState({ $0.opacity *= Float(opacity) }) {
+            d2dDraw(content, target: target, brush: brush, x: x, y: y, width: width, height: height, dpiScale: dpiScale)
+        }
+    }
+}
 
-        // Draw the inner content at its natural size, centered
+/// `.rotationEffect` measures as its rotated bounding box (the lifted
+/// layer's room; the slot uses the content's size) and draws the content
+/// rotated about the center.
+extension RotationView: _D2DMeasurable, _D2DDrawable {
+    func _d2dMeasureContent(dpiScale: Float) -> (width: Float, height: Float) {
         let inner = d2dMeasure(content, dpiScale: dpiScale)
-        let ix = cx - inner.width / 2
-        let iy = cy - inner.height / 2
-        d2dDraw(content, target: target, brush: brush,
-                x: ix, y: iy, width: inner.width, height: inner.height, dpiScale: dpiScale)
+        let rad = Float(angle) * .pi / 180.0
+        let cosA = abs(cos(rad)), sinA = abs(sin(rad))
+        return (inner.width * cosA + inner.height * sinA, inner.width * sinA + inner.height * cosA)
+    }
 
-        // Reset transform
-        d2d1_RenderTarget_SetTransformIdentity(target)
+    func _d2dDrawContent(target: D2DRenderTarget, brush: D2DBrush,
+                         x: Float, y: Float, width: Float, height: Float, dpiScale: Float) {
+        let cx = x + width / 2, cy = y + height / 2
+        // The content at its natural size, centered, turned about the center.
+        let inner = d2dMeasure(content, dpiScale: dpiScale)
+        d2dWithTransform(target, .rotation(Float(angle) * .pi / 180.0, aboutX: cx, y: cy)) {
+            d2dDraw(content, target: target, brush: brush,
+                    x: cx - inner.width / 2, y: cy - inner.height / 2,
+                    width: inner.width, height: inner.height, dpiScale: dpiScale)
+        }
     }
 }
 
@@ -475,9 +556,9 @@ class D2DSurfaceState {
         d2d1_RenderTarget_BeginDraw(target)
         let bg = backgroundCache.color(for: hwnd)
         d2d1_RenderTarget_Clear(target, bg.r, bg.g, bg.b, 1.0)
-        d2d1_RenderTarget_SetTransform(target, 1, 0, 0, 1, Float(margin + inset), Float(margin + inset))
-        drawContent(target, brush, Float(contentWidth), Float(contentHeight), currentOpacity, currentScale)
-        d2d1_RenderTarget_SetTransformIdentity(target)
+        d2dWithTransform(target, .translation(Float(margin + inset), Float(margin + inset))) {
+            drawContent(target, brush, Float(contentWidth), Float(contentHeight), currentOpacity, currentScale)
+        }
         guard d2d1_RenderTarget_EndDraw(target) >= 0 else { return }
 
         GdiFlush()
@@ -526,28 +607,19 @@ func createD2DSurface<V: View>(
     guard let container = container else { return nil }
 
     let state = D2DSurfaceState(hwnd: container, opacity: opacity, scale: scale, animation: animation) { rt, brush, width, height, currentOpacity, currentScale in
-        d2d1_SolidColorBrush_SetColor(brush, 0, 0, 0, currentOpacity)
-        // Centered: the content at its (possibly animated) scaled size in
-        // the middle of the surface, which is larger than the slot by the
-        // growth (`.scaleEffect` as a lifted layer).
-        var x: Float = 0, y: Float = 0, width = width, height = height
-        if centerScaled {
-            let drawnW = measured.width * currentScale, drawnH = measured.height * currentScale
-            x = (width - drawnW) / 2
-            y = (height - drawnH) / 2
-            width = drawnW
-            height = drawnH
-        }
-        // For text, use scaled font size for smooth scale animation
-        if let text = view as? Text {
-            let (baseFontSize, bold, italic) = fontParametersForD2D(.body)
-            let scaledSize = baseFontSize * currentScale * dpiScale
-            if let fmt = D2DRenderer.shared.textFormat(fontSize: scaledSize, bold: bold, italic: italic) {
-                D2DRenderer.shared.drawText(text.content, target: rt, format: fmt,
-                                             brush: brush, x: x, y: y, width: width, height: height)
+        withD2DState({ $0 = D2DDrawState(); $0.opacity = currentOpacity }) {
+            if centerScaled {
+                // The content at its natural size in the middle of the
+                // surface (larger than the slot by the growth), scaled
+                // about the center by the (possibly animated) scale.
+                let x = (width - measured.width) / 2, y = (height - measured.height) / 2
+                d2dWithTransform(rt, .scale(currentScale, aboutX: width / 2, y: height / 2)) {
+                    d2dDraw(view, target: rt, brush: brush, x: x, y: y,
+                            width: measured.width, height: measured.height, dpiScale: dpiScale)
+                }
+            } else {
+                d2dDraw(view, target: rt, brush: brush, x: 0, y: 0, width: width, height: height, dpiScale: dpiScale)
             }
-        } else {
-            d2dDraw(view, target: rt, brush: brush, x: x, y: y, width: width, height: height, dpiScale: dpiScale)
         }
     }
 
