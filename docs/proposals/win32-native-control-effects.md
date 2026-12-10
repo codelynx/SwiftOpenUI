@@ -1,6 +1,6 @@
 # Win32: effects on native controls
 
-Status: phases 0, 1 and 2 done; phase 3 done for blur (2026-12-10); scale and rotation of native controls spiked, go (see "Transform spike results"). Owner: Win32 backend.
+Status: phases 0–3 done (2026-12-10). Owner: Win32 backend.
 
 Phase 2 as built, for shadows: the content draws from a lifted layer at its own size, and the shadow from a halo. The halo is a per-pixel alpha window (`UpdateLayeredWindow`) just below the lifted window (`Win32LiftHalo`). A spike confirmed three things:
 - per-pixel alpha works on child windows;
@@ -245,6 +245,42 @@ Known limits:
 - The halo has to cover the transformed bounds: the bounding box of the
   rotated rectangle, as `.rotationEffect` already lifts.
 - The caret isn't drawn, as with blur.
+
+### Phase 3 as built, for scale and rotation
+
+`Win32NativeBlur` became `Win32NativeEffect`
+(`Win32NativeEffect.swift`). It carries blur, scale, angle and opacity
+as `D2DEffectValues`.
+
+**Drawing:**
+- The snapshot is sampled bilinearly (premultiplied) through the
+  inverse scale and turn about the slot's center, then blurred, and
+  faded by a folded `.opacity`.
+- The halo grows to the drawing's bounds. That's the bounding box, or
+  the diagonal while the angle animates.
+- `.scaleEffect`, `.rotationEffect` and an `.opacity` inside them fold
+  into one set of values. It's kept by identity and animates, as a
+  Direct2D surface's does.
+
+**Clicks:**
+- The halo's `WM_NCHITTEST` calls `moveUnder(screen:)`, as in the
+  transform spike.
+- The subtree's own hit tests return `HTTRANSPARENT` where nothing is
+  drawn.
+- Nothing moves while a control has the mouse captured.
+
+**Direct2D-drawn windows in a snapshot:**
+- `WM_PRINT` can't read an HWND render target, so the flat Button and
+  Direct2D surfaces answer `WM_PRINTCLIENT` through a DC render target
+  bound at the printing DC's viewport origin (`win32DrawIntoDC`).
+- Other Direct2D controls, such as the segmented Picker, don't answer it
+  yet, and show blank in a snapshot.
+
+**Verified in ParityModifiers:**
+- a Button at 1.3×, a Toggle at 0.8×, a Button at 10° and a TextField
+  at −8° all draw;
+- clicking the turned field past its slot and typing works, and the
+  turned text follows.
 
 ## Risks to check in phase 0 (as proposed)
 
