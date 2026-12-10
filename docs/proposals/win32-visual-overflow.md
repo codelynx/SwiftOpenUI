@@ -1,6 +1,6 @@
 # Win32: drawing outside the layout slot
 
-Status: phases 1-4 implemented (2026-12-10); phase 5 proposed. Owner: Win32 backend.
+Status: implemented, phases 1-5 (2026-12-10). Owner: Win32 backend.
 
 ## Problem
 
@@ -143,7 +143,10 @@ every modifier's layout code.
    pass through.
 4. **`.shadow`:** layout no longer grows. Test that the siblings'
    positions are the same with and without the shadow.
-5. **Later:** `.scaleEffect` above 1 and `.rotationEffect`.
+5. **`.scaleEffect` and `.rotationEffect`:** the slot keeps the natural
+   size; the Direct2D surface fills a lifted window grown by the scaled
+   size or the rotated bounding box, and draws the effect centered. This
+   also fixes scaling below 1, which used to shrink the slot.
 
 Each phase is its own PR, with ParityModifiers captures before and after.
 
