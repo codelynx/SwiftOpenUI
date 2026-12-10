@@ -19,7 +19,7 @@ Summary: 37 total, 13 implemented, 1 partial, 23 missing.
 | `fontDesign` | Both | iOS 16.1 / macOS 13 / watchOS 9.1 / tvOS 16.1 / visionOS 1 | Current | Missing | `-` | - |
 | `fontWeight` | Both | iOS 16 / macOS 13 / watchOS 9 / tvOS 16 / visionOS 1 | Current | Implemented | `Sources/SwiftOpenUI/Modifiers/TextDecorationModifiers.swift` | GTK4/Web: CSS font-weight 100-900; Win32: LOGFONTW lfWeight |
 | `fontWidth` | Both | iOS 16 / macOS 13 / watchOS 9 / tvOS 16 / visionOS 1 | Current | Missing | `-` | - |
-| `imageScale` | Both | iOS 13 / macOS 11 / watchOS 6 / tvOS 13 / visionOS 1 | Current | Implemented | `Sources/SwiftOpenUI/Views/Image.swift` | Win32: sizes symbol images, Material Symbols glyphs and stock icons alike (small < medium < large). Core declares it on Image only; SwiftUI's is a View modifier that reaches the images below |
+| `imageScale` | Both | iOS 13 / macOS 11 / watchOS 6 / tvOS 13 / visionOS 1 | Current | Implemented | `Sources/SwiftOpenUI/Views/Image.swift` | Win32: sizes symbol images, Material Symbols glyphs and stock icons alike (small < medium < large). Core: a View modifier setting \.imageScale for the images below, as in SwiftUI; an image's own .imageScale wins |
 | `italic` | Both | iOS 16 / macOS 13 / watchOS 9 / tvOS 16 / visionOS 1 | Current | Implemented | `Sources/SwiftOpenUI/Modifiers/TextDecorationModifiers.swift` | GTK4/Web: CSS font-style italic; Win32: LOGFONTW lfItalic |
 | `kerning` | Both | iOS 16 / macOS 13 / watchOS 9 / tvOS 16 / visionOS 1 | Current | Missing | `-` | - |
 | `keyboardType` | Both | iOS 13 / visionOS 1 | Current | Missing | `-` | iOS/visionOS-only |
