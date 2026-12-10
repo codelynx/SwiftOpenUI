@@ -133,6 +133,25 @@ private struct Chained: View {
     }
 }
 
+private final class TurnProbe { var on: Binding<Bool>? }
+
+/// ParityAnimation-style rows whose rotation or blur radius changes.
+private struct Turning: View {
+    let probe: TurnProbe
+    @State var on = false
+    var body: some View {
+        let _ = { probe.on = $on }()
+        VStack {
+            Text("Turn").rotationEffect(.degrees(on ? 90 : 0))
+            Text("Soft").blur(radius: on ? 4 : 0)
+        }
+    }
+}
+
+private func surfaces() -> [D2DSurfaceState] {
+    descendants(of: testWindow).filter { className(of: $0) == "SwiftUID2DSurface" }.compactMap(win32D2DSurfaceState)
+}
+
 // `.offset` on Win32 animates a change made under an animation: the lifted
 // window moves from the old offset to the new one; the slot stays put.
 final class Win32OffsetAnimationTests: XCTestCase {
@@ -141,6 +160,8 @@ final class Win32OffsetAnimationTests: XCTestCase {
             while let child = GetWindow(parent, UINT(GW_CHILD)) { DestroyWindow(child) }
         }
         pump()
+        // A withAnimation token no surface took mustn't animate the next test.
+        _ = consumePendingAnimation()
         super.tearDown()
     }
 
@@ -218,6 +239,75 @@ final class Win32OffsetAnimationTests: XCTestCase {
         GetWindowRect(slot, &s)
         GetWindowRect(try XCTUnwrap(layer.content), &d)
         XCTAssertGreaterThan(d.right - d.left, (s.right - s.left) * 7 / 5, "room for the scaled width")
+    }
+
+    /// A rotation animates from the angle it had in the last pass, with
+    /// room for the content's diagonal on the way; a blur radius animates
+    /// too, in both directions.
+    func testRotationAndBlurAnimateFromTheirLastValues() throws {
+        let probe = TurnProbe()
+        _ = try XCTUnwrap(winRenderView(Turning(probe: probe), in: testContext()))
+        XCTAssertTrue(surfaces().isEmpty, "no turn and no blur: plain text")
+        let binding = try XCTUnwrap(probe.on)
+        withAnimation(.linear(duration: 0.4)) { binding.wrappedValue = true }
+        pump()
+        let turning = try XCTUnwrap(surfaces().first { $0.target.angle != 0 })
+        XCTAssertEqual(turning.start.angle, 0, "from the last angle")
+        XCTAssertEqual(turning.target.angle, 90)
+        XCTAssertEqual(turning.current.angle, 0, "not turned before it starts")
+        let blurring = try XCTUnwrap(surfaces().first { $0.target.blur != 0 })
+        XCTAssertEqual(blurring.start.blur, 0)
+        XCTAssertEqual(blurring.target.blur, 4)
+
+        // Room for the diagonal: wider and taller than the text's slot.
+        let placeholder = try XCTUnwrap(descendants(of: testWindow).first {
+            className(of: $0) == "SwiftUILiftPlaceholder" && win32LiftedLayer(placeholder: $0)
+                .flatMap { $0.content }.flatMap(win32D2DSurfaceState)?.target.angle == 90
+        })
+        let layer = try XCTUnwrap(win32LiftedLayer(placeholder: placeholder))
+        var slot = RECT(), drawn = RECT()
+        GetWindowRect(placeholder, &slot)
+        GetWindowRect(layer.lifted, &drawn)
+        let diagonal = Double((slot.right - slot.left) * (slot.right - slot.left)
+                              + (slot.bottom - slot.top) * (slot.bottom - slot.top)).squareRoot()
+        XCTAssertGreaterThanOrEqual(Double(drawn.right - drawn.left), diagonal - 2)
+        XCTAssertGreaterThanOrEqual(Double(drawn.bottom - drawn.top), diagonal - 2)
+
+        turning.startAnimation()  // what their first paint does; the test window isn't shown
+        blurring.startAnimation()
+        pump(timeoutMs: 200)
+        XCTAssertGreaterThan(turning.current.angle, 0, "on its way")
+        XCTAssertLessThan(turning.current.angle, 90)
+        pump(timeoutMs: 500)
+        XCTAssertEqual(turning.current.angle, 90, "arrived")
+        XCTAssertEqual(blurring.current.blur, 4)
+
+        withAnimation(.linear(duration: 0.4)) { binding.wrappedValue = false }
+        pump()
+        let sharpening = try XCTUnwrap(surfaces().first { $0.start.blur == 4 }, "a blur going to 0 still draws")
+        XCTAssertEqual(sharpening.target.blur, 0)
+        let unturning = try XCTUnwrap(surfaces().first { $0.start.angle == 90 }, "turns back")
+        XCTAssertEqual(unturning.target.angle, 0)
+    }
+
+    /// Without an animation a changed angle or radius is drawn at once.
+    func testRotationWithoutAnAnimationJumps() throws {
+        let probe = TurnProbe()
+        _ = try XCTUnwrap(winRenderView(Turning(probe: probe), in: testContext()))
+        try XCTUnwrap(probe.on).wrappedValue = true
+        pump()
+        let turned = try XCTUnwrap(surfaces().first { $0.target.angle != 0 })
+        XCTAssertEqual(turned.current.angle, 90)
+        XCTAssertEqual(turned.animationProgress, 1, "nothing to animate")
+    }
+
+    /// A rotation folds with an opacity inside it into one surface.
+    func testARotationFoldsWithAnOpacity() throws {
+        _ = try XCTUnwrap(winRenderView(Text("Both").opacity(0.5).rotationEffect(.degrees(30)), in: testContext()))
+        XCTAssertEqual(surfaces().count, 1, "one surface for the chain")
+        let state = try XCTUnwrap(surfaces().first)
+        XCTAssertEqual(state.target.angle, 30)
+        XCTAssertEqual(state.target.opacity, 0.5, accuracy: 0.001)
     }
 
     func testWithoutAnAnimationItJumps() throws {
