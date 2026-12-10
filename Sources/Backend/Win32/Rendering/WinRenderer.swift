@@ -9105,15 +9105,37 @@ extension RotationView: WinRenderable {
 
 // MARK: - Animation/effect stubs (render content, ignore effects for now)
 
+/// A native `.opacity`'s last value, kept by identity across rebuilds.
+private struct LayeredOpacityValue: Equatable {
+    let opacity: Float
+}
+
 extension OpacityView: WinRenderable {
     public func winCreateWidget(in context: RenderContext) -> HWND? {
-        // If the content is fully D2D-renderable, render onto a D2D surface
-        // with the specified opacity. Otherwise fall through to HWND rendering
-        // (opacity ignored — native controls can't be alpha-blended).
+        // Content drawn with Direct2D fades on its surface, with the other
+        // effects folded into it.
         if isD2DRenderable(content) {
             return win32EffectSurface(self, in: context)
         }
-        return winRenderView(content, in: context)
+        // Other content, native controls included, fades as a layered
+        // child window: the controls stay live (focus, caret, IME). Apps
+        // linked without subsystem 6.2 can't create those, and show the
+        // content unfaded (docs/proposals/win32-native-control-effects.md).
+        guard win32LayeredChildrenSupported else { return winRenderView(content, in: context) }
+        let target = Float(opacity)
+        let previous = win32SwapKeptValue(Self.self, LayeredOpacityValue(opacity: target))?.opacity
+
+        // Take a pending withAnimation here and hand it to the content too,
+        // as `.offset` does, so effects inside it animate with this fade.
+        let animation = getCurrentAnimation() ?? consumePendingAnimation()
+        let outer = getCurrentAnimation()
+        setCurrentAnimation(animation)
+        defer { setCurrentAnimation(outer) }
+
+        guard let hwnd = winRenderView(content, in: context) else { return nil }
+        if target == 1, previous == nil || previous == 1 { return hwnd }  // nothing to draw differently
+        win32FadeWindow(hwnd, to: target, from: previous, animation: animation)
+        return hwnd
     }
 }
 
