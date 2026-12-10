@@ -220,6 +220,13 @@ struct ParityModifiersView: View {
                         Text("0.7x").scaleEffect(0.7)
                     }
                     .frame(height: 24)
+                    // Native controls scale too and stay usable (Win32:
+                    // drawn from snapshots).
+                    HStack(spacing: 40) {
+                        Button("Button 1.3x") {}.scaleEffect(1.3)
+                        Toggle("Toggle 0.8x", isOn: .constant(true)).scaleEffect(0.8)
+                    }
+                    .frame(height: 40)
                 }
 
                 Divider()
@@ -227,8 +234,8 @@ struct ParityModifiersView: View {
                 // MARK: - .rotationEffect()
 
                 // The rotated view keeps its unrotated size in layout and
-                // draws past it. Win32 rotates content it draws with
-                // Direct2D (Text, Color); native controls aren't rotated.
+                // draws past it. Native controls rotate too and stay usable
+                // (Win32: drawn from snapshots).
                 VStack(alignment: .leading, spacing: 4) {
                     Text(".rotationEffect()")
                         .font(.subheadline)
@@ -240,6 +247,11 @@ struct ParityModifiersView: View {
                         Color.green.frame(width: 30, height: 12).rotationEffect(.degrees(45))
                     }
                     .frame(height: 24)
+                    HStack(spacing: 40) {
+                        Button("Button 10°") {}.rotationEffect(.degrees(10))
+                        TextField("Field", text: .constant("Field -8°")).frame(width: 110).rotationEffect(.degrees(-8))
+                    }
+                    .frame(height: 44)
                 }
 
                 Divider()

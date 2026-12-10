@@ -644,12 +644,47 @@ class D2DSurfaceState {
         win32PushHalo(halo, pixels: Array(pixels), width: fullWidth, height: fullHeight)
     }
 
+    /// Draws the content into `hdc` for WM_PRINTCLIENT, unblurred.
+    func print(_ hdc: HDC) {
+        var rect = RECT()
+        GetClientRect(hwnd, &rect)
+        let w = Float(rect.right), h = Float(rect.bottom)
+        win32DrawIntoDC(hdc, width: Int(rect.right), height: Int(rect.bottom)) { rt, brush in
+            let bg = backgroundCache.color(for: hwnd)
+            d2d1_RenderTarget_Clear(rt, bg.r, bg.g, bg.b, 1.0)
+            drawContent(rt, brush, w, h, current)
+        }
+    }
+
     func cleanup() {
         if let b = brush { D2DRenderer.shared.releaseBrush(b); brush = nil }
         if let rt = renderTarget { D2DRenderer.shared.releaseRenderTarget(rt); renderTarget = nil }
     }
 
     deinit { cleanup() }
+}
+
+/// Draws with Direct2D into `hdc` (a printing DC, as for WM_PRINTCLIENT)
+/// through a DC render target bound at the DC's viewport origin, where
+/// the printing parent placed this window.
+func win32DrawIntoDC(_ hdc: HDC, width: Int, height: Int,
+                     _ body: (D2DRenderTarget, D2DBrush) -> Void) {
+    guard width > 0, height > 0, let factory = D2DRenderer.shared.d2dFactory else { return }
+    var target: D2DRenderTarget?
+    guard d2d1_Factory_CreateDCRenderTarget(factory, &target) >= 0, let target else { return }
+    defer { d2d1_DCRenderTarget_Release(target) }
+    var origin = POINT()
+    GetViewportOrgEx(hdc, &origin)
+    // BindDC takes device coordinates; draw at the origin, then put it back.
+    SetViewportOrgEx(hdc, 0, 0, nil)
+    defer { SetViewportOrgEx(hdc, origin.x, origin.y, nil) }
+    var rect = RECT(left: origin.x, top: origin.y, right: origin.x + Int32(width), bottom: origin.y + Int32(height))
+    guard d2d1_DCRenderTarget_BindDCRect(target, hdc, &rect) >= 0,
+          let brush = D2DRenderer.shared.createBrush(target, r: 0, g: 0, b: 0) else { return }
+    defer { D2DRenderer.shared.releaseBrush(brush) }
+    d2d1_RenderTarget_BeginDraw(target)
+    body(target, brush)
+    _ = d2d1_RenderTarget_EndDraw(target)
 }
 
 /// Create a D2D surface HWND for rendering a view with opacity, scale,
@@ -779,6 +814,10 @@ private let d2dSurfaceProc: SUBCLASSPROC = { (hwnd, uMsg, wParam, lParam, uIdSub
         state.resize(width: UInt32(rect.right), height: UInt32(rect.bottom))
         if state.haloSpread > 0 { state.refreshHalo() }
         return DefSubclassProc(hwnd, uMsg, wParam, lParam)
+    case UINT(WM_PRINTCLIENT):
+        // A snapshot of a native subtree (Win32NativeEffect.swift).
+        if let hdc = HDC(bitPattern: UInt(wParam)) { state.print(hdc) }
+        return 0
     case UINT(WM_PAINT):
         state.paint()
         _ = ValidateRect(hwnd, nil)
