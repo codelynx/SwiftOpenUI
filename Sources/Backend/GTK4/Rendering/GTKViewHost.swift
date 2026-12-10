@@ -1156,6 +1156,9 @@ public class GTKViewHost: AnyViewHost, DependencyTrackingHost {
         let controlFocus = focusInfo == nil ? saveControlFocus(in: container) : nil
         // The other text inputs' selections, restored by key (#291).
         let selections = saveTextSelections(in: container)
+        // The focused input's PRIMARY selection, moved to a copy so removing
+        // the input doesn't release it (#351).
+        let primaryHandoff = handOffPrimarySelection(in: container)
 
         // Focus on a widget that isn't an input is cleared before teardown:
         // removing it would make GTK move focus to the window's first
@@ -1323,6 +1326,7 @@ public class GTKViewHost: AnyViewHost, DependencyTrackingHost {
                 restoreControlFocus(control, in: newChild)
             }
         }
+        if let primaryHandoff { finishPrimaryHandoff(primaryHandoff, in: container) }
 
         // Capture descriptor state for next rebuild's narrow mutation path
         if let describeBody = describeBody {
@@ -1721,6 +1725,88 @@ private func restoreTextSelections(_ saved: [(GTKInputPlace, TextSelection)],
               !gtkIsComposing(target) else { continue }
         apply(selection, to: target)
     }
+}
+
+/// PRIMARY handed from the focused input to a copy of its selected text,
+/// for the length of a rebuild (#351).
+private struct PrimaryHandoff {
+    let clipboard: OpaquePointer
+    let copy: UnsafeMutablePointer<GdkContentProvider>
+    let text: String
+}
+
+/// #351: a focused text input with a selection owns PRIMARY. Removing it
+/// releases PRIMARY (`XSetSelectionOwner(None)` on X11), and the restored
+/// input claims it again a moment later. When both land in the same server
+/// millisecond, GDK takes the release's late event for another client's
+/// claim and detaches the restored input's content, and GtkText collapses
+/// the restored selection to its start. Handing PRIMARY to a copy of the
+/// text first is a claim by this app, which raises no such event, and the
+/// removed input no longer owns PRIMARY, so it releases nothing.
+private func handOffPrimarySelection(in container: UnsafeMutablePointer<GtkWidget>) -> PrimaryHandoff? {
+    guard let focus = focusedWidget(in: container),
+          // A composing input is kept across the rebuild (#249).
+          !gtkIsComposing(focus),
+          let selected = selectedText(of: focus),
+          let clipboard = gtk_widget_get_primary_clipboard(focus),
+          gdk_clipboard_is_local(clipboard) != 0,
+          let content = gdk_clipboard_get_content(clipboard),
+          // PRIMARY holds this input's selection, not another window's.
+          stringValue(of: content) == selected else { return nil }
+    gdk_clipboard_set_text(clipboard, selected)
+    guard let copy = gdk_clipboard_get_content(clipboard) else { return nil }
+    g_object_ref(gpointer(copy))
+    return PrimaryHandoff(clipboard: clipboard, copy: copy, text: selected)
+}
+
+/// After the restore: the restored input, with the same selection, claims
+/// PRIMARY itself when its window is active, and the copy stands for it
+/// until then. Otherwise PRIMARY is released, as removing the input would
+/// have.
+private func finishPrimaryHandoff(_ handoff: PrimaryHandoff, in container: UnsafeMutablePointer<GtkWidget>) {
+    defer { g_object_unref(gpointer(handoff.copy)) }
+    guard gdk_clipboard_get_content(handoff.clipboard) == handoff.copy else { return }
+    if let focus = focusedWidget(in: container), selectedText(of: focus) == handoff.text { return }
+    gdk_clipboard_set_content(handoff.clipboard, nil)
+}
+
+/// The window's focus widget, when it's inside `container`.
+private func focusedWidget(in container: UnsafeMutablePointer<GtkWidget>) -> UnsafeMutablePointer<GtkWidget>? {
+    guard let root = gtk_widget_get_root(container),
+          let focus = gtk_root_get_focus(root),
+          gtk_widget_is_ancestor(focus, container) != 0 else { return nil }
+    return focus
+}
+
+/// The text selected in `widget`, a GtkTextView or a GtkEditable; nil
+/// without a selection.
+private func selectedText(of widget: UnsafeMutablePointer<GtkWidget>) -> String? {
+    if isTextView(widget) {
+        let textView = UnsafeMutableRawPointer(widget).assumingMemoryBound(to: GtkTextView.self)
+        let buffer = gtk_text_view_get_buffer(textView)!
+        var start = GtkTextIter(), end = GtkTextIter()
+        guard gtk_text_buffer_get_selection_bounds(buffer, &start, &end) != 0,
+              let chars = gtk_text_buffer_get_text(buffer, &start, &end, 0) else { return nil }
+        defer { g_free(chars) }
+        return String(cString: chars)
+    }
+    guard gtk_swift_widget_is_editable(widget) != 0 else { return nil }
+    let editable = OpaquePointer(widget)
+    var start: gint = 0, end: gint = 0
+    guard gtk_editable_get_selection_bounds(editable, &start, &end) != 0,
+          let chars = gtk_editable_get_chars(editable, start, end) else { return nil }
+    defer { g_free(chars) }
+    return String(cString: chars)
+}
+
+/// The text a content provider offers, or nil.
+private func stringValue(of provider: UnsafeMutablePointer<GdkContentProvider>) -> String? {
+    var value = GValue()
+    g_value_init(&value, g_type_from_name("gchararray"))
+    defer { g_value_unset(&value) }
+    guard gdk_content_provider_get_value(provider, &value, nil) != 0,
+          let chars = g_value_get_string(&value) else { return nil }
+    return String(cString: chars)
 }
 
 private func findNthEditable(in widget: UnsafeMutablePointer<GtkWidget>, targetIndex: Int, index: inout Int) -> UnsafeMutablePointer<GtkWidget>? {
