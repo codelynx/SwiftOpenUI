@@ -1752,7 +1752,7 @@ private func handOffPrimarySelection(in container: UnsafeMutablePointer<GtkWidge
           gdk_clipboard_is_local(clipboard) != 0,
           let content = gdk_clipboard_get_content(clipboard),
           // PRIMARY holds this input's selection, not another window's.
-          stringValue(of: content) == selected else { return nil }
+          primaryContent(content, isSelectionOf: focus, selected) else { return nil }
     gdk_clipboard_set_text(clipboard, selected)
     guard let copy = gdk_clipboard_get_content(clipboard) else { return nil }
     g_object_ref(gpointer(copy))
@@ -1797,6 +1797,23 @@ private func selectedText(of widget: UnsafeMutablePointer<GtkWidget>) -> String?
           let chars = gtk_editable_get_chars(editable, start, end) else { return nil }
     defer { g_free(chars) }
     return String(cString: chars)
+}
+
+/// Whether PRIMARY's `content` is the selection of `widget`, whose selected
+/// text is `selected`. A GtkText's content offers that text. A text view's
+/// buffer offers only the buffer itself (it's serialized to text on
+/// request), so it's compared with the view's buffer.
+private func primaryContent(_ content: UnsafeMutablePointer<GdkContentProvider>,
+                            isSelectionOf widget: UnsafeMutablePointer<GtkWidget>,
+                            _ selected: String) -> Bool {
+    guard isTextView(widget) else { return stringValue(of: content) == selected }
+    let textView = UnsafeMutableRawPointer(widget).assumingMemoryBound(to: GtkTextView.self)
+    var value = GValue()
+    g_value_init(&value, gtk_text_buffer_get_type())
+    defer { g_value_unset(&value) }
+    guard gdk_content_provider_get_value(content, &value, nil) != 0,
+          let buffer = g_value_get_object(&value) else { return false }
+    return UnsafeMutableRawPointer(buffer) == UnsafeMutableRawPointer(gtk_text_view_get_buffer(textView))
 }
 
 /// The text a content provider offers, or nil.
