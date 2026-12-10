@@ -501,7 +501,8 @@ class D2DSurfaceState {
 /// from the previous value to the target over the animation duration.
 func createD2DSurface<V: View>(
     view: V, opacity: Float = 1.0, scale: Float = 1.0, blurRadius: Double = 0,
-    contentInset: Double = 0, context: RenderContext
+    contentInset: Double = 0, slotSize: (width: Float, height: Float)? = nil,
+    centerScaled: Bool = false, context: RenderContext
 ) -> HWND? {
     // Prefer scoped animation from .animation() wrapper (survives the
     // full subtree), then fall back to deferred withAnimation() token
@@ -511,8 +512,9 @@ func createD2DSurface<V: View>(
 
     let dpiScale = Float(dpiScaleFactor(for: context.parent))
     let measured = d2dMeasure(view, dpiScale: dpiScale)
-    let w = max(Int32(measured.width * scale), 1)
-    let h = max(Int32(measured.height * scale), 1)
+    // A lifted surface starts at its slot's size; the layer then grows it.
+    let w = max(Int32(slotSize?.width ?? measured.width * scale), 1)
+    let h = max(Int32(slotSize?.height ?? measured.height * scale), 1)
 
     let container = CreateWindowExW(
         0, d2dSurfaceClassName, nil,
@@ -525,16 +527,27 @@ func createD2DSurface<V: View>(
 
     let state = D2DSurfaceState(hwnd: container, opacity: opacity, scale: scale, animation: animation) { rt, brush, width, height, currentOpacity, currentScale in
         d2d1_SolidColorBrush_SetColor(brush, 0, 0, 0, currentOpacity)
+        // Centered: the content at its (possibly animated) scaled size in
+        // the middle of the surface, which is larger than the slot by the
+        // growth (`.scaleEffect` as a lifted layer).
+        var x: Float = 0, y: Float = 0, width = width, height = height
+        if centerScaled {
+            let drawnW = measured.width * currentScale, drawnH = measured.height * currentScale
+            x = (width - drawnW) / 2
+            y = (height - drawnH) / 2
+            width = drawnW
+            height = drawnH
+        }
         // For text, use scaled font size for smooth scale animation
         if let text = view as? Text {
             let (baseFontSize, bold, italic) = fontParametersForD2D(.body)
             let scaledSize = baseFontSize * currentScale * dpiScale
             if let fmt = D2DRenderer.shared.textFormat(fontSize: scaledSize, bold: bold, italic: italic) {
                 D2DRenderer.shared.drawText(text.content, target: rt, format: fmt,
-                                             brush: brush, x: 0, y: 0, width: width, height: height)
+                                             brush: brush, x: x, y: y, width: width, height: height)
             }
         } else {
-            d2dDraw(view, target: rt, brush: brush, x: 0, y: 0, width: width, height: height, dpiScale: dpiScale)
+            d2dDraw(view, target: rt, brush: brush, x: x, y: y, width: width, height: height, dpiScale: dpiScale)
         }
     }
 

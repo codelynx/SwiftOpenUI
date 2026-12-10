@@ -9070,8 +9070,20 @@ extension RotationView: WinRenderable {
     public func winCreateWidget(in context: RenderContext) -> HWND? {
         // For D2D-renderable content (Text, Color, Divider), render with rotation
         // via D2D SetTransform. Native HWND controls can't be rotated.
+        // The slot keeps the content's size; the rotated content draws from
+        // a lifted layer as large as its bounding box, centered over the
+        // slot (docs/proposals/win32-visual-overflow.md, phase 5).
         if isD2DRenderable(content) && angle != 0 {
-            return createD2DSurface(view: self, context: context)
+            let dpiScale = Float(dpiScaleFactor(for: context.parent))
+            let natural = d2dMeasure(content, dpiScale: dpiScale)
+            let bounds = d2dMeasure(self, dpiScale: dpiScale)
+            return win32CreateLiftedLayer(
+                in: context,
+                geometry: Win32LiftGeometry(outset: transformReach(natural: natural, drawn: bounds, dpiScale: dpiScale),
+                                            contentFillsLifted: true)
+            ) {
+                createD2DSurface(view: self, slotSize: natural, context: $0)
+            }
         }
         // Pass through for non-D2D content
         return winRenderView(content, in: context)
@@ -9108,12 +9120,33 @@ extension ScaleEffectView: WinRenderable {
     public func winCreateWidget(in context: RenderContext) -> HWND? {
         // If content is D2D-renderable, render onto D2D surface with animated scale.
         // Otherwise fall through (scale ignored on native HWND controls).
+        // The slot keeps the content's unscaled size, as in SwiftUI; the
+        // scaled content draws centered from a lifted layer large enough
+        // for it (docs/proposals/win32-visual-overflow.md, phase 5).
         if isD2DRenderable(content) {
             let scale = Float(max(scaleX, scaleY))
-            return createD2DSurface(view: content, opacity: 1.0, scale: scale, context: context)
+            let dpiScale = Float(dpiScaleFactor(for: context.parent))
+            let natural = d2dMeasure(content, dpiScale: dpiScale)
+            let drawn = (width: natural.width * max(scale, 1), height: natural.height * max(scale, 1))
+            return win32CreateLiftedLayer(
+                in: context,
+                geometry: Win32LiftGeometry(outset: transformReach(natural: natural, drawn: drawn, dpiScale: dpiScale),
+                                            contentFillsLifted: true)
+            ) {
+                createD2DSurface(view: content, opacity: 1.0, scale: scale, slotSize: natural,
+                                 centerScaled: true, context: $0)
+            }
         }
         return winRenderView(content, in: context)
     }
+}
+
+/// How far, in logical points, content drawn at `drawn` size (pixels)
+/// centered over a slot of `natural` size reaches past the slot.
+private func transformReach(natural: (width: Float, height: Float), drawn: (width: Float, height: Float),
+                            dpiScale: Float) -> Double {
+    let reach = max(0, (drawn.width - natural.width) / 2, (drawn.height - natural.height) / 2)
+    return Double((reach / dpiScale).rounded(.up))
 }
 
 extension AnimatedView: WinRenderable {
