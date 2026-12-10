@@ -69,7 +69,7 @@ func win32AnimateLiftedLayer(_ layer: Win32LiftedLayer, fromDx dx: Double, dy: D
                                     duration: Float(animation.duration), curve: animation.curve)
     layer.geometry.dx = dx
     layer.geometry.dy = dy
-    win32SyncLiftedLayer(layer)
+    win32SyncLiftedLayer(layer, raise: false)
     SetTimer(layer.lifted, liftAnimationTimerID, 16, nil)
 }
 
@@ -89,7 +89,7 @@ private func tickLiftAnimation(_ layer: Win32LiftedLayer) {
         layer.animation = nil
         KillTimer(layer.lifted, liftAnimationTimerID)
     }
-    win32SyncLiftedLayer(layer)
+    win32SyncLiftedLayer(layer, raise: false)
 }
 
 /// A window being shown or hidden (WM_SHOWWINDOW), before its style says so.
@@ -170,7 +170,12 @@ private func className(of hwnd: HWND) -> String {
 
 /// Places `layer`'s lifted window over its placeholder, in its lift root,
 /// shown when the placeholder is, and hooks the ancestors in between.
-func win32SyncLiftedLayer(_ layer: Win32LiftedLayer) {
+///
+/// With `raise`, the lifted window also goes to the top of the root's
+/// children. A move from an animation keeps its place: a layer lifted from
+/// inside this one is above it, and raising this one over it, even until
+/// the move's own hook raises it back, can show a frame without it.
+func win32SyncLiftedLayer(_ layer: Win32LiftedLayer, raise: Bool = true) {
     guard IsWindow(layer.placeholder), IsWindow(layer.lifted) else { return }
     let root = win32LiftRoot(for: layer.placeholder)
     if GetParent(layer.lifted) != root {
@@ -199,7 +204,8 @@ func win32SyncLiftedLayer(_ layer: Win32LiftedLayer) {
     SetWindowPos(layer.lifted, nil,  // nil == HWND_TOP
                  origin.x + dx - outset, origin.y + dy - outset,
                  width + 2 * outset, height + 2 * outset,
-                 UINT(SWP_NOACTIVATE) | UINT(visible ? SWP_SHOWWINDOW : SWP_HIDEWINDOW))
+                 UINT(SWP_NOACTIVATE) | UINT(raise ? 0 : SWP_NOZORDER)
+                    | UINT(visible ? SWP_SHOWWINDOW : SWP_HIDEWINDOW))
     if let content = layer.content {
         if layer.geometry.contentFillsLifted {
             SetWindowPos(content, nil, 0, 0, width + 2 * outset, height + 2 * outset,

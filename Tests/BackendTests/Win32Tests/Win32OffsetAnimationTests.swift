@@ -152,6 +152,29 @@ private func surfaces() -> [D2DSurfaceState] {
     descendants(of: testWindow).filter { className(of: $0) == "SwiftUID2DSurface" }.compactMap(win32D2DSurfaceState)
 }
 
+private final class NestedProbe { var on: Binding<Bool>? }
+
+/// ParityAnimation's withAnimation row as it is: an offset over a scale
+/// over an opacity, so a lifted layer moves with another lifted from inside it.
+private struct Nested: View {
+    let probe: NestedProbe
+    @State var on = false
+    var body: some View {
+        let _ = { probe.on = $on }()
+        Text("Animated").opacity(on ? 0.3 : 1).scaleEffect(on ? 0.8 : 1).offset(x: on ? 30 : 0, y: 0)
+    }
+}
+
+/// Moves of a window that also changed its place among its siblings.
+private var raisingMoves = 0
+private let watchRaisesProc: SUBCLASSPROC = { (hwnd, uMsg, wParam, lParam, _, _) in
+    if uMsg == UINT(WM_WINDOWPOSCHANGING), let pos = UnsafePointer<WINDOWPOS>(bitPattern: Int(lParam)),
+       pos.pointee.flags & UINT(SWP_NOMOVE) == 0, pos.pointee.flags & UINT(SWP_NOZORDER) == 0 {
+        raisingMoves += 1
+    }
+    return DefSubclassProc(hwnd, uMsg, wParam, lParam)
+}
+
 // `.offset` on Win32 animates a change made under an animation: the lifted
 // window moves from the old offset to the new one; the slot stays put.
 final class Win32OffsetAnimationTests: XCTestCase {
@@ -308,6 +331,31 @@ final class Win32OffsetAnimationTests: XCTestCase {
         let state = try XCTUnwrap(surfaces().first)
         XCTAssertEqual(state.target.angle, 30)
         XCTAssertEqual(state.target.opacity, 0.5, accuracy: 0.001)
+    }
+
+    /// An animated offset moves its lifted window without raising it over
+    /// a layer lifted from inside it (the scaled, faded content): for a
+    /// moment that covers the content, and a frame shows without it.
+    func testAnAnimatedOffsetStaysBelowTheLayerLiftedFromInsideIt() throws {
+        let probe = NestedProbe()
+        _ = try XCTUnwrap(winRenderView(Nested(probe: probe), in: testContext()))
+        let binding = try XCTUnwrap(probe.on)
+        withAnimation(.linear(duration: 0.3)) { binding.wrappedValue = true }
+        pump()
+        let lifted = descendants(of: testWindow).filter { className(of: $0) == "SwiftUILifted" }
+        XCTAssertEqual(lifted.count, 2, "the offset's layer and the scale's")
+        let outer = try XCTUnwrap(lifted.first { win32LiftedLayer(lifted: $0)?.geometry.outset == 0
+            && win32LiftedLayer(lifted: $0).flatMap { $0.content }.map(className(of:)) == "SwiftUILiftPlaceholder" })
+        let inner = try XCTUnwrap(lifted.first { $0 != outer })
+        raisingMoves = 0
+        SetWindowSubclass(outer, watchRaisesProc, 0x5741, 0)
+        defer { RemoveWindowSubclass(outer, watchRaisesProc, 0x5741) }
+        pump(timeoutMs: 400)
+        XCTAssertEqual(raisingMoves, 0, "the animation moves it in place")
+        var above = GetWindow(outer, UINT(GW_HWNDPREV))
+        var innerIsAbove = false
+        while let w = above { if w == inner { innerIsAbove = true }; above = GetWindow(w, UINT(GW_HWNDPREV)) }
+        XCTAssertTrue(innerIsAbove, "the content's layer stays on top")
     }
 
     func testWithoutAnAnimationItJumps() throws {
