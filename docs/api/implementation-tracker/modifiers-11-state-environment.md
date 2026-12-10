@@ -31,7 +31,7 @@ Summary: 34 total, 11 implemented, 0 partial, 23 missing.
 | `accessibility` | Both | - | Deprecated | Missing | `-` | iOS 14 |
 | `actionSheet` | Both | - | Deprecated | Missing | `-` | iOS 15 |
 | `alert` | Both | iOS, macOS 10.15, watchOS 6, tvOS 13, visionOS 1 | Current | Implemented | `Sources/SwiftOpenUI/Modifiers/AlertModifier.swift` | Batch B: title + isPresented + actions/message + error families via simplified AlertButton[] + String API. GTK: modal dialog; Win32: MessageBoxW; Web: modal overlay. |
-| `animation` | Both | iOS 15 / macOS 12 / watchOS 8 / tvOS 15 / visionOS 1 | Current | Implemented | `Sources/SwiftOpenUI/Modifiers/AnimationModifier.swift` | Preferred \| GTK4: CSS transitions + descriptors; Win32: .offset, and .opacity/.scaleEffect on content drawn with Direct2D, animating from the value they had in the last pass (an opacity nested inside a scale jumps); Web: CSS transition with two-phase rebuild; Android: JSON node |
+| `animation` | Both | iOS 15 / macOS 12 / watchOS 8 / tvOS 15 / visionOS 1 | Current | Implemented | `Sources/SwiftOpenUI/Modifiers/AnimationModifier.swift` | Preferred \| GTK4: CSS transitions + descriptors; Win32: .offset, and .opacity/.scaleEffect on content drawn with Direct2D, animating from the value they had in the last pass, a stack of them animating as one; Web: CSS transition with two-phase rebuild; Android: JSON node |
 | `autocapitalization` | Both | - | Deprecated | Missing | `-` | iOS 15 |
 | `background` | Both | iOS 15 / macOS 12 / watchOS 8 / tvOS 15 / visionOS 1 | Current | Implemented | `Sources/SwiftOpenUI/Modifiers/ShapeStyles.swift` | Modern API \| Color and arbitrary view overloads |
 | `colorScheme` | Both | - | Deprecated | Missing | `-` | iOS 15 |
