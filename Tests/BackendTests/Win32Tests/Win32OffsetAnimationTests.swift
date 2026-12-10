@@ -277,7 +277,7 @@ final class Win32OffsetAnimationTests: XCTestCase {
         let turning = try XCTUnwrap(surfaces().first { $0.target.angle != 0 })
         XCTAssertEqual(turning.start.angle, 0, "from the last angle")
         XCTAssertEqual(turning.target.angle, 90)
-        XCTAssertEqual(turning.current.angle, 0, "not turned before it starts")
+        XCTAssertLessThan(turning.current.angle, 90, "not turned all the way yet")
         let blurring = try XCTUnwrap(surfaces().first { $0.target.blur != 0 })
         XCTAssertEqual(blurring.start.blur, 0)
         XCTAssertEqual(blurring.target.blur, 4)
@@ -356,6 +356,31 @@ final class Win32OffsetAnimationTests: XCTestCase {
         var innerIsAbove = false
         while let w = above { if w == inner { innerIsAbove = true }; above = GetWindow(w, UINT(GW_HWNDPREV)) }
         XCTAssertTrue(innerIsAbove, "the content's layer stays on top")
+    }
+
+    /// A fade and scale start with the offset beside them in one
+    /// withAnimation, at the rebuild, not at their first paint after it:
+    /// the hidden test window never paints, and they still run.
+    func testAFadeStartsWithTheOffsetBesideIt() throws {
+        let probe = NestedProbe()
+        _ = try XCTUnwrap(winRenderView(Nested(probe: probe), in: testContext()))
+        let binding = try XCTUnwrap(probe.on)
+        withAnimation(.linear(duration: 0.4)) { binding.wrappedValue = true }
+        pump(timeoutMs: 150)
+        let surface = try XCTUnwrap(descendants(of: testWindow).first { className(of: $0) == "SwiftUID2DSurface" })
+        let state = try XCTUnwrap(win32D2DSurfaceState(surface))
+        XCTAssertNotEqual(state.animationStartTime, 0, "the clock started without a paint")
+        XCTAssertLessThan(state.current.opacity, 0.95, "fading already")
+        XCTAssertGreaterThan(state.current.opacity, 0.3, "not there yet")
+        XCTAssertLessThan(state.current.scale, 0.99, "and shrinking")
+        let placeholder = try XCTUnwrap(descendants(of: testWindow).first {
+            className(of: $0) == "SwiftUILiftPlaceholder" && win32LiftedLayer(placeholder: $0)?.geometry.outset == 0
+                && win32LiftedLayer(placeholder: $0).flatMap { $0.content }.map(className(of:)) == "SwiftUILiftPlaceholder" })
+        let dx = try XCTUnwrap(win32LiftedLayer(placeholder: placeholder)).geometry.dx
+        XCTAssertGreaterThan(dx, 3, "moving")
+        XCTAssertLessThan(dx, 27)
+        pump(timeoutMs: 400)
+        XCTAssertEqual(state.current.opacity, 0.3, accuracy: 0.001, "arrived")
     }
 
     func testWithoutAnAnimationItJumps() throws {
