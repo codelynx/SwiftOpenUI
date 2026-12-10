@@ -1,6 +1,6 @@
 # Win32: effects on native controls
 
-Status: phases 0, 1 and 2 done; phase 3 done for blur (2026-12-10); scale and rotation of native controls next. Owner: Win32 backend.
+Status: phases 0, 1 and 2 done; phase 3 done for blur (2026-12-10); scale and rotation of native controls spiked, go (see "Transform spike results"). Owner: Win32 backend.
 
 Phase 2 as built, for shadows: the content draws from a lifted layer at its own size, and the shadow from a halo. The halo is a per-pixel alpha window (`UpdateLayeredWindow`) just below the lifted window (`Win32LiftHalo`). A spike confirmed three things:
 - per-pixel alpha works on child windows;
@@ -202,6 +202,49 @@ How the open points came out:
   field works and the blurred text follows it.
 - **Idle cost:** a focused blurred field costs about one timer tick of
   CPU in 3 s.
+
+## Transform spike results
+
+The question: when a native control is drawn scaled or rotated, how do
+clicks on the drawing reach the real control? Forwarding synthetic mouse
+messages breaks capture. A Button captures the mouse on button-down, so
+the real release then reaches it with unmapped coordinates.
+
+**Approach tried:** move the real control under the cursor instead. The
+control is invisible (alpha 1), so it can be repositioned freely. Then:
+- the halo covers the drawing;
+- on its `WM_NCHITTEST` it maps the cursor through the inverse
+  transform to a point in the control;
+- it moves the control's lifted window so that point sits under the
+  cursor, and returns `HTTRANSPARENT`;
+- the next hit test (the press itself) finds the real control at the
+  right local position, so capture, hover and caret placement are all
+  native;
+- outside the drawing the control's own hit test returns
+  `HTTRANSPARENT`, and while it has capture it doesn't move.
+
+Results, with real `SendInput` clicks on a visible window. The spike
+isn't committed.
+
+| Case | Result |
+|---|---|
+| Button drawn at scale 2: clicks near two opposite corners of the drawing | 1 click each |
+| Button rotated 30°, and at scale 0.6 rotated 45° | 1 click each, both corners |
+| A click on the control's own slot, outside the drawing | no click, correctly |
+| Edit drawn at scale 2: a click on a character in the drawing | focuses the Edit; the caret lands at the character under the cursor |
+| Cost of moving the lifted window | 0.06–0.36 ms per move |
+
+**Decision: go.** Scale and rotation of native controls:
+- draw the `WM_PRINT` snapshot transformed into the halo (from the
+  phase 3 blur pipeline);
+- the halo's hit test moves the real control under the cursor.
+
+Known limits:
+- IME candidate windows, tooltips and the accessibility tree see the
+  real control at its moved, untransformed place.
+- The halo has to cover the transformed bounds: the bounding box of the
+  rotated rectangle, as `.rotationEffect` already lifts.
+- The caret isn't drawn, as with blur.
 
 ## Risks to check in phase 0 (as proposed)
 
