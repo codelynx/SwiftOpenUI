@@ -40,6 +40,21 @@ private struct Fields: View {
     }
 }
 
+/// A field (optional) above a TextEditor.
+private struct FieldAboveEditor: View {
+    let probe: Probe
+    @State var showFirst = false
+    @State var field = "aa"
+    @State var notes = "one\ntwo\nthree"
+    var body: some View {
+        let _ = { probe.showFirst = $showFirst }()
+        VStack {
+            if showFirst { TextField("A", text: $field) }
+            TextEditor(text: $notes)
+        }
+    }
+}
+
 private struct Reordered: View {
     let probe: Probe
     @State var order = [1, 2, 3]
@@ -234,6 +249,24 @@ final class GTK4FocusByIdentityTests: XCTestCase {
             XCTAssertEqual(entries(in: root).count, 2)
             XCTAssertNil(focusedText(in: root))
             XCTAssertNil(gdk_clipboard_get_content(primary))
+        }
+    }
+
+    /// #351 for a TextEditor: its GtkTextBuffer owns PRIMARY and releases it
+    /// the same way when the text view goes. The rebuild keeps the focus,
+    /// the selection and PRIMARY.
+    func testRebuildKeepsTheFocusedEditorsPrimarySelection() throws {
+        let probe = Probe()
+        try withWindow(FieldAboveEditor(probe: probe)) { root in
+            let primary = try ownPrimaryInEditor(in: root, select: (4, 7))
+            let watch = PrimaryWatch(primary)
+            set(probe.showFirst, true)
+            XCTAssertEqual(entries(in: root).count, 1, "the rebuild didn't run")
+            let editor = try XCTUnwrap(textView(in: root))
+            XCTAssertEqual(focus(of: root), editor)
+            XCTAssertEqual(editorSelection(of: editor), [4, 7])
+            XCTAssertFalse(watch.released, "the rebuild released PRIMARY")
+            XCTAssertEqual(primaryText(primary), "two")
         }
     }
 
@@ -498,9 +531,73 @@ private func ownPrimary(_ value: String, in root: Widget, select range: (gint, g
     return primary
 }
 
-/// The text PRIMARY offers, when this app owns it.
+/// Focus the editor and select `range` (character offsets) so that its
+/// buffer owns PRIMARY, as a mouse or Shift+arrow selection does.
+private func ownPrimaryInEditor(in root: Widget, select range: (gint, gint)) throws -> OpaquePointer {
+    let window = UnsafeMutableRawPointer(try XCTUnwrap(gtk_widget_get_root(root)))
+        .assumingMemoryBound(to: GtkWindow.self)
+    let end = Date().addingTimeInterval(3)
+    while gtk_window_is_active(window) == 0, Date() < end { spin(0.02) }
+    guard gtk_window_is_active(window) != 0 else {
+        throw XCTSkip("the window never became active")
+    }
+    let editor = try XCTUnwrap(textView(in: root))
+    gtk_widget_grab_focus(editor)
+    // Another non-empty selection first: an empty one would release PRIMARY.
+    selectInEditor(editor, (0, 1))
+    selectInEditor(editor, range)
+    spin()
+    XCTAssertEqual(focus(of: root), editor)
+    XCTAssertEqual(editorSelection(of: editor), [Int(range.0), Int(range.1)])
+    let primary = try XCTUnwrap(gtk_widget_get_primary_clipboard(editor))
+    guard gdk_clipboard_is_local(primary) != 0 else {
+        throw XCTSkip("the editor didn't claim PRIMARY")
+    }
+    return primary
+}
+
+private func textView(in root: Widget) -> Widget? { all("GtkTextView", in: root).first }
+
+private func editorBuffer(_ editor: Widget) -> UnsafeMutablePointer<GtkTextBuffer> {
+    gtk_text_view_get_buffer(UnsafeMutableRawPointer(editor).assumingMemoryBound(to: GtkTextView.self))!
+}
+
+private func selectInEditor(_ editor: Widget, _ range: (gint, gint)) {
+    let buffer = editorBuffer(editor)
+    var start = GtkTextIter(), end = GtkTextIter()
+    gtk_text_buffer_get_iter_at_offset(buffer, &start, range.0)
+    gtk_text_buffer_get_iter_at_offset(buffer, &end, range.1)
+    gtk_text_buffer_select_range(buffer, &start, &end)
+}
+
+/// The editor's selection as character offsets, or its caret twice.
+private func editorSelection(of editor: Widget) -> [Int] {
+    let buffer = editorBuffer(editor)
+    var start = GtkTextIter(), end = GtkTextIter()
+    if gtk_text_buffer_get_selection_bounds(buffer, &start, &end) == 0 {
+        gtk_text_buffer_get_iter_at_mark(buffer, &start, gtk_text_buffer_get_insert(buffer))
+        let caret = Int(gtk_text_iter_get_offset(&start))
+        return [caret, caret]
+    }
+    return [Int(gtk_text_iter_get_offset(&start)), Int(gtk_text_iter_get_offset(&end))]
+}
+
+/// The text PRIMARY offers, when this app owns it. A text buffer's content
+/// offers the buffer itself: then its selected text.
 private func primaryText(_ primary: OpaquePointer) -> String? {
     guard let content = gdk_clipboard_get_content(primary) else { return nil }
+    var bufferValue = GValue()
+    g_value_init(&bufferValue, gtk_text_buffer_get_type())
+    defer { g_value_unset(&bufferValue) }
+    if gdk_content_provider_get_value(content, &bufferValue, nil) != 0,
+       let object = g_value_get_object(&bufferValue) {
+        let buffer = UnsafeMutableRawPointer(object).assumingMemoryBound(to: GtkTextBuffer.self)
+        var start = GtkTextIter(), end = GtkTextIter()
+        guard gtk_text_buffer_get_selection_bounds(buffer, &start, &end) != 0,
+              let chars = gtk_text_buffer_get_text(buffer, &start, &end, 0) else { return nil }
+        defer { g_free(chars) }
+        return String(cString: chars)
+    }
     var value = GValue()
     g_value_init(&value, g_type_from_name("gchararray"))
     defer { g_value_unset(&value) }
