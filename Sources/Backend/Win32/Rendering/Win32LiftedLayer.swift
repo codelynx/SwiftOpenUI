@@ -25,6 +25,10 @@ struct Win32LiftGeometry: Equatable {
     /// The content fills the whole lifted window (it draws its own outset,
     /// as a blur does), rather than sitting over the slot inside it.
     var contentFillsLifted = false
+    /// The outset is a halo (a shadow's) that the views beneath show
+    /// through: the lifted window's region leaves out their windows there,
+    /// as a child window can't be see-through.
+    var outsetYieldsToNeighbors = false
 }
 
 final class Win32LiftedLayer {
@@ -35,6 +39,8 @@ final class Win32LiftedLayer {
     var geometry: Win32LiftGeometry
     /// A running move from one offset to `geometry`'s.
     fileprivate var animation: LiftAnimation?
+    /// A region update is posted and not yet done.
+    fileprivate var regionPending = false
 
     init(placeholder: HWND, lifted: HWND, geometry: Win32LiftGeometry) {
         self.placeholder = placeholder
@@ -203,6 +209,11 @@ func win32SyncLiftedLayer(_ layer: Win32LiftedLayer) {
         }
     }
     clipSiblingsBelow(layer.lifted)
+    if layer.geometry.outsetYieldsToNeighbors, !layer.regionPending {
+        // After the layout running now has placed the neighbors.
+        layer.regionPending = true
+        PostMessageW(layer.lifted, liftRegionMessage, 0, 0)
+    }
 
     // Follow every ancestor below the root; the root moving moves the
     // lifted window with it.
@@ -211,6 +222,50 @@ func win32SyncLiftedLayer(_ layer: Win32LiftedLayer) {
         SetWindowSubclass(a, liftAncestorProc, liftAncestorSubclassID, 0)
         ancestor = GetParent(a)
     }
+}
+
+private let liftRegionMessage = UINT(WM_APP + 0x4C1)
+
+/// Sets the lifted window's region to its slot plus the parts of its outset
+/// that no view beneath it covers: those views' windows (the leaves under
+/// the lift root, outside lifted layers) show through the halo.
+func win32UpdateLiftedRegion(_ layer: Win32LiftedLayer) {
+    layer.regionPending = false
+    guard IsWindow(layer.lifted) else { return }
+    let root = win32LiftRoot(for: layer.placeholder)
+    var bounds = RECT()
+    GetWindowRect(layer.lifted, &bounds)
+    let width = bounds.right - bounds.left, height = bounds.bottom - bounds.top
+    guard width > 0, height > 0, let region = CreateRectRgn(0, 0, width, height) else { return }
+
+    func subtractLeaves(under hwnd: HWND) {
+        var child = GetWindow(hwnd, UINT(GW_CHILD))
+        while let c = child {
+            defer { child = GetWindow(c, UINT(GW_HWNDNEXT)) }
+            guard c != layer.placeholder, className(of: c) != "SwiftUILifted",
+                  win32_GetWindowLongPtrW(c, GWL_STYLE) & LONG_PTR(WS_VISIBLE) != 0 else { continue }
+            if GetWindow(c, UINT(GW_CHILD)) != nil {
+                subtractLeaves(under: c)
+                continue
+            }
+            var r = RECT()
+            GetWindowRect(c, &r)
+            guard r.right > bounds.left, r.left < bounds.right, r.bottom > bounds.top, r.top < bounds.bottom,
+                  let leaf = CreateRectRgn(r.left - bounds.left, r.top - bounds.top,
+                                           r.right - bounds.left, r.bottom - bounds.top) else { continue }
+            CombineRgn(region, region, leaf, RGN_DIFF)
+            DeleteObject(leaf)
+        }
+    }
+    subtractLeaves(under: root)
+
+    // The slot itself always draws: the content is there.
+    let outset = px(layer.geometry.outset, for: layer.lifted)
+    if let slot = CreateRectRgn(outset, outset, width - outset, height - outset) {
+        CombineRgn(region, region, slot, RGN_OR)
+        DeleteObject(slot)
+    }
+    SetWindowRgn(layer.lifted, region, true)  // the system owns the region now
 }
 
 /// Whether a WM_NCHITTEST point (screen coordinates in `lParam`) is over
@@ -334,6 +389,9 @@ private let liftedWndProc: WNDPROC = { (hwnd, uMsg, wParam, lParam) in
         return GetParent(layer.placeholder)
     }
     switch uMsg {
+    case liftRegionMessage:
+        if let hwnd, let layer = win32LiftedLayer(lifted: hwnd) { win32UpdateLiftedRegion(layer) }
+        return 0
     case UINT(WM_TIMER) where wParam == WPARAM(liftAnimationTimerID):
         if let hwnd, let layer = win32LiftedLayer(lifted: hwnd) { tickLiftAnimation(layer) }
         return 0

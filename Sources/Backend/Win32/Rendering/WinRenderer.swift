@@ -8916,7 +8916,7 @@ private let shadowInfoPropName: UnsafePointer<WCHAR> = {
 }()
 
 /// Shadow metadata stored on the container HWND.
-private class ShadowInfo {
+class ShadowInfo {
     let colorR: Float
     let colorG: Float
     let colorB: Float
@@ -8933,9 +8933,51 @@ private class ShadowInfo {
         self.colorG = Float(color.green)
         self.colorB = Float(color.blue)
         self.colorA = Float(color.alpha)
-        self.radius = Int32(max(1, radius))
+        self.radius = Int32(max(0, radius.rounded()))
         self.offsetX = Int32(x)
         self.offsetY = Int32(y)
+    }
+}
+
+/// Paints a shadow container: the background behind the slot, and the
+/// content's rectangle, moved by the offset, in the shadow's color blurred
+/// with a Gaussian of sigma = radius, as SwiftUI's soft shadow is. The
+/// content, a child window, covers the middle.
+func win32PaintShadow(_ hdc: HDC, size: (width: Int, height: Int), info: ShadowInfo?,
+                              background bg: (r: Float, g: Float, b: Float)) {
+    let (width, height) = size
+    guard width > 0, height > 0 else { return }
+    func pixel(_ r: Float, _ g: Float, _ b: Float) -> UInt32 {
+        func byte(_ v: Float) -> UInt32 { UInt32(max(0, min(255, (v * 255).rounded()))) }
+        return 0xFF00_0000 | byte(r) << 16 | byte(g) << 8 | byte(b)
+    }
+    var pixels = [UInt32](repeating: pixel(bg.r, bg.g, bg.b), count: width * height)
+    if let info {
+        // The shadow's color over the background, where the content would be.
+        let a = info.colorA
+        let shade = pixel(info.colorR * a + bg.r * (1 - a), info.colorG * a + bg.g * (1 - a),
+                          info.colorB * a + bg.b * (1 - a))
+        let left = max(0, Int(info.inset + info.offsetX)), right = min(width, width - Int(info.inset) + Int(info.offsetX))
+        let top = max(0, Int(info.inset + info.offsetY)), bottom = min(height, height - Int(info.inset) + Int(info.offsetY))
+        if left < right, top < bottom {
+            for y in top..<bottom {
+                for x in left..<right { pixels[y * width + x] = shade }
+            }
+        }
+        pixels.withUnsafeMutableBufferPointer {
+            win32GaussianBlur($0, width: width, height: height, sigma: Float(info.radius))
+        }
+    }
+    var bmi = BITMAPINFO()
+    bmi.bmiHeader.biSize = DWORD(MemoryLayout<BITMAPINFOHEADER>.size)
+    bmi.bmiHeader.biWidth = LONG(width)
+    bmi.bmiHeader.biHeight = -LONG(height)  // top-down rows
+    bmi.bmiHeader.biPlanes = 1
+    bmi.bmiHeader.biBitCount = 32
+    bmi.bmiHeader.biCompression = DWORD(BI_RGB)
+    pixels.withUnsafeBufferPointer {
+        _ = SetDIBitsToDevice(hdc, 0, 0, DWORD(width), DWORD(height), 0, 0, 0, UINT(height),
+                              $0.baseAddress, &bmi, UINT(DIB_RGB_COLORS))
     }
 }
 
@@ -8969,38 +9011,15 @@ private let shadowContainerProc: SUBCLASSPROC = { (hwnd, uMsg, wParam, lParam, u
         return 1  // WM_PAINT fills everything the content doesn't cover.
 
     case UINT(WM_PAINT):
-        // Shadow is drawn via GDI with alpha-blended color approximation:
-        // nested rects with decreasing opacity, blended over the background
-        // behind the slot.
         var ps = PAINTSTRUCT()
         let hdc = BeginPaint(hwnd, &ps)
         var clientRect = RECT()
         GetClientRect(hwnd, &clientRect)
         let behind = GetParent(hwnd).flatMap { win32LiftedLayer(lifted: $0)?.placeholder } ?? hwnd
         let bg = inheritedBackgroundColor(for: behind)
-        let bgBrush = CreateSolidBrush(win32_RGB(UInt8(bg.r * 255), UInt8(bg.g * 255), UInt8(bg.b * 255)))
-        FillRect(hdc, &clientRect, bgBrush)
-        DeleteObject(bgBrush)
-
-        if let info {
-            let layers = max(1, info.radius)
-            // From outermost (lightest) to innermost (darkest).
-            for i in (0..<layers).reversed() {
-                let fraction = Float(layers - i) / Float(layers)
-                let layerAlpha = info.colorA * fraction * 0.5
-                let r = UInt8(max(0, min(255, (info.colorR * layerAlpha + bg.r * (1 - layerAlpha)) * 255)))
-                let g = UInt8(max(0, min(255, (info.colorG * layerAlpha + bg.g * (1 - layerAlpha)) * 255)))
-                let b = UInt8(max(0, min(255, (info.colorB * layerAlpha + bg.b * (1 - layerAlpha)) * 255)))
-                var shadowRect = RECT(
-                    left: info.inset + info.offsetX - i,
-                    top: info.inset + info.offsetY - i,
-                    right: clientRect.right - info.inset + info.offsetX + i,
-                    bottom: clientRect.bottom - info.inset + info.offsetY + i
-                )
-                let shadowBrush = CreateSolidBrush(win32_RGB(r, g, b))
-                FillRect(hdc, &shadowRect, shadowBrush)
-                DeleteObject(shadowBrush)
-            }
+        if let hdc {
+            win32PaintShadow(hdc, size: (Int(clientRect.right), Int(clientRect.bottom)), info: info,
+                             background: (bg.r, bg.g, bg.b))
         }
         EndPaint(hwnd, &ps)
         return 0
@@ -9030,10 +9049,11 @@ extension ShadowView: WinRenderable {
         // The slot keeps the content's size; the shadow draws from a lifted
         // layer larger by the shadow's reach on every side, so layout and
         // the siblings don't move (docs/proposals/win32-visual-overflow.md,
-        // phase 4). The reach: the offset plus the radius's spread.
-        let reach = Double(radius) + max(abs(Double(x)), abs(Double(y)))
+        // phase 4). The reach: the offset plus the blur's spread, 3 sigma.
+        let reach = 3 * Double(radius) + max(abs(Double(x)), abs(Double(y)))
         return win32CreateLiftedLayer(
-            in: context, geometry: Win32LiftGeometry(outset: reach, contentFillsLifted: true)
+            in: context, geometry: Win32LiftGeometry(outset: reach, contentFillsLifted: true,
+                                                     outsetYieldsToNeighbors: true)
         ) { lifted in
             registerStackClassIfNeeded(hInstance: lifted.hInstance)
             guard let container = CreateWindowExW(
