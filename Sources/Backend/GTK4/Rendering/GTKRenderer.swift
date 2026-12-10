@@ -8088,9 +8088,7 @@ private func gtkRenderStatefulView<V: View>(_ view: V) -> OpaquePointer {
     host.describeBody = {
         gtkDescribeView(view.body)
     }
-    host.holdsState = Mirror(reflecting: view).children.contains {
-        $0.value is AnyStateStorageProvider
-    }
+    host.holdsState = gtkViewHoldsState(view)
 
     installState(view, host: host)
 

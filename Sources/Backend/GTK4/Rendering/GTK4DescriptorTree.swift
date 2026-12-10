@@ -319,6 +319,10 @@ public struct GTK4DescriptorNode: Equatable {
     /// The type of the outermost view described by this node that gets a host
     /// of its own; nil if there is none.
     var hostType: ObjectIdentifier?
+    /// A view described by this node owns `@State` / `@StateObject`. Its
+    /// description is of a fresh copy, with that state's initial values
+    /// (#263).
+    var holdsState = false
     /// Some of what the node shows isn't in its description and isn't in its
     /// children's either (ScrollView's axes, a gesture's callback). A leaf
     /// without a description (an icon) shows only what its widgets show.
@@ -661,6 +665,7 @@ public func gtkDescribeView<V: View>(_ view: V) -> GTK4DescriptorNode {
             node.isComplete = false
             // Not the name, which two types may share.
             node.hostType = ObjectIdentifier(V.self)
+            node.holdsState = node.holdsState || gtkViewHoldsState(view)
         }
         return node
     }
@@ -1006,6 +1011,38 @@ public func gtkCanApplyTextColorHostMutation(plan: GTK4DescriptorPlan) -> Bool {
         }
         return plan.children.allSatisfy(gtkCanApplyTextColorHostMutation)
     }
+}
+
+/// Whether the plan changes nothing inside a view that owns state (#263).
+/// Such a view is described from a fresh copy, with its state's initial
+/// values: a text or canvas updated from it would show those over the live
+/// ones. While the copy describes the same as before, the narrow path
+/// leaves the view's widgets alone. A button there is always planned as an
+/// update (its action can't be compared), but isn't matched to a live
+/// widget (`GTKButtonBox.foreignSlotID`), so with an unchanged title its
+/// update writes nothing.
+func gtkPlanLeavesStatefulViewsAlone(_ plan: GTK4DescriptorPlan,
+                                     insideStatefulView: Bool = false) -> Bool {
+    let inside = insideStatefulView || plan.newDescriptor.holdsState
+    if inside {
+        switch plan.kind {
+        case .create, .replace:
+            return false
+        case .update:
+            guard plan.newDescriptor.kind == .button,
+                  plan.oldDescriptor?.props == plan.newDescriptor.props else { return false }
+        case .reuse:
+            break
+        }
+    }
+    return plan.children.allSatisfy {
+        gtkPlanLeavesStatefulViewsAlone($0, insideStatefulView: inside)
+    }
+}
+
+/// Whether `view` owns `@State` / `@StateObject` storage.
+func gtkViewHoldsState<V: View>(_ view: V) -> Bool {
+    Mirror(reflecting: view).children.contains { $0.value is AnyStateStorageProvider }
 }
 
 private func gtkApplyHookInternal(action: GTK4ExecutorAction,

@@ -996,29 +996,11 @@ public class GTKViewHost: AnyViewHost, DependencyTrackingHost {
         }
     }
 
-    /// A drag is in flight inside this host, and no nested host owns state.
-    /// Describing a nested view builds it fresh, with its initial `@State`,
-    /// so its canvases and text could be overwritten with the wrong values.
-    private func canNarrowDuringDrag() -> Bool {
-        guard hasDragInFlight() else { return false }
-        return !GTKViewHost.containsStatefulHost(below: container)
-    }
-
     /// The host whose container is `widget`, if there is one.
     static func owner(ofContainer widget: UnsafeMutablePointer<GtkWidget>) -> GTKViewHost? {
         let gobject = UnsafeMutableRawPointer(widget).assumingMemoryBound(to: GObject.self)
         guard let raw = g_object_get_data(gobject, "gtk-swift-view-host") else { return nil }
         return Unmanaged<GTKViewHost>.fromOpaque(raw).takeUnretainedValue()
-    }
-
-    private static func containsStatefulHost(below widget: UnsafeMutablePointer<GtkWidget>) -> Bool {
-        var child = gtk_widget_get_first_child(widget)
-        while let c = child {
-            if owner(ofContainer: c)?.holdsState == true { return true }
-            if containsStatefulHost(below: c) { return true }
-            child = gtk_widget_get_next_sibling(c)
-        }
-        return false
     }
 
     /// Run `work` with its @Observable reads tracked; a change to any of them
@@ -1069,7 +1051,18 @@ public class GTKViewHost: AnyViewHost, DependencyTrackingHost {
         // would destroy the dragged widget and cancel the gesture. Then the
         // describe pass runs under observation tracking, and a full rebuild
         // when the drag ends picks up whatever the narrow passes missed.
-        let duringDrag = fromObservation && canNarrowDuringDrag()
+        // A nested view that owns @State is described from a fresh copy, so
+        // the pass applies only if it changes nothing inside one (#263): an
+        // unrelated stateful sibling describes the same every time and
+        // doesn't cancel the drag. These still take the full rebuild during
+        // a drag, and cancel it:
+        // - a change inside a view with its own @State (a value its parent
+        //   passes in, a canvas there, which redraws on every pass), including
+        //   the dragged control's own view when its parent re-describes it;
+        // - anything the narrow path can't apply (a view appearing or going
+        //   away, a leaf without a description such as a Toggle or TextField,
+        //   a modifier other than text, color, padding or slider value).
+        let duringDrag = fromObservation && hasDragInFlight()
         if !forceFull, !fromObservation || duringDrag,
            let describeBody = describeBody,
            let oldRetained = lastRetainedDescriptor,
@@ -1089,7 +1082,8 @@ public class GTKViewHost: AnyViewHost, DependencyTrackingHost {
             )
             let plan = gtkPlanDescriptorTree(old: oldRetained, new: newIdentified)
 
-            if gtkCanApplyTextColorHostMutation(plan: plan) {
+            if gtkCanApplyTextColorHostMutation(plan: plan),
+               !duringDrag || gtkPlanLeavesStatefulViewsAlone(plan) {
                 let action = gtkExecuteDescriptorPlan(
                     old: oldExecutor,
                     plan: plan,

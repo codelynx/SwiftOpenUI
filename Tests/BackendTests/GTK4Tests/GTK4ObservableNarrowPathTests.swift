@@ -191,6 +191,61 @@ final class GTK4ObservableNarrowPathTests: XCTestCase {
         spin()
         XCTAssertTrue(labels(in: root).contains("5 local 2"), "\(labels(in: root))")
     }
+
+    /// #263: an unrelated sibling with its own @State doesn't cancel the drag.
+    /// Its fresh described copy is the same on every pass, so the narrow path
+    /// changes nothing in it, and its live state stays.
+    func testStatefulSiblingDoesNotCancelTheDrag() throws {
+        let model = Model()
+        let root = try render(SiblingDragView(model: model))
+        defer { g_object_unref(gpointer(root)) }
+        let counter = try XCTUnwrap(find("GtkButton", in: root))
+        for _ in 1...3 { click(counter); spin() }
+        XCTAssertEqual(buttonLabels(in: root), ["clicks: 3"])
+
+        let gesture = try XCTUnwrap(dragGesture(in: root))
+        let area = try XCTUnwrap(find("GtkDrawingArea", in: root))
+        // Held, so a recreated widget can't reuse its address.
+        g_object_ref(gpointer(area))
+        defer { g_object_unref(gpointer(area)) }
+
+        emit("begin", on: gesture)
+        for n in 1...4 {
+            emit("drag-update", on: gesture, Double(n), 0)
+            spin()
+            XCTAssertEqual(model.count, n, "drag-update \(n) did not reach onChanged")
+            XCTAssertEqual(find("GtkDrawingArea", in: root), area, "widget replaced at update \(n)")
+            XCTAssertEqual(dragGesture(in: root), gesture, "gesture replaced at update \(n)")
+            XCTAssertEqual(labels(in: root).first, "\(n)", "text stale at update \(n)")
+            XCTAssertEqual(buttonLabels(in: root), ["clicks: 3"], "sibling's state lost at update \(n)")
+        }
+        emit("end", on: gesture)
+        spin()
+        XCTAssertNotEqual(find("GtkDrawingArea", in: root), area, "no full rebuild after the drag")
+        XCTAssertEqual(labels(in: root).first, "4")
+        XCTAssertEqual(buttonLabels(in: root), ["clicks: 3"], "sibling's state lost after the drag")
+    }
+
+    /// A stateful sibling whose described content changes with the drag (a
+    /// value its parent passes in) still cancels it: a narrow pass would
+    /// write its fresh copy's state over the live one.
+    func testStatefulSiblingShowingTheModelStillRebuilds() throws {
+        let model = Model()
+        let root = try render(SiblingDragView(model: model, siblingShowsModel: true))
+        defer { g_object_unref(gpointer(root)) }
+        let counter = try XCTUnwrap(find("GtkButton", in: root))
+        click(counter)
+        spin()
+        let gesture = try XCTUnwrap(dragGesture(in: root))
+        let area = try XCTUnwrap(find("GtkDrawingArea", in: root))
+        g_object_ref(gpointer(area))
+        defer { g_object_unref(gpointer(area)) }
+        emit("begin", on: gesture)
+        emit("drag-update", on: gesture, 2, 0)
+        spin()
+        XCTAssertNotEqual(find("GtkDrawingArea", in: root), area, "took the narrow path")
+        XCTAssertTrue(labels(in: root).contains("model 2 clicks 1"), "\(labels(in: root))")
+    }
 }
 
 // MARK: - Fixtures
@@ -198,6 +253,41 @@ final class GTK4ObservableNarrowPathTests: XCTestCase {
 @Observable private final class Model {
     var count = 0
     var showExtra = false
+}
+
+/// #263's shape: a dragged canvas, and a sibling that owns @State.
+private struct SiblingDragView: View {
+    let model: Model
+    var siblingShowsModel = false
+    var body: some View {
+        VStack {
+            Text("\(model.count)")
+            Canvas(width: 40, height: 40) { [n = model.count] _, _, _ in _ = n }
+                .onDrag(minimumDistance: 0, onChanged: { model.count = Int($0.translation.width) })
+            if siblingShowsModel {
+                CounterShowingModel(count: model.count)
+            } else {
+                Counter()
+            }
+        }
+    }
+}
+
+private struct Counter: View {
+    @SwiftOpenUI.State var clicks = 0
+    var body: some View { Button("clicks: \(clicks)") { clicks += 1 } }
+}
+
+/// Shows a value its parent passes in, next to its own @State.
+private struct CounterShowingModel: View {
+    @SwiftOpenUI.State var clicks = 0
+    let count: Int
+    var body: some View {
+        VStack {
+            Button("+") { clicks += 1 }
+            Text("model \(count) clicks \(clicks)")
+        }
+    }
 }
 
 private struct ButtonView: View {
@@ -254,6 +344,16 @@ private struct NestedChild: View {
 // MARK: - Helpers
 
 private typealias Widget = UnsafeMutablePointer<GtkWidget>
+
+/// Emit the button's "clicked" signal now.
+private func click(_ button: Widget) {
+    let type = gtk_button_get_type()
+    var value = GValue()
+    g_value_init(&value, type)
+    g_value_set_object(&value, gpointer(button))
+    g_signal_emitv(&value, g_signal_lookup("clicked", type), 0, nil)
+    g_value_unset(&value)
+}
 
 private func render<V: View>(_ view: V) throws -> Widget {
     guard gtk_is_initialized() != 0 else {
