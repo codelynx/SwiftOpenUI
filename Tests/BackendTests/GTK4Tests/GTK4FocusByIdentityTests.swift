@@ -208,6 +208,35 @@ final class GTK4FocusByIdentityTests: XCTestCase {
         }
     }
 
+    /// #351: the rebuild doesn't release PRIMARY while the focused field owns
+    /// it. On X11 a release and the restored field's claim in the same server
+    /// millisecond collapse the restored selection to its start ([0, 0]).
+    func testRebuildKeepsTheFocusedFieldsPrimarySelection() throws {
+        let probe = Probe()
+        try withWindow(Fields(probe: probe, showFirst: false)) { root in
+            let primary = try ownPrimary("bee", in: root, select: (0, 3))
+            let watch = PrimaryWatch(primary)
+            set(probe.showFirst, true)
+            XCTAssertEqual(entries(in: root).count, 3)
+            XCTAssertEqual(focusedText(in: root), "bee")
+            XCTAssertEqual(selection(of: try field("bee", in: root)), [0, 3])
+            XCTAssertFalse(watch.released, "the rebuild released PRIMARY")
+            XCTAssertEqual(primaryText(primary), "bee")
+        }
+    }
+
+    /// The focused field gone: PRIMARY is released, as removing it would.
+    func testRemovingTheFocusedFieldReleasesPrimary() throws {
+        let probe = Probe()
+        try withWindow(Fields(probe: probe, showFirst: true)) { root in
+            let primary = try ownPrimary("bee", in: root, select: (1, 3))
+            set(probe.showB, false)
+            XCTAssertEqual(entries(in: root).count, 2)
+            XCTAssertNil(focusedText(in: root))
+            XCTAssertNil(gdk_clipboard_get_content(primary))
+        }
+    }
+
     /// A field in a stateful child keeps the focus when the parent inserts
     /// an input above it.
     func testFieldInStatefulChildKeepsFocus() throws {
@@ -432,6 +461,66 @@ private func focus(_ value: String, in root: Widget, select range: (gint, gint))
     spin()
     XCTAssertEqual(focusedText(in: root), value)
     XCTAssertEqual(selection(of: entry), [Int(range.0), Int(range.1)])
+}
+
+/// Focus the field and select `range` so that it owns PRIMARY, as a mouse
+/// or Shift+arrow selection does: GtkText claims it on a selection change
+/// while it has the focus, which needs its window active.
+private func ownPrimary(_ value: String, in root: Widget, select range: (gint, gint)) throws -> OpaquePointer {
+    let window = UnsafeMutableRawPointer(try XCTUnwrap(gtk_widget_get_root(root)))
+        .assumingMemoryBound(to: GtkWindow.self)
+    let end = Date().addingTimeInterval(3)
+    while gtk_window_is_active(window) == 0, Date() < end { spin(0.02) }
+    guard gtk_window_is_active(window) != 0 else {
+        throw XCTSkip("the window never became active")
+    }
+    try focus(value, in: root, select: range)
+    let text = try XCTUnwrap(focus(of: root))
+    // Another non-empty selection first: an empty one would release PRIMARY,
+    // and a claim right after a release is what #351 is about.
+    let whole = (gint(0), gint(value.count))
+    let other = range == whole ? (gint(0), gint(1)) : whole
+    gtk_editable_select_region(OpaquePointer(text), other.0, other.1)
+    gtk_editable_select_region(OpaquePointer(text), range.0, range.1)
+    spin()
+    let primary = try XCTUnwrap(gtk_widget_get_primary_clipboard(text))
+    guard gdk_clipboard_is_local(primary) != 0 else {
+        throw XCTSkip("the field didn't claim PRIMARY")
+    }
+    let selected = String(value.dropFirst(Int(range.0)).prefix(Int(range.1 - range.0)))
+    XCTAssertEqual(primaryText(primary), selected)
+    return primary
+}
+
+/// The text PRIMARY offers, when this app owns it.
+private func primaryText(_ primary: OpaquePointer) -> String? {
+    guard let content = gdk_clipboard_get_content(primary) else { return nil }
+    var value = GValue()
+    g_value_init(&value, g_type_from_name("gchararray"))
+    defer { g_value_unset(&value) }
+    guard gdk_content_provider_get_value(content, &value, nil) != 0,
+          let chars = g_value_get_string(&value) else { return nil }
+    return String(cString: chars)
+}
+
+/// Records whether PRIMARY's content is ever released (set to none).
+private final class PrimaryWatch {
+    private let primary: OpaquePointer
+    private var handler: gulong = 0
+    var released = false
+
+    init(_ primary: OpaquePointer) {
+        self.primary = primary
+        handler = g_signal_connect_data(
+            gpointer(primary), "changed",
+            unsafeBitCast({ (clipboard: gpointer?, userData: gpointer?) in
+                let watch = Unmanaged<PrimaryWatch>.fromOpaque(userData!).takeUnretainedValue()
+                if gdk_clipboard_get_content(OpaquePointer(clipboard)) == nil { watch.released = true }
+            } as @convention(c) (gpointer?, gpointer?) -> Void, to: GCallback.self),
+            Unmanaged.passUnretained(self).toOpaque(), nil, GConnectFlags(rawValue: 0))
+    }
+
+    deinit { g_signal_handler_disconnect(gpointer(primary), handler) }
 }
 
 /// The buttons labelled `title`, in tree order.
