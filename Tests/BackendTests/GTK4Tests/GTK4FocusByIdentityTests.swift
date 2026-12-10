@@ -383,6 +383,12 @@ final class GTK4FocusByIdentityTests: XCTestCase {
 private func set<T>(_ binding: Binding<T>?, _ value: T) {
     binding?.wrappedValue = value
     spin()
+    // Under load the rebuild (an idle source) can still be waiting after
+    // the spin: run what's pending, within a bound.
+    let end = Date().addingTimeInterval(5)
+    while g_main_context_pending(nil) != 0, Date() < end {
+        _ = g_main_context_iteration(nil, 0)
+    }
 }
 
 private func typeName(_ w: Widget) -> String {
