@@ -3029,12 +3029,21 @@ extension EnvironmentObservableModifierView: WebRenderable {
 
 extension EnvironmentModifierView: WebRenderable {
     public func webCreateElement() -> JSValue {
-        var env = getCurrentEnvironment()
-        env[keyPath: keyPath] = value
-        setCurrentEnvironment(env)
-        let result = webRenderView(content)
-        return result
+        webWithEnvironment(keyPath, value) { webRenderView(content) }
     }
+}
+
+/// Runs `body` with one environment value changed, then restores the
+/// previous environment, so the change reaches only the modifier's content
+/// and not its siblings (as the other backends do).
+func webWithEnvironment<V, R>(_ keyPath: WritableKeyPath<EnvironmentValues, V>, _ value: V,
+                              _ body: () -> R) -> R {
+    let previous = getCurrentEnvironment()
+    var env = previous
+    env[keyPath: keyPath] = value
+    setCurrentEnvironment(env)
+    defer { setCurrentEnvironment(previous) }
+    return body()
 }
 
 // MARK: - Phase A views
