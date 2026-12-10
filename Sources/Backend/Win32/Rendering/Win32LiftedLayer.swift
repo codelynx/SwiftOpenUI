@@ -22,6 +22,9 @@ struct Win32LiftGeometry: Equatable {
     var dy: Double = 0
     /// Extra room on every side, e.g. for a blur's spread.
     var outset: Double = 0
+    /// The content fills the whole lifted window (it draws its own outset,
+    /// as a blur does), rather than sitting over the slot inside it.
+    var contentFillsLifted = false
 }
 
 final class Win32LiftedLayer {
@@ -147,7 +150,12 @@ func win32SyncLiftedLayer(_ layer: Win32LiftedLayer) {
                  width + 2 * outset, height + 2 * outset,
                  UINT(SWP_NOACTIVATE) | UINT(visible ? SWP_SHOWWINDOW : SWP_HIDEWINDOW))
     if let content = layer.content {
-        SetWindowPos(content, nil, outset, outset, width, height, UINT(SWP_NOZORDER | SWP_NOACTIVATE))
+        if layer.geometry.contentFillsLifted {
+            SetWindowPos(content, nil, 0, 0, width + 2 * outset, height + 2 * outset,
+                         UINT(SWP_NOZORDER | SWP_NOACTIVATE))
+        } else {
+            SetWindowPos(content, nil, outset, outset, width, height, UINT(SWP_NOZORDER | SWP_NOACTIVATE))
+        }
     }
     clipSiblingsBelow(layer.lifted)
 
@@ -158,6 +166,18 @@ func win32SyncLiftedLayer(_ layer: Win32LiftedLayer) {
         SetWindowSubclass(a, liftAncestorProc, liftAncestorSubclassID, 0)
         ancestor = GetParent(a)
     }
+}
+
+/// Whether a WM_NCHITTEST point (screen coordinates in `lParam`) is over
+/// the layer's slot, moved by its offset: outside it is the outset.
+func win32PointIsOverSlot(_ layer: Win32LiftedLayer, lParam: LPARAM) -> Bool {
+    let x = Int32(Int16(truncatingIfNeeded: lParam & 0xFFFF))
+    let y = Int32(Int16(truncatingIfNeeded: (lParam >> 16) & 0xFFFF))
+    var rect = RECT()
+    GetWindowRect(layer.lifted, &rect)
+    let outset = px(layer.geometry.outset, for: layer.lifted)
+    return x >= rect.left + outset && x < rect.right - outset
+        && y >= rect.top + outset && y < rect.bottom - outset
 }
 
 /// Windows paint over a sibling above them unless they have
@@ -269,6 +289,14 @@ private let liftedWndProc: WNDPROC = { (hwnd, uMsg, wParam, lParam) in
         return GetParent(layer.placeholder)
     }
     switch uMsg {
+    case UINT(WM_NCHITTEST):
+        // The outset only draws (a blur's spread): clicks there go to the
+        // views beneath.
+        if let hwnd, let layer = win32LiftedLayer(lifted: hwnd), layer.geometry.outset > 0,
+           !win32PointIsOverSlot(layer, lParam: lParam) {
+            return LRESULT(HTTRANSPARENT)
+        }
+        return DefWindowProcW(hwnd, uMsg, wParam, lParam)
     case UINT(WM_ERASEBKGND):
         // The background behind the slot, over the whole lifted window.
         let hdc = HDC(bitPattern: Int(bitPattern: UInt(wParam)))

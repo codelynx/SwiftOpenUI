@@ -104,7 +104,7 @@ final class Win32BlurTests: XCTestCase {
 
     func testBlurredTextIsABlurringSurfaceAndAControlIsKept() throws {
         let text = try XCTUnwrap(winRenderView(Text("Soft").blur(radius: 4), in: testContext()))
-        XCTAssertEqual(classOf(text), "SwiftUID2DSurface")
+        XCTAssertEqual(classOf(try surface(of: text)), "SwiftUID2DSurface")
         let sharp = try XCTUnwrap(winRenderView(Text("Sharp").blur(radius: 0), in: testContext()))
         XCTAssertEqual(classOf(sharp), "Static", "radius 0 is plain text")
         let plain = try XCTUnwrap(winRenderView(Button("Press") {}, in: testContext()))
@@ -115,17 +115,45 @@ final class Win32BlurTests: XCTestCase {
     func testBlurReachesAFixedFrame() throws {
         let color = try XCTUnwrap(winRenderView(Color.blue.frame(width: 80, height: 30).blur(radius: 4),
                                                 in: testContext()))
-        XCTAssertEqual(classOf(color), "SwiftUID2DSurface")
+        XCTAssertEqual(classOf(try surface(of: color)), "SwiftUID2DSurface")
         var r = RECT()
         GetWindowRect(color, &r)
-        XCTAssertEqual(r.right - r.left, px(80, for: testWindow), "the frame's size")
+        XCTAssertEqual(r.right - r.left, px(80, for: testWindow), "the slot is the frame's size")
         XCTAssertEqual(r.bottom - r.top, px(30, for: testWindow))
         let text = try XCTUnwrap(winRenderView(Text("Soft").frame(width: 120, height: 40).blur(radius: 2),
                                                in: testContext()))
-        XCTAssertEqual(classOf(text), "SwiftUID2DSurface")
+        XCTAssertEqual(classOf(try surface(of: text)), "SwiftUID2DSurface")
         // A flexible frame isn't drawn in Direct2D.
         let flexible = try XCTUnwrap(winRenderView(Color.blue.frame(maxWidth: .infinity).blur(radius: 4),
                                                    in: testContext()))
-        XCTAssertNotEqual(classOf(flexible), "SwiftUID2DSurface")
+        XCTAssertNil(win32LiftedLayer(placeholder: flexible))
     }
+
+    /// The blur spreads 3 radii past the slot on every side, without
+    /// changing the slot; clicks in the spread go to what's beneath.
+    func testSpreadsPastTheSlotAndPassesClicksThrough() throws {
+        let slot = try XCTUnwrap(winRenderView(Color.blue.frame(width: 80, height: 30).blur(radius: 4),
+                                               in: testContext()))
+        let spread = px(12, for: testWindow)
+        var slotRect = RECT(), drawn = RECT()
+        GetWindowRect(slot, &slotRect)
+        let content = try surface(of: slot)
+        GetWindowRect(content, &drawn)
+        XCTAssertEqual(drawn.left, slotRect.left - spread)
+        XCTAssertEqual(drawn.top, slotRect.top - spread)
+        XCTAssertEqual(drawn.right, slotRect.right + spread)
+        XCTAssertEqual(drawn.bottom, slotRect.bottom + spread)
+
+        func hit(_ x: Int32, _ y: Int32) -> LRESULT {
+            SendMessageW(content, UINT(WM_NCHITTEST), 0, LPARAM((Int(y) << 16) | (Int(x) & 0xFFFF)))
+        }
+        XCTAssertEqual(hit(drawn.left + 2, drawn.top + 2), LRESULT(HTTRANSPARENT), "the spread")
+        XCTAssertNotEqual(hit(slotRect.left + 5, slotRect.top + 5), LRESULT(HTTRANSPARENT), "the content")
+    }
+}
+
+/// The blurred surface: the content of the lifted layer whose placeholder
+/// is in the slot.
+private func surface(of placeholder: HWND) throws -> HWND {
+    try XCTUnwrap(win32LiftedLayer(placeholder: placeholder)?.content, "not a lifted blur")
 }

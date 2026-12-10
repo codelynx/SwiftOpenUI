@@ -318,6 +318,10 @@ class D2DSurfaceState {
     var animationStartTime: UInt32 = 0
     /// `.blur(radius:)` as a Gaussian sigma in pixels; 0 draws directly.
     var blurSigma: Float = 0
+    /// Logical points between the surface's edges and its content, which
+    /// the blur's spread fills: set when the surface is a lifted layer's
+    /// whole window (docs/proposals/win32-visual-overflow.md).
+    var contentInset: Double = 0
     /// The background behind the surface (an ancestor's `.background`, or
     /// the window color), which it clears to so it doesn't show a box.
     var backgroundCache = InheritedBackgroundCache()
@@ -435,8 +439,13 @@ class D2DSurfaceState {
     /// own bounds are shown: layout reads window sizes, so the window can't
     /// grow to show the fade outside them.
     private func paintBlurred(width: Int, height: Int) {
-        let margin = Int((3 * blurSigma).rounded(.up))
+        // With an inset the surface already has room for the spread and
+        // shows all of it; otherwise it adds a margin and shows the middle.
+        let inset = contentInset > 0 ? Int(px(contentInset, for: hwnd)) : 0
+        let margin = inset > 0 ? 0 : Int((3 * blurSigma).rounded(.up))
         let fullWidth = width + 2 * margin, fullHeight = height + 2 * margin
+        let contentWidth = width - 2 * inset, contentHeight = height - 2 * inset
+        guard contentWidth > 0, contentHeight > 0 else { return }
         guard let factory = D2DRenderer.shared.d2dFactory else { return }
         var target: D2DRenderTarget?
         guard d2d1_Factory_CreateDCRenderTarget(factory, &target) >= 0, let target else { return }
@@ -466,8 +475,8 @@ class D2DSurfaceState {
         d2d1_RenderTarget_BeginDraw(target)
         let bg = backgroundCache.color(for: hwnd)
         d2d1_RenderTarget_Clear(target, bg.r, bg.g, bg.b, 1.0)
-        d2d1_RenderTarget_SetTransform(target, 1, 0, 0, 1, Float(margin), Float(margin))
-        drawContent(target, brush, Float(width), Float(height), currentOpacity, currentScale)
+        d2d1_RenderTarget_SetTransform(target, 1, 0, 0, 1, Float(margin + inset), Float(margin + inset))
+        drawContent(target, brush, Float(contentWidth), Float(contentHeight), currentOpacity, currentScale)
         d2d1_RenderTarget_SetTransformIdentity(target)
         guard d2d1_RenderTarget_EndDraw(target) >= 0 else { return }
 
@@ -492,7 +501,7 @@ class D2DSurfaceState {
 /// from the previous value to the target over the animation duration.
 func createD2DSurface<V: View>(
     view: V, opacity: Float = 1.0, scale: Float = 1.0, blurRadius: Double = 0,
-    context: RenderContext
+    contentInset: Double = 0, context: RenderContext
 ) -> HWND? {
     // Prefer scoped animation from .animation() wrapper (survives the
     // full subtree), then fall back to deferred withAnimation() token
@@ -530,6 +539,7 @@ func createD2DSurface<V: View>(
     }
 
     state.blurSigma = Float(blurRadius) * dpiScale
+    state.contentInset = contentInset
     let ptr = Unmanaged.passRetained(state).toOpaque()
     SetWindowSubclass(container, d2dSurfaceProc, 80, DWORD_PTR(UInt(bitPattern: ptr)))
 
@@ -571,6 +581,13 @@ private let d2dSurfaceProc: SUBCLASSPROC = { (hwnd, uMsg, wParam, lParam, uIdSub
     ).takeUnretainedValue()
 
     switch uMsg {
+    case UINT(WM_NCHITTEST):
+        // The inset is a blur's spread: clicks there go to what's beneath.
+        if state.contentInset > 0, let lifted = GetParent(hwnd),
+           let layer = win32LiftedLayer(lifted: lifted), !win32PointIsOverSlot(layer, lParam: lParam) {
+            return LRESULT(HTTRANSPARENT)
+        }
+        return DefSubclassProc(hwnd, uMsg, wParam, lParam)
     case UINT(WM_SIZE):
         var rect = RECT()
         GetClientRect(hwnd, &rect)
