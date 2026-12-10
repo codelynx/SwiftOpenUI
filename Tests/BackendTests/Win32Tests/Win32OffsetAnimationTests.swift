@@ -121,6 +121,18 @@ private func fadeSurface() throws -> D2DSurfaceState {
     return try XCTUnwrap(win32D2DSurfaceState(surface))
 }
 
+private final class ChainProbe { var on: Binding<Bool>? }
+
+/// ParityAnimation's withAnimation row: an opacity inside a scale.
+private struct Chained: View {
+    let probe: ChainProbe
+    @State var on = false
+    var body: some View {
+        let _ = { probe.on = $on }()
+        Text("Animated").opacity(on ? 0.3 : 1).scaleEffect(on ? 0.8 : 1)
+    }
+}
+
 // `.offset` on Win32 animates a change made under an animation: the lifted
 // window moves from the old offset to the new one; the slot stays put.
 final class Win32OffsetAnimationTests: XCTestCase {
@@ -176,6 +188,36 @@ final class Win32OffsetAnimationTests: XCTestCase {
         fading.startAnimation()  // what its first paint does; the test window isn't shown
         pump(timeoutMs: 600)
         XCTAssertEqual(try fadeSurface().currentOpacity, 0.2, accuracy: 0.001, "arrived")
+    }
+
+    /// `.opacity` and `.scaleEffect` stacked on each other fold into one
+    /// surface that animates both, not just the outer one.
+    func testAStackedOpacityAndScaleAnimateTogether() throws {
+        let probe = ChainProbe()
+        _ = try XCTUnwrap(winRenderView(Chained(probe: probe), in: testContext()))
+        let binding = try XCTUnwrap(probe.on)
+        withAnimation(.linear(duration: 0.4)) { binding.wrappedValue = true }
+        pump()
+        let surfaces = descendants(of: testWindow).filter { className(of: $0) == "SwiftUID2DSurface" }
+        XCTAssertEqual(surfaces.count, 1, "one surface for the chain")
+        let state = try XCTUnwrap(surfaces.first.flatMap(win32D2DSurfaceState))
+        XCTAssertEqual(state.startOpacity, 1)
+        XCTAssertEqual(state.targetOpacity, 0.3, accuracy: 0.001, "the inner opacity animates")
+        XCTAssertEqual(state.startScale, 1)
+        XCTAssertEqual(state.targetScale, 0.8, accuracy: 0.001)
+    }
+
+    /// A scale under an opacity still draws past its slot.
+    func testAScaleInsideAnOpacityIsNotClipped() throws {
+        let slot = try XCTUnwrap(winRenderView(Text("Big").scaleEffect(1.5).opacity(0.5), in: testContext()))
+        let layer = try XCTUnwrap(win32LiftedLayer(placeholder: slot), "lifted for the scale")
+        let state = try XCTUnwrap(layer.content.flatMap(win32D2DSurfaceState))
+        XCTAssertEqual(state.targetOpacity, 0.5, accuracy: 0.001)
+        XCTAssertEqual(state.targetScale, 1.5, accuracy: 0.001)
+        var s = RECT(), d = RECT()
+        GetWindowRect(slot, &s)
+        GetWindowRect(try XCTUnwrap(layer.content), &d)
+        XCTAssertGreaterThan(d.right - d.left, (s.right - s.left) * 7 / 5, "room for the scaled width")
     }
 
     func testWithoutAnAnimationItJumps() throws {

@@ -9098,10 +9098,7 @@ extension OpacityView: WinRenderable {
         // with the specified opacity. Otherwise fall through to HWND rendering
         // (opacity ignored — native controls can't be alpha-blended).
         if isD2DRenderable(content) {
-            // Animates from the opacity this view had in the last pass.
-            let previous = win32SwapKeptValue(Self.self, Float(opacity))
-            return createD2DSurface(view: content, opacity: Float(opacity),
-                                    from: previous.map { ($0, 1) }, context: context)
+            return win32EffectSurface(self, in: context)
         }
         return winRenderView(content, in: context)
     }
@@ -9158,28 +9155,79 @@ extension OffsetView: WinRenderable {
 
 extension ScaleEffectView: WinRenderable {
     public func winCreateWidget(in context: RenderContext) -> HWND? {
-        // If content is D2D-renderable, render onto D2D surface with animated scale.
-        // Otherwise fall through (scale ignored on native HWND controls).
-        // The slot keeps the content's unscaled size, as in SwiftUI; the
-        // scaled content draws centered from a lifted layer large enough
-        // for it (docs/proposals/win32-visual-overflow.md, phase 5).
         if isD2DRenderable(content) {
-            let scale = Float(max(scaleX, scaleY))
-            let dpiScale = Float(dpiScaleFactor(for: context.parent))
-            let natural = d2dMeasure(content, dpiScale: dpiScale)
-            let drawn = (width: natural.width * max(scale, 1), height: natural.height * max(scale, 1))
-            // Animates from the scale this view had in the last pass.
-            let previous = win32SwapKeptValue(Self.self, scale)
-            return win32CreateLiftedLayer(
-                in: context,
-                geometry: Win32LiftGeometry(outset: transformReach(natural: natural, drawn: drawn, dpiScale: dpiScale),
-                                            contentFillsLifted: true)
-            ) {
-                createD2DSurface(view: content, opacity: 1.0, scale: scale, slotSize: natural,
-                                 centerScaled: true, from: previous.map { (1, $0) }, context: $0)
-            }
+            return win32EffectSurface(self, in: context)
         }
+        // Scale ignored on native HWND controls.
         return winRenderView(content, in: context)
+    }
+}
+
+/// An `.opacity` or `.scaleEffect` a Direct2D surface folds into one, with
+/// what it wraps.
+protocol _D2DFoldableEffect {
+    var _effectOpacity: Float { get }
+    var _effectScale: Float { get }
+    var _effectContent: any View { get }
+}
+
+extension OpacityView: _D2DFoldableEffect {
+    var _effectOpacity: Float { Float(opacity) }
+    var _effectScale: Float { 1 }
+    var _effectContent: any View { content }
+}
+
+extension ScaleEffectView: _D2DFoldableEffect {
+    var _effectOpacity: Float { 1 }
+    var _effectScale: Float { Float(max(scaleX, scaleY)) }
+    var _effectContent: any View { content }
+}
+
+/// The opacity and scale of a chain of effects, kept by identity so the
+/// next pass animates from them.
+private struct EffectValues: Equatable {
+    let opacity: Float
+    let scale: Float
+}
+
+/// One Direct2D surface for a chain of `.opacity` and `.scaleEffect` over
+/// content Direct2D draws (`.opacity(a).scaleEffect(s)`, or the other way
+/// round): it animates both values from those the chain had in the last
+/// pass. A scale keeps the content's unscaled size in the slot, as in
+/// SwiftUI, and draws centered from a lifted layer with room for the larger
+/// of the old and new scales (docs/proposals/win32-visual-overflow.md,
+/// phase 5).
+private func win32EffectSurface<V: View & _D2DFoldableEffect>(_ outer: V, in context: RenderContext) -> HWND? {
+    var opacity: Float = 1, scale: Float = 1
+    var inner: any View = outer
+    while let effect = inner as? any _D2DFoldableEffect {
+        opacity *= effect._effectOpacity
+        scale *= effect._effectScale
+        inner = effect._effectContent
+    }
+    let target = EffectValues(opacity: opacity, scale: scale)
+    let previous = win32SwapKeptValue(V.self, target)
+    let from = previous.map { (opacity: $0.opacity, scale: $0.scale) }
+    return win32EffectSurface(content: inner, target: target, from: from, in: context)
+}
+
+private func win32EffectSurface<Content: View>(content: Content, target: EffectValues,
+                                               from: (opacity: Float, scale: Float)?,
+                                               in context: RenderContext) -> HWND? {
+    let largest = max(target.scale, from?.scale ?? 1)
+    guard target.scale != 1 || largest != 1 else {
+        return createD2DSurface(view: content, opacity: target.opacity, from: from, context: context)
+    }
+    let dpiScale = Float(dpiScaleFactor(for: context.parent))
+    let natural = d2dMeasure(content, dpiScale: dpiScale)
+    let drawn = (width: natural.width * max(largest, 1), height: natural.height * max(largest, 1))
+    return win32CreateLiftedLayer(
+        in: context,
+        geometry: Win32LiftGeometry(outset: transformReach(natural: natural, drawn: drawn, dpiScale: dpiScale),
+                                    contentFillsLifted: true)
+    ) {
+        createD2DSurface(view: content, opacity: target.opacity, scale: target.scale, slotSize: natural,
+                         centerScaled: true, from: from, context: $0)
     }
 }
 
