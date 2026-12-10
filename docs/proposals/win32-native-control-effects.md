@@ -1,6 +1,6 @@
 # Win32: effects on native controls
 
-Status: phases 0, 1 and 2 done (2026-12-10); phase 3 spiked, go for blur (see "Phase 3 spike results"). Owner: Win32 backend.
+Status: phases 0, 1 and 2 done; phase 3 done for blur (2026-12-10); scale and rotation of native controls next. Owner: Win32 backend.
 
 Phase 2 as built, for shadows: the content draws from a lifted layer at its own size, and the shadow from a halo. The halo is a per-pixel alpha window (`UpdateLayeredWindow`) just below the lifted window (`Win32LiftHalo`). A spike confirmed three things:
 - per-pixel alpha works on child windows;
@@ -178,6 +178,30 @@ Open points for the implementation:
 
 **Scale and rotation** need hit-test mapping from the drawn position
 back to the control. They stay a separate step after blur.
+
+### Phase 3 as built, for blur
+
+`Win32NativeBlur` (`Win32NativeBlur.swift`):
+- The subtree stays in the lifted window, layered at alpha 1.
+- Each refresh `WM_PRINT`s it at a 3-radius margin, makes the subtree's
+  pixels opaque and the margin transparent, blurs it, and pushes it to
+  the halo only if the pixels changed.
+- Every window in the subtree requests a refresh on `WM_PAINT`,
+  `WM_SETTEXT`, `WM_CHAR`, `BM_SETSTATE`, `BM_SETCHECK` and `WM_SIZE`.
+  Requests coalesce into one posted message.
+- A changed radius under an animation runs on a 16 ms timer.
+
+How the open points came out:
+- **Hidden parent:** native controls in an alpha-1 layered window
+  inside the hidden test window showed no paint loop, so no guard was
+  needed. The loop seen in phase 2 is specific to a Direct2D surface
+  that doesn't draw on `WM_PAINT`.
+- **Themed controls:** they snapshot correctly. ParityModifiers'
+  blurred TextField and Toggle show the Windows 11 look.
+- **Caret:** it isn't drawn into the snapshot. Typing into a blurred
+  field works and the blurred text follows it.
+- **Idle cost:** a focused blurred field costs about one timer tick of
+  CPU in 3 s.
 
 ## Risks to check in phase 0 (as proposed)
 
