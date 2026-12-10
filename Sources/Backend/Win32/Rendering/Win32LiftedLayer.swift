@@ -502,9 +502,19 @@ private func win32SyncHalo(_ halo: Win32LiftHalo, layer: Win32LiftedLayer, root:
                  UINT(SWP_NOACTIVATE) | UINT(visible ? SWP_SHOWWINDOW : SWP_HIDEWINDOW))
     guard full.cx > 0, full.cy > 0, full.cx != halo.drawnSize.cx || full.cy != halo.drawnSize.cy else { return }
     halo.drawnSize = full
-    var pixels = halo.render(Int(size.cx), Int(size.cy), Int(reach))
-    guard pixels.count == Int(full.cx) * Int(full.cy) else { return }
+    win32PushHalo(halo, pixels: halo.render(Int(size.cx), Int(size.cy), Int(reach)),
+                  width: Int(full.cx), height: Int(full.cy))
+}
 
+/// Halo pushes so far, for tests.
+nonisolated(unsafe) var win32HaloPushCount = 0
+
+/// Shows `width` × `height` premultiplied BGRA pixels (top-down) in a halo.
+func win32PushHalo(_ halo: Win32LiftHalo, pixels: [UInt32], width: Int, height: Int) {
+    guard IsWindow(halo.hwnd), width > 0, height > 0, pixels.count == width * height else { return }
+    win32HaloPushCount += 1
+    var pixels = pixels
+    let full = SIZE(cx: LONG(width), cy: LONG(height))
     let screen = GetDC(nil)
     defer { ReleaseDC(nil, screen) }
     guard let memory = CreateCompatibleDC(screen) else { return }
@@ -536,3 +546,4 @@ private let liftHaloWndProc: WNDPROC = { (hwnd, uMsg, wParam, lParam) in
         return DefWindowProcW(hwnd, uMsg, wParam, lParam)
     }
 }
+

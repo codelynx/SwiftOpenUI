@@ -10419,6 +10419,24 @@ extension BlurView: WinRenderable {
         guard largest > 0 else { return winRenderView(content, in: context) }
         let spread = 3 * largest
         let from = previous.map { D2DEffectValues(blur: Float($0)) }
+        // With layered child windows, the blurred content draws into a
+        // see-through halo around the slot, so the views beside it show
+        // through the spread. The lifted window keeps the slot's size and
+        // an empty region: it shows nothing, and clicks go to the slot
+        // (docs/proposals/win32-native-control-effects.md, phase 2).
+        if win32LayeredChildrenSupported {
+            var surface: HWND?
+            let placeholder = win32CreateLiftedLayer(in: context, geometry: Win32LiftGeometry()) {
+                surface = createD2DSurface(view: content, blurRadius: radius, haloSpread: spread, from: from, context: $0)
+                return surface
+            }
+            if let placeholder, let layer = win32LiftedLayer(placeholder: placeholder) {
+                SetWindowRgn(layer.lifted, CreateRectRgn(0, 0, 0, 0), false)
+                win32AttachHalo(to: layer, reach: spread) { _, _, _ in [] }  // the surface pushes its pixels
+                if let surface { win32D2DSurfaceState(surface)?.refreshHalo() }
+            }
+            return placeholder
+        }
         return win32CreateLiftedLayer(
             in: context, geometry: Win32LiftGeometry(outset: spread, contentFillsLifted: true)
         ) {

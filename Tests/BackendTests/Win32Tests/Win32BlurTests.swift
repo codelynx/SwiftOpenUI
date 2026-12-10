@@ -129,26 +129,45 @@ final class Win32BlurTests: XCTestCase {
         XCTAssertNil(win32LiftedLayer(placeholder: flexible))
     }
 
-    /// The blur spreads 3 radii past the slot on every side, without
-    /// changing the slot; clicks in the spread go to what's beneath.
-    func testSpreadsPastTheSlotAndPassesClicksThrough() throws {
+    /// The blur draws into a see-through halo 3 radii past the slot on
+    /// every side, without changing the slot; the lifted window shows
+    /// nothing itself, and clicks on the halo go to what's beneath.
+    func testSpreadsIntoASeeThroughHaloPastTheSlot() throws {
         let slot = try XCTUnwrap(winRenderView(Color.blue.frame(width: 80, height: 30).blur(radius: 4),
                                                in: testContext()))
+        let layer = try XCTUnwrap(win32LiftedLayer(placeholder: slot))
+        let halo = try XCTUnwrap(layer.halo?.hwnd, "a halo")
         let spread = px(12, for: testWindow)
-        var slotRect = RECT(), drawn = RECT()
+        var slotRect = RECT(), drawn = RECT(), lifted = RECT()
         GetWindowRect(slot, &slotRect)
-        let content = try surface(of: slot)
-        GetWindowRect(content, &drawn)
+        GetWindowRect(halo, &drawn)
+        GetWindowRect(layer.lifted, &lifted)
         XCTAssertEqual(drawn.left, slotRect.left - spread)
         XCTAssertEqual(drawn.top, slotRect.top - spread)
         XCTAssertEqual(drawn.right, slotRect.right + spread)
         XCTAssertEqual(drawn.bottom, slotRect.bottom + spread)
+        XCTAssertEqual(lifted.left, slotRect.left, "the lifted window keeps the slot's size")
+        XCTAssertEqual(lifted.right, slotRect.right)
+        let region = CreateRectRgn(0, 0, 0, 0)
+        defer { DeleteObject(region) }
+        XCTAssertEqual(GetWindowRgn(layer.lifted, region), Int32(NULLREGION), "shows nothing itself")
+        XCTAssertNotEqual(win32_GetWindowLongPtrW(halo, GWL_EXSTYLE) & LONG_PTR(WS_EX_LAYERED), 0, "see-through")
+        XCTAssertEqual(SendMessageW(halo, UINT(WM_NCHITTEST), 0, 0), LRESULT(HTTRANSPARENT))
+    }
 
-        func hit(_ x: Int32, _ y: Int32) -> LRESULT {
-            SendMessageW(content, UINT(WM_NCHITTEST), 0, LPARAM((Int(y) << 16) | (Int(x) & 0xFFFF)))
-        }
-        XCTAssertEqual(hit(drawn.left + 2, drawn.top + 2), LRESULT(HTTRANSPARENT), "the spread")
-        XCTAssertNotEqual(hit(slotRect.left + 5, slotRect.top + 5), LRESULT(HTTRANSPARENT), "the content")
+    /// The surface pushes its blurred pixels to the halo again only when
+    /// the radius it draws at changes, as on each tick of an animation.
+    func testTheHaloFollowsAnAnimatedRadius() throws {
+        let slot = try XCTUnwrap(winRenderView(Color.blue.frame(width: 40, height: 20).blur(radius: 4),
+                                               in: testContext()))
+        let state = try XCTUnwrap(win32D2DSurfaceState(try surface(of: slot)))
+        XCTAssertEqual(state.haloSpread, 12)
+        let pushes = win32HaloPushCount
+        state.refreshHalo()
+        XCTAssertEqual(win32HaloPushCount, pushes, "nothing changed: no push")
+        state.current = D2DEffectValues(blur: 2)
+        state.refreshHalo()
+        XCTAssertEqual(win32HaloPushCount, pushes + 1, "a new radius is pushed")
     }
 }
 
