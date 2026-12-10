@@ -756,7 +756,7 @@ private func registerD2DViewClassIfNeeded(hInstance: HINSTANCE) {
 }
 
 /// Per-HWND D2D state for custom-rendered views.
-private class D2DViewState {
+private class D2DViewState: Win32D2DPrintable {
     var backgroundCache = InheritedBackgroundCache()
     let hwnd: HWND
     var renderTarget: D2DRenderTarget?
@@ -828,6 +828,11 @@ let d2dViewProc: SUBCLASSPROC = { (hwnd, uMsg, wParam, lParam, uIdSubclass, dwRe
     ).takeUnretainedValue()
 
     switch uMsg {
+    case UINT(WM_PRINTCLIENT):
+        if let hwnd, let hdc = HDC(bitPattern: UInt(wParam)) {
+            win32PrintSwappingTarget(state, hwnd: hwnd, hdc: hdc) { state.paint() }
+        }
+        return 0
     case UINT(WM_SIZE):
         var rect = RECT()
         GetClientRect(hwnd, &rect)
@@ -835,8 +840,13 @@ let d2dViewProc: SUBCLASSPROC = { (hwnd, uMsg, wParam, lParam, uIdSubclass, dwRe
         state.resize(width: UInt32(rect.right), height: UInt32(rect.bottom))
         return DefSubclassProc(hwnd, uMsg, wParam, lParam)
     case UINT(WM_PAINT):
+        // BeginPaint, not just ValidateRect: under a layered ancestor in a
+        // hidden window, a window validated without it gets WM_PAINT again
+        // without end (Win32NativeEffect.swift).
+        var ps = PAINTSTRUCT()
+        BeginPaint(hwnd, &ps)
         state.paint()
-        _ = ValidateRect(hwnd, nil)
+        EndPaint(hwnd, &ps)
         return 0
     case UINT(WM_ERASEBKGND):
         return 1
@@ -4081,7 +4091,7 @@ extension Toggle: WinRenderable {
 // MARK: - D2D Custom Slider
 
 /// State for a D2D-rendered slider.
-private class D2DSliderState {
+private class D2DSliderState: Win32D2DPrintable {
     var backgroundCache = InheritedBackgroundCache()
     let hwnd: HWND
     var binding: Binding<Double>
@@ -4226,9 +4236,19 @@ private let d2dSliderProc: SUBCLASSPROC = { (hwnd, uMsg, wParam, lParam, uIdSubc
     ).takeUnretainedValue()
 
     switch uMsg {
+    case UINT(WM_PRINTCLIENT):
+        if let hwnd, let hdc = HDC(bitPattern: UInt(wParam)) {
+            win32PrintSwappingTarget(state, hwnd: hwnd, hdc: hdc) { state.paint() }
+        }
+        return 0
     case UINT(WM_PAINT):
+        // BeginPaint, not just ValidateRect: under a layered ancestor in a
+        // hidden window, a window validated without it gets WM_PAINT again
+        // without end (Win32NativeEffect.swift).
+        var ps = PAINTSTRUCT()
+        BeginPaint(hwnd, &ps)
         state.paint()
-        _ = ValidateRect(hwnd, nil)
+        EndPaint(hwnd, &ps)
         return 0
 
     case UINT(WM_SIZE):
@@ -6481,7 +6501,7 @@ extension TabView: WinRenderable {
 // MARK: - D2D Segmented Control
 
 /// State for a D2D-rendered segmented control (replaces radio buttons).
-private class SegmentedControlState {
+private class SegmentedControlState: Win32D2DPrintable {
     var backgroundCache = InheritedBackgroundCache()
     let hwnd: HWND
     let segments: [String]
@@ -6655,6 +6675,11 @@ private let segmentedControlProc: SUBCLASSPROC = { (hwnd, uMsg, wParam, lParam, 
     ).takeUnretainedValue()
 
     switch uMsg {
+    case UINT(WM_PRINTCLIENT):
+        if let hwnd, let hdc = HDC(bitPattern: UInt(wParam)) {
+            win32PrintSwappingTarget(state, hwnd: hwnd, hdc: hdc) { state.paint() }
+        }
+        return 0
     case UINT(WM_PAINT):
         var ps = PAINTSTRUCT()
         BeginPaint(hwnd, &ps)
@@ -10969,7 +10994,7 @@ class D2DCanvasContext {
 }
 
 /// Holds draw closure + D2D resources for the Canvas HWND.
-private class CanvasDrawState {
+private class CanvasDrawState: Win32D2DPrintable {
     let drawHandler: (DrawingContext, Int, Int) -> Void
     let sizedDrawHandler: ((DrawingContext, CGSize) -> Void)?
     var renderTarget: D2DRenderTarget?
@@ -11011,6 +11036,14 @@ private let canvasStatePropName: UnsafePointer<WCHAR> = {
 /// Subclass proc for Canvas — invokes draw closure with D2D-backed DrawingContext.
 private let canvasPaintProc: SUBCLASSPROC = { (hwnd, uMsg, wParam, lParam, uIdSubclass, dwRefData) in
     switch uMsg {
+    case UINT(WM_PRINTCLIENT):
+        if let hwnd, let hdc = HDC(bitPattern: UInt(wParam)), let ptr = GetPropW(hwnd, canvasStatePropName) {
+            let state = Unmanaged<CanvasDrawState>.fromOpaque(ptr).takeUnretainedValue()
+            win32PrintSwappingTarget(state, hwnd: hwnd, hdc: hdc) {
+                _ = SendMessageW(hwnd, UINT(WM_PAINT), 0, 0)
+            }
+        }
+        return 0
     case UINT(WM_PAINT):
         var ps = PAINTSTRUCT()
         _ = BeginPaint(hwnd, &ps)
@@ -11091,7 +11124,7 @@ private let canvasPaintProc: SUBCLASSPROC = { (hwnd, uMsg, wParam, lParam, uIdSu
 // MARK: - Shape Win32 extensions
 
 /// State for a shape's D2D surface — stores the draw closure.
-private class ShapeDrawState {
+private class ShapeDrawState: Win32D2DPrintable {
     let draw: (D2DRenderTarget, D2DBrush, Float, Float) -> Void
     var renderTarget: D2DRenderTarget?
     var brush: D2DBrush?
@@ -11128,6 +11161,14 @@ private let shapeStatePropName: UnsafePointer<WCHAR> = {
 
 private let shapePaintProc: SUBCLASSPROC = { (hwnd, uMsg, wParam, lParam, uIdSubclass, dwRefData) in
     switch uMsg {
+    case UINT(WM_PRINTCLIENT):
+        if let hwnd, let hdc = HDC(bitPattern: UInt(wParam)), let ptr = GetPropW(hwnd, shapeStatePropName) {
+            let state = Unmanaged<ShapeDrawState>.fromOpaque(ptr).takeUnretainedValue()
+            win32PrintSwappingTarget(state, hwnd: hwnd, hdc: hdc) {
+                _ = SendMessageW(hwnd, UINT(WM_PAINT), 0, 0)
+            }
+        }
+        return 0
     case UINT(WM_PAINT):
         var ps = PAINTSTRUCT()
         _ = BeginPaint(hwnd, &ps)

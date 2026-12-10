@@ -669,10 +669,55 @@ class D2DSurfaceState {
 /// the printing parent placed this window.
 func win32DrawIntoDC(_ hdc: HDC, width: Int, height: Int,
                      _ body: (D2DRenderTarget, D2DBrush) -> Void) {
+    win32WithPrintTarget(hdc, width: width, height: height) { target, brush in
+        d2d1_RenderTarget_BeginDraw(target)
+        body(target, brush)
+        _ = d2d1_RenderTarget_EndDraw(target)
+        return true
+    }
+}
+
+/// DC render targets standing in for an HWND target while a window prints.
+nonisolated(unsafe) var win32PrintingTargets: Set<UnsafeRawPointer> = []
+
+/// A window drawn with Direct2D through its own HWND render target.
+protocol Win32D2DPrintable: AnyObject {
+    var renderTarget: D2DRenderTarget? { get set }
+    var brush: D2DBrush? { get set }
+}
+
+/// Answers WM_PRINTCLIENT for a window that draws through its own HWND
+/// render target, which a printing DC can't read: swaps in a DC target
+/// bound to `hdc` and runs the window's own `paint`, then puts its
+/// target back. A snapshot of a native subtree needs this
+/// (Win32NativeEffect.swift).
+func win32PrintSwappingTarget(_ state: Win32D2DPrintable, hwnd: HWND, hdc: HDC, paint: () -> Void) {
+    var rect = RECT()
+    GetClientRect(hwnd, &rect)
+    win32WithPrintTarget(hdc, width: Int(rect.right), height: Int(rect.bottom)) { target, brush in
+        let saved = (state.renderTarget, state.brush)
+        state.renderTarget = target
+        state.brush = brush
+        win32PrintingTargets.insert(UnsafeRawPointer(target))
+        paint()
+        win32PrintingTargets.remove(UnsafeRawPointer(target))
+        // A failed draw may have released the target (cleanup): then it
+        // is gone already.
+        let stillOurs = state.renderTarget == target
+        state.renderTarget = saved.0
+        state.brush = saved.1
+        return stillOurs
+    }
+}
+
+/// Runs `body` with a DC render target and brush bound to `hdc` at its
+/// viewport origin; `body` returns whether the target is still to be
+/// released here.
+private func win32WithPrintTarget(_ hdc: HDC, width: Int, height: Int,
+                                  _ body: (D2DRenderTarget, D2DBrush) -> Bool) {
     guard width > 0, height > 0, let factory = D2DRenderer.shared.d2dFactory else { return }
     var target: D2DRenderTarget?
     guard d2d1_Factory_CreateDCRenderTarget(factory, &target) >= 0, let target else { return }
-    defer { d2d1_DCRenderTarget_Release(target) }
     var origin = POINT()
     GetViewportOrgEx(hdc, &origin)
     // BindDC takes device coordinates; draw at the origin, then put it back.
@@ -680,11 +725,14 @@ func win32DrawIntoDC(_ hdc: HDC, width: Int, height: Int,
     defer { SetViewportOrgEx(hdc, origin.x, origin.y, nil) }
     var rect = RECT(left: origin.x, top: origin.y, right: origin.x + Int32(width), bottom: origin.y + Int32(height))
     guard d2d1_DCRenderTarget_BindDCRect(target, hdc, &rect) >= 0,
-          let brush = D2DRenderer.shared.createBrush(target, r: 0, g: 0, b: 0) else { return }
-    defer { D2DRenderer.shared.releaseBrush(brush) }
-    d2d1_RenderTarget_BeginDraw(target)
-    body(target, brush)
-    _ = d2d1_RenderTarget_EndDraw(target)
+          let brush = D2DRenderer.shared.createBrush(target, r: 0, g: 0, b: 0) else {
+        d2d1_DCRenderTarget_Release(target)
+        return
+    }
+    if body(target, brush) {
+        D2DRenderer.shared.releaseBrush(brush)
+        d2d1_DCRenderTarget_Release(target)
+    }
 }
 
 /// Create a D2D surface HWND for rendering a view with opacity, scale,

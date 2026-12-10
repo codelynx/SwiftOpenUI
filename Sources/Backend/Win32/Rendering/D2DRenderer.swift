@@ -52,6 +52,8 @@ public class D2DRenderer {
 
     /// Resize an existing render target.
     public func resize(_ target: D2DRenderTarget, width: UInt32, height: UInt32) {
+        // A DC target swapped in for WM_PRINTCLIENT isn't an HWND target.
+        guard !win32PrintingTargets.contains(UnsafeRawPointer(target)) else { return }
         d2d1_HwndRenderTarget_Resize(target, width, height)
     }
 
