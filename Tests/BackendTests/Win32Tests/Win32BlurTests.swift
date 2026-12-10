@@ -111,4 +111,21 @@ final class Win32BlurTests: XCTestCase {
         let button = try XCTUnwrap(winRenderView(Button("Press") {}.blur(radius: 4), in: testContext()))
         XCTAssertEqual(classOf(button), classOf(plain), "controls are shown as is")
     }
+
+    func testBlurReachesAFixedFrame() throws {
+        let color = try XCTUnwrap(winRenderView(Color.blue.frame(width: 80, height: 30).blur(radius: 4),
+                                                in: testContext()))
+        XCTAssertEqual(classOf(color), "SwiftUID2DSurface")
+        var r = RECT()
+        GetWindowRect(color, &r)
+        XCTAssertEqual(r.right - r.left, px(80, for: testWindow), "the frame's size")
+        XCTAssertEqual(r.bottom - r.top, px(30, for: testWindow))
+        let text = try XCTUnwrap(winRenderView(Text("Soft").frame(width: 120, height: 40).blur(radius: 2),
+                                               in: testContext()))
+        XCTAssertEqual(classOf(text), "SwiftUID2DSurface")
+        // A flexible frame isn't drawn in Direct2D.
+        let flexible = try XCTUnwrap(winRenderView(Color.blue.frame(maxWidth: .infinity).blur(radius: 4),
+                                                   in: testContext()))
+        XCTAssertNotEqual(classOf(flexible), "SwiftUID2DSurface")
+    }
 }

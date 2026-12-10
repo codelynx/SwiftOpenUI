@@ -99,6 +99,36 @@ func d2dMeasure<V: View>(_ view: V, dpiScale: Float) -> (width: Float, height: F
 }
 
 /// Internal protocol for measuring through wrapper modifiers.
+/// A fixed `.frame(width:height:)` (both set, no min/max, centered) over
+/// Direct2D content draws in Direct2D too, so `.blur`, `.opacity` and
+/// `.scaleEffect` reach it: the frame is its size, a Color fills it, and
+/// other content is centered in it.
+extension FrameView: _D2DContentAccess, _D2DMeasurable, _D2DDrawable {
+    private var isFixedCentered: Bool {
+        width != nil && height != nil && minWidth == nil && minHeight == nil
+            && maxWidth == nil && maxHeight == nil && alignment == .center
+    }
+
+    var _isContentD2DRenderable: Bool { isFixedCentered && isD2DRenderable(content) }
+
+    func _d2dMeasureContent(dpiScale: Float) -> (width: Float, height: Float) {
+        (Float(width ?? 0) * dpiScale, Float(height ?? 0) * dpiScale)
+    }
+
+    func _d2dDrawContent(target: D2DRenderTarget, brush: D2DBrush,
+                         x: Float, y: Float, width: Float, height: Float, dpiScale: Float) {
+        if content is Color {
+            d2dDraw(content, target: target, brush: brush, x: x, y: y,
+                    width: width, height: height, dpiScale: dpiScale)
+            return
+        }
+        let inner = d2dMeasure(content, dpiScale: dpiScale)
+        let w = min(inner.width, width), h = min(inner.height, height)
+        d2dDraw(content, target: target, brush: brush, x: x + (width - w) / 2, y: y + (height - h) / 2,
+                width: w, height: h, dpiScale: dpiScale)
+    }
+}
+
 protocol _D2DMeasurable {
     func _d2dMeasureContent(dpiScale: Float) -> (width: Float, height: Float)
 }
