@@ -76,7 +76,8 @@ private func blurred(_ pixels: [UInt32], width: Int, height: Int, sigma: Float) 
 private func red(_ p: UInt32) -> Int { Int((p >> 16) & 0xFF) }
 
 // `.blur(radius:)` on Win32: content drawn with Direct2D is drawn on a
-// surface that blurs its pixels; native controls are shown as is.
+// surface that blurs its pixels; native controls are blurred from
+// snapshots while they stay live (Win32NativeBlur.swift).
 final class Win32BlurTests: XCTestCase {
     override func tearDown() {
         if let parent = testWindow {
@@ -102,14 +103,16 @@ final class Win32BlurTests: XCTestCase {
         XCTAssertEqual(blurred(spot, width: width, height: height, sigma: 0), spot, "radius 0 changes nothing")
     }
 
-    func testBlurredTextIsABlurringSurfaceAndAControlIsKept() throws {
+    func testBlurredTextIsABlurringSurfaceAndAControlIsSnapshotted() throws {
         let text = try XCTUnwrap(winRenderView(Text("Soft").blur(radius: 4), in: testContext()))
         XCTAssertEqual(classOf(try surface(of: text)), "SwiftUID2DSurface")
         let sharp = try XCTUnwrap(winRenderView(Text("Sharp").blur(radius: 0), in: testContext()))
         XCTAssertEqual(classOf(sharp), "Static", "radius 0 is plain text")
         let plain = try XCTUnwrap(winRenderView(Button("Press") {}, in: testContext()))
         let button = try XCTUnwrap(winRenderView(Button("Press") {}.blur(radius: 4), in: testContext()))
-        XCTAssertEqual(classOf(button), classOf(plain), "controls are shown as is")
+        let layer = try XCTUnwrap(win32LiftedLayer(placeholder: button), "a control is lifted")
+        XCTAssertNotNil(win32NativeBlur(layer.lifted), "and blurred from snapshots")
+        XCTAssertEqual(layer.content.map(classOf), classOf(plain), "the real control is kept")
     }
 
     func testBlurReachesAFixedFrame() throws {
@@ -123,10 +126,11 @@ final class Win32BlurTests: XCTestCase {
         let text = try XCTUnwrap(winRenderView(Text("Soft").frame(width: 120, height: 40).blur(radius: 2),
                                                in: testContext()))
         XCTAssertEqual(classOf(try surface(of: text)), "SwiftUID2DSurface")
-        // A flexible frame isn't drawn in Direct2D.
+        // A flexible frame isn't drawn in Direct2D: it is blurred from snapshots.
         let flexible = try XCTUnwrap(winRenderView(Color.blue.frame(maxWidth: .infinity).blur(radius: 4),
                                                    in: testContext()))
-        XCTAssertNil(win32LiftedLayer(placeholder: flexible))
+        let layer = try XCTUnwrap(win32LiftedLayer(placeholder: flexible))
+        XCTAssertNotNil(win32NativeBlur(layer.lifted))
     }
 
     /// The blur draws into a see-through halo 3 radii past the slot on
@@ -169,10 +173,99 @@ final class Win32BlurTests: XCTestCase {
         state.refreshHalo()
         XCTAssertEqual(win32HaloPushCount, pushes + 1, "a new radius is pushed")
     }
+
+    /// A native control is blurred from snapshots: it stays in a lifted
+    /// window at alpha 1 (hit-tested, so still usable), and its blurred
+    /// snapshot is drawn in the halo 3 radii past the slot. A change to
+    /// the control takes a new snapshot.
+    func testANativeControlBlursFromSnapshotsAndStaysLive() throws {
+        let slot = try XCTUnwrap(winRenderView(TextField("Name", text: .constant("Hello")).frame(width: 120).blur(radius: 2),
+                                               in: testContext()))
+        let layer = try XCTUnwrap(win32LiftedLayer(placeholder: slot), "lifted")
+        let blur = try XCTUnwrap(win32NativeBlur(layer.lifted), "a native blur")
+        let halo = try XCTUnwrap(layer.halo?.hwnd)
+        var alpha: BYTE = 0, flags: DWORD = 0
+        XCTAssertTrue(GetLayeredWindowAttributes(layer.lifted, nil, &alpha, &flags))
+        XCTAssertEqual(alpha, 1, "nearly invisible but hit-tested")
+        var slotRect = RECT(), drawn = RECT()
+        GetWindowRect(slot, &slotRect)
+        GetWindowRect(halo, &drawn)
+        XCTAssertEqual(drawn.left, slotRect.left - px(6, for: testWindow))
+        XCTAssertEqual(drawn.right, slotRect.right + px(6, for: testWindow))
+        XCTAssertGreaterThan(blur.snapshots, 0, "drawn once")
+
+        let edit = try XCTUnwrap(descendantEdit(of: layer.lifted), "the real field is there")
+        let before = blur.snapshots
+        SetWindowTextW(edit, Array("Changed".utf16) + [0])
+        pumpBlur(100)
+        XCTAssertGreaterThan(blur.snapshots, before, "a change takes a new snapshot")
+        let settled = blur.snapshots
+        pumpBlur(200)
+        XCTAssertEqual(blur.snapshots, settled, "idle: no snapshots")
+    }
+
+    /// A changed radius under an animation blurs from the last one.
+    func testANativeBlurAnimatesItsRadius() throws {
+        let probe = NativeBlurProbe()
+        _ = try XCTUnwrap(winRenderView(NativeBlurring(probe: probe), in: testContext()))
+        withAnimation(.linear(duration: 0.3)) { try? XCTUnwrap(probe.on).wrappedValue = true }
+        pumpBlur(60)
+        let placeholder = try XCTUnwrap(liftPlaceholders(in: testWindow).first)
+        let blur = try XCTUnwrap(win32LiftedLayer(placeholder: placeholder).flatMap { win32NativeBlur($0.lifted) })
+        XCTAssertEqual(blur.target, 4)
+        XCTAssertLessThan(blur.current, 4, "on its way")
+        pumpBlur(400)
+        XCTAssertEqual(blur.current, 4, "arrived")
+    }
 }
 
 /// The blurred surface: the content of the lifted layer whose placeholder
 /// is in the slot.
 private func surface(of placeholder: HWND) throws -> HWND {
     try XCTUnwrap(win32LiftedLayer(placeholder: placeholder)?.content, "not a lifted blur")
+}
+
+private final class NativeBlurProbe { var on: Binding<Bool>? }
+
+private struct NativeBlurring: View {
+    let probe: NativeBlurProbe
+    @State var on = false
+    var body: some View {
+        let _ = { probe.on = $on }()
+        Toggle("Soft", isOn: .constant(true)).blur(radius: on ? 4 : 1)
+    }
+}
+
+private func pumpBlur(_ ms: DWORD) {
+    let start = GetTickCount()
+    var msg = MSG()
+    repeat {
+        while PeekMessageW(&msg, nil, 0, 0, UINT(PM_REMOVE)) { TranslateMessage(&msg); DispatchMessageW(&msg) }
+        Sleep(1)
+    } while GetTickCount() - start < ms
+}
+
+private func descendantEdit(of hwnd: HWND) -> HWND? {
+    var child = GetWindow(hwnd, UINT(GW_CHILD))
+    while let c = child {
+        var name = [WCHAR](repeating: 0, count: 32)
+        GetClassNameW(c, &name, 32)
+        if String(decoding: name.prefix { $0 != 0 }, as: UTF16.self).lowercased() == "edit" { return c }
+        if let found = descendantEdit(of: c) { return found }
+        child = GetWindow(c, UINT(GW_HWNDNEXT))
+    }
+    return nil
+}
+
+private func liftPlaceholders(in hwnd: HWND) -> [HWND] {
+    var found: [HWND] = []
+    var child = GetWindow(hwnd, UINT(GW_CHILD))
+    while let c = child {
+        var name = [WCHAR](repeating: 0, count: 64)
+        GetClassNameW(c, &name, 64)
+        if String(decoding: name.prefix { $0 != 0 }, as: UTF16.self) == "SwiftUILiftPlaceholder" { found.append(c) }
+        found += liftPlaceholders(in: c)
+        child = GetWindow(c, UINT(GW_HWNDNEXT))
+    }
+    return found
 }

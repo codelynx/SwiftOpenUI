@@ -10413,7 +10413,7 @@ extension BlurView: WinRenderable {
         // The last radius is kept by identity, so a change under an
         // animation blurs or sharpens from it; the spread has room for
         // the larger of the two.
-        guard isD2DRenderable(content) else { return winRenderView(content, in: context) }
+        guard isD2DRenderable(content) else { return winCreateNativeBlur(in: context) }
         let previous = win32SwapKeptValue(Self.self, BlurValue(radius: radius))?.radius
         let largest = max(radius, previous ?? 0)
         guard largest > 0 else { return winRenderView(content, in: context) }
@@ -10442,6 +10442,27 @@ extension BlurView: WinRenderable {
         ) {
             createD2DSurface(view: content, blurRadius: radius, contentInset: spread, from: from, context: $0)
         }
+    }
+}
+
+extension BlurView {
+    /// Native controls: live in a nearly invisible lifted window, drawn
+    /// blurred from snapshots in its halo (Win32NativeBlur.swift). Without
+    /// layered child windows they're shown unblurred.
+    fileprivate func winCreateNativeBlur(in context: RenderContext) -> HWND? {
+        guard win32LayeredChildrenSupported else { return winRenderView(content, in: context) }
+        let previous = win32SwapKeptValue(Self.self, BlurValue(radius: radius))?.radius
+        let largest = max(radius, previous ?? 0)
+        guard largest > 0 else { return winRenderView(content, in: context) }
+        let animation = getCurrentAnimation() ?? consumePendingAnimation()
+        let placeholder = win32CreateLiftedLayer(in: context, geometry: Win32LiftGeometry()) {
+            winRenderView(content, in: $0)
+        }
+        if let placeholder, let layer = win32LiftedLayer(placeholder: placeholder) {
+            win32BlurNativeLayer(layer, radius: Float(radius), spread: 3 * largest,
+                                 from: previous.map(Float.init), animation: animation)
+        }
+        return placeholder
     }
 }
 
