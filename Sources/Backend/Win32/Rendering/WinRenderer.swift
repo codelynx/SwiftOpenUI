@@ -9144,6 +9144,15 @@ private let offsetLayoutProc: SUBCLASSPROC = { (hwnd, uMsg, wParam, lParam, uIdS
                          info.childWidth, info.childHeight, UINT(SWP_NOZORDER))
         }
         return 0
+    case UINT(WM_ERASEBKGND):
+        return eraseWithInheritedBackground(hwnd: hwnd!, wParam: wParam)
+    case UINT(WM_CTLCOLORSTATIC), UINT(WM_CTLCOLORBTN):
+        // Ask the parent chain, as a stack does, so the moved text shows the
+        // background behind it rather than the default gray.
+        if let parent = GetParent(hwnd!) {
+            return SendMessageW(parent, uMsg, wParam, lParam)
+        }
+        return DefSubclassProc(hwnd, uMsg, wParam, lParam)
     case UINT(WM_NCDESTROY):
         if dwRefData != 0 {
             Unmanaged<OffsetLayoutInfo>.fromOpaque(

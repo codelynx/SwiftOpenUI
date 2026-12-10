@@ -318,6 +318,9 @@ class D2DSurfaceState {
     var animationStartTime: UInt32 = 0
     /// `.blur(radius:)` as a Gaussian sigma in pixels; 0 draws directly.
     var blurSigma: Float = 0
+    /// The background behind the surface (an ancestor's `.background`, or
+    /// the window color), which it clears to so it doesn't show a box.
+    var backgroundCache = InheritedBackgroundCache()
 
     init(hwnd: HWND, opacity: Float, scale: Float = 1.0, animation: Animation?,
          drawContent: @escaping (D2DRenderTarget, D2DBrush, Float, Float, Float, Float) -> Void) {
@@ -399,12 +402,9 @@ class D2DSurfaceState {
         }
 
         d2d1_RenderTarget_BeginDraw(rt)
-        // Clear with window background
-        let bgColor = GetSysColor(COLOR_WINDOW)
-        d2d1_RenderTarget_Clear(rt,
-            Float(win32_GetRValue(bgColor)) / 255.0,
-            Float(win32_GetGValue(bgColor)) / 255.0,
-            Float(win32_GetBValue(bgColor)) / 255.0, 1.0)
+        // Clear to the background behind the surface
+        let bg = backgroundCache.color(for: hwnd)
+        d2d1_RenderTarget_Clear(rt, bg.r, bg.g, bg.b, 1.0)
 
         // Draw with current (possibly animated) opacity and scale
         // For scale: adjust the drawing area so content renders larger/smaller
@@ -464,11 +464,8 @@ class D2DSurfaceState {
               let brush = D2DRenderer.shared.createBrush(target, r: 0, g: 0, b: 0) else { return }
         defer { D2DRenderer.shared.releaseBrush(brush) }
         d2d1_RenderTarget_BeginDraw(target)
-        let bgColor = GetSysColor(COLOR_WINDOW)
-        d2d1_RenderTarget_Clear(target,
-            Float(win32_GetRValue(bgColor)) / 255.0,
-            Float(win32_GetGValue(bgColor)) / 255.0,
-            Float(win32_GetBValue(bgColor)) / 255.0, 1.0)
+        let bg = backgroundCache.color(for: hwnd)
+        d2d1_RenderTarget_Clear(target, bg.r, bg.g, bg.b, 1.0)
         d2d1_RenderTarget_SetTransform(target, 1, 0, 0, 1, Float(margin), Float(margin))
         drawContent(target, brush, Float(width), Float(height), currentOpacity, currentScale)
         d2d1_RenderTarget_SetTransformIdentity(target)
