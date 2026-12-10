@@ -1,6 +1,6 @@
 # Win32: drawing outside the layout slot
 
-Status: phases 1-2 implemented (2026-12-10); phases 3-5 proposed. Owner: Win32 backend.
+Status: phases 1-3 implemented (2026-12-10); phases 4-5 proposed. Owner: Win32 backend.
 
 ## Problem
 

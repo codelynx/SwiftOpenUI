@@ -101,7 +101,7 @@ Last updated: 2026-12-04
 | .clipShape() | Y | Y | Y | Y | Y | Y | GTK: CSS border-radius + overflow; Win32: SetWindowRgn, made again on every resize (path region fallback for custom shapes); Web: CSS clip-path. Custom shapes: GTK/Web rectangular fallback, Win32 sampled-path region |
 | .clipped() | Y | Y | Y | Y | Y | - | GTK/Web: overflow hidden; Win32: CreateRectRgn |
 | .hidden() | Y | Y | Y | Y | Y | - | GTK: wrapper with opacity 0 + interaction disabled (layout preserved); Win32: ShowWindow(SW_HIDE) (layout preservation observed but not explicitly guaranteed); Web: visibility hidden + pointer-events none |
-| .blur() | Y | Y | Y | ~ | Y | - | GTK/Web: CSS filter blur; Win32: content drawn with Direct2D (Text, Color, Divider, the modifiers over them, and a fixed centered `.frame(width:height:)` around them) is blurred on the CPU, its edges fading into the window background inside its bounds (not past them: layout reads window sizes); native controls and other content are shown unblurred |
+| .blur() | Y | Y | Y | ~ | Y | - | GTK/Web: CSS filter blur; Win32: content drawn with Direct2D (Text, Color, Divider, the modifiers over them, and a fixed centered `.frame(width:height:)` around them) is blurred on the CPU and spreads 3 radii past its bounds through a lifted layer (docs/proposals/win32-visual-overflow.md), clicks in the spread passing through; native controls and other content are shown unblurred |
 | .cornerRadius() | Y | Y | Y | Y | Y | - | GTK/Web: CSS; Win32: SetWindowRgn rounded region |
 | .shadow() | Y | Y | Y | Y | Y | - | GTK/Web: CSS; Win32: layered shadow with alpha |
 | .lineLimit() | Y | Y | Y | Y | Y | - | GTK: GtkLabel wrap/lines; Win32: wraps by height for width (#342), caps lines; Web: -webkit-line-clamp |
