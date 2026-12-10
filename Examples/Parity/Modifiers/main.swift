@@ -1,7 +1,8 @@
 // Parity: Modifiers
 // Owner: .padding(), .frame(), .foregroundColor(), .foregroundStyle(),
 //        .background(), .font(), .border(), .opacity(), .offset(),
-//        .scaleEffect(), .blur(), .shadow(), .imageScale(), .modifier()
+//        .scaleEffect(), .rotationEffect(), .blur(), .shadow(), .imageScale(),
+//        .modifier()
 // See: docs/architecture/swiftui-parity-matrix.md § Modifiers
 
 #if os(macOS)
@@ -211,6 +212,26 @@ struct ParityModifiersView: View {
                         Text("1.0x").scaleEffect(1.0)
                         Text("1.5x").scaleEffect(1.5)
                         Text("0.7x").scaleEffect(0.7)
+                    }
+                    .frame(height: 24)
+                }
+
+                Divider()
+
+                // MARK: - .rotationEffect()
+
+                // The rotated view keeps its unrotated size in layout and
+                // draws past it. Win32 rotates content it draws with
+                // Direct2D (Text, Color); native controls aren't rotated.
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(".rotationEffect()")
+                        .font(.subheadline)
+                        .foregroundColor(.gray)
+                    HStack(spacing: 20) {
+                        Text("0°")
+                        Text("15°").rotationEffect(.degrees(15))
+                        Text("-30°").rotationEffect(.degrees(-30))
+                        Color.green.frame(width: 30, height: 12).rotationEffect(.degrees(45))
                     }
                     .frame(height: 24)
                 }
