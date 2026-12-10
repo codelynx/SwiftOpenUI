@@ -9098,10 +9098,31 @@ extension OpacityView: WinRenderable {
         // with the specified opacity. Otherwise fall through to HWND rendering
         // (opacity ignored — native controls can't be alpha-blended).
         if isD2DRenderable(content) {
-            return createD2DSurface(view: content, opacity: Float(opacity), context: context)
+            // Animates from the opacity this view had in the last pass.
+            let previous = win32SwapKeptValue(Self.self, Float(opacity))
+            return createD2DSurface(view: content, opacity: Float(opacity),
+                                    from: previous.map { ($0, 1) }, context: context)
         }
         return winRenderView(content, in: context)
     }
+}
+
+/// Records an effect view in the host's current pass and keeps `value` under
+/// its identity for the next pass, returning the value kept in the last
+/// one: what an animation starts from. Nil outside a pass or on the view's
+/// first appearance.
+func win32SwapKeptValue<V, T>(_ type: V.Type, _ value: T) -> T? {
+    guard let lifecycle = win32CurrentPassLifecycle(),
+          let identity = lifecycle.recorder.record(type) else { return nil }
+    let previous = lifecycle.restorable.value(T.self, for: identity)
+    lifecycle.restorable.set(value, for: identity)
+    return previous
+}
+
+/// An `.offset`'s last value, kept by identity across rebuilds.
+private struct OffsetValue: Equatable {
+    let dx: Double
+    let dy: Double
 }
 
 extension OffsetView: WinRenderable {
@@ -9110,9 +9131,28 @@ extension OffsetView: WinRenderable {
         // lifted window moved by the offset, so it isn't clipped at the
         // slot's edge and doesn't move its siblings
         // (docs/proposals/win32-visual-overflow.md, phase 2).
-        win32CreateLiftedLayer(in: context, geometry: Win32LiftGeometry(dx: Double(x), dy: Double(y))) {
+        // The last offset is kept by identity, so a change under an
+        // animation (`.animation`, `withAnimation`) moves the content from
+        // it instead of jumping.
+        let target = OffsetValue(dx: Double(x), dy: Double(y))
+        let previous = win32SwapKeptValue(Self.self, target)
+
+        // Take a pending withAnimation here, and hand it to the content
+        // too, as `.animation` does: the one-shot token would otherwise be
+        // spent on the offset, and an opacity or scale inside would jump.
+        let animation = getCurrentAnimation() ?? consumePendingAnimation()
+        let outer = getCurrentAnimation()
+        setCurrentAnimation(animation)
+        defer { setCurrentAnimation(outer) }
+
+        let placeholder = win32CreateLiftedLayer(in: context, geometry: Win32LiftGeometry(dx: target.dx, dy: target.dy)) {
             winRenderView(content, in: $0)
         }
+        if let animation, let previous, previous != target,
+           let placeholder, let layer = win32LiftedLayer(placeholder: placeholder) {
+            win32AnimateLiftedLayer(layer, fromDx: previous.dx, dy: previous.dy, animation: animation)
+        }
+        return placeholder
     }
 }
 
@@ -9128,13 +9168,15 @@ extension ScaleEffectView: WinRenderable {
             let dpiScale = Float(dpiScaleFactor(for: context.parent))
             let natural = d2dMeasure(content, dpiScale: dpiScale)
             let drawn = (width: natural.width * max(scale, 1), height: natural.height * max(scale, 1))
+            // Animates from the scale this view had in the last pass.
+            let previous = win32SwapKeptValue(Self.self, scale)
             return win32CreateLiftedLayer(
                 in: context,
                 geometry: Win32LiftGeometry(outset: transformReach(natural: natural, drawn: drawn, dpiScale: dpiScale),
                                             contentFillsLifted: true)
             ) {
                 createD2DSurface(view: content, opacity: 1.0, scale: scale, slotSize: natural,
-                                 centerScaled: true, context: $0)
+                                 centerScaled: true, from: previous.map { (1, $0) }, context: $0)
             }
         }
         return winRenderView(content, in: context)

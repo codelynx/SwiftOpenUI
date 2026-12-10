@@ -407,17 +407,21 @@ class D2DSurfaceState {
     /// the window color), which it clears to so it doesn't show a box.
     var backgroundCache = InheritedBackgroundCache()
 
+    /// Animates from `from` (the values the view had in the last pass) when
+    /// they differ and an animation is in effect; otherwise starts at the
+    /// target. A view appearing for the first time doesn't animate.
     init(hwnd: HWND, opacity: Float, scale: Float = 1.0, animation: Animation?,
+         from: (opacity: Float, scale: Float)? = nil,
          drawContent: @escaping (D2DRenderTarget, D2DBrush, Float, Float, Float, Float) -> Void) {
         self.hwnd = hwnd
         self.targetOpacity = opacity
         self.targetScale = scale
         self.drawContent = drawContent
 
-        if let anim = animation {
-            self.startOpacity = opacity < 0.5 ? 1.0 : 0.0
+        if let anim = animation, anim.duration > 0, let from, from.opacity != opacity || from.scale != scale {
+            self.startOpacity = from.opacity
             self.currentOpacity = startOpacity
-            self.startScale = scale != 1.0 ? 1.0 : scale
+            self.startScale = from.scale
             self.currentScale = startScale
             self.animationDuration = Float(anim.duration)
             self.animationCurve = anim.curve
@@ -583,7 +587,7 @@ class D2DSurfaceState {
 func createD2DSurface<V: View>(
     view: V, opacity: Float = 1.0, scale: Float = 1.0, blurRadius: Double = 0,
     contentInset: Double = 0, slotSize: (width: Float, height: Float)? = nil,
-    centerScaled: Bool = false, context: RenderContext
+    centerScaled: Bool = false, from: (opacity: Float, scale: Float)? = nil, context: RenderContext
 ) -> HWND? {
     // Prefer scoped animation from .animation() wrapper (survives the
     // full subtree), then fall back to deferred withAnimation() token
@@ -606,7 +610,7 @@ func createD2DSurface<V: View>(
 
     guard let container = container else { return nil }
 
-    let state = D2DSurfaceState(hwnd: container, opacity: opacity, scale: scale, animation: animation) { rt, brush, width, height, currentOpacity, currentScale in
+    let state = D2DSurfaceState(hwnd: container, opacity: opacity, scale: scale, animation: animation, from: from) { rt, brush, width, height, currentOpacity, currentScale in
         withD2DState({ $0 = D2DDrawState(); $0.opacity = currentOpacity }) {
             if centerScaled {
                 // The content at its natural size in the middle of the
@@ -629,6 +633,15 @@ func createD2DSurface<V: View>(
     SetWindowSubclass(container, d2dSurfaceProc, 80, DWORD_PTR(UInt(bitPattern: ptr)))
 
     return container
+}
+
+/// The drawing and animation state of a surface created by
+/// `createD2DSurface`.
+func win32D2DSurfaceState(_ hwnd: HWND) -> D2DSurfaceState? {
+    var ref: DWORD_PTR = 0
+    guard GetWindowSubclass(hwnd, d2dSurfaceProc, 80, &ref), ref != 0,
+          let pointer = UnsafeMutableRawPointer(bitPattern: UInt(ref)) else { return nil }
+    return Unmanaged<D2DSurfaceState>.fromOpaque(pointer).takeUnretainedValue()
 }
 
 // MARK: - Window class
@@ -710,7 +723,7 @@ private let d2dSurfaceProc: SUBCLASSPROC = { (hwnd, uMsg, wParam, lParam, uIdSub
 // MARK: - Easing functions
 
 /// Apply an easing curve to a linear progress value (0→1).
-private func applyEasing(_ t: Float, curve: Animation.Curve) -> Float {
+func applyEasing(_ t: Float, curve: Animation.Curve) -> Float {
     switch curve {
     case .linear:
         return t
