@@ -9068,24 +9068,17 @@ extension ShadowView: WinRenderable {
 
 extension RotationView: WinRenderable {
     public func winCreateWidget(in context: RenderContext) -> HWND? {
-        // For D2D-renderable content (Text, Color, Divider), render with rotation
-        // via D2D SetTransform. Native HWND controls can't be rotated.
-        // The slot keeps the content's size; the rotated content draws from
-        // a lifted layer as large as its bounding box, centered over the
-        // slot (docs/proposals/win32-visual-overflow.md, phase 5).
-        if isD2DRenderable(content) && angle != 0 {
-            let dpiScale = Float(dpiScaleFactor(for: context.parent))
-            let natural = d2dMeasure(content, dpiScale: dpiScale)
-            let bounds = d2dMeasure(self, dpiScale: dpiScale)
-            return win32CreateLiftedLayer(
-                in: context,
-                geometry: Win32LiftGeometry(outset: transformReach(natural: natural, drawn: bounds, dpiScale: dpiScale),
-                                            contentFillsLifted: true)
-            ) {
-                createD2DSurface(view: self, slotSize: natural, context: $0)
-            }
+        // Content drawn with Direct2D (Text, Color, Divider and the
+        // modifiers over them) turns on a surface; native HWND controls
+        // can't be rotated. The slot keeps the content's size; the rotated
+        // content draws from a lifted layer as large as its bounding box,
+        // centered over the slot (docs/proposals/win32-visual-overflow.md,
+        // phase 5). The rotation folds with the `.opacity` and
+        // `.scaleEffect` around it into one surface, which animates a
+        // change from the last pass's angle.
+        if isD2DRenderable(content) {
+            return win32EffectSurface(self, in: context, passThroughUnchanged: true)
         }
-        // Pass through for non-D2D content
         return winRenderView(content, in: context)
     }
 }
@@ -9168,66 +9161,88 @@ extension ScaleEffectView: WinRenderable {
 protocol _D2DFoldableEffect {
     var _effectOpacity: Float { get }
     var _effectScale: Float { get }
+    /// Degrees.
+    var _effectAngle: Float { get }
     var _effectContent: any View { get }
+}
+
+extension _D2DFoldableEffect {
+    var _effectOpacity: Float { 1 }
+    var _effectScale: Float { 1 }
+    var _effectAngle: Float { 0 }
 }
 
 extension OpacityView: _D2DFoldableEffect {
     var _effectOpacity: Float { Float(opacity) }
-    var _effectScale: Float { 1 }
     var _effectContent: any View { content }
 }
 
 extension ScaleEffectView: _D2DFoldableEffect {
-    var _effectOpacity: Float { 1 }
     var _effectScale: Float { Float(max(scaleX, scaleY)) }
     var _effectContent: any View { content }
 }
 
-/// The opacity and scale of a chain of effects, kept by identity so the
-/// next pass animates from them.
-private struct EffectValues: Equatable {
-    let opacity: Float
-    let scale: Float
+extension RotationView: _D2DFoldableEffect {
+    var _effectAngle: Float { Float(angle) }
+    var _effectContent: any View { content }
 }
 
-/// One Direct2D surface for a chain of `.opacity` and `.scaleEffect` over
-/// content Direct2D draws (`.opacity(a).scaleEffect(s)`, or the other way
-/// round): it animates both values from those the chain had in the last
-/// pass. A scale keeps the content's unscaled size in the slot, as in
-/// SwiftUI, and draws centered from a lifted layer with room for the larger
-/// of the old and new scales (docs/proposals/win32-visual-overflow.md,
-/// phase 5).
-private func win32EffectSurface<V: View & _D2DFoldableEffect>(_ outer: V, in context: RenderContext) -> HWND? {
-    var opacity: Float = 1, scale: Float = 1
+/// One Direct2D surface for a chain of `.opacity`, `.scaleEffect` and
+/// `.rotationEffect` over content Direct2D draws (`.opacity(a).scaleEffect(s)`,
+/// in any order): it animates all of them from the values the chain had in
+/// the last pass, kept by identity. A scale or rotation keeps the content's
+/// own size in the slot, as in SwiftUI, and draws centered from a lifted
+/// layer with room for the content at the old and new values
+/// (docs/proposals/win32-visual-overflow.md, phase 5).
+///
+/// With `passThroughUnchanged`, a chain that changes nothing and has
+/// nothing to animate from renders its content as is (`.rotationEffect(.zero)`).
+private func win32EffectSurface<V: View & _D2DFoldableEffect>(_ outer: V, in context: RenderContext,
+                                                              passThroughUnchanged: Bool = false) -> HWND? {
+    var target = D2DEffectValues()
     var inner: any View = outer
     while let effect = inner as? any _D2DFoldableEffect {
-        opacity *= effect._effectOpacity
-        scale *= effect._effectScale
+        target.opacity *= effect._effectOpacity
+        target.scale *= effect._effectScale
+        target.angle += effect._effectAngle
         inner = effect._effectContent
     }
-    let target = EffectValues(opacity: opacity, scale: scale)
     let previous = win32SwapKeptValue(V.self, target)
-    let from = previous.map { (opacity: $0.opacity, scale: $0.scale) }
-    return win32EffectSurface(content: inner, target: target, from: from, in: context)
+    if passThroughUnchanged, target == D2DEffectValues(), previous == nil || previous == target {
+        return winRenderView(inner, in: context)
+    }
+    return win32EffectSurface(content: inner, target: target, from: previous, in: context)
 }
 
-private func win32EffectSurface<Content: View>(content: Content, target: EffectValues,
-                                               from: (opacity: Float, scale: Float)?,
+private func win32EffectSurface<Content: View>(content: Content, target: D2DEffectValues,
+                                               from: D2DEffectValues?,
                                                in context: RenderContext) -> HWND? {
     let largest = max(target.scale, from?.scale ?? 1)
-    guard target.scale != 1 || largest != 1 else {
-        return createD2DSurface(view: content, opacity: target.opacity, from: from, context: context)
+    let turning = target.angle != 0 || (from?.angle ?? 0) != 0
+    guard target.scale != 1 || largest != 1 || turning else {
+        return createD2DSurface(view: content, opacity: target.opacity, scale: target.scale,
+                                from: from, context: context)
     }
     let dpiScale = Float(dpiScaleFactor(for: context.parent))
     let natural = d2dMeasure(content, dpiScale: dpiScale)
-    let drawn = (width: natural.width * max(largest, 1), height: natural.height * max(largest, 1))
+    var drawn = (width: natural.width * max(largest, 1), height: natural.height * max(largest, 1))
+    if let from, from.angle != target.angle {
+        // On the way the content turns through every angle between: room
+        // for its diagonal, the most any of them reaches.
+        let diagonal = (drawn.width * drawn.width + drawn.height * drawn.height).squareRoot()
+        drawn = (diagonal, diagonal)
+    } else if target.angle != 0 {
+        let radians = target.angle * .pi / 180
+        let cosA = abs(cos(radians)), sinA = abs(sin(radians))
+        drawn = (drawn.width * cosA + drawn.height * sinA, drawn.width * sinA + drawn.height * cosA)
+    }
     return win32CreateLiftedLayer(
         in: context,
         geometry: Win32LiftGeometry(outset: transformReach(natural: natural, drawn: drawn, dpiScale: dpiScale),
                                     contentFillsLifted: true)
     ) {
-        createD2DSurface(view: content, opacity: target.opacity, scale: target.scale, slotSize: natural,
-                         centerScaled: true, from: from, context: $0)
+        createD2DSurface(view: content, opacity: target.opacity, scale: target.scale, angle: target.angle,
+                         slotSize: natural, centerScaled: true, from: from, context: $0)
     }
 }
 
@@ -10293,6 +10308,11 @@ extension HiddenView: WinRenderable {
     }
 }
 
+/// A `.blur`'s last radius, kept by identity across rebuilds.
+private struct BlurValue: Equatable {
+    let radius: Double
+}
+
 extension BlurView: WinRenderable {
     public func winCreateWidget(in context: RenderContext) -> HWND? {
         // Content drawn with Direct2D (Text, Color, Divider and the
@@ -10302,15 +10322,20 @@ extension BlurView: WinRenderable {
         // the slot on every side, so the blur spreads past the view's
         // bounds without changing its layout
         // (docs/proposals/win32-visual-overflow.md, phase 3).
-        if radius > 0, isD2DRenderable(content) {
-            let spread = 3 * radius
-            return win32CreateLiftedLayer(
-                in: context, geometry: Win32LiftGeometry(outset: spread, contentFillsLifted: true)
-            ) {
-                createD2DSurface(view: content, blurRadius: radius, contentInset: spread, context: $0)
-            }
+        // The last radius is kept by identity, so a change under an
+        // animation blurs or sharpens from it; the spread has room for
+        // the larger of the two.
+        guard isD2DRenderable(content) else { return winRenderView(content, in: context) }
+        let previous = win32SwapKeptValue(Self.self, BlurValue(radius: radius))?.radius
+        let largest = max(radius, previous ?? 0)
+        guard largest > 0 else { return winRenderView(content, in: context) }
+        let spread = 3 * largest
+        let from = previous.map { D2DEffectValues(blur: Float($0)) }
+        return win32CreateLiftedLayer(
+            in: context, geometry: Win32LiftGeometry(outset: spread, contentFillsLifted: true)
+        ) {
+            createD2DSurface(view: content, blurRadius: radius, contentInset: spread, from: from, context: $0)
         }
-        return winRenderView(content, in: context)
     }
 }
 

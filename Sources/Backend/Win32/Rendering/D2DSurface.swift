@@ -378,27 +378,41 @@ private func fontParametersForD2D(_ font: Font) -> (fontSize: Float, bold: Bool,
 private let d2dAnimTimerID: UINT_PTR = 9500
 private let d2dAnimFrameMs: UInt32 = 16  // ~60 fps
 
+/// The values a Direct2D surface draws its content with, which it animates
+/// together: opacity, scale, rotation (degrees) and `.blur` radius (logical
+/// points).
+struct D2DEffectValues: Equatable {
+    var opacity: Float = 1
+    var scale: Float = 1
+    var angle: Float = 0
+    var blur: Float = 0
+
+    func interpolated(to target: D2DEffectValues, _ t: Float) -> D2DEffectValues {
+        func mix(_ a: Float, _ b: Float) -> Float { a + (b - a) * t }
+        return D2DEffectValues(opacity: mix(opacity, target.opacity), scale: mix(scale, target.scale),
+                               angle: mix(angle, target.angle), blur: mix(blur, target.blur))
+    }
+}
+
 /// State for a D2D surface HWND that renders a view with optional transforms.
 class D2DSurfaceState {
     let hwnd: HWND
     var renderTarget: D2DRenderTarget?
     var brush: D2DBrush?
-    /// (target, brush, width, height, opacity, scale)
-    let drawContent: (D2DRenderTarget, D2DBrush, Float, Float, Float, Float) -> Void
+    /// (target, brush, width, height, values)
+    let drawContent: (D2DRenderTarget, D2DBrush, Float, Float, D2DEffectValues) -> Void
 
     // Animation state
-    var currentOpacity: Float
-    let targetOpacity: Float
-    let startOpacity: Float
-    var currentScale: Float
-    let targetScale: Float
-    let startScale: Float
+    let start: D2DEffectValues
+    let target: D2DEffectValues
+    var current: D2DEffectValues
     var animationProgress: Float = 1.0  // 0→1, 1.0 = done
     var animationDuration: Float = 0
     var animationCurve: Animation.Curve = .easeInOut
     var animationStartTime: UInt32 = 0
-    /// `.blur(radius:)` as a Gaussian sigma in pixels; 0 draws directly.
-    var blurSigma: Float = 0
+    /// Pixels per logical point, which turns the blur radius into a
+    /// Gaussian sigma in pixels.
+    var dpiScale: Float = 1
     /// Logical points between the surface's edges and its content, which
     /// the blur's spread fills: set when the surface is a lifted layer's
     /// whole window (docs/proposals/win32-visual-overflow.md).
@@ -407,30 +421,33 @@ class D2DSurfaceState {
     /// the window color), which it clears to so it doesn't show a box.
     var backgroundCache = InheritedBackgroundCache()
 
+    var currentOpacity: Float { current.opacity }
+    var startOpacity: Float { start.opacity }
+    var targetOpacity: Float { target.opacity }
+    var currentScale: Float { current.scale }
+    var startScale: Float { start.scale }
+    var targetScale: Float { target.scale }
+    /// The blur's Gaussian sigma in pixels now; 0 draws directly.
+    var blurSigma: Float { current.blur * dpiScale }
+
     /// Animates from `from` (the values the view had in the last pass) when
     /// they differ and an animation is in effect; otherwise starts at the
     /// target. A view appearing for the first time doesn't animate.
-    init(hwnd: HWND, opacity: Float, scale: Float = 1.0, animation: Animation?,
-         from: (opacity: Float, scale: Float)? = nil,
-         drawContent: @escaping (D2DRenderTarget, D2DBrush, Float, Float, Float, Float) -> Void) {
+    init(hwnd: HWND, values: D2DEffectValues, animation: Animation?, from: D2DEffectValues? = nil,
+         drawContent: @escaping (D2DRenderTarget, D2DBrush, Float, Float, D2DEffectValues) -> Void) {
         self.hwnd = hwnd
-        self.targetOpacity = opacity
-        self.targetScale = scale
+        self.target = values
         self.drawContent = drawContent
 
-        if let anim = animation, anim.duration > 0, let from, from.opacity != opacity || from.scale != scale {
-            self.startOpacity = from.opacity
-            self.currentOpacity = startOpacity
-            self.startScale = from.scale
-            self.currentScale = startScale
+        if let anim = animation, anim.duration > 0, let from, from != values {
+            self.start = from
+            self.current = from
             self.animationDuration = Float(anim.duration)
             self.animationCurve = anim.curve
             self.animationProgress = 0
         } else {
-            self.startOpacity = opacity
-            self.currentOpacity = opacity
-            self.startScale = scale
-            self.currentScale = scale
+            self.start = values
+            self.current = values
         }
     }
 
@@ -445,15 +462,13 @@ class D2DSurfaceState {
         let elapsed = Float(GetTickCount() - animationStartTime) / 1000.0
         let rawProgress = min(elapsed / animationDuration, 1.0)
         animationProgress = applyEasing(rawProgress, curve: animationCurve)
-        currentOpacity = startOpacity + (targetOpacity - startOpacity) * animationProgress
-        currentScale = startScale + (targetScale - startScale) * animationProgress
+        current = start.interpolated(to: target, animationProgress)
 
         InvalidateRect(hwnd, nil, false)
 
         if rawProgress >= 1.0 {
             KillTimer(hwnd, d2dAnimTimerID)
-            currentOpacity = targetOpacity
-            currentScale = targetScale
+            current = target
         }
     }
 
@@ -485,7 +500,9 @@ class D2DSurfaceState {
         let w = Float(rect.right - rect.left)
         let h = Float(rect.bottom - rect.top)
         guard w > 0, h > 0 else { return }
-        if blurSigma > 0 {
+        // A blur, or room for one that is animating to 0, draws through a
+        // bitmap the blur runs over.
+        if blurSigma > 0 || contentInset > 0 {
             paintBlurred(width: Int(w), height: Int(h))
             return
         }
@@ -494,21 +511,8 @@ class D2DSurfaceState {
         // Clear to the background behind the surface
         let bg = backgroundCache.color(for: hwnd)
         d2d1_RenderTarget_Clear(rt, bg.r, bg.g, bg.b, 1.0)
-
-        // Draw with current (possibly animated) opacity and scale
-        // For scale: adjust the drawing area so content renders larger/smaller
-        if currentScale != 1.0 {
-            // Center the scaled content in the surface
-            let scaledW = w / currentScale
-            let scaledH = h / currentScale
-            let offsetX = (w - scaledW) / 2
-            let offsetY = (h - scaledH) / 2
-            // We can't truly scale the render target, but we can use
-            // a different font size for text. The drawContent callback
-            // handles this via the captured scale value.
-            _ = (offsetX, offsetY) // available for future transform use
-        }
-        drawContent(rt, brush, w, h, currentOpacity, currentScale)
+        // Draw with the current (possibly animated) values.
+        drawContent(rt, brush, w, h, current)
 
         let hr = d2d1_RenderTarget_EndDraw(rt)
         if hr < 0 { cleanup() }
@@ -561,7 +565,7 @@ class D2DSurfaceState {
         let bg = backgroundCache.color(for: hwnd)
         d2d1_RenderTarget_Clear(target, bg.r, bg.g, bg.b, 1.0)
         d2dWithTransform(target, .translation(Float(margin + inset), Float(margin + inset))) {
-            drawContent(target, brush, Float(contentWidth), Float(contentHeight), currentOpacity, currentScale)
+            drawContent(target, brush, Float(contentWidth), Float(contentHeight), current)
         }
         guard d2d1_RenderTarget_EndDraw(target) >= 0 else { return }
 
@@ -581,13 +585,18 @@ class D2DSurfaceState {
     deinit { cleanup() }
 }
 
-/// Create a D2D surface HWND for rendering a view with opacity and/or scale.
-/// If an animation is active (via withAnimation), the surface animates
-/// from the previous value to the target over the animation duration.
+/// Create a D2D surface HWND for rendering a view with opacity, scale,
+/// rotation and blur. If an animation is active (`.animation`,
+/// `withAnimation`) and `from` (the values of the last pass) differs, the
+/// surface animates from it to the target over the animation's duration.
+///
+/// With `centerScaled`, the content keeps its natural size in the middle
+/// of the surface and is scaled and rotated about the center: the surface
+/// is then a lifted layer larger than the slot.
 func createD2DSurface<V: View>(
-    view: V, opacity: Float = 1.0, scale: Float = 1.0, blurRadius: Double = 0,
+    view: V, opacity: Float = 1.0, scale: Float = 1.0, angle: Float = 0, blurRadius: Double = 0,
     contentInset: Double = 0, slotSize: (width: Float, height: Float)? = nil,
-    centerScaled: Bool = false, from: (opacity: Float, scale: Float)? = nil, context: RenderContext
+    centerScaled: Bool = false, from: D2DEffectValues? = nil, context: RenderContext
 ) -> HWND? {
     // Prefer scoped animation from .animation() wrapper (survives the
     // full subtree), then fall back to deferred withAnimation() token
@@ -610,14 +619,18 @@ func createD2DSurface<V: View>(
 
     guard let container = container else { return nil }
 
-    let state = D2DSurfaceState(hwnd: container, opacity: opacity, scale: scale, animation: animation, from: from) { rt, brush, width, height, currentOpacity, currentScale in
-        withD2DState({ $0 = D2DDrawState(); $0.opacity = currentOpacity }) {
+    let values = D2DEffectValues(opacity: opacity, scale: scale, angle: angle, blur: Float(blurRadius))
+    let state = D2DSurfaceState(hwnd: container, values: values, animation: animation, from: from) { rt, brush, width, height, now in
+        withD2DState({ $0 = D2DDrawState(); $0.opacity = now.opacity }) {
             if centerScaled {
                 // The content at its natural size in the middle of the
-                // surface (larger than the slot by the growth), scaled
-                // about the center by the (possibly animated) scale.
+                // surface (larger than the slot by the growth), scaled and
+                // turned about the center by the (possibly animated) values.
                 let x = (width - measured.width) / 2, y = (height - measured.height) / 2
-                d2dWithTransform(rt, .scale(currentScale, aboutX: width / 2, y: height / 2)) {
+                let cx = width / 2, cy = height / 2
+                let transform = D2DMatrix.scale(now.scale, aboutX: cx, y: cy)
+                    .then(.rotation(now.angle * .pi / 180, aboutX: cx, y: cy))
+                d2dWithTransform(rt, transform) {
                     d2dDraw(view, target: rt, brush: brush, x: x, y: y,
                             width: measured.width, height: measured.height, dpiScale: dpiScale)
                 }
@@ -627,7 +640,7 @@ func createD2DSurface<V: View>(
         }
     }
 
-    state.blurSigma = Float(blurRadius) * dpiScale
+    state.dpiScale = dpiScale
     state.contentInset = contentInset
     let ptr = Unmanaged.passRetained(state).toOpaque()
     SetWindowSubclass(container, d2dSurfaceProc, 80, DWORD_PTR(UInt(bitPattern: ptr)))

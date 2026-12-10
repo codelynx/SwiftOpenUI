@@ -205,6 +205,7 @@ Evidence: `docs/evidence/win32-default-text-font/`. Not yet checked at 125% or 1
 
 | Fix | Commit | Impact |
 |-----|--------|--------|
+| `.rotationEffect` angle and `.blur` radius animate from their last value; a rotation folds with the opacity/scale around it | `df121af` | No Parity example changes either under an animation yet; covered by `Win32OffsetAnimationTests` (a 0→90° turn is partway at 200 ms, with room for the diagonal; a 4→0 blur still draws while it sharpens) |
 | Stacked `.opacity`/`.scaleEffect` fold into one animated surface | `ec8ddf7` | ParityAnimation, 150 ms after withAnimation: "Animated" is mid-fade as it moves and shrinks (before: already at its end opacity) |
 | `.offset` animates; effects animate from their last value, only when it changed | `8c87aa8` | ParityAnimation, 120 ms after Toggle: "Slide" is partway along (before: it jumped); after any toggle, "Fade" and "Scale" stay steady (before #372's labels became surfaces this was hidden; after, every rebuild re-faded them from transparent) |
 | Direct2D effects reach padded, colored, styled content (generic drawing state, transform stack) | `5c31073` | ParityAnimation, after each Toggle: "Fade" fades, "Scale" grows 1.5× past its slot, "Animated" fades, shrinks and moves (before: all three ignored the effect, their padded colored labels falling back to native controls) |
