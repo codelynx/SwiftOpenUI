@@ -198,11 +198,17 @@ extension Text: WinRenderable {
         // glyph is clamped and drawn top-aligned, sitting visibly high. It is
         // vertical-only for text, so horizontal alignment of normal labels is
         // unaffected.
+        // `.textSelection(.enabled)` above: a read-only multi-line Edit,
+        // which the user can select in and copy from (a Static can't). It
+        // wraps by itself, and asks its parent for colors as a Static does.
+        let selectable = getCurrentEnvironment().win32TextSelectable
         let hwnd = content.withCString(encodedAs: UTF16.self) { wstr in
             win32_CreateChildWindow(
-                win32_WC_STATIC(),
+                selectable ? win32_WC_EDIT() : win32_WC_STATIC(),
                 wstr,
-                DWORD(SS_LEFTNOWORDWRAP | SS_NOTIFY | SS_NOPREFIX | SS_CENTERIMAGE),
+                selectable
+                    ? DWORD(ES_MULTILINE | ES_READONLY | ES_LEFT)
+                    : DWORD(SS_LEFTNOWORDWRAP | SS_NOTIFY | SS_NOPREFIX | SS_CENTERIMAGE),
                 0, 0, measured.width + px(4, for: context.parent), measured.height + px(2, for: context.parent),
                 context.parent,
                 nil,
@@ -212,9 +218,13 @@ extension Text: WinRenderable {
 
         if let hwnd {
             markHostedNodeKind(hwnd, .text)
-            win32EnableTextWrapping(hwnd)
-            let spacing = getCurrentEnvironment().lineSpacing
-            if spacing > 0 { win32SetLineSpacing(hwnd, px(spacing, for: hwnd)) }
+            if selectable {
+                win32MakeSelectableText(hwnd)
+            } else {
+                win32EnableTextWrapping(hwnd)
+                let spacing = getCurrentEnvironment().lineSpacing
+                if spacing > 0 { win32SetLineSpacing(hwnd, px(spacing, for: hwnd)) }
+            }
             // Always assign a font: without WM_SETFONT a Static control draws
             // with the legacy bitmap System font (aliased, not the face we
             // measured with). Emoji text gets Segoe UI Emoji for color glyphs.
@@ -978,6 +988,91 @@ private let win32ShortcutCleanupProc: SUBCLASSPROC = { (hwnd, uMsg, wParam, lPar
         ).takeRetainedValue()
         KeyboardShortcutRegistry.shared.unregister(id: cleanup.registrationID)
         RemoveWindowSubclass(hwnd, win32ShortcutCleanupProc, uIdSubclass)
+    }
+    return DefSubclassProc(hwnd, uMsg, wParam, lParam)
+}
+
+// MARK: - textSelection Win32 extension
+
+struct Win32TextSelectableKey: EnvironmentKey { static let defaultValue = false }
+
+extension EnvironmentValues {
+    /// `.textSelection(.enabled)` above: each Text is created selectable.
+    var win32TextSelectable: Bool {
+        get { self[Win32TextSelectableKey.self] }
+        set { self[Win32TextSelectableKey.self] = newValue }
+    }
+}
+
+extension TextSelectionView: WinRenderable, WinDescribable {
+    /// Down in the environment, as in SwiftUI: each Text below is created
+    /// as a read-only Edit, which the user can select in and copy from,
+    /// also when a stateful child rebuilds it.
+    public func winCreateWidget(in context: RenderContext) -> HWND? {
+        var env = getCurrentEnvironment()
+        env.win32TextSelectable = selectability == .enabled
+        let previous = getCurrentEnvironment()
+        setCurrentEnvironment(env)
+        defer { setCurrentEnvironment(previous) }
+        return winRenderView(content, in: context)
+    }
+
+    /// A changed selectability rebuilds the host: a Text is a different
+    /// control then.
+    public func winDescribeNode() -> Win32DescriptorNode {
+        Win32DescriptorNode(
+            kind: .composite,
+            typeName: "TextSelectionView",
+            props: .textSelection(selectability == .enabled),
+            children: [winDescribeView(content)]
+        )
+    }
+}
+
+private let selectableTextSubclassID: UINT_PTR = 0x53454C31 // "SEL1"
+
+/// A selectable Text: no margins, so its text sits where a Static's does,
+/// and no caret (selectable text shows none in SwiftUI).
+func win32MakeSelectableText(_ edit: HWND) {
+    SendMessageW(edit, UINT(EM_SETMARGINS), WPARAM(EC_LEFTMARGIN | EC_RIGHTMARGIN), 0)
+    SetWindowSubclass(edit, selectableTextProc, selectableTextSubclassID, 0)
+}
+
+/// Whether `hwnd` is a selectable Text (an Edit made by `Text`).
+func win32IsSelectableText(_ hwnd: HWND) -> Bool {
+    hostedNodeKind(of: hwnd) == .text && className(of: hwnd) == "Edit"
+}
+
+/// The selectable Texts in `root`'s subtree, `root` included.
+func win32SelectableTextLabels(in root: HWND) -> [HWND] {
+    var result: [HWND] = []
+    func walk(_ hwnd: HWND) {
+        if win32IsSelectableText(hwnd) { result.append(hwnd); return }
+        var child = GetWindow(hwnd, UINT(GW_CHILD))
+        while let c = child {
+            walk(c)
+            child = GetWindow(c, UINT(GW_HWNDNEXT))
+        }
+    }
+    walk(root)
+    return result
+}
+
+private let selectableTextProc: SUBCLASSPROC = { hwnd, uMsg, wParam, lParam, uIdSubclass, _ in
+    switch uMsg {
+    case UINT(WM_SETFOCUS):
+        let result = DefSubclassProc(hwnd, uMsg, wParam, lParam)
+        HideCaret(hwnd)
+        return result
+    case UINT(WM_SETFONT):
+        // An Edit sets its margins from a new font; keep them at zero.
+        let result = DefSubclassProc(hwnd, uMsg, wParam, lParam)
+        SendMessageW(hwnd, UINT(EM_SETMARGINS), WPARAM(EC_LEFTMARGIN | EC_RIGHTMARGIN), 0)
+        return result
+    case UINT(WM_NCDESTROY):
+        RemoveWindowSubclass(hwnd, selectableTextProc, uIdSubclass)
+    default:
+        break
     }
     return DefSubclassProc(hwnd, uMsg, wParam, lParam)
 }
@@ -3708,7 +3803,8 @@ private func createEmojiHFont(hwnd: HWND) -> HFONT? {
 
 /// If the HWND is a text-bearing control, re-measure and resize it for the new font.
 private func remeasureControlIfNeeded(hwnd: HWND, hfont: HFONT) {
-    let className = getWindowClassName(hwnd)
+    // A selectable Text (an Edit) is measured as the Static it stands in for.
+    let className = win32IsSelectableText(hwnd) ? "Static" : getWindowClassName(hwnd)
     guard className == "Static" || className == "Button" else { return }
 
     let buffer = UnsafeMutablePointer<WCHAR>.allocate(capacity: 256)
@@ -9133,6 +9229,10 @@ extension LineLimitView: WinRenderable {
                 winApplyLineLimit(to: label, root: hwnd)
             }
         }
+        // Selectable text (an Edit): the limit caps its height for a width.
+        for edit in win32SelectableTextLabels(in: hwnd) {
+            win32SetLineLimit(edit, lineLimit)
+        }
         return hwnd
     }
 
@@ -9279,6 +9379,19 @@ extension MultilineTextAlignmentView: WinRenderable {
             }
 
             InvalidateRect(label, nil, true)
+        }
+        // Selectable text is an Edit: its own alignment bits, keeping
+        // ES_MULTILINE and ES_READONLY.
+        for edit in win32SelectableTextLabels(in: hwnd) {
+            let style = win32_GetWindowLongPtrW(edit, GWL_STYLE) & ~LONG_PTR(ES_CENTER | ES_RIGHT)
+            let bits: Int32
+            switch alignment {
+            case .leading: bits = ES_LEFT
+            case .center: bits = ES_CENTER
+            case .trailing: bits = ES_RIGHT
+            }
+            win32_SetWindowLongPtrW(edit, GWL_STYLE, style | LONG_PTR(bits))
+            InvalidateRect(edit, nil, true)
         }
         return hwnd
     }

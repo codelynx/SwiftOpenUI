@@ -205,6 +205,7 @@ Evidence: `docs/evidence/win32-default-text-font/`. Not yet checked at 125% or 1
 
 | Fix | Commit | Impact |
 |-----|--------|--------|
+| `.textSelection(.enabled)` text is selectable: a read-only Edit (was a Static) | `de662c9` | ParityCosmeticModifiers: a mouse drag selects part of the path; the text is at the same x as before, about 2 px higher (an Edit draws from the top) |
 | Text in LazyVStack rows and LazyVGrid cells wraps to the row's width (was one line, cut off) (#342 phase 4) | `90e7974` | Checked with longer ParityViewsContainers lazy rows: a row wraps onto four lines in its column |
 | `.lineSpacing()` spaces wrapped text (was a pass-through): a wrapped label with spacing paints its own lines (#342 phase 3) | `ba0c4b7` | Checked with `.lineSpacing(8)` on the ParityAccessibility caption at 380 px: wider gaps, same font and colors |
 | An HStack too narrow for its children squeezes the texts in it (lowest `layoutPriority` first, down to the longest word), which wrap (#342 phase 2) | `9b84bb7` | Checked with a "Note:" + caption row at 380 px: the label keeps its width, the caption wraps onto three lines |

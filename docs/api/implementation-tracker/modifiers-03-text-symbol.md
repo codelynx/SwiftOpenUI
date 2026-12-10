@@ -40,7 +40,7 @@ Summary: 37 total, 13 implemented, 1 partial, 23 missing.
 | `textInputAutocapitalization` | Both | iOS 15 / tvOS 15 / visionOS 1 | Current | Missing | `-` | - |
 | `textInputSuggestions` | Both | iOS 18 / macOS 15 / visionOS 2 | Current | Missing | `-` | New iOS 18 |
 | `textScale` | Both | iOS 17 / macOS 14 / watchOS 10 / tvOS 17 / visionOS 1 | Current | Missing | `-` | New iOS 17 |
-| `textSelection` | Both | iOS 15 / macOS 12 / visionOS 1 | Current | Implemented | `Sources/SwiftOpenUI/Modifiers/TextSelectionModifier.swift` | GTK4: gtk_label_set_selectable on subtree labels; Win32/Web/Android: body pass-through (deferred) |
+| `textSelection` | Both | iOS 15 / macOS 12 / visionOS 1 | Current | Implemented | `Sources/SwiftOpenUI/Modifiers/TextSelectionModifier.swift` | GTK4: gtk_label_set_selectable on subtree labels; Win32: through the environment, each Text below is a read-only multi-line Edit (mouse selection, Ctrl+C, Copy menu; .truncationMode and .lineSpacing don't apply to it); Web/Android: body pass-through (deferred) |
 | `tracking` | Both | iOS 16 / macOS 13 / watchOS 9 / tvOS 16 / visionOS 1 | Current | Missing | `-` | - |
 | `truncationMode` | Both | iOS 13 / macOS 10.15 / watchOS 6 / tvOS 13 / visionOS 1 | Current | Implemented | `Sources/SwiftOpenUI/Modifiers/TextModifiers.swift` | GTK: Pango ellipsize (all 3 modes); Win32: SS_ENDELLIPSIS/PATHELLIPSIS (head→tail fallback); Web: text-overflow ellipsis; .middle cuts single-line text in the middle (#130), multi-line text at the end |
 | `typesettingLanguage` | Both | iOS 17 / macOS 14 / watchOS 10 / tvOS 17 / visionOS 1 | Current | Missing | `-` | New iOS 17 |

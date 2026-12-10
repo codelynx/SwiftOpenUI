@@ -177,6 +177,8 @@ public enum Win32DescriptorProps: Equatable {
     case accessibilityLabel(String)
     /// `.accessibilityIdentifier(_:)`, the same way.
     case accessibilityIdentifier(String)
+    /// `.textSelection(_:)`: whether each Text below is selectable.
+    case textSelection(Bool)
 }
 
 public struct Win32DescriptorNode: Equatable {
