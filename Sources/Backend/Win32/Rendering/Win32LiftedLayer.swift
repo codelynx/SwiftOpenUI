@@ -33,12 +33,57 @@ final class Win32LiftedLayer {
     /// The content, inside `lifted`.
     var content: HWND?
     var geometry: Win32LiftGeometry
+    /// A running move from one offset to `geometry`'s.
+    fileprivate var animation: LiftAnimation?
 
     init(placeholder: HWND, lifted: HWND, geometry: Win32LiftGeometry) {
         self.placeholder = placeholder
         self.lifted = lifted
         self.geometry = geometry
     }
+}
+
+fileprivate struct LiftAnimation {
+    let from: (dx: Double, dy: Double)
+    let to: (dx: Double, dy: Double)
+    let start: DWORD
+    let duration: Float
+    let curve: Animation.Curve
+}
+
+private let liftAnimationTimerID: UINT_PTR = 9600
+
+/// Moves `layer`'s lifted window from offset (`dx`, `dy`) to its geometry's
+/// over `animation` (an `.offset` that changed under an animation). The
+/// placeholder doesn't move: layout is unchanged.
+func win32AnimateLiftedLayer(_ layer: Win32LiftedLayer, fromDx dx: Double, dy: Double, animation: Animation) {
+    let to = (dx: layer.geometry.dx, dy: layer.geometry.dy)
+    guard animation.duration > 0, dx != to.dx || dy != to.dy else { return }
+    layer.animation = LiftAnimation(from: (dx, dy), to: to, start: GetTickCount(),
+                                    duration: Float(animation.duration), curve: animation.curve)
+    layer.geometry.dx = dx
+    layer.geometry.dy = dy
+    win32SyncLiftedLayer(layer)
+    SetTimer(layer.lifted, liftAnimationTimerID, 16, nil)
+}
+
+/// One frame of a running move; ends it at the target.
+private func tickLiftAnimation(_ layer: Win32LiftedLayer) {
+    guard let animation = layer.animation else {
+        KillTimer(layer.lifted, liftAnimationTimerID)
+        return
+    }
+    let raw = min(Float(GetTickCount() &- animation.start) / 1000 / animation.duration, 1)
+    let t = Double(applyEasing(raw, curve: animation.curve))
+    layer.geometry.dx = animation.from.dx + (animation.to.dx - animation.from.dx) * t
+    layer.geometry.dy = animation.from.dy + (animation.to.dy - animation.from.dy) * t
+    if raw >= 1 {
+        layer.geometry.dx = animation.to.dx
+        layer.geometry.dy = animation.to.dy
+        layer.animation = nil
+        KillTimer(layer.lifted, liftAnimationTimerID)
+    }
+    win32SyncLiftedLayer(layer)
 }
 
 /// A window being shown or hidden (WM_SHOWWINDOW), before its style says so.
@@ -289,6 +334,9 @@ private let liftedWndProc: WNDPROC = { (hwnd, uMsg, wParam, lParam) in
         return GetParent(layer.placeholder)
     }
     switch uMsg {
+    case UINT(WM_TIMER) where wParam == WPARAM(liftAnimationTimerID):
+        if let hwnd, let layer = win32LiftedLayer(lifted: hwnd) { tickLiftAnimation(layer) }
+        return 0
     case UINT(WM_NCHITTEST):
         // The outset only draws (a blur's spread): clicks there go to the
         // views beneath.
