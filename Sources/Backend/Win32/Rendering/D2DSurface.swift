@@ -644,6 +644,11 @@ func createD2DSurface<V: View>(
     state.contentInset = contentInset
     let ptr = Unmanaged.passRetained(state).toOpaque()
     SetWindowSubclass(container, d2dSurfaceProc, 80, DWORD_PTR(UInt(bitPattern: ptr)))
+    // The clock starts now, in the rebuild that made the change, as a
+    // lifted `.offset`'s does: waiting for the first paint (after the
+    // rebuild) started a fade or scale a few frames after the offset
+    // beside it in the same withAnimation.
+    state.startAnimation()
 
     return container
 }
@@ -708,7 +713,7 @@ private let d2dSurfaceProc: SUBCLASSPROC = { (hwnd, uMsg, wParam, lParam, uIdSub
     case UINT(WM_PAINT):
         state.paint()
         _ = ValidateRect(hwnd, nil)
-        // Start animation after first paint if needed
+        // Started at creation; this catches a surface whose clock didn't.
         if state.animationProgress < 1.0 && state.animationStartTime == 0 {
             state.startAnimation()
         }

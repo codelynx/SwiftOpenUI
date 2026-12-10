@@ -90,6 +90,11 @@ private func tickLiftAnimation(_ layer: Win32LiftedLayer) {
         KillTimer(layer.lifted, liftAnimationTimerID)
     }
     win32SyncLiftedLayer(layer, raise: false)
+    // Paint what the move uncovered now: until its own WM_PAINT comes
+    // round, the strip the content left keeps its old pixels.
+    if let root = GetParent(layer.lifted) {
+        RedrawWindow(root, nil, nil, UINT(RDW_UPDATENOW | RDW_ALLCHILDREN))
+    }
 }
 
 /// A window being shown or hidden (WM_SHOWWINDOW), before its style says so.
