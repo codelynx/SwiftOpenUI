@@ -93,6 +93,10 @@ HRESULT d2d1_DCRenderTarget_BindDC(D2DRenderTarget target, HDC hdc, int width, i
     return reinterpret_cast<ID2D1DCRenderTarget *>(target)->BindDC(hdc, &rect);
 }
 
+HRESULT d2d1_DCRenderTarget_BindDCRect(D2DRenderTarget target, HDC hdc, const RECT *rect) {
+    return reinterpret_cast<ID2D1DCRenderTarget *>(target)->BindDC(hdc, rect);
+}
+
 void d2d1_DCRenderTarget_Release(D2DRenderTarget target) {
     if (target) reinterpret_cast<ID2D1DCRenderTarget *>(target)->Release();
 }

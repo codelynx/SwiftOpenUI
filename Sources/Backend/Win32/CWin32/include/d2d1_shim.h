@@ -52,6 +52,7 @@ HRESULT d2d1_HwndRenderTarget_Resize(D2DRenderTarget target, UINT32 width, UINT3
 // section), so the pixels can be post-processed (`.blur`).
 HRESULT d2d1_Factory_CreateDCRenderTarget(D2DFactory factory, D2DRenderTarget *ppTarget);
 HRESULT d2d1_DCRenderTarget_BindDC(D2DRenderTarget target, HDC hdc, int width, int height);
+HRESULT d2d1_DCRenderTarget_BindDCRect(D2DRenderTarget target, HDC hdc, const RECT *rect);
 void d2d1_DCRenderTarget_Release(D2DRenderTarget target);
 
 // Drawing

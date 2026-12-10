@@ -111,7 +111,7 @@ final class Win32BlurTests: XCTestCase {
         let plain = try XCTUnwrap(winRenderView(Button("Press") {}, in: testContext()))
         let button = try XCTUnwrap(winRenderView(Button("Press") {}.blur(radius: 4), in: testContext()))
         let layer = try XCTUnwrap(win32LiftedLayer(placeholder: button), "a control is lifted")
-        XCTAssertNotNil(win32NativeBlur(layer.lifted), "and blurred from snapshots")
+        XCTAssertNotNil(win32NativeEffect(layer.lifted), "and blurred from snapshots")
         XCTAssertEqual(layer.content.map(classOf), classOf(plain), "the real control is kept")
     }
 
@@ -130,7 +130,7 @@ final class Win32BlurTests: XCTestCase {
         let flexible = try XCTUnwrap(winRenderView(Color.blue.frame(maxWidth: .infinity).blur(radius: 4),
                                                    in: testContext()))
         let layer = try XCTUnwrap(win32LiftedLayer(placeholder: flexible))
-        XCTAssertNotNil(win32NativeBlur(layer.lifted))
+        XCTAssertNotNil(win32NativeEffect(layer.lifted))
     }
 
     /// The blur draws into a see-through halo 3 radii past the slot on
@@ -182,7 +182,7 @@ final class Win32BlurTests: XCTestCase {
         let slot = try XCTUnwrap(winRenderView(TextField("Name", text: .constant("Hello")).frame(width: 120).blur(radius: 2),
                                                in: testContext()))
         let layer = try XCTUnwrap(win32LiftedLayer(placeholder: slot), "lifted")
-        let blur = try XCTUnwrap(win32NativeBlur(layer.lifted), "a native blur")
+        let blur = try XCTUnwrap(win32NativeEffect(layer.lifted), "a native blur")
         let halo = try XCTUnwrap(layer.halo?.hwnd)
         var alpha: BYTE = 0, flags: DWORD = 0
         XCTAssertTrue(GetLayeredWindowAttributes(layer.lifted, nil, &alpha, &flags))
@@ -211,11 +211,11 @@ final class Win32BlurTests: XCTestCase {
         withAnimation(.linear(duration: 0.3)) { try? XCTUnwrap(probe.on).wrappedValue = true }
         pumpBlur(60)
         let placeholder = try XCTUnwrap(liftPlaceholders(in: testWindow).first)
-        let blur = try XCTUnwrap(win32LiftedLayer(placeholder: placeholder).flatMap { win32NativeBlur($0.lifted) })
-        XCTAssertEqual(blur.target, 4)
-        XCTAssertLessThan(blur.current, 4, "on its way")
+        let blur = try XCTUnwrap(win32LiftedLayer(placeholder: placeholder).flatMap { win32NativeEffect($0.lifted) })
+        XCTAssertEqual(blur.target.blur, 4)
+        XCTAssertLessThan(blur.current.blur, 4, "on its way")
         pumpBlur(400)
-        XCTAssertEqual(blur.current, 4, "arrived")
+        XCTAssertEqual(blur.current.blur, 4, "arrived")
     }
 }
 

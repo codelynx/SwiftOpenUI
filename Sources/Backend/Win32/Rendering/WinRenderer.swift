@@ -1659,9 +1659,22 @@ class FlatButtonState {
         let w = Float(rect.right)
         let h = Float(rect.bottom)
         guard w > 0, h > 0 else { return }
-
         d2d1_RenderTarget_BeginDraw(rt)
+        draw(rt, brush, w, h)
+        _ = d2d1_RenderTarget_EndDraw(rt)
+    }
 
+    /// Draws into `hdc` for WM_PRINTCLIENT: a snapshot of a native subtree
+    /// (Win32NativeEffect.swift) can't read the window's own target.
+    func print(_ hdc: HDC) {
+        var rect = RECT()
+        GetClientRect(hwnd, &rect)
+        win32DrawIntoDC(hdc, width: Int(rect.right), height: Int(rect.bottom)) { rt, brush in
+            draw(rt, brush, Float(rect.right), Float(rect.bottom))
+        }
+    }
+
+    private func draw(_ rt: D2DRenderTarget, _ brush: D2DBrush, _ w: Float, _ h: Float) {
         // Clear with parent background
         let (bgR, bgG, bgB) = backgroundCache.color(for: hwnd)
         d2d1_RenderTarget_Clear(rt, bgR, bgG, bgB, 1.0)
@@ -1739,8 +1752,6 @@ class FlatButtonState {
             d2d1_RenderTarget_DrawRoundedRectangle(rt, brush,
                 1.5, 1.5, w - 3, h - 3, cornerRadius - 1, cornerRadius - 1, 1.5)
         }
-
-        _ = d2d1_RenderTarget_EndDraw(rt)
     }
 
     func cleanup() {
@@ -1763,6 +1774,9 @@ let flatButtonProc: SUBCLASSPROC = { (hwnd, uMsg, wParam, lParam, uIdSubclass, d
         BeginPaint(hwnd, &ps)
         state.paint()
         EndPaint(hwnd, &ps)
+        return 0
+    case UINT(WM_PRINTCLIENT):
+        if let hdc = HDC(bitPattern: UInt(wParam)) { state.print(hdc) }
         return 0
 
     case UINT(WM_SIZE):
@@ -9145,7 +9159,7 @@ extension RotationView: WinRenderable {
         if isD2DRenderable(content) {
             return win32EffectSurface(self, in: context, passThroughUnchanged: true)
         }
-        return winRenderView(content, in: context)
+        return win32NativeEffectLayer(self, in: context)
     }
 }
 
@@ -9239,8 +9253,8 @@ extension ScaleEffectView: WinRenderable {
         if isD2DRenderable(content) {
             return win32EffectSurface(self, in: context)
         }
-        // Scale ignored on native HWND controls.
-        return winRenderView(content, in: context)
+        // Native controls: drawn scaled from snapshots (Win32NativeEffect.swift).
+        return win32NativeEffectLayer(self, in: context)
     }
 }
 
@@ -9332,6 +9346,40 @@ private func win32EffectSurface<Content: View>(content: Content, target: D2DEffe
         createD2DSurface(view: content, opacity: target.opacity, scale: target.scale, angle: target.angle,
                          slotSize: natural, centerScaled: true, from: from, context: $0)
     }
+}
+
+/// An effect chain (`.scaleEffect`, `.rotationEffect`, `.opacity` inside
+/// them) over native controls: they stay live in a nearly invisible lifted
+/// window and are drawn from snapshots in its halo. The values fold and
+/// are kept by identity like a surface's. Without layered child windows
+/// the content is shown as is.
+private func win32NativeEffectLayer<V: View & _D2DFoldableEffect>(_ outer: V, in context: RenderContext) -> HWND? {
+    var target = D2DEffectValues()
+    var inner: any View = outer
+    while let effect = inner as? any _D2DFoldableEffect {
+        target.opacity *= effect._effectOpacity
+        target.scale *= effect._effectScale
+        target.angle += effect._effectAngle
+        inner = effect._effectContent
+    }
+    let previous = win32SwapKeptValue(V.self, target)
+    guard win32LayeredChildrenSupported,
+          target != D2DEffectValues() || (previous != nil && previous != target) else {
+        return winRenderView(inner, in: context)
+    }
+    return win32NativeEffectLayer(content: inner, target: target, from: previous, in: context)
+}
+
+private func win32NativeEffectLayer<Content: View>(content: Content, target: D2DEffectValues,
+                                                   from: D2DEffectValues?, in context: RenderContext) -> HWND? {
+    let animation = getCurrentAnimation() ?? consumePendingAnimation()
+    let placeholder = win32CreateLiftedLayer(in: context, geometry: Win32LiftGeometry()) {
+        winRenderView(content, in: $0)
+    }
+    if let placeholder, let layer = win32LiftedLayer(placeholder: placeholder) {
+        win32ApplyNativeEffect(layer, target: target, from: from, animation: animation)
+    }
+    return placeholder
 }
 
 /// How far, in logical points, content drawn at `drawn` size (pixels)
@@ -10452,17 +10500,9 @@ extension BlurView {
     fileprivate func winCreateNativeBlur(in context: RenderContext) -> HWND? {
         guard win32LayeredChildrenSupported else { return winRenderView(content, in: context) }
         let previous = win32SwapKeptValue(Self.self, BlurValue(radius: radius))?.radius
-        let largest = max(radius, previous ?? 0)
-        guard largest > 0 else { return winRenderView(content, in: context) }
-        let animation = getCurrentAnimation() ?? consumePendingAnimation()
-        let placeholder = win32CreateLiftedLayer(in: context, geometry: Win32LiftGeometry()) {
-            winRenderView(content, in: $0)
-        }
-        if let placeholder, let layer = win32LiftedLayer(placeholder: placeholder) {
-            win32BlurNativeLayer(layer, radius: Float(radius), spread: 3 * largest,
-                                 from: previous.map(Float.init), animation: animation)
-        }
-        return placeholder
+        guard max(radius, previous ?? 0) > 0 else { return winRenderView(content, in: context) }
+        return win32NativeEffectLayer(content: content, target: D2DEffectValues(blur: Float(radius)),
+                                      from: previous.map { D2DEffectValues(blur: Float($0)) }, in: context)
     }
 }
 

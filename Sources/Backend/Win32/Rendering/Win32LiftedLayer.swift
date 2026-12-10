@@ -455,7 +455,7 @@ private let liftedWndProc: WNDPROC = { (hwnd, uMsg, wParam, lParam) in
 final class Win32LiftHalo {
     let hwnd: HWND
     /// Logical points past the lifted window on every side.
-    let reach: Double
+    var reach: Double
     /// Premultiplied BGRA pixels, top-down, for a lifted window of
     /// `width` × `height` pixels with `reach` pixels around it.
     let render: (_ width: Int, _ height: Int, _ reach: Int) -> [UInt32]
@@ -541,7 +541,10 @@ func win32PushHalo(_ halo: Win32LiftHalo, pixels: [UInt32], width: Int, height: 
 private let liftHaloWndProc: WNDPROC = { (hwnd, uMsg, wParam, lParam) in
     switch uMsg {
     case UINT(WM_NCHITTEST):
-        return LRESULT(HTTRANSPARENT)  // a shadow only draws
+        // A transformed native control moves under the cursor first
+        // (Win32NativeEffect.swift); the halo itself only draws.
+        if let hwnd { win32NativeEffectHaloHitTest(hwnd, lParam: lParam) }
+        return LRESULT(HTTRANSPARENT)
     default:
         return DefWindowProcW(hwnd, uMsg, wParam, lParam)
     }
