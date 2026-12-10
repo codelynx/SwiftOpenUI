@@ -29,10 +29,10 @@ Summary: 55 total, 9 implemented, 2 partial, 44 missing.
 | `hoverEffectGroup` | Both | iOS 18 / tvOS 18 / visionOS 2 | Current | Missing | `-` | New iOS 18 |
 | `keyboardShortcut` | Both | iOS 14 / macOS 11 / visionOS 1 | Current | Implemented | `Sources/SwiftOpenUI/Modifiers/KeyboardShortcutModifier.swift` | KeyEquivalent + EventModifiers + window-scoped registry. GTK4: GtkEventControllerKey; Win32: ACCEL. M1 |
 | `modifierKeyAlternate` | Both | iOS 18 / macOS 15 / visionOS 2 | Current | Missing | `-` | New iOS 18 |
-| `onAppear` | Both | iOS 13 / macOS 10.15 / watchOS 6 / tvOS 13 / visionOS 1 | Current | Implemented | `Sources/SwiftOpenUI/Modifiers/LifecycleModifier.swift` | GTK: map signal; Win32: deferred; Web: fires on every render (host-level) |
+| `onAppear` | Both | iOS 13 / macOS 10.15 / watchOS 6 / tvOS 13 / visionOS 1 | Current | Implemented | `Sources/SwiftOpenUI/Modifiers/LifecycleModifier.swift` | GTK: map signal; Win32: once per view identity (#173), run after the pass's tree is in place; Web: fires on every render (host-level) |
 | `onContinueUserActivity` | Both | iOS 14 / macOS 11 / watchOS 7 / tvOS 14 / visionOS 1 | Current | Missing | `-` | - |
 | `onContinuousHover` | Both | iOS 16 / macOS 13 / tvOS 16 / visionOS 1 | Current | Missing | `-` | - |
-| `onDisappear` | Both | iOS 13 / macOS 10.15 / watchOS 6 / tvOS 13 / visionOS 1 | Current | Implemented | `Sources/SwiftOpenUI/Modifiers/LifecycleModifier.swift` | GTK: unmap; Win32: WM_NCDESTROY (limited) |
+| `onDisappear` | Both | iOS 13 / macOS 10.15 / watchOS 6 / tvOS 13 / visionOS 1 | Current | Implemented | `Sources/SwiftOpenUI/Modifiers/LifecycleModifier.swift` | GTK: unmap; Win32: once, when its view identity goes away (#173): a conditional branch, a ForEach element, a tab switched away, a navigation pop, a lazy row scrolled out, a sheet dismissed, a closed window; WM_NCDESTROY only outside a host pass |
 | `onDrag` | Both | iOS 13.4 / macOS 10.15 / visionOS 1 | Current | Implemented | `Sources/SwiftOpenUI/Modifiers/GestureModifier.swift` | minimumDistance filtering |
 | `onDrop` | Both | iOS 14 / macOS 11 / visionOS 1 | Current | Missing | `-` | - |
 | `onGeometryChange` | Both | iOS 18 / macOS 15 / watchOS 11 / tvOS 18 / visionOS 2 | Current | Missing | `-` | New iOS 18, modern GeometryReader replacement |
