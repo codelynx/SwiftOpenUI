@@ -110,6 +110,10 @@ every modifier's layout code.
   - an offset's lifted window is the moved content, so it takes clicks
     where it's drawn, as in SwiftUI;
   - a blur or shadow margin returns `HTTRANSPARENT` from `WM_NCHITTEST`
+  - a shadow's halo also leaves the windows of the views beneath it out of
+    the lifted window's region (`outsetYieldsToNeighbors`), so they show
+    through it: a child window can't be see-through without a Windows 8
+    manifest
     outside the content, so clicks reach the views beneath.
 - **Tab order:** lifted controls come last in the root's tab order.
   Accept for now, and document it.
