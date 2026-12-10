@@ -9044,8 +9044,54 @@ private let shadowContainerProc: SUBCLASSPROC = { (hwnd, uMsg, wParam, lParam, u
     }
 }
 
+/// A shadow's halo pixels: the content's `width` × `height` rectangle,
+/// `reach` pixels in from every edge and moved by the offset, blurred with
+/// a Gaussian of sigma = radius, in the shadow's color, premultiplied.
+func win32ShadowHaloPixels(width: Int, height: Int, reach: Int, color: (r: Float, g: Float, b: Float, a: Float),
+                           radius: Float, offsetX: Int, offsetY: Int) -> [UInt32] {
+    let fullWidth = width + 2 * reach, fullHeight = height + 2 * reach
+    guard fullWidth > 0, fullHeight > 0 else { return [] }
+    // The rectangle's coverage in one channel, blurred.
+    var mask = [UInt32](repeating: 0xFF00_0000, count: fullWidth * fullHeight)
+    let left = max(0, reach + offsetX), right = min(fullWidth, reach + offsetX + width)
+    let top = max(0, reach + offsetY), bottom = min(fullHeight, reach + offsetY + height)
+    if left < right, top < bottom {
+        for y in top..<bottom { for x in left..<right { mask[y * fullWidth + x] = 0xFF00_00FF } }
+    }
+    mask.withUnsafeMutableBufferPointer {
+        win32GaussianBlur($0, width: fullWidth, height: fullHeight, sigma: radius)
+    }
+    return mask.map { pixel in
+        let alpha = Float(pixel & 0xFF) / 255 * color.a
+        func channel(_ v: Float) -> UInt32 { UInt32(max(0, min(255, (v * alpha * 255).rounded()))) }
+        return UInt32(max(0, min(255, (alpha * 255).rounded()))) << 24
+            | channel(color.r) << 16 | channel(color.g) << 8 | channel(color.b)
+    }
+}
+
 extension ShadowView: WinRenderable {
     public func winCreateWidget(in context: RenderContext) -> HWND? {
+        // With layered child windows, the content draws from a lifted
+        // layer at its own size and the shadow from a see-through halo
+        // below it: the views around it show through the shadow, as in
+        // SwiftUI (docs/proposals/win32-native-control-effects.md, phase 2).
+        if win32LayeredChildrenSupported {
+            let reach = 3 * Double(radius) + max(abs(Double(x)), abs(Double(y)))
+            let placeholder = win32CreateLiftedLayer(in: context, geometry: Win32LiftGeometry()) {
+                winRenderView(content, in: $0)
+            }
+            if let placeholder, let layer = win32LiftedLayer(placeholder: placeholder) {
+                let root = GetParent(layer.lifted) ?? context.parent
+                let shade = (r: Float(color.red), g: Float(color.green), b: Float(color.blue), a: Float(color.alpha))
+                let sigma = Float(pxExact(Double(radius), for: root))
+                let dx = Int(pxExact(Double(x), for: root).rounded()), dy = Int(pxExact(Double(y), for: root).rounded())
+                win32AttachHalo(to: layer, reach: reach) { width, height, reachPixels in
+                    win32ShadowHaloPixels(width: width, height: height, reach: reachPixels, color: shade,
+                                          radius: sigma, offsetX: dx, offsetY: dy)
+                }
+            }
+            return placeholder
+        }
         // The slot keeps the content's size; the shadow draws from a lifted
         // layer larger by the shadow's reach on every side, so layout and
         // the siblings don't move (docs/proposals/win32-visual-overflow.md,
