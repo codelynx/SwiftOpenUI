@@ -27,7 +27,7 @@ func dropdownRowHeight(_ hwnd: HWND) -> Int32 {
 
 // MARK: - Trigger state
 
-private final class DropdownTriggerState {
+private final class DropdownTriggerState: Win32D2DPrintable {
     let hwnd: HWND
     let hInstance: HINSTANCE
     let options: [String]
@@ -335,6 +335,12 @@ private func ddPopupStateRef(_ hwnd: HWND?) -> DropdownPopupState? {
 
 private let ddTriggerProc: WNDPROC = { (hwnd, uMsg, wParam, lParam) in
     switch uMsg {
+    case UINT(WM_PRINTCLIENT):
+        // A snapshot of a native subtree (Win32NativeEffect.swift).
+        if let hwnd, let hdc = HDC(bitPattern: UInt(wParam)), let state = ddTriggerStateRef(hwnd) {
+            win32PrintSwappingTarget(state, hwnd: hwnd, hdc: hdc) { state.paint() }
+        }
+        return 0
     case UINT(WM_PAINT):
         var ps = PAINTSTRUCT(); BeginPaint(hwnd, &ps)
         ddTriggerStateRef(hwnd)?.paint()

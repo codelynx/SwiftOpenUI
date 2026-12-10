@@ -273,8 +273,15 @@ as `D2DEffectValues`.
 - `WM_PRINT` can't read an HWND render target, so the flat Button and
   Direct2D surfaces answer `WM_PRINTCLIENT` through a DC render target
   bound at the printing DC's viewport origin (`win32DrawIntoDC`).
-- Other Direct2D controls, such as the segmented Picker, don't answer it
-  yet, and show blank in a snapshot.
+- The other Direct2D-drawn windows answer it through
+  `win32PrintSwappingTarget`, which swaps that DC target in for their
+  own target while they run their usual paint. These are the segmented
+  and dropdown Pickers, the Slider, Canvas, shapes, and generic Direct2D
+  views.
+- Those windows used to validate `WM_PAINT` with only `ValidateRect`.
+  Under the layered window, inside a hidden window (an unshown window or
+  a hidden tab), that brought `WM_PAINT` back without end. They now use
+  `BeginPaint`/`EndPaint`, and a test guards it.
 
 **Verified in ParityModifiers:**
 - a Button at 1.3×, a Toggle at 0.8×, a Button at 10° and a TextField

@@ -130,6 +130,51 @@ final class Win32NativeEffectTests: XCTestCase {
                        "nothing drawn there")
     }
 
+    /// Controls drawn with Direct2D through their own window render
+    /// target answer WM_PRINTCLIENT, so a snapshot holds them, not a blank.
+    func testDirect2DControlsShowInSnapshots() throws {
+        enum Choice: Hashable { case a, b }
+        let views: [(String, AnyView)] = [
+            ("segmented picker", AnyView(Picker("", selection: .constant(Choice.b)) {
+                Text("Alpha").tag(Choice.a); Text("Beta").tag(Choice.b)
+            }.pickerStyle(.segmented))),
+            ("dropdown picker", AnyView(Picker("", selection: .constant(Choice.b)) {
+                Text("Alpha").tag(Choice.a); Text("Beta").tag(Choice.b)
+            }.pickerStyle(.automatic))),
+            ("slider", AnyView(Slider(value: .constant(0.4)))),
+            ("button", AnyView(Button("Press") {})),
+        ]
+        for (name, view) in views {
+            let slot = try XCTUnwrap(winRenderView(view.frame(width: 160, height: 30).scaleEffect(1.2),
+                                                   in: testContext()), name)
+            let (_, effect) = try effect(of: slot)
+            let colors = Set(effect.lastPushed.filter { $0 >> 24 == 255 })
+            XCTAssertGreaterThan(colors.count, 8, "\(name) is drawn in the snapshot")
+        }
+    }
+
+    /// Direct2D controls under the nearly invisible layered window, in a
+    /// window that isn't shown, paint once: validated with only
+    /// ValidateRect they got WM_PAINT again without end.
+    func testDirect2DControlsDontRepaintWithoutEndInAHiddenWindow() throws {
+        _ = try XCTUnwrap(winRenderView(HStack {
+            Slider(value: .constant(0.4)).frame(width: 100)
+            Color.blue.frame(maxWidth: .infinity, maxHeight: 20)
+        }.rotationEffect(.degrees(4)), in: testContext()))
+        var paints = 0
+        let start = GetTickCount()
+        var msg = MSG()
+        repeat {
+            while paints < 1000, PeekMessageW(&msg, nil, 0, 0, UINT(PM_REMOVE)) {
+                if msg.message == UINT(WM_PAINT) { paints += 1 }
+                TranslateMessage(&msg)
+                DispatchMessageW(&msg)
+            }
+            Sleep(1)
+        } while GetTickCount() - start < 200 && paints < 1000
+        XCTAssertLessThan(paints, 20, "painted once each, not without end")
+    }
+
     /// Plain native content is left alone, and an unchanged identity
     /// transform isn't lifted.
     func testNoEffectNoLift() throws {
