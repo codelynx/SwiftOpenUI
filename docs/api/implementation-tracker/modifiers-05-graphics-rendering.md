@@ -39,7 +39,7 @@ Summary: 38 total, 10 implemented, 0 partial, 28 missing.
 | `saturation` | Both | iOS 13 / macOS 10.15 / watchOS 6 / tvOS 13 / visionOS 1 | Current | Missing | `-` | - |
 | `scaledToFill` | Both | iOS 13 / macOS 10.15 / watchOS 6 / tvOS 13 / visionOS 1 | Current | Implemented | `Sources/SwiftOpenUI/Modifiers/AspectRatioModifier.swift` | Convenience for .aspectRatio(nil, contentMode: .fill) |
 | `scaledToFit` | Both | iOS 13 / macOS 10.15 / watchOS 6 / tvOS 13 / visionOS 1 | Current | Implemented | `Sources/SwiftOpenUI/Modifiers/AspectRatioModifier.swift` | Convenience for .aspectRatio(nil, contentMode: .fit) |
-| `scaleEffect` | Both | iOS 13 / macOS 10.15 / watchOS 6 / tvOS 13 / visionOS 1 | Current | Implemented | `Sources/SwiftOpenUI/Modifiers/AnimationModifier.swift` | Win32: D2D surface only |
+| `scaleEffect` | Both | iOS 13 / macOS 10.15 / watchOS 6 / tvOS 13 / visionOS 1 | Current | Implemented | `Sources/SwiftOpenUI/Modifiers/AnimationModifier.swift` | Win32: scales content drawn on a D2D surface (Text, Color, shapes: a Text at 2× is twice the size); native controls such as Button keep their size |
 | `shadow` | Both | iOS 13 / macOS 10.15 / watchOS 6 / tvOS 13 / visionOS 1 | Current | Implemented | `Sources/SwiftOpenUI/Modifiers/ShadowModifier.swift` | GTK/Web: CSS; Win32: layered shadow with alpha |
 | `transaction` | Both | iOS 13 / macOS 10.15 / watchOS 6 / tvOS 13 / visionOS 1 | Current | Missing | `-` | - |
 | `transform3DEffect` | Curated only | visionOS 1 | Current | Missing | `-` | visionOS-only |
