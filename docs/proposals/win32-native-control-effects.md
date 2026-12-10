@@ -1,0 +1,147 @@
+# Win32: effects on native controls
+
+Status: proposed (2026-12-10). Owner: Win32 backend.
+
+## Problem
+
+On Win32, `.opacity`, `.scaleEffect`, `.rotationEffect` and `.blur` work
+only on content drawn with Direct2D: Text, Color, Divider and the
+modifiers over them. Native controls are left as they are. These include
+Button, TextField, SecureField, TextEditor, Toggle, Slider, Stepper,
+Picker, DatePicker and ProgressView. So:
+
+| Code | SwiftUI | Win32 now |
+|---|---|---|
+| `Button("Save").opacity(0.4)` | the button is faded and still works | the button is fully opaque |
+| `TextField(...).opacity(fade ? 0 : 1).animation(...)` | the field fades out | it jumps between shown and hidden |
+| `Toggle(...).scaleEffect(1.5)` | the toggle draws 1.5× larger | normal size |
+| `Form { ... }.blur(radius: 3)` behind a sheet | everything blurs | only the text and colors blur; the controls stay sharp |
+
+A related gap: a shadow's halo and a blur's spread are opaque child
+windows. A child window can't be see-through, so the halo paints the
+background over the views next to it. #376 works around this for shadows
+by leaving the neighbors' windows out of the halo's region. Where a
+neighbor overlaps the halo, the shadow is missing instead of being drawn
+over it.
+
+## Finding: layered child windows need only a linker flag
+
+Windows 8 added `WS_EX_LAYERED` for child windows. The documentation
+says an app turns this on by declaring Windows 8 support in its
+manifest. SwiftPM can't embed a manifest here: `lld-link
+/MANIFEST:EMBED` needs `mt.exe`, which isn't installed. But a spike
+showed that the manifest isn't what Windows checks. It reads the
+subsystem version in the executable's PE header:
+
+| Build of the same 12-line program | PE subsystem version | `CreateWindowExW(WS_EX_LAYERED, ... WS_CHILD ...)` |
+|---|---|---|
+| `swiftc` with MSVC `link.exe` (ARM64 default) | 6.2 | succeeds; `SetLayeredWindowAttributes` works |
+| `swiftc -use-ld=lld` (what SwiftPM uses) | 6.0 | fails (returns NULL) |
+| `swiftc -use-ld=lld -Xlinker /SUBSYSTEM:CONSOLE,6.02` | 6.2 | succeeds |
+
+The checks:
+- None of the three executables has a manifest.
+- Each result was the same on three runs.
+- The examples are linked at 6.0 today (`ParityAnimation.exe`).
+- So is the test bundle, `SwiftOpenUIPackageTests.xctest`: a layered child
+  fails to create inside `swift test`.
+
+So setting the subsystem version to 6.02 when linking gives layered
+child windows. The examples already share `exampleLinkerSettings` in
+`Package.swift`, so the flag goes there, for Windows only. An app that
+depends on SwiftOpenUI as a package has to add the same flag itself:
+SwiftPM refuses `unsafeFlags` in dependencies.
+
+## Options
+
+**A. Layered child windows.** Give the window that holds an effect's
+subtree `WS_EX_LAYERED`:
+- **Constant alpha** (`SetLayeredWindowAttributes(LWA_ALPHA)`) fades the
+  whole subtree. Native controls stay live: they keep focus, the caret,
+  IME and accessibility. An animation changes the alpha on each tick.
+  This covers `.opacity` on any content.
+- **Per-pixel alpha** (`UpdateLayeredWindow`) could make shadow halos
+  and blur spreads truly see-through, replacing #376's region
+  workaround. It needs a spike first: Windows 8 allows it on child
+  windows, but we haven't tried it with our Direct2D surfaces.
+
+It doesn't help with scale, rotation or blur: those change the pixels
+themselves, not only their alpha.
+
+**B. Draw a snapshot.** Render the native subtree into a bitmap
+(`PrintWindow` or `WM_PRINT`). Draw the bitmap with the effect, scaled,
+rotated or blurred, on a Direct2D surface (the lifted layer that the
+Direct2D effects already use), and hide the live controls while the
+effect isn't the identity.
+
+Costs:
+- The snapshot goes stale whenever a control repaints: hover, the caret,
+  a changed value. Each repaint has to be captured again (subclass and
+  watch `WM_PAINT`).
+- Input. SwiftUI hit-tests through a transform. A snapshot needs clicks
+  mapped back through the inverse transform to the hidden controls, and
+  keyboard focus can't go to a hidden control. A first version would
+  make the subtree non-interactive while it's transformed. SwiftUI's
+  behavior differs here, and that has to be documented.
+
+**C. Draw the controls ourselves in Direct2D.** Rejected: it gives up
+native behavior, IME, accessibility and the system look, and it's the
+largest amount of work by far.
+
+## Recommendation
+
+Do A now, and B only for blur and transforms, after A ships:
+
+0. **Toolchain.**
+   - Add `-Xlinker /SUBSYSTEM:CONSOLE,6.02` (Windows only) to
+     `exampleLinkerSettings`, and to the test target if SwiftPM applies
+     it to the test bundle.
+   - At startup, probe once whether layered children work: create a
+     hidden one. When they don't, every effect falls back to what it
+     does today. An app built without the flag still runs, just as now.
+   - Document the flag in `docs/porting/platform-notes.md` and the
+     Windows setup guide.
+1. **`.opacity` on native subtrees.** When the content isn't drawn with
+   Direct2D, wrap it in a layered container with constant alpha.
+   - Kept by identity and animated, the same way as the Direct2D
+     surfaces.
+   - Direct2D content inside keeps its own surface.
+   - Nested opacities multiply, so either fold them into one layered
+     container (as #374 folds effects into one surface) or nest the
+     containers. The spike decides which.
+2. **Per-pixel alpha for halos.** If `UpdateLayeredWindow` works on the
+   lifted window, shadows and blur spreads draw see-through. #376's
+   region code then comes out.
+3. **Blur and transforms on native subtrees** (option B). This needs a
+   short design of its own, covering the interaction rules and how
+   often to capture. Blur behind a modal sheet is the common case.
+
+## Risks to check in phase 0
+
+- **Direct2D inside a layered child.** Our `ID2D1HwndRenderTarget`
+  surfaces must still present correctly under a layered ancestor. If
+  they don't, a Direct2D subtree keeps today's path.
+- **Cost.** Windows redirects each layered window into its own
+  off-screen surface. Many faded rows, such as a `List` of `.opacity`
+  cells, could be slow. Measure 100 of them.
+- **Text quality.** ClearType text in a layered window with alpha may
+  fall back to grayscale antialiasing. Compare captures.
+- **Hit testing at alpha 0.** SwiftUI still hit-tests a view at
+  `.opacity(0)`. Check that a layered child at alpha 0 still gets clicks,
+  and that `WS_EX_TRANSPARENT` isn't set.
+- **DPI changes.** These can't be tested on this machine (one monitor;
+  changing the scale needs a sign-out), so they're covered by code
+  review only.
+
+## Tests
+
+- A unit test that a layered child can be created in the test bundle.
+  It skips with `XCTSkip` when the bundle isn't linked at 6.2, so the
+  suite still passes before the flag lands.
+- `Button("x").opacity(0.4)`: the button's window has `WS_EX_LAYERED`
+  with alpha 102, and it still receives `BM_CLICK`.
+- An opacity animation on a TextField reaches its target alpha, and the
+  field keeps keyboard focus throughout.
+- Captures:
+  - ParityModifiers' `.opacity()` row with a native control added;
+  - ParityAnimation's opacity row with a Button inside it.
