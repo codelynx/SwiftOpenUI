@@ -101,6 +101,16 @@ targets += [
 exampleDeps.append("BackendGTK4")
 #endif
 
+// Windows 8 (subsystem version 6.2) in the executable's PE header turns
+// on layered child windows (WS_EX_LAYERED on WS_CHILD), which the Win32
+// backend uses to fade native controls. SwiftPM links with lld, which
+// writes 6.0; MSVC link.exe writes 6.2 on ARM64. Apps that depend on
+// SwiftOpenUI add the same flag to their executable target; without it,
+// those effects fall back. See docs/proposals/win32-native-control-effects.md.
+let win32SubsystemLinkerSettings: [LinkerSetting] = [
+    .unsafeFlags(["-Xlinker", "/SUBSYSTEM:CONSOLE,6.02"], .when(platforms: [.windows])),
+]
+
 // Win32 backend (Windows)
 #if os(Windows)
 targets += [
@@ -133,7 +143,8 @@ targets += [
     .testTarget(
         name: "Win32RenderTests",
         dependencies: ["SwiftOpenUI", "BackendWin32"],
-        path: "Tests/BackendTests/Win32Tests"
+        path: "Tests/BackendTests/Win32Tests",
+        linkerSettings: win32SubsystemLinkerSettings
     ),
     // Layout parity — Win32 comparison against macOS reference
     .testTarget(
@@ -198,7 +209,7 @@ var exampleLinkerSettings: [LinkerSetting] = [
         "-Xlinker", "--initial-memory=134217728",  // 128 MB (debug binaries need ~38 MB)
         "-Xlinker", "--max-memory=268435456",      // 256 MB growable
     ], .when(platforms: [.wasi]))
-]
+] + win32SubsystemLinkerSettings
 
 // Examples — thin runners that wire Examples views to platform entry points
 targets += [

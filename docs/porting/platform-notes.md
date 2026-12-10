@@ -126,10 +126,11 @@ The workaround is `d2d1_shim.cpp`: a C++ file that wraps each COM call in a `ext
   [Deferred Callback Environment Binding](../architecture/deferred-callback-environment-binding.md)
 - Gesture routing via recursive subclassing (same proc on root + all descendants, not WM_PARENTNOTIFY)
 - Navigation via Win32Navigation.swift — show/hide HWND stack with header bar, thread-local context sharing
-- Animation: Timer-driven (SetTimer 60fps + easing) for `OpacityView`/`ScaleEffectView` on fully D2D-renderable subtrees (Text, Color, Divider, simple wrappers). Easing: linear, easeIn, easeOut, easeInOut, spring. `consumePendingAnimation()` reads animation set by `withAnimation()` after deferred rebuild
+- Animation: Timer-driven (SetTimer 60fps + easing). `.offset` moves a lifted window; `.opacity`, `.scaleEffect`, `.rotationEffect` and the `.blur` radius animate on Direct2D surfaces (Text, Color, Divider and the modifiers over them), each from the value it had in the last pass, kept by identity; a stack of opacity/scale/rotation folds into one surface. Clocks start in the rebuild that made the change. Easing: linear, easeIn, easeOut, easeInOut, spring. `consumePendingAnimation()` reads animation set by `withAnimation()` after deferred rebuild
 - Cursor/selection preservation for all Edit controls via `EM_GETSEL`/`EM_SETSEL` (not just focused control)
 - Canvas: D2D-backed `DrawingContext` with path accumulation, deferred stroke/fill, transform state in save/restore, alpha support. Partial arcs via line-segment approximation (stroke-only). See `docs/architecture/canvas-parity.md` for detailed gap analysis
-- Visual effects: `.cornerRadius()` via `SetWindowRgn` + `CreateRoundRectRgn`; `.shadow()` via layered GDI rects with alpha blending against system background; `.rotationEffect()` via D2D `SetTransform` (D2D-renderable content only)
+- Visual effects: `.cornerRadius()` via `SetWindowRgn` + `CreateRoundRectRgn`; `.offset`, `.scaleEffect`, `.rotationEffect`, `.blur` and `.shadow` draw past the view's slot through lifted layers (`docs/proposals/win32-visual-overflow.md`); the shadow is a Gaussian blur of the bounds in its color. Transforms and blur reach Direct2D content only; native controls are left as they are (`docs/proposals/win32-native-control-effects.md`)
+- Linker flag for apps: link the executable with `-Xlinker /SUBSYSTEM:CONSOLE,6.02` (as `Package.swift`'s `win32SubsystemLinkerSettings` does for the examples and tests). The PE subsystem version 6.2 turns on layered child windows, which effects on native controls use; SwiftPM's lld writes 6.0 otherwise. Without it the app runs, and those effects fall back (`win32LayeredChildrenSupported`)
 
 ## Web (WebAssembly) — Experimental
 

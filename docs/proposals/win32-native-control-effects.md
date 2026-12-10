@@ -1,6 +1,6 @@
 # Win32: effects on native controls
 
-Status: proposed (2026-12-10). Owner: Win32 backend.
+Status: phase 0 done (2026-12-10); phase 1 next. Owner: Win32 backend.
 
 ## Problem
 
@@ -116,7 +116,22 @@ Do A now, and B only for blur and transforms, after A ships:
    short design of its own, covering the interaction rules and how
    often to capture. Blur behind a modal sheet is the common case.
 
-## Risks to check in phase 0
+## Phase 0 results
+
+- `Package.swift`: `win32SubsystemLinkerSettings` (`-Xlinker /SUBSYSTEM:CONSOLE,6.02`, Windows only) on the examples and `Win32RenderTests`. Both now link at 6.2. `Win32LayeredWindowsTests` checks the test bundle's PE header and that a layered child can be created.
+- `win32LayeredChildrenSupported` (`Win32LayeredWindows.swift`) probes once with a hidden window.
+- Risk spike, on a visible window with real screen pixels and real mouse input:
+
+| Risk | Result |
+|---|---|
+| Direct2D surface under a layered parent at alpha 128 | blends correctly: blue over white reads (127, 127, 255) |
+| Native Button inside, real mouse click | alpha 128 and 255: hit and clicked. Alpha 0: the click passes through. This matches SwiftUI, which doesn't hit-test a view at `.opacity(0)` |
+| ClearType | a Static control in a layered child at alpha 255 keeps the same colored subpixel edges as plain text (649 of 857 inked pixels in both) |
+| Cost, 100 rows of text each in its own layered child (alpha 160) | create and first paint 140 ms against 125 ms without layering; repainting all of them showed no measurable cost |
+
+Not yet checked: text at partial alpha, and per-pixel alpha (`UpdateLayeredWindow`) on a child window for phase 2.
+
+## Risks to check in phase 0 (as proposed)
 
 - **Direct2D inside a layered child.** Our `ID2D1HwndRenderTarget`
   surfaces must still present correctly under a layered ancestor. If
