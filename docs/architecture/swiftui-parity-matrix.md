@@ -84,9 +84,9 @@ Last updated: 2026-12-04
 | .border() | Y | Y | Y | Y | Y | Y | |
 | .opacity() | Y | Y | Y | Y | Y | Y | |
 | .offset() | Y | Y | Y | Y | Y | Y | CSS transform on GTK4 |
-| .scaleEffect() | Y | Y | Y | ~ | Y | Y | Win32: D2D surface only |
+| .scaleEffect() | Y | Y | Y | ~ | Y | Y | Win32: scales content drawn on a D2D surface (Text, Color, shapes: a `Text` at 2× is twice the size); native controls such as Button keep their size |
 | .animation() | Y | Y | Y | ~ | Y | Y | GTK4: CSS transitions + descriptors; Win32: D2D only; Web: CSS transition with two-phase rebuild; Android: JSON node |
-| .imageScale() | Y | Y | Y | ~ | - | - | Win32: no real image rendering |
+| .imageScale() | Y | Y | Y | Y | - | - | Win32: sizes symbol images, Material Symbols glyphs and stock icons alike (small < medium < large). Core declares it on `Image` only; SwiftUI's is a `View` modifier that reaches the images below |
 | .onTapGesture() | Y | Y | Y | Y | Y | Y | count parameter |
 | .onLongPressGesture() | Y | Y | Y | Y | Y | Y | minimumDuration |
 | .onDrag() | Y | Y | Y | Y | Y | Y | minimumDistance filtering |
