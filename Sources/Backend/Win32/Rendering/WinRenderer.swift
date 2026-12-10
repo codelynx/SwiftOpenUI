@@ -8924,6 +8924,9 @@ private class ShadowInfo {
     let radius: Int32
     let offsetX: Int32
     let offsetY: Int32
+    /// Pixels between the container's edges and the content: the room the
+    /// shadow draws in.
+    var inset: Int32 = 0
 
     init(color: Color, radius: Double, x: Double, y: Double) {
         self.colorR = Float(color.red)
@@ -8936,69 +8939,81 @@ private class ShadowInfo {
     }
 }
 
-/// Subclass proc that draws a shadow rectangle behind children.
+/// Subclass proc for a shadow container: the whole window of a lifted
+/// layer, with the content inset by the shadow's room. It draws the shadow
+/// behind the content over the background behind the slot.
 private let shadowContainerProc: SUBCLASSPROC = { (hwnd, uMsg, wParam, lParam, uIdSubclass, dwRefData) in
+    guard let hwnd else { return 0 }
+    let info = GetPropW(hwnd, shadowInfoPropName).map { Unmanaged<ShadowInfo>.fromOpaque($0).takeUnretainedValue() }
     switch uMsg {
+    case UINT(WM_SIZE):
+        // Keep the content inset as the lifted layer resizes the container.
+        if let info, let child = GetWindow(hwnd, UINT(GW_CHILD)) {
+            var rect = RECT()
+            GetClientRect(hwnd, &rect)
+            SetWindowPos(child, nil, info.inset, info.inset,
+                         max(0, rect.right - 2 * info.inset), max(0, rect.bottom - 2 * info.inset),
+                         UINT(SWP_NOZORDER | SWP_NOACTIVATE))
+        }
+        return DefSubclassProc(hwnd, uMsg, wParam, lParam)
+
+    case UINT(WM_NCHITTEST):
+        // The shadow only draws: clicks on it go to the views beneath.
+        if let lifted = GetParent(hwnd), let layer = win32LiftedLayer(lifted: lifted),
+           !win32PointIsOverSlot(layer, lParam: lParam) {
+            return LRESULT(HTTRANSPARENT)
+        }
+        return DefSubclassProc(hwnd, uMsg, wParam, lParam)
+
+    case UINT(WM_ERASEBKGND):
+        return 1  // WM_PAINT fills everything the content doesn't cover.
+
     case UINT(WM_PAINT):
-        // Shadow is drawn via GDI with alpha-blended color approximation.
-        // A real gaussian blur would need D2D effects (ID2D1Effect).
-        // We simulate softness by drawing multiple offset rects with
-        // decreasing opacity mapped to lighter colors.
+        // Shadow is drawn via GDI with alpha-blended color approximation:
+        // nested rects with decreasing opacity, blended over the background
+        // behind the slot.
         var ps = PAINTSTRUCT()
         let hdc = BeginPaint(hwnd, &ps)
+        var clientRect = RECT()
+        GetClientRect(hwnd, &clientRect)
+        let behind = GetParent(hwnd).flatMap { win32LiftedLayer(lifted: $0)?.placeholder } ?? hwnd
+        let bg = inheritedBackgroundColor(for: behind)
+        let bgBrush = CreateSolidBrush(win32_RGB(UInt8(bg.r * 255), UInt8(bg.g * 255), UInt8(bg.b * 255)))
+        FillRect(hdc, &clientRect, bgBrush)
+        DeleteObject(bgBrush)
 
-        let ptr = GetPropW(hwnd, shadowInfoPropName)
-        if let ptr = ptr {
-            let info = Unmanaged<ShadowInfo>.fromOpaque(ptr).takeUnretainedValue()
-
-            var clientRect = RECT()
-            GetClientRect(hwnd, &clientRect)
-
-            // Query actual parent background color (falls back to system window color)
-            let bgColorRef = GetSysColor(COLOR_WINDOW)
-            let bgR = Float(win32_GetRValue(bgColorRef)) / 255.0
-            let bgG = Float(win32_GetGValue(bgColorRef)) / 255.0
-            let bgB = Float(win32_GetBValue(bgColorRef)) / 255.0
-
-            let shadowPad = info.radius
-            let layers = max(1, shadowPad)
-
-            // Draw shadow layers from outermost (lightest) to innermost (darkest)
+        if let info {
+            let layers = max(1, info.radius)
+            // From outermost (lightest) to innermost (darkest).
             for i in (0..<layers).reversed() {
-                let fraction = Float(i + 1) / Float(layers)
+                let fraction = Float(layers - i) / Float(layers)
                 let layerAlpha = info.colorA * fraction * 0.5
-                // Blend shadow color with actual background color
-                let r = UInt8(max(0, min(255, (info.colorR * layerAlpha + bgR * (1 - layerAlpha)) * 255)))
-                let g = UInt8(max(0, min(255, (info.colorG * layerAlpha + bgG * (1 - layerAlpha)) * 255)))
-                let b = UInt8(max(0, min(255, (info.colorB * layerAlpha + bgB * (1 - layerAlpha)) * 255)))
-
-                let expand = i
+                let r = UInt8(max(0, min(255, (info.colorR * layerAlpha + bg.r * (1 - layerAlpha)) * 255)))
+                let g = UInt8(max(0, min(255, (info.colorG * layerAlpha + bg.g * (1 - layerAlpha)) * 255)))
+                let b = UInt8(max(0, min(255, (info.colorB * layerAlpha + bg.b * (1 - layerAlpha)) * 255)))
                 var shadowRect = RECT(
-                    left: shadowPad + info.offsetX - expand,
-                    top: shadowPad + info.offsetY - expand,
-                    right: clientRect.right - shadowPad + info.offsetX + expand,
-                    bottom: clientRect.bottom - shadowPad + info.offsetY + expand
+                    left: info.inset + info.offsetX - i,
+                    top: info.inset + info.offsetY - i,
+                    right: clientRect.right - info.inset + info.offsetX + i,
+                    bottom: clientRect.bottom - info.inset + info.offsetY + i
                 )
                 let shadowBrush = CreateSolidBrush(win32_RGB(r, g, b))
                 FillRect(hdc, &shadowRect, shadowBrush)
                 DeleteObject(shadowBrush)
             }
         }
-
         EndPaint(hwnd, &ps)
-        // Let children paint on top via DefSubclassProc
-        return DefSubclassProc(hwnd, uMsg, wParam, lParam)
+        return 0
 
-    case UINT(WM_CTLCOLORSTATIC):
-        let parentHwnd = GetParent(hwnd)
-        if let parentHwnd = parentHwnd {
+    case UINT(WM_CTLCOLORSTATIC), UINT(WM_CTLCOLORBTN), UINT(WM_COMMAND), UINT(WM_NOTIFY):
+        // The lifted window forwards these to the slot's parent chain.
+        if let parentHwnd = GetParent(hwnd) {
             return SendMessageW(parentHwnd, uMsg, wParam, lParam)
         }
         return DefSubclassProc(hwnd, uMsg, wParam, lParam)
 
     case UINT(WM_NCDESTROY):
-        let ptr = GetPropW(hwnd, shadowInfoPropName)
-        if let ptr = ptr {
+        if let ptr = GetPropW(hwnd, shadowInfoPropName) {
             Unmanaged<ShadowInfo>.fromOpaque(ptr).release()
             RemovePropW(hwnd, shadowInfoPropName)
         }
@@ -9012,44 +9027,42 @@ private let shadowContainerProc: SUBCLASSPROC = { (hwnd, uMsg, wParam, lParam, u
 
 extension ShadowView: WinRenderable {
     public func winCreateWidget(in context: RenderContext) -> HWND? {
-        guard let childHwnd = winRenderView(content, in: context) else { return nil }
-
-        // Get content size
-        var r = RECT()
-        GetWindowRect(childHwnd, &r)
-        let cw = r.right - r.left
-        let ch = r.bottom - r.top
-
-        // Shadow radius/offset are logical points; convert once.
-        let radius = pxExact(Double(self.radius), for: context.parent)
-        let x = pxExact(Double(self.x), for: context.parent)
-        let y = pxExact(Double(self.y), for: context.parent)
-
-        // Create a container slightly larger to accommodate the shadow
-        let shadowOffset = Int32(max(radius, max(abs(x), abs(y))).rounded())
-        let containerW = cw + shadowOffset * 2
-        let containerH = ch + shadowOffset * 2
-
-        registerStackClassIfNeeded(hInstance: context.hInstance)
-        let container = CreateWindowExW(
-            0, stackContainerClassName, nil,
-            DWORD(WS_CHILD | WS_VISIBLE | WS_CLIPCHILDREN),
-            0, 0, containerW, containerH,
-            context.parent, nil, context.hInstance, nil
-        )!
-
-        // Re-parent the child into the container, centered with padding for shadow
-        SetParent(childHwnd, container)
-        invalidateInheritedBackgrounds()
-        SetWindowPos(childHwnd, nil, shadowOffset, shadowOffset, cw, ch, UINT(SWP_NOZORDER))
-
-        // Attach shadow info and install paint subclass
-        let info = ShadowInfo(color: color, radius: radius, x: x, y: y)
-        let infoPtr = Unmanaged.passRetained(info).toOpaque()
-        SetPropW(container, shadowInfoPropName, HANDLE(infoPtr))
-        SetWindowSubclass(container, shadowContainerProc, 44, 0)
-
-        return container
+        // The slot keeps the content's size; the shadow draws from a lifted
+        // layer larger by the shadow's reach on every side, so layout and
+        // the siblings don't move (docs/proposals/win32-visual-overflow.md,
+        // phase 4). The reach: the offset plus the radius's spread.
+        let reach = Double(radius) + max(abs(Double(x)), abs(Double(y)))
+        return win32CreateLiftedLayer(
+            in: context, geometry: Win32LiftGeometry(outset: reach, contentFillsLifted: true)
+        ) { lifted in
+            registerStackClassIfNeeded(hInstance: lifted.hInstance)
+            guard let container = CreateWindowExW(
+                0, stackContainerClassName, nil,
+                DWORD(WS_CHILD | WS_VISIBLE | WS_CLIPCHILDREN),
+                0, 0, 0, 0, lifted.parent, nil, lifted.hInstance, nil
+            ) else { return nil }
+            guard let child = winRenderView(content, in: RenderContext(parent: container, hInstance: lifted.hInstance)) else {
+                DestroyWindow(container)
+                return nil
+            }
+            // Shadow radius/offset are logical points; convert once.
+            let info = ShadowInfo(color: color,
+                                  radius: pxExact(Double(radius), for: lifted.parent),
+                                  x: pxExact(Double(x), for: lifted.parent),
+                                  y: pxExact(Double(y), for: lifted.parent))
+            info.inset = px(reach, for: lifted.parent)
+            // The container starts at the content's size, which sizes the
+            // slot; the layer's sync then grows it by the reach, and the
+            // subclass (installed after, so this doesn't inset the content)
+            // keeps the content inset.
+            var r = RECT()
+            GetWindowRect(child, &r)
+            SetWindowPos(container, nil, 0, 0, r.right - r.left, r.bottom - r.top,
+                         UINT(SWP_NOZORDER | SWP_NOMOVE | SWP_NOACTIVATE))
+            SetPropW(container, shadowInfoPropName, HANDLE(Unmanaged.passRetained(info).toOpaque()))
+            SetWindowSubclass(container, shadowContainerProc, 44, 0)
+            return container
+        }
     }
 }
 

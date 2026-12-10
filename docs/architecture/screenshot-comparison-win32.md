@@ -205,6 +205,7 @@ Evidence: `docs/evidence/win32-default-text-font/`. Not yet checked at 125% or 1
 
 | Fix | Commit | Impact |
 |-----|--------|--------|
+| `.shadow` draws outside its slot (lifted layer) instead of growing the view | `0438a46` | ParityModifiers new `.shadow()` row: "Card" and the orange box cast shadows past their bounds, "next to it" keeps the row's 16 pt spacing; the shadow is darkest under the view (it was reversed) |
 | `.blur` spreads past the view's bounds (lifted layer) instead of fading inside them | `43b850b` | ParityModifiers `.blur()` row, enlarged: the blue box and "radius 3" fade out past their edges; before, the fade stopped at a hard rectangle |
 | `.offset` draws outside its slot (lifted layer) instead of being clipped by it | `08c0453` | ParityModifiers: "Offset(10,5)" shows in full. ParityAnimation, after Toggle: "Slide" moves 60 px right (before: it vanished, clipped away) |
 | `.offset` text no longer sits on a gray box; D2D surfaces (`.opacity`, `.scaleEffect`, `.blur`) clear to the background behind them, not white | `1862cad` | ParityModifiers `.offset()` row: the orange text is on white. Still clipped at its wrapper's edge (an offset doesn't draw outside its layout slot yet) |
