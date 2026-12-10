@@ -205,6 +205,7 @@ Evidence: `docs/evidence/win32-default-text-font/`. Not yet checked at 125% or 1
 
 | Fix | Commit | Impact |
 |-----|--------|--------|
+| An animated `.offset` no longer raises its lifted window over an effect lifted inside it | `8c29885` | ParityAnimation withAnimation row, screen grabs every ~60 ms: "Animated" is in every frame as it fades, shrinks and moves (before: 3 of 27 frames had none) |
 | `.shadow` is a soft Gaussian blur in its own color, even on every side; views beside it show through the halo | `1310b1d` | ParityModifiers `.shadow()` row: the orange box's shadow is soft and black, the Card's a gray halo on all four sides, as on macOS (before: a hard-edged gray block, and a Card shadow mostly on the right and bottom). The `.shadow()` heading and divider stay visible over the larger halo |
 | `.rotationEffect` angle and `.blur` radius animate from their last value; a rotation folds with the opacity/scale around it | `df121af` | No Parity example changes either under an animation yet; covered by `Win32OffsetAnimationTests` (a 0→90° turn is partway at 200 ms, with room for the diagonal; a 4→0 blur still draws while it sharpens) |
 | Stacked `.opacity`/`.scaleEffect` fold into one animated surface | `ec8ddf7` | ParityAnimation, 150 ms after withAnimation: "Animated" is mid-fade as it moves and shrinks (before: already at its end opacity) |
