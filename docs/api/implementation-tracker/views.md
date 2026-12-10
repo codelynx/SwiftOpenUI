@@ -103,7 +103,7 @@ Summary: 89 total, 54 implemented, 0 partial, 35 missing.
 | `Group` | Both | iOS, macOS 10.15, watchOS 6, tvOS 13, visionOS 1 | Current | Implemented | `Sources/SwiftOpenUI/Views/Group.swift` | - |
 | `GroupBox` | Both | iOS, macOS 10.15, visionOS 1 | Current | Missing | `-` | - |
 | `LabeledContent` | Both | iOS, macOS 13, watchOS 9, tvOS 16, visionOS 1 | Current | Missing | `-` | - |
-| `OutlineGroup` | Both | iOS, macOS 11, visionOS 1 | Current | Implemented | `Sources/SwiftOpenUI/Views/OutlineGroup.swift` | Hierarchical list view. GTK: recursive GtkExpander tree. |
+| `OutlineGroup` | Both | iOS, macOS 11, visionOS 1 | Current | Implemented | `Sources/SwiftOpenUI/Views/OutlineGroup.swift` | Hierarchical list view. GTK: recursive GtkExpander tree. Win32: a scrolling tree of rows with disclosure glyphs (Win32OutlineTree), expansion kept across rebuilds. |
 
 ## Navigation
 

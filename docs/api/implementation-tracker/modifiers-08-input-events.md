@@ -61,5 +61,5 @@ Summary: 55 total, 9 implemented, 2 partial, 44 missing.
 | `simultaneousGesture` | Both | iOS 13 / macOS 10.15 / watchOS 6 / tvOS 13 / visionOS 1 | Current | Missing | `-` | - |
 | `submitScope` | Both | iOS 15 / macOS 12 / watchOS 8 / tvOS 15 / visionOS 1 | Current | Missing | `-` | - |
 | `swipeActions` | Both | iOS 15 / macOS 12 / watchOS 8 / visionOS 1 | Current | Missing | `-` | - |
-| `task` | Both | iOS 15 / macOS 12 / watchOS 8 / tvOS 15 / visionOS 1 | Current | Partial | `Sources/SwiftOpenUI/Modifiers/TaskModifier.swift` | Async \| Public surface exists, but only 1 overload(s) are present vs 2 in the curated reference families. \| Needs async runtime |
+| `task` | Both | iOS 15 / macOS 12 / watchOS 8 / tvOS 15 / visionOS 1 | Current | Partial | `Sources/SwiftOpenUI/Modifiers/TaskModifier.swift` | Async \| Public surface exists, but only 1 overload(s) are present vs 2 in the curated reference families. \| Core (#201): starts a Task from onAppear once per appearance and cancels it from onDisappear, so each backend has what its lifecycle gives. Web: a task in a closure-pushed page isn't cancelled (no onDisappear there) |
 | `userActivity` | Both | iOS 14 / macOS 11 / watchOS 7 / tvOS 14 / visionOS 1 | Current | Missing | `-` | - |

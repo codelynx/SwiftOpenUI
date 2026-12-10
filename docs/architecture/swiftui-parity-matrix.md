@@ -49,7 +49,7 @@ Last updated: 2026-12-04
 | Grid | Y | Y | Y | Y | Y | Y | Each column as wide as its widest cell; default spacing 8 pt (#250, #257); a child that isn't a GridRow spans every column (#261). GTK: shared core layout or GtkGrid; Win32: cells placed by column; Web: CSS grid with `auto` tracks; Android: Compose grid layout (#260) |
 | GridRow | Y | Y | Y | Y | Y | Y | MultiChildView, .gridCellColumns() span; outside a Grid, acts like a Group (#261) |
 | DisclosureGroup | Y | Y | Y | Y | Y | - | GTK: GtkExpander; Win32: toggle+show/hide; Web: details/summary. Custom label support. |
-| OutlineGroup | Y | Y | Y | - | - | - | Hierarchical list view. GTK: recursive GtkExpander tree. |
+| OutlineGroup | Y | Y | Y | Y | - | - | Hierarchical list view. GTK: recursive GtkExpander tree. Win32: a scrolling tree of rows with disclosure glyphs (`Win32OutlineTree`), expansion kept across rebuilds. |
 | Form | Y | Y | Y | Y | Y | - | GTK: styled GtkBox; Win32: VStack+padding; Web: styled div |
 | Section | Y | Y | Y | Y | Y | - | Header and footer as strings or views (`Section { } header: { } footer: { }`, `Section { } footer: { }`). GTK: Pango header, string footer (a view footer not yet); Win32: header+divider, footer below the content, views or strings; Web: h3+content, string header and footer (view header and footer not yet) |
 | LazyVStack | Y | Y | Y | Y | Y | - | GTK: virtualized; Win32: virtualized inside a vertical ScrollView (#287), eager elsewhere; a `Section` in it splits into header, item and footer rows, so a long section stays lazy (core, #287; `pinnedViews` not applied yet), and keeps its visible rows in place when items are inserted or removed above them, as SwiftUI does; Web: non-virtualized. SwiftUI init `(alignment:spacing:pinnedViews:) { ForEach }` (#296): alignment/spacing applied on GTK, Win32 and Web; pinnedViews accepted, not applied |
@@ -150,7 +150,7 @@ Last updated: 2026-12-04
 | .ignoresSafeArea() | Y | Y | Y | ~ | ~ | - | GTK: passthrough; Win32/Web: passthrough pending safe-area model |
 | .safeAreaInset() | Y | Y | Y | ~ | ~ | - | GTK: GtkBox reserved-space layout; Win32/Web: reservation with spacing/alignment |
 | .safeAreaPadding() | Y | Y | ~ | ~ | ~ | - | Batch A synthetic fallback on GTK/Win32/Web: explicit length uses exact amount; nil length uses synthetic default 16; not measured native safe-area padding. |
-| .task() | Y | - | - | - | - | - | Needs async runtime |
+| .task() | Y | Y | Y | Y | ~ | Y | Core (#201): starts a `Task` from `onAppear` once per appearance and cancels it from `onDisappear`, so each backend has what its lifecycle gives. Web: a task in a closure-pushed page isn't cancelled (no `onDisappear` there) |
 
 ## State & Data
 <!-- Parity: Examples/Parity/StateData, Environment, Focus -->
