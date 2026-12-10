@@ -888,7 +888,8 @@ struct InputStateSnapshot {
 
 func saveInputState(in container: HWND) -> InputStateSnapshot {
     let focus: FocusSnapshot
-    if let focused = GetFocus(), IsChild(container, focused) {
+    // A focused selectable Text isn't an input; nothing gets the focus back.
+    if let focused = GetFocus(), IsChild(container, focused), !win32IsSelectableText(focused) {
         let className = getWindowClassName(focused)
         let classIndex = findClassIndex(hwnd: focused, in: container, className: className)
 
@@ -1024,7 +1025,9 @@ private func findNthControlByClass(className: String, index: Int, in parent: HWN
 private func collectControlsByClass(parent: HWND, className: String, into result: inout [HWND]) {
     var child = GetWindow(parent, UINT(GW_CHILD))
     while let c = child {
-        if getWindowClassName(c) == className {
+        // A selectable Text is an Edit too, but not an input: it has no
+        // input state, and counting it would shift the inputs' indices.
+        if getWindowClassName(c) == className, !win32IsSelectableText(c) {
             result.append(c)
         }
         collectControlsByClass(parent: c, className: className, into: &result)
