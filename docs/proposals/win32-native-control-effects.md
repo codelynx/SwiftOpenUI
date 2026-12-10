@@ -1,6 +1,6 @@
 # Win32: effects on native controls
 
-Status: phases 0, 1 and 2 done (2026-12-10); phase 3 next. Owner: Win32 backend.
+Status: phases 0, 1 and 2 done (2026-12-10); phase 3 spiked, go for blur (see "Phase 3 spike results"). Owner: Win32 backend.
 
 Phase 2 as built, for shadows: the content draws from a lifted layer at its own size, and the shadow from a halo. The halo is a per-pixel alpha window (`UpdateLayeredWindow`) just below the lifted window (`Win32LiftHalo`). A spike confirmed three things:
 - per-pixel alpha works on child windows;
@@ -141,6 +141,43 @@ Do A now, and B only for blur and transforms, after A ships:
 | Cost, 100 rows of text each in its own layered child (alpha 160) | create and first paint 140 ms against 125 ms without layering; repainting all of them showed no measurable cost |
 
 Not yet checked: text at partial alpha, and per-pixel alpha (`UpdateLayeredWindow`) on a child window for phase 2.
+
+## Phase 3 spike results
+
+The spike ran on a visible top-level window holding a container with a
+push Button and an Edit. It isn't committed.
+
+| Question | Result |
+|---|---|
+| `PrintWindow` on a control itself | fails (returns false, blank bitmap) |
+| `PrintWindow(…, PW_RENDERFULLCONTENT)` on a control | works, but takes 32–47 ms per snapshot: too slow for every frame |
+| `PrintWindow` on the container | works in about 0.9 ms, children included |
+| `WM_PRINT` (`PRF_CLIENT \| PRF_CHILDREN \| PRF_NONCLIENT \| PRF_ERASEBKGND`) | works on the controls (0.3–1 ms each) and on the container (median 0.86 ms, max 1.45 ms over 20) |
+| Hiding the subtree with an empty region | snapshots come out blank, and clicks miss the control: ruled out |
+| Hiding it with an alpha-1 layered container | clicks reach the control; snapshots still work; no `WM_PAINT` loop in a visible parent |
+| Live state while hidden | text typed into the Edit, and the Button's pressed state (`BM_SETSTATE`), both show in the next snapshot |
+| Caret | not drawn by `WM_PRINT`: it would have to be drawn into the snapshot |
+
+**Decision: go for blur.** Blur keeps the control's place, so no click
+mapping is needed:
+- the native subtree sits in an alpha-1 layered lifted window, which
+  keeps it live and clickable while nearly invisible;
+- the backend `WM_PRINT`s the lifted window into a bitmap, blurs it and
+  pushes it to the halo, as phase 2 does for Direct2D content;
+- it refreshes when a child repaints, with a timer as the fallback.
+  Snapshots take about 1 ms, so a 30 Hz cap is affordable.
+
+Open points for the implementation:
+- **Hidden parent:** a child of a layered window inside a hidden parent
+  gets `WM_PAINT` without end (seen in phase 2), so the alpha-1 path
+  needs a guard there, or tests with a visible window.
+- **Snapshot fidelity:** the spike's controls were unthemed, because the
+  test bundle has no comctl32 v6 manifest. Themed snapshots still need
+  checking in an app.
+- **Caret:** it isn't in the snapshot, so it would have to be drawn in.
+
+**Scale and rotation** need hit-test mapping from the drawn position
+back to the control. They stay a separate step after blur.
 
 ## Risks to check in phase 0 (as proposed)
 

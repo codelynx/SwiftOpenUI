@@ -132,6 +132,29 @@ The workaround is `d2d1_shim.cpp`: a C++ file that wraps each COM call in a `ext
 - Visual effects: `.cornerRadius()` via `SetWindowRgn` + `CreateRoundRectRgn`; `.offset`, `.scaleEffect`, `.rotationEffect`, `.blur` and `.shadow` draw past the view's slot through lifted layers (`docs/proposals/win32-visual-overflow.md`); the shadow is a Gaussian blur of the bounds in its color. `.opacity` also fades native controls as layered child windows; transforms and blur reach Direct2D content only (`docs/proposals/win32-native-control-effects.md`)
 - Linker flag for apps: link the executable with `-Xlinker /SUBSYSTEM:CONSOLE,6.02` (as `Package.swift`'s `win32SubsystemLinkerSettings` does for the examples and tests). The PE subsystem version 6.2 turns on layered child windows, which effects on native controls use; SwiftPM's lld writes 6.0 otherwise. Without it the app runs, and those effects fall back (`win32LayeredChildrenSupported`)
 
+### Debugging a hung Win32 test
+
+`swift test` holds the test binary's output until the run ends. When a
+test hangs and is killed, nothing it printed survives, not even
+`stderr`. Run the test bundle directly instead, with the toolchain's
+XCTest, Testing and runtime folders on `PATH`, so output arrives live:
+
+```bash
+P=$LOCALAPPDATA/Programs/Swift/Platforms/6.2.4/Windows.platform/Developer/Library
+PATH="$P/XCTest-6.2.4/usr/bin64a:$P/Testing-6.2.4/usr/bin64a:$LOCALAPPDATA/Programs/Swift/Runtimes/6.2.4/usr/bin:.build/aarch64-unknown-windows-msvc/debug:$PATH"   .build/aarch64-unknown-windows-msvc/debug/SwiftOpenUIPackageTests.xctest   Win32RenderTests.Win32BlurTests/testSpreadsIntoASeeThroughHaloPastTheSlot
+```
+
+(On x64 machines, use `bin64` and the `x86_64-unknown-windows-msvc`
+build folder.)
+
+- **Kill leftovers:** a hung test process can keep running after
+  `swift test` is killed (the bash `timeout` doesn't reach it). Its
+  unresponsive windows can then stall the next run, so stop every
+  `SwiftOpenUIPackageTests*` process before rerunning.
+- **Paint loops:** the usual cause of a hang is one that keeps
+  `PeekMessage` busy forever. Count `WM_PAINT` and timer calls with
+  `fputs(…, stderr)` to find it.
+
 ## Web (WebAssembly) — Experimental
 
 - Backend: `BackendWeb` → renders to DOM elements via JavaScriptKit
