@@ -82,7 +82,7 @@ Last updated: 2026-12-04
 | .background() | Y | Y | Y | Y | Y | Y | Color and arbitrary view overloads |
 | .font() | Y | Y | Y | Y | Y | Y | Preset + custom |
 | .border() | Y | Y | Y | Y | Y | Y | |
-| .opacity() | Y | Y | Y | Y | Y | Y | |
+| .opacity() | Y | Y | Y | Y | Y | Y | Win32: content drawn with Direct2D fades on its surface; other content, native controls included, fades as a layered child window (needs the executable linked at subsystem 6.2, see docs/porting/platform-notes.md; otherwise shown unfaded) |
 | .offset() | Y | Y | Y | Y | Y | Y | CSS transform on GTK4; Win32: the slot keeps the content's size and the content draws from a lifted window moved by the offset (docs/proposals/win32-visual-overflow.md), so it isn't clipped, and slides under an animation; it draws above its siblings |
 | .scaleEffect() | Y | Y | Y | ~ | Y | Y | Win32: scales content drawn on a D2D surface (Text, Color, shapes, and `.padding`/`.background`/`.foregroundColor`/`.font`/`.opacity` over them) with a transform about the center, keeping the unscaled size in layout and drawing past it through a lifted layer (docs/proposals/win32-visual-overflow.md); native controls such as Button keep their size |
 | .animation() | Y | Y | Y | ~ | Y | Y | GTK4: CSS transitions + descriptors; Win32: `.offset`, and `.opacity`/`.scaleEffect`/`.rotationEffect`/`.blur` radius on content drawn with Direct2D, animating from the value they had in the last pass, a stack of opacity/scale/rotation animating as one; Web: CSS transition with two-phase rebuild; Android: JSON node |

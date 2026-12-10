@@ -205,6 +205,7 @@ Evidence: `docs/evidence/win32-default-text-font/`. Not yet checked at 125% or 1
 
 | Fix | Commit | Impact |
 |-----|--------|--------|
+| `.opacity` fades native controls (layered child windows) | `33d506a` | ParityModifiers `.opacity()` row, new native controls: "Button 40%" and "Toggle 40%" draw faded beside a full "Button 100%" (before: native controls ignored `.opacity`) |
 | withAnimation's fade and scale start with its offset; an animated offset leaves no trail | `9ddafa8` | ParityAnimation withAnimation row, screen grabs every ~60 ms: "Animated" moves, shrinks and fades together from the first moving frame (before: it moved for ~70 ms at full size and opacity, and a 1 px sliver stayed at its old left edge) |
 | An animated `.offset` no longer raises its lifted window over an effect lifted inside it | `8c29885` | ParityAnimation withAnimation row, screen grabs every ~60 ms: "Animated" is in every frame as it fades, shrinks and moves (before: 3 of 27 frames had none) |
 | `.shadow` is a soft Gaussian blur in its own color, even on every side; views beside it show through the halo | `1310b1d` | ParityModifiers `.shadow()` row: the orange box's shadow is soft and black, the Card's a gray halo on all four sides, as on macOS (before: a hard-edged gray block, and a Card shadow mostly on the right and bottom). The `.shadow()` heading and divider stay visible over the larger halo |

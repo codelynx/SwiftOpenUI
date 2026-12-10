@@ -181,6 +181,12 @@ struct ParityModifiersView: View {
                         Text("40%").opacity(0.4)
                         Text("15%").opacity(0.15)
                     }
+                    // Native controls fade too (Win32: a layered child window).
+                    HStack(spacing: 8) {
+                        Button("Button 100%") {}
+                        Button("Button 40%") {}.opacity(0.4)
+                        Toggle("Toggle 40%", isOn: .constant(true)).opacity(0.4)
+                    }
                 }
 
                 Divider()
