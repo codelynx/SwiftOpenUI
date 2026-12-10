@@ -1,6 +1,8 @@
 # Win32: effects on native controls
 
-Status: phase 0 done (2026-12-10); phase 1 next. Owner: Win32 backend.
+Status: phases 0 and 1 done (2026-12-10); phase 2 next. Owner: Win32 backend.
+
+Phase 1 as built: `.opacity` over content not drawn with Direct2D makes the content's own window layered (`win32FadeWindow`), with no wrapper, so layout is unchanged. Nested opacities on one window multiply. The last value is kept by identity and animates on a timer started in the rebuild. Content in a lifted layer fades its lifted window.
 
 ## Problem
 
