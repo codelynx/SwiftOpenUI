@@ -205,7 +205,7 @@ Evidence: `docs/evidence/win32-default-text-font/`. Not yet checked at 125% or 1
 
 | Fix | Commit | Impact |
 |-----|--------|--------|
-| `.blur(radius:)` blurs Text, Color and Divider (was a pass-through) | `7bb6db0` | ParityModifiers (now in a ScrollView), `.blur()` row: radius 1 is soft, radius 3 unreadable. A blurred solid Color looks unchanged: the blur stays inside its bounds |
+| `.blur(radius:)` blurs Text, Color and Divider (was a pass-through) | `7bb6db0` | ParityModifiers (now in a ScrollView), `.blur()` row: radius 1 is soft, radius 3 unreadable, a blurred solid Color has soft edges (fades into the background inside its bounds) |
 | `.textSelection(.enabled)` text is selectable: a read-only Edit (was a Static) | `de662c9` | ParityCosmeticModifiers: a mouse drag selects part of the path; the text is at the same x as before, about 2 px higher (an Edit draws from the top) |
 | Text in LazyVStack rows and LazyVGrid cells wraps to the row's width (was one line, cut off) (#342 phase 4) | `90e7974` | Checked with longer ParityViewsContainers lazy rows: a row wraps onto four lines in its column |
 | `.lineSpacing()` spaces wrapped text (was a pass-through): a wrapped label with spacing paints its own lines (#342 phase 3) | `ba0c4b7` | Checked with `.lineSpacing(8)` on the ParityAccessibility caption at 380 px: wider gaps, same font and colors |
