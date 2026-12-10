@@ -10225,11 +10225,13 @@ extension HiddenView: WinRenderable {
 
 extension BlurView: WinRenderable {
     public func winCreateWidget(in context: RenderContext) -> HWND? {
-        // Win32 has no native blur for HWND controls.
-        // D2D Gaussian blur effect exists but requires rendering through
-        // an effect graph, which is beyond Batch D scope.
-        // Pass through unchanged — documented as a known limitation.
-        winRenderView(content, in: context)
+        // Content drawn with Direct2D (Text, Color, Divider and the
+        // modifiers over them) is drawn on a surface that blurs its pixels.
+        // Native controls can't be redrawn blurred: they're shown as is.
+        if radius > 0, isD2DRenderable(content) {
+            return createD2DSurface(view: content, blurRadius: radius, context: context)
+        }
+        return winRenderView(content, in: context)
     }
 }
 

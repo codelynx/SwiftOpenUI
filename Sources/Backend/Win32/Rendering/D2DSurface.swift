@@ -286,6 +286,8 @@ class D2DSurfaceState {
     var animationDuration: Float = 0
     var animationCurve: Animation.Curve = .easeInOut
     var animationStartTime: UInt32 = 0
+    /// `.blur(radius:)` as a Gaussian sigma in pixels; 0 draws directly.
+    var blurSigma: Float = 0
 
     init(hwnd: HWND, opacity: Float, scale: Float = 1.0, animation: Animation?,
          drawContent: @escaping (D2DRenderTarget, D2DBrush, Float, Float, Float, Float) -> Void) {
@@ -361,6 +363,10 @@ class D2DSurfaceState {
         let w = Float(rect.right - rect.left)
         let h = Float(rect.bottom - rect.top)
         guard w > 0, h > 0 else { return }
+        if blurSigma > 0 {
+            paintBlurred(width: Int(w), height: Int(h))
+            return
+        }
 
         d2d1_RenderTarget_BeginDraw(rt)
         // Clear with window background
@@ -389,6 +395,52 @@ class D2DSurfaceState {
         if hr < 0 { cleanup() }
     }
 
+    /// Draws the content into a 32-bit DIB through a DC render target,
+    /// blurs its pixels and copies them to the window: Direct2D 1.0 has no
+    /// blur effect.
+    private func paintBlurred(width: Int, height: Int) {
+        guard let factory = D2DRenderer.shared.d2dFactory else { return }
+        var target: D2DRenderTarget?
+        guard d2d1_Factory_CreateDCRenderTarget(factory, &target) >= 0, let target else { return }
+        defer { d2d1_DCRenderTarget_Release(target) }
+
+        let screen = GetDC(hwnd)
+        defer { ReleaseDC(hwnd, screen) }
+        guard let memory = CreateCompatibleDC(screen) else { return }
+        defer { DeleteDC(memory) }
+        var info = BITMAPINFO()
+        info.bmiHeader.biSize = DWORD(MemoryLayout<BITMAPINFOHEADER>.size)
+        info.bmiHeader.biWidth = LONG(width)
+        info.bmiHeader.biHeight = -LONG(height)  // top-down rows
+        info.bmiHeader.biPlanes = 1
+        info.bmiHeader.biBitCount = 32
+        info.bmiHeader.biCompression = DWORD(BI_RGB)
+        var bits: UnsafeMutableRawPointer?
+        guard let dib = CreateDIBSection(memory, &info, UINT(DIB_RGB_COLORS), &bits, nil, 0),
+              let bits else { return }
+        defer { DeleteObject(dib) }
+        let previous = SelectObject(memory, dib)
+        defer { SelectObject(memory, previous) }
+
+        guard d2d1_DCRenderTarget_BindDC(target, memory, Int32(width), Int32(height)) >= 0,
+              let brush = D2DRenderer.shared.createBrush(target, r: 0, g: 0, b: 0) else { return }
+        defer { D2DRenderer.shared.releaseBrush(brush) }
+        d2d1_RenderTarget_BeginDraw(target)
+        let bgColor = GetSysColor(COLOR_WINDOW)
+        d2d1_RenderTarget_Clear(target,
+            Float(win32_GetRValue(bgColor)) / 255.0,
+            Float(win32_GetGValue(bgColor)) / 255.0,
+            Float(win32_GetBValue(bgColor)) / 255.0, 1.0)
+        drawContent(target, brush, Float(width), Float(height), currentOpacity, currentScale)
+        guard d2d1_RenderTarget_EndDraw(target) >= 0 else { return }
+
+        GdiFlush()
+        let pixels = bits.bindMemory(to: UInt32.self, capacity: width * height)
+        win32GaussianBlur(UnsafeMutableBufferPointer(start: pixels, count: width * height),
+                          width: width, height: height, sigma: blurSigma)
+        BitBlt(screen, 0, 0, Int32(width), Int32(height), memory, 0, 0, DWORD(SRCCOPY))
+    }
+
     func cleanup() {
         if let b = brush { D2DRenderer.shared.releaseBrush(b); brush = nil }
         if let rt = renderTarget { D2DRenderer.shared.releaseRenderTarget(rt); renderTarget = nil }
@@ -401,7 +453,8 @@ class D2DSurfaceState {
 /// If an animation is active (via withAnimation), the surface animates
 /// from the previous value to the target over the animation duration.
 func createD2DSurface<V: View>(
-    view: V, opacity: Float = 1.0, scale: Float = 1.0, context: RenderContext
+    view: V, opacity: Float = 1.0, scale: Float = 1.0, blurRadius: Double = 0,
+    context: RenderContext
 ) -> HWND? {
     // Prefer scoped animation from .animation() wrapper (survives the
     // full subtree), then fall back to deferred withAnimation() token
@@ -438,6 +491,7 @@ func createD2DSurface<V: View>(
         }
     }
 
+    state.blurSigma = Float(blurRadius) * dpiScale
     let ptr = Unmanaged.passRetained(state).toOpaque()
     SetWindowSubclass(container, d2dSurfaceProc, 80, DWORD_PTR(UInt(bitPattern: ptr)))
 
@@ -530,5 +584,59 @@ private func applyEasing(_ t: Float, curve: Animation.Curve) -> Float {
         // Approximation: overshoot then settle
         let d: Float = 0.8
         return 1 - expf(-6 * t) * cosf(4 * .pi * t) * d + (1 - d) * (1 - expf(-6 * t))
+    }
+}
+
+// MARK: - Blur
+
+/// Blurs 32-bit pixels in place with three box blurs, which approximate a
+/// Gaussian of `sigma` pixels. Each channel is blurred; edges repeat the
+/// border pixel.
+func win32GaussianBlur(_ pixels: UnsafeMutableBufferPointer<UInt32>, width: Int, height: Int, sigma: Float) {
+    guard sigma > 0, width > 0, height > 0, pixels.count >= width * height else { return }
+    // Box widths for 3 passes (Kovesi): mixes two odd widths.
+    let n: Float = 3
+    let ideal = (12 * sigma * sigma / n + 1).squareRoot()
+    var lower = Int(ideal.rounded(.down))
+    if lower % 2 == 0 { lower -= 1 }
+    let upper = lower + 2
+    let m = ((12 * sigma * sigma - n * Float(lower * lower) - 4 * n * Float(lower) - 3 * n)
+             / (-4 * Float(lower) - 4)).rounded()
+    let radii = (0..<3).map { ($0 < Int(m) ? lower : upper) / 2 }
+
+    var scratch = [UInt32](repeating: 0, count: width * height)
+    scratch.withUnsafeMutableBufferPointer { tmp in
+        for r in radii where r > 0 {
+            win32BoxBlurPass(from: pixels, to: tmp, count: width, lines: height, step: 1, stride: width, radius: r)
+            win32BoxBlurPass(from: tmp, to: pixels, count: height, lines: width, step: width, stride: 1, radius: r)
+        }
+    }
+}
+
+/// One box-blur pass along lines of `count` pixels `step` apart; lines
+/// start `stride` apart.
+private func win32BoxBlurPass(from source: UnsafeMutableBufferPointer<UInt32>,
+                              to destination: UnsafeMutableBufferPointer<UInt32>,
+                              count: Int, lines: Int, step: Int, stride: Int, radius: Int) {
+    let window = 2 * radius + 1
+    for line in 0..<lines {
+        let base = line * stride
+        func pixel(_ i: Int) -> UInt32 { source[base + min(max(i, 0), count - 1) * step] }
+        var sums = (0, 0, 0, 0)
+        for i in -radius...radius {
+            let p = pixel(i)
+            sums.0 += Int(p & 0xFF); sums.1 += Int((p >> 8) & 0xFF)
+            sums.2 += Int((p >> 16) & 0xFF); sums.3 += Int(p >> 24)
+        }
+        for i in 0..<count {
+            let b = UInt32(sums.0 / window), g = UInt32(sums.1 / window)
+            let r = UInt32(sums.2 / window), a = UInt32(sums.3 / window)
+            destination[base + i * step] = b | (g << 8) | (r << 16) | (a << 24)
+            let added = pixel(i + radius + 1), removed = pixel(i - radius)
+            sums.0 += Int(added & 0xFF) - Int(removed & 0xFF)
+            sums.1 += Int((added >> 8) & 0xFF) - Int((removed >> 8) & 0xFF)
+            sums.2 += Int((added >> 16) & 0xFF) - Int((removed >> 16) & 0xFF)
+            sums.3 += Int(added >> 24) - Int(removed >> 24)
+        }
     }
 }

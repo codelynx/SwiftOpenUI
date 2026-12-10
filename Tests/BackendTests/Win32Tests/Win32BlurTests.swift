@@ -1,0 +1,114 @@
+import XCTest
+@testable import SwiftOpenUI
+@testable import BackendWin32
+import WinSDK
+import CWin32
+import CWin32Bridge
+
+private var testWindow: HWND!
+private var testHInstance: HINSTANCE!
+private let testClassName: [WCHAR] = Array("SwiftUIBlurTest".utf16) + [0]
+
+private func testContext() -> RenderContext {
+    if testWindow == nil {
+        testHInstance = GetModuleHandleW(nil)!
+        var wc = WNDCLASSEXW()
+        wc.cbSize = UINT(MemoryLayout<WNDCLASSEXW>.size)
+        wc.lpfnWndProc = DefWindowProcW
+        wc.hInstance = testHInstance
+        testClassName.withUnsafeBufferPointer { ptr in
+            wc.lpszClassName = ptr.baseAddress!
+            RegisterClassExW(&wc)
+        }
+        testWindow = testClassName.withUnsafeBufferPointer { ptr in
+            CreateWindowExW(0, ptr.baseAddress!, nil, DWORD(WS_OVERLAPPEDWINDOW),
+                            0, 0, 600, 400, nil, nil, testHInstance, nil)
+        }
+        SetWindowSubclass(testWindow, blurTestProc, 107, 0)
+    }
+    return RenderContext(parent: testWindow, hInstance: testHInstance)
+}
+
+/// Mirrors the real root window's WM_SWIFTUI_REBUILD and deferred-action handling.
+private let blurTestProc: SUBCLASSPROC = { (hwnd, uMsg, wParam, lParam, _, _) in
+    if uMsg == WM_SWIFTUI_REBUILD {
+        let ptr = UnsafeMutableRawPointer(bitPattern: Int(lParam))!
+        Unmanaged<Win32ViewHost>.fromOpaque(ptr).takeRetainedValue().rebuild()
+        return 0
+    }
+    if uMsg == WM_SWIFTUI_INVOKE {
+        dispatchInvoke(lParam: lParam)
+        return 0
+    }
+    return DefSubclassProc(hwnd, uMsg, wParam, lParam)
+}
+
+private func pump(timeoutMs: DWORD = 30) {
+    let start = GetTickCount()
+    var msg = MSG()
+    repeat {
+        while PeekMessageW(&msg, nil, 0, 0, UINT(PM_REMOVE)) {
+            TranslateMessage(&msg)
+            DispatchMessageW(&msg)
+        }
+        Sleep(1)
+    } while (GetTickCount() - start) < timeoutMs
+}
+
+private func className(of hwnd: HWND) -> String {
+    var buffer = [WCHAR](repeating: 0, count: 64)
+    guard GetClassNameW(hwnd, &buffer, Int32(buffer.count)) > 0 else { return "" }
+    return String(decodingCString: buffer, as: UTF16.self)
+}
+
+private func classOf(_ hwnd: HWND) -> String {
+    var buffer = [WCHAR](repeating: 0, count: 64)
+    GetClassNameW(hwnd, &buffer, 64)
+    return String(decodingCString: buffer, as: UTF16.self)
+}
+
+private func blurred(_ pixels: [UInt32], width: Int, height: Int, sigma: Float) -> [UInt32] {
+    var copy = pixels
+    copy.withUnsafeMutableBufferPointer { win32GaussianBlur($0, width: width, height: height, sigma: sigma) }
+    return copy
+}
+
+private func red(_ p: UInt32) -> Int { Int((p >> 16) & 0xFF) }
+
+// `.blur(radius:)` on Win32: content drawn with Direct2D is drawn on a
+// surface that blurs its pixels; native controls are shown as is.
+final class Win32BlurTests: XCTestCase {
+    override func tearDown() {
+        if let parent = testWindow {
+            while let child = GetWindow(parent, UINT(GW_CHILD)) { DestroyWindow(child) }
+        }
+        pump()
+        super.tearDown()
+    }
+
+    func testBlurSpreadsAPointAndKeepsAFlatImage() {
+        let width = 21, height = 21
+        var spot = [UInt32](repeating: 0xFF000000, count: width * height)
+        spot[10 * width + 10] = 0xFFFF0000  // one red pixel in the middle
+        let result = blurred(spot, width: width, height: height, sigma: 2)
+        XCTAssertLessThan(red(result[10 * width + 10]), 255, "the point is spread")
+        XCTAssertGreaterThan(red(result[10 * width + 11]), 0, "to its neighbors")
+        XCTAssertGreaterThanOrEqual(red(result[10 * width + 10]), red(result[10 * width + 13]), "falling off")
+        XCTAssertEqual(red(result[0]), 0, "not to the far corner")
+        XCTAssertTrue(result.allSatisfy { $0 >> 24 == 0xFF }, "alpha stays opaque")
+
+        let flat = [UInt32](repeating: 0xFF336699, count: width * height)
+        XCTAssertEqual(blurred(flat, width: width, height: height, sigma: 3), flat)
+        XCTAssertEqual(blurred(spot, width: width, height: height, sigma: 0), spot, "radius 0 changes nothing")
+    }
+
+    func testBlurredTextIsABlurringSurfaceAndAControlIsKept() throws {
+        let text = try XCTUnwrap(winRenderView(Text("Soft").blur(radius: 4), in: testContext()))
+        XCTAssertEqual(classOf(text), "SwiftUID2DSurface")
+        let sharp = try XCTUnwrap(winRenderView(Text("Sharp").blur(radius: 0), in: testContext()))
+        XCTAssertEqual(classOf(sharp), "Static", "radius 0 is plain text")
+        let plain = try XCTUnwrap(winRenderView(Button("Press") {}, in: testContext()))
+        let button = try XCTUnwrap(winRenderView(Button("Press") {}.blur(radius: 4), in: testContext()))
+        XCTAssertEqual(classOf(button), classOf(plain), "controls are shown as is")
+    }
+}
