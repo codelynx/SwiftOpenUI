@@ -122,11 +122,13 @@ final class Win32SurfaceBackgroundTests: XCTestCase {
     }
 
     func testSurfaceResolvesTheBackgroundBehindIt() throws {
-        let root = try XCTUnwrap(winRenderView(VStack {
+        _ = try XCTUnwrap(winRenderView(VStack {
             Text("faded").opacity(0.5)
             Text("soft").blur(radius: 2)
         }.background(yellow), in: testContext()))
-        let surfaces = descendants(of: root).filter { classOf($0) == "SwiftUID2DSurface" }
+        // The blurred one is in a lifted window at the root; it still takes
+        // the background behind its slot.
+        let surfaces = descendants(of: testWindow).filter { classOf($0) == "SwiftUID2DSurface" }
         XCTAssertEqual(surfaces.count, 2)
         for surface in surfaces {
             let color = inheritedBackgroundColor(for: surface)

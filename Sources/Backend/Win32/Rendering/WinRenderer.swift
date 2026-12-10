@@ -10162,8 +10162,17 @@ extension BlurView: WinRenderable {
         // Content drawn with Direct2D (Text, Color, Divider and the
         // modifiers over them) is drawn on a surface that blurs its pixels.
         // Native controls can't be redrawn blurred: they're shown as is.
+        // The surface is a lifted layer's whole window, 3 sigma larger than
+        // the slot on every side, so the blur spreads past the view's
+        // bounds without changing its layout
+        // (docs/proposals/win32-visual-overflow.md, phase 3).
         if radius > 0, isD2DRenderable(content) {
-            return createD2DSurface(view: content, blurRadius: radius, context: context)
+            let spread = 3 * radius
+            return win32CreateLiftedLayer(
+                in: context, geometry: Win32LiftGeometry(outset: spread, contentFillsLifted: true)
+            ) {
+                createD2DSurface(view: content, blurRadius: radius, contentInset: spread, context: $0)
+            }
         }
         return winRenderView(content, in: context)
     }
