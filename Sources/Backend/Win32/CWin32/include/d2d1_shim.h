@@ -48,6 +48,12 @@ HRESULT d2d1_Factory_CreateHwndRenderTarget(
 void d2d1_HwndRenderTarget_Release(D2DRenderTarget target);
 HRESULT d2d1_HwndRenderTarget_Resize(D2DRenderTarget target, UINT32 width, UINT32 height);
 
+// DCRenderTarget: draws into a GDI device context (e.g. a 32-bit DIB
+// section), so the pixels can be post-processed (`.blur`).
+HRESULT d2d1_Factory_CreateDCRenderTarget(D2DFactory factory, D2DRenderTarget *ppTarget);
+HRESULT d2d1_DCRenderTarget_BindDC(D2DRenderTarget target, HDC hdc, int width, int height);
+void d2d1_DCRenderTarget_Release(D2DRenderTarget target);
+
 // Drawing
 void d2d1_RenderTarget_BeginDraw(D2DRenderTarget target);
 HRESULT d2d1_RenderTarget_EndDraw(D2DRenderTarget target);

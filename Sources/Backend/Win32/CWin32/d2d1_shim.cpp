@@ -74,6 +74,29 @@ HRESULT d2d1_HwndRenderTarget_Resize(D2DRenderTarget target, UINT32 width, UINT3
     return AS_HWND_TARGET(target)->Resize(size);
 }
 
+// --- DCRenderTarget ---
+
+HRESULT d2d1_Factory_CreateDCRenderTarget(D2DFactory factory, D2DRenderTarget *ppTarget) {
+    // Same 96-DPI pinning as the HWND target: coordinates are pixels.
+    D2D1_RENDER_TARGET_PROPERTIES props = D2D1::RenderTargetProperties(
+        D2D1_RENDER_TARGET_TYPE_DEFAULT,
+        D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED),
+        96.0f, 96.0f
+    );
+    return AS_FACTORY(factory)->CreateDCRenderTarget(
+        &props, reinterpret_cast<ID2D1DCRenderTarget **>(ppTarget)
+    );
+}
+
+HRESULT d2d1_DCRenderTarget_BindDC(D2DRenderTarget target, HDC hdc, int width, int height) {
+    RECT rect = { 0, 0, width, height };
+    return reinterpret_cast<ID2D1DCRenderTarget *>(target)->BindDC(hdc, &rect);
+}
+
+void d2d1_DCRenderTarget_Release(D2DRenderTarget target) {
+    if (target) reinterpret_cast<ID2D1DCRenderTarget *>(target)->Release();
+}
+
 // --- Drawing ---
 
 void d2d1_RenderTarget_BeginDraw(D2DRenderTarget target) {
