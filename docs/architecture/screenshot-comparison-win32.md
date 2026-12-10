@@ -205,6 +205,7 @@ Evidence: `docs/evidence/win32-default-text-font/`. Not yet checked at 125% or 1
 
 | Fix | Commit | Impact |
 |-----|--------|--------|
+| `.blur` on native controls, drawn from live snapshots | `515f4bb` | ParityModifiers `.blur()` row, new native controls: "Blurred field" (TextField) and "Blurred toggle" draw blurred and stay usable; clicking the field and typing updates the blurred text (before: native controls ignored `.blur`) |
 | Blur spreads draw in a see-through halo window | `47dc75c` | ParityModifiers `.blur()` row, screen grab: same blur, its spread now blended over what is beside it instead of over a copy of the background |
 | Shadows draw in a see-through halo window (layered child, per-pixel alpha) | `84b0eba` | ParityModifiers `.shadow()` row, screen grab (PrintWindow omits layered children): same soft shadows as #376, now blended over whatever is beside them instead of leaving those views' windows out |
 | `.opacity` fades native controls (layered child windows) | `33d506a` | ParityModifiers `.opacity()` row, new native controls: "Button 40%" and "Toggle 40%" draw faded beside a full "Button 100%" (before: native controls ignored `.opacity`) |
