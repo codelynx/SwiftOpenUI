@@ -1,7 +1,7 @@
 // Parity: Modifiers
 // Owner: .padding(), .frame(), .foregroundColor(), .foregroundStyle(),
 //        .background(), .font(), .border(), .opacity(), .offset(),
-//        .scaleEffect(), .blur(), .imageScale(), .modifier()
+//        .scaleEffect(), .blur(), .shadow(), .imageScale(), .modifier()
 // See: docs/architecture/swiftui-parity-matrix.md § Modifiers
 
 #if os(macOS)
@@ -220,8 +220,8 @@ struct ParityModifiersView: View {
                 // MARK: - .blur()
 
                 // Win32 blurs content it draws with Direct2D (Text, Color, a
-                // fixed frame around them); the blur fades inside the view's
-                // bounds rather than past them. Native controls stay sharp.
+                // fixed frame around them); the blur spreads past the view's
+                // bounds. Native controls stay sharp.
                 VStack(alignment: .leading, spacing: 4) {
                     Text(".blur()")
                         .font(.subheadline)
@@ -231,6 +231,28 @@ struct ParityModifiersView: View {
                         Text("radius 1").blur(radius: 1)
                         Text("radius 3").blur(radius: 3)
                         Color.blue.frame(width: 40, height: 20).blur(radius: 3)
+                    }
+                }
+
+                Divider()
+
+                // MARK: - .shadow()
+
+                // The shadow draws past the view and doesn't move its
+                // neighbors. Win32 approximates the softness with nested
+                // rectangles of the view's bounds, not its shape.
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(".shadow()")
+                        .font(.subheadline)
+                        .foregroundColor(.gray)
+                    HStack(spacing: 16) {
+                        Text("Card")
+                            .padding(8)
+                            .background(Color.white)
+                            .shadow(color: .gray, radius: 4)
+                        Color.orange.frame(width: 40, height: 24)
+                            .shadow(color: .black, radius: 3, x: 4, y: 4)
+                        Text("next to it")
                     }
                 }
 
