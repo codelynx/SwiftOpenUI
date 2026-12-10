@@ -83,9 +83,9 @@ Last updated: 2026-12-04
 | .font() | Y | Y | Y | Y | Y | Y | Preset + custom |
 | .border() | Y | Y | Y | Y | Y | Y | |
 | .opacity() | Y | Y | Y | Y | Y | Y | |
-| .offset() | Y | Y | Y | Y | Y | Y | CSS transform on GTK4; Win32: the slot keeps the content's size and the content draws from a lifted window moved by the offset (docs/proposals/win32-visual-overflow.md), so it isn't clipped; it draws above its siblings |
+| .offset() | Y | Y | Y | Y | Y | Y | CSS transform on GTK4; Win32: the slot keeps the content's size and the content draws from a lifted window moved by the offset (docs/proposals/win32-visual-overflow.md), so it isn't clipped, and slides under an animation; it draws above its siblings |
 | .scaleEffect() | Y | Y | Y | ~ | Y | Y | Win32: scales content drawn on a D2D surface (Text, Color, shapes, and `.padding`/`.background`/`.foregroundColor`/`.font`/`.opacity` over them) with a transform about the center, keeping the unscaled size in layout and drawing past it through a lifted layer (docs/proposals/win32-visual-overflow.md); native controls such as Button keep their size |
-| .animation() | Y | Y | Y | ~ | Y | Y | GTK4: CSS transitions + descriptors; Win32: D2D only; Web: CSS transition with two-phase rebuild; Android: JSON node |
+| .animation() | Y | Y | Y | ~ | Y | Y | GTK4: CSS transitions + descriptors; Win32: `.offset`, and `.opacity`/`.scaleEffect` on content drawn with Direct2D, animating from the value they had in the last pass (an opacity nested inside a scale jumps); Web: CSS transition with two-phase rebuild; Android: JSON node |
 | .imageScale() | Y | Y | Y | Y | - | - | Win32: sizes symbol images, Material Symbols glyphs and stock icons alike (small < medium < large). Core: a `View` modifier setting `\.imageScale` for the images below, as in SwiftUI; an image's own `.imageScale` wins |
 | .onTapGesture() | Y | Y | Y | Y | Y | Y | count parameter |
 | .onLongPressGesture() | Y | Y | Y | Y | Y | Y | minimumDuration |

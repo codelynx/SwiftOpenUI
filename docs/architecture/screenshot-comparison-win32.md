@@ -205,6 +205,7 @@ Evidence: `docs/evidence/win32-default-text-font/`. Not yet checked at 125% or 1
 
 | Fix | Commit | Impact |
 |-----|--------|--------|
+| `.offset` animates; effects animate from their last value, only when it changed | `8c87aa8` | ParityAnimation, 120 ms after Toggle: "Slide" is partway along (before: it jumped); after any toggle, "Fade" and "Scale" stay steady (before #372's labels became surfaces this was hidden; after, every rebuild re-faded them from transparent) |
 | Direct2D effects reach padded, colored, styled content (generic drawing state, transform stack) | `5c31073` | ParityAnimation, after each Toggle: "Fade" fades, "Scale" grows 1.5× past its slot, "Animated" fades, shrinks and moves (before: all three ignored the effect, their padded colored labels falling back to native controls) |
 | `.scaleEffect` / `.rotationEffect` keep their unscaled size in layout and draw past it (lifted layer) | `296a765` | ParityModifiers: "1.5x" no longer widens its slot and "0.7x" keeps its full one; new `.rotationEffect()` row: the 45° green box draws whole past the 24 pt row (before: its corners were cut off) and the rotated labels keep their unrotated spacing |
 | `.shadow` draws outside its slot (lifted layer) instead of growing the view | `0438a46` | ParityModifiers new `.shadow()` row: "Card" and the orange box cast shadows past their bounds, "next to it" keeps the row's 16 pt spacing; the shadow is darkest under the view (it was reversed) |
