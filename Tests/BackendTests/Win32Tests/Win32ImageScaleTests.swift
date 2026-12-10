@@ -90,4 +90,54 @@ final class Win32ImageScaleTests: XCTestCase {
             XCTAssertEqual(try size(Image(systemName: name).imageScale(.medium)).height, medium.height, name)
         }
     }
+
+    func testContainerScaleReachesImagesBelowAndAnImageOwnWins() throws {
+        let large = try size(Image(systemName: "star").imageScale(.large)).height
+        let small = try size(Image(systemName: "star").imageScale(.small)).height
+        let root = try XCTUnwrap(winRenderView(HStack {
+            Image(systemName: "star")
+            Image(systemName: "info.circle")
+            Image(systemName: "trash").imageScale(.small)
+        }.imageScale(.large), in: testContext()))
+        let heights = children(of: root).map(height)
+        XCTAssertEqual(heights, [large, large, small])
+    }
+
+    /// Measured by width: the test's host container keeps its first
+    /// height (an app's parent lays it out again).
+    func testChangingTheContainerScaleResizes() throws {
+        let probe = Probe()
+        let root = try XCTUnwrap(winRenderView(Scaled(probe: probe), in: testContext()))
+        let small = try size(Image(systemName: "star").imageScale(.small)).width
+        let large = try size(Image(systemName: "star").imageScale(.large)).width
+        func icon() -> HWND? { children(of: root).first.flatMap { children(of: $0).first } }
+        XCTAssertEqual(try width(XCTUnwrap(icon())), small)
+        try XCTUnwrap(probe.large).wrappedValue = true
+        pump()
+        XCTAssertEqual(try width(XCTUnwrap(icon())), large)
+    }
+}
+
+private func children(of parent: HWND) -> [HWND] {
+    var result: [HWND] = []
+    var child = GetWindow(parent, UINT(GW_CHILD))
+    while let c = child {
+        result.append(c)
+        child = GetWindow(c, UINT(GW_HWNDNEXT))
+    }
+    return result
+}
+
+private func height(_ hwnd: HWND) -> Int32 { var r = RECT(); GetWindowRect(hwnd, &r); return r.bottom - r.top }
+private func width(_ hwnd: HWND) -> Int32 { var r = RECT(); GetWindowRect(hwnd, &r); return r.right - r.left }
+
+private final class Probe { var large: Binding<Bool>? }
+
+private struct Scaled: View {
+    let probe: Probe
+    @State var large = false
+    var body: some View {
+        let _ = { probe.large = $large }()
+        HStack { Image(systemName: "star") }.imageScale(large ? .large : .small)
+    }
 }

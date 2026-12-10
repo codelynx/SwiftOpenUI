@@ -79,6 +79,22 @@ final class Phase3ViewTests: XCTestCase {
         XCTAssertEqual(image.scale.pointSize, 24)
     }
 
+    func testViewImageScaleReachesImagesBelow() {
+        let view = HStack { Image(systemName: "star") }.imageScale(.small)
+        XCTAssertEqual(view.value, .small)
+        XCTAssertEqual(view.keyPath, \EnvironmentValues.imageScale)
+
+        let previous = getCurrentEnvironment()
+        defer { setCurrentEnvironment(previous) }
+        var env = previous
+        env.imageScale = .large
+        setCurrentEnvironment(env)
+        XCTAssertEqual(Image(systemName: "star").scale, .large, "takes the environment's")
+        XCTAssertEqual(Image(systemName: "star").imageScale(.small).scale, .small, "its own wins")
+        setCurrentEnvironment(nil)
+        XCTAssertEqual(Image(systemName: "star").scale, .medium, "default")
+    }
+
     func testImageDefaultsToNonResizable() {
         XCTAssertFalse(Image(systemName: "star").isResizable)
         XCTAssertFalse(Image(filePath: "/tmp/test.png").isResizable)

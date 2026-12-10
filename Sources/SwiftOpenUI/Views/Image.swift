@@ -53,7 +53,16 @@ public struct Image: View {
     }
 
     public let source: Source
-    public var scale: ImageScale = .medium
+    /// The scale set on this image itself with `.imageScale(_:)`, or `nil`
+    /// to take the environment's (`\.imageScale`, set on a container).
+    public var explicitScale: ImageScale?
+
+    /// The image's scale: its own if set, else the environment's at render
+    /// time (`.medium` by default).
+    public var scale: ImageScale {
+        get { explicitScale ?? getCurrentEnvironment().imageScale }
+        set { explicitScale = newValue }
+    }
 
     /// When `true`, the image stretches to fill any frame applied to it via
     /// `.frame(width:height:)`. When `false` (the default), the image renders
@@ -141,10 +150,11 @@ public struct Image: View {
         self.source = .decoded(pixels: pixels, width: width, height: height, format: format)
     }
 
-    /// Set the scale of the image.
+    /// Set the scale of the image. It wins over a container's
+    /// `.imageScale(_:)`.
     public func imageScale(_ scale: ImageScale) -> Image {
         var copy = self
-        copy.scale = scale
+        copy.explicitScale = scale
         return copy
     }
 
@@ -161,4 +171,26 @@ public struct Image: View {
     }
 
     public var body: Never { fatalError("Image is a primitive view") }
+}
+
+// MARK: - Environment
+
+struct ImageScaleKey: EnvironmentKey { static let defaultValue: ImageScale = .medium }
+
+extension EnvironmentValues {
+    /// The scale of images below, set by `.imageScale(_:)` on a view
+    /// (SwiftUI's `\.imageScale`). An image's own `.imageScale(_:)` wins.
+    public var imageScale: ImageScale {
+        get { self[ImageScaleKey.self] }
+        set { self[ImageScaleKey.self] = newValue }
+    }
+}
+
+extension View {
+    /// Scales the images below, as SwiftUI's `View.imageScale(_:)` does:
+    /// `HStack { Image(systemName: "star") }.imageScale(.large)`. On an
+    /// `Image` itself, `Image.imageScale(_:)` is used instead.
+    public func imageScale(_ scale: ImageScale) -> EnvironmentModifierView<Self, ImageScale> {
+        environment(\.imageScale, scale)
+    }
 }
