@@ -134,24 +134,19 @@ final class Win32LayoutParityTests: XCTestCase {
     ///   Requires implementing SwiftUI's priority-based flex distribution
     ///   algorithm. Not a simple layout bug.
     static let knownStructuralResiduals: Set<String> = [
-        // Text height cascade (DirectWrite 23pt vs SF 16pt)
+        // Text height cascade (a Win32 line is 19 px, SF's 16 pt). Text
+        // was padded twice until it was sized to its GDI extent, which
+        // fixed vstack-spacing-20, vstack-nested, zero-spacing-vstack,
+        // complex-nested, the two scrollview-vertical scenarios and
+        // mixed-fixed-flexible-hstack.
         "vstack-default",
         "vstack-leading",
         "vstack-trailing",
-        "vstack-spacing-20",
-        "vstack-nested",
-        "zero-spacing-vstack",
         "frame-maxwidth-infinity-with-minheight",
         "nested-alignment-override",
         // Cross-axis cascade
-        "complex-nested",
         "sidebar-detail-split",
         "toolbar-content-layout",
-        "scrollview-vertical-hstack-sibling",
-        "scrollview-vertical-fixed-frame",
-        // Sizes match since #131; the leaves are normalized to the "Fixed"
-        // label, which DirectWrite draws wider, so x is 5pt off.
-        "mixed-fixed-flexible-hstack",
     ]
 
     func testCompareAllScenariosAgainstReference() throws {
