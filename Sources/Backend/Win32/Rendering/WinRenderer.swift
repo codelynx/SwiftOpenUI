@@ -10825,7 +10825,10 @@ private let dragGestureProc: SUBCLASSPROC = { (hwnd, uMsg, wParam, lParam, uIdSu
         return DefSubclassProc(hwnd, uMsg, wParam, lParam)
 
     case UINT(WM_MOUSEMOVE):
-        if handler.tracking && hwnd == handler.rootHwnd {
+        // Only moves with the left button down are drag steps. Taking the
+        // capture makes Windows send a move at the real cursor, which may
+        // be anywhere (and, in tests, carries no button) (#392).
+        if handler.tracking && hwnd == handler.rootHwnd && (UInt(wParam) & UInt(MK_LBUTTON)) != 0 {
             let x = Double(win32_GET_X_LPARAM(lParam))
             let y = Double(win32_GET_Y_LPARAM(lParam))
             let dx = x - handler.startX

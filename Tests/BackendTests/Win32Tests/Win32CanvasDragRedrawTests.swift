@@ -50,6 +50,30 @@ final class Win32CanvasDragRedrawTests: XCTestCase {
         SendMessageW(target, UINT(WM_LBUTTONUP), 0, lp(40, 10))
         pump()
     }
+
+    /// A mouse move without the left button isn't a drag step. Windows
+    /// sends one, at the real cursor, when the drag takes the mouse
+    /// capture; counted as a step, it added a point (#392).
+    func testAMoveWithoutTheButtonIsNotADragStep() throws {
+        let hi = GetModuleHandleW(nil)!
+        let root = try XCTUnwrap(winRenderView(WindowContent(content: PaintLike()),
+                                               in: RenderContext(parent: window, hInstance: hi)))
+        SetWindowPos(root, nil, 0, 0, 600, 400, UINT(SWP_NOZORDER))
+        ShowWindow(window, SW_SHOWNOACTIVATE)
+        pump()
+        let canvas = try XCTUnwrap(canvasHWND(in: root), "no canvas")
+        func lp(_ x: Int16, _ y: Int16) -> LPARAM { LPARAM(UInt16(bitPattern: x)) | (LPARAM(UInt16(bitPattern: y)) << 16) }
+
+        SendMessageW(canvas, UINT(WM_LBUTTONDOWN), WPARAM(MK_LBUTTON), lp(10, 10))
+        SendMessageW(canvas, UINT(WM_MOUSEMOVE), 0, lp(200, 150))
+        pump()
+        XCTAssertEqual(PaintLike.pointsAppended, 0, "a buttonless move doesn't reach the drag")
+        SendMessageW(canvas, UINT(WM_MOUSEMOVE), WPARAM(MK_LBUTTON), lp(30, 10))
+        pump()
+        XCTAssertEqual(PaintLike.pointsAppended, 1, "a real drag step still does")
+        SendMessageW(canvas, UINT(WM_LBUTTONUP), 0, lp(30, 10))
+        pump()
+    }
 }
 
 // MARK: - Fixture
