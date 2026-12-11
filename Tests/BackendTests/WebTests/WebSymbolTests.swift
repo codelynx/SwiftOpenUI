@@ -26,15 +26,15 @@ final class WebSymbolTests: XCTestCase {
         XCTAssertFalse(css.contains("color:"))
     }
 
-    /// Without .font() a symbol is its image scale's point size; inside
-    /// .font() the font's size, scaled by .imageScale relative to .medium.
+    /// The symbol's em is the font size (Web's body, 17, with no .font())
+    /// × 20/14 × the image scale's ratio to .medium.
     func testSymbolSizeFollowsTheFontAndImageScale() {
         XCTAssertTrue(webMaterialSymbolCSS(scale: .medium)
-            .contains("font-size: calc(var(--swiftopenui-font-size, 20px) * 1);"))
+            .contains("font-size: calc(var(--swiftopenui-font-size, 17px) * 1.428571);"))
         XCTAssertTrue(webMaterialSymbolCSS(scale: .large)
-            .contains("font-size: calc(var(--swiftopenui-font-size, 20px) * 1.2);"))
+            .contains("font-size: calc(var(--swiftopenui-font-size, 17px) * 1.714286);"))
         XCTAssertTrue(webMaterialSymbolCSS(scale: .small)
-            .contains("font-size: calc(var(--swiftopenui-font-size, 20px) * 0.7);"))
+            .contains("font-size: calc(var(--swiftopenui-font-size, 17px) * 1.0);"))
     }
 
     /// The sizes .font() renders with on Web, which symbols inside take.
