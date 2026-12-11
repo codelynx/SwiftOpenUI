@@ -229,6 +229,13 @@ extension Text: WinRenderable {
             // with the legacy bitmap System font (aliased, not the face we
             // measured with). Emoji text gets Segoe UI Emoji for color glyphs.
             assignOwnedFont(useEmoji ? createEmojiHFont(hwnd: hwnd) : createHFont(for: .body, hwnd: hwnd), to: hwnd)
+            // A Static sized to its line as it draws it, in that font; it was
+            // DirectWrite's measure padded twice (+8 × +4 px), so text
+            // backgrounds overran their text and centered text sat left.
+            if !selectable, let hfont = HFONT(bitPattern: UInt(bitPattern: Int(SendMessageW(hwnd, UINT(WM_GETFONT), 0, 0)))) {
+                let size = winTextLineSize(hwnd, text: content, hfont: hfont)
+                SetWindowPos(hwnd, nil, 0, 0, size.width, size.height, UINT(SWP_NOZORDER | SWP_NOMOVE | SWP_NOACTIVATE))
+            }
         }
 
         return hwnd

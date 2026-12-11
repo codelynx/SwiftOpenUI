@@ -214,12 +214,13 @@ let gdiMeasuredTextPropName: UnsafePointer<WCHAR> = {
     }
 }()
 
-/// The natural size a `Text` Static would have for `text`, measured the
-/// same way it was measured when created (or when `.font()` remeasured it).
+/// The natural size a `Text` would have for `text`: for a Static, its
+/// line in its own font as GDI draws it (`winTextLineSize`); a selectable
+/// Text (an Edit, with margins of its own) as measured when created.
 func winTextControlNaturalSize(_ hwnd: HWND, text: String) -> WinSize {
-    if GetPropW(hwnd, gdiMeasuredTextPropName) != nil,
-       let hfont = HFONT(bitPattern: UInt(SendMessageW(hwnd, UINT(WM_GETFONT), 0, 0))) {
-        return winGDITextControlSize(hwnd, text: text, hfont: hfont, className: "Static")
+    if !win32IsSelectableText(hwnd),
+       let hfont = HFONT(bitPattern: UInt(bitPattern: Int(SendMessageW(hwnd, UINT(WM_GETFONT), 0, 0)))) {
+        return winTextLineSize(hwnd, text: text, hfont: hfont)
     }
     let fontFamily = containsEmoji(text) ? "Segoe UI Emoji" : "Segoe UI"
     let measured = measureText(text, fontFamily: fontFamily, hwnd: GetParent(hwnd) ?? hwnd)
@@ -227,8 +228,33 @@ func winTextControlNaturalSize(_ hwnd: HWND, text: String) -> WinSize {
     return WinSize(width: measured.width + px(4, for: parent), height: measured.height + px(2, for: parent))
 }
 
-/// A Static or Button sized for `text` in `hfont`, measured with GDI.
+/// `text` in `hfont` as a Static control draws it, unwrapped: GDI's
+/// extent, with no padding, as SwiftUI sizes a text to its glyphs. Lines
+/// break only at its newlines; the width is the widest line's. It's what
+/// the text wrapping measures too (Win32TextWrapping.swift), so a text at
+/// this width doesn't wrap. An empty text keeps a line's height.
+func winTextLineSize(_ hwnd: HWND, text: String, hfont: HFONT) -> WinSize {
+    let hdc = GetDC(hwnd)
+    defer { ReleaseDC(hwnd, hdc) }
+    let oldFont = SelectObject(hdc, hfont)
+    defer { SelectObject(hdc, oldFont) }
+    func line(_ s: String) -> RECT {
+        var r = RECT(left: 0, top: 0, right: 100_000, bottom: 100_000)
+        let units = Array(s.utf16) + [0]
+        units.withUnsafeBufferPointer { buffer in
+            _ = DrawTextW(hdc, buffer.baseAddress, -1, &r, UINT(DT_CALCRECT | DT_NOPREFIX))
+        }
+        return r
+    }
+    if text.isEmpty { return WinSize(width: 0, height: line("Ag").bottom) }
+    let r = line(text)
+    return WinSize(width: r.right, height: r.bottom)
+}
+
+/// A Static or Button sized for `text` in `hfont`, measured with GDI: a
+/// Static (a Text) to its line, a Button with room for its bezel.
 func winGDITextControlSize(_ hwnd: HWND, text: String, hfont: HFONT, className: String) -> WinSize {
+    if className == "Static" { return winTextLineSize(hwnd, text: text, hfont: hfont) }
     let hdc = GetDC(hwnd)
     defer { ReleaseDC(hwnd, hdc) }
     let oldFont = SelectObject(hdc, hfont)
