@@ -6,8 +6,8 @@ import CGTK
 import CGTKBridge
 
 /// `.shadow(radius:)`: SwiftUI's radius is about the blur's σ, and a CSS blur
-/// length is 2σ, so GTK4 draws a `2 × radius` blur and leaves that much room
-/// on each side, shifted by the offset.
+/// length is 2σ, so GTK4 draws a `2 × radius` blur. As in SwiftUI, the
+/// shadow takes no layout space (#395).
 final class GTK4ShadowTests: XCTestCase {
     override class func setUp() {
         super.setUp()
@@ -16,40 +16,36 @@ final class GTK4ShadowTests: XCTestCase {
 
     func testBlurIsTwiceTheRadius() {
         let css = gtkShadowCSS(color: .black, radius: 4, x: 0, y: 0)
-        XCTAssertTrue(css.contains("box-shadow: 0px 0px 8px rgba(0,0,0,1.00);"), css)
-        XCTAssertTrue(css.contains("margin: 8px 8px 8px 8px;"), css)
+        XCTAssertEqual(css, "box-shadow: 0px 0px 8px rgba(0,0,0,1.00);")
+        XCTAssertEqual(gtkShadowCSS(color: .black, radius: 3, x: 4, y: -2),
+                       "box-shadow: 4px -2px 6px rgba(0,0,0,1.00);")
     }
 
-    /// Margins are top, right, bottom, left: the blur on each side, plus the
-    /// offset on the side the shadow moves toward.
-    func testMarginsFollowTheOffset() {
-        let css = gtkShadowCSS(color: .black, radius: 3, x: 4, y: 4)
-        XCTAssertTrue(css.contains("box-shadow: 4px 4px 6px"), css)
-        XCTAssertTrue(css.contains("margin: 2px 10px 10px 2px;"), css)
-        // An offset wider than the blur leaves no room on the far side.
-        let far = gtkShadowCSS(color: .black, radius: 1, x: -5, y: 0)
-        XCTAssertTrue(far.contains("margin: 2px 0px 2px 7px;"), far)
+    func testZeroRadiusHasNoBlur() {
+        XCTAssertEqual(gtkShadowCSS(color: .black, radius: 0, x: 0, y: 0),
+                       "box-shadow: 0px 0px 0px rgba(0,0,0,1.00);")
     }
 
-    func testZeroRadiusHasNoBlurOrRoom() {
-        let css = gtkShadowCSS(color: .black, radius: 0, x: 0, y: 0)
-        XCTAssertTrue(css.contains("box-shadow: 0px 0px 0px"), css)
-        XCTAssertTrue(css.contains("margin: 0px 0px 0px 0px;"), css)
+    /// No margin: the shadow can't push neighbors or override a margin
+    /// another modifier set on the same widget.
+    func testCSSSetsNoMargin() {
+        XCTAssertFalse(gtkShadowCSS(color: .black, radius: 4, x: 2, y: -3).contains("margin"))
     }
 
-    /// The rendered widget takes the room: it grows by the margins, and its
-    /// content moves by the top and left ones.
-    func testRenderedShadowLeavesRoomForTheBlur() throws {
-        let plain = try render(VStack { Text("x") })
+    /// The view keeps its size and its content's origin, and a neighbor
+    /// stays where it is without the shadow.
+    func testShadowTakesNoLayoutSpace() throws {
+        let plain = try render(HStack(spacing: 4) { Text("x"); Text("next") })
         defer { g_object_unref(gpointer(plain)) }
-        let shadowed = try render(VStack { Text("x").shadow(color: .black, radius: 4, x: 2, y: -3) })
+        let shadowed = try render(HStack(spacing: 4) {
+            Text("x").shadow(color: .black, radius: 4, x: 2, y: -3)
+            Text("next")
+        })
         defer { g_object_unref(gpointer(shadowed)) }
         let p = layout(plain), s = layout(shadowed)
-        // blur 8: left 6, right 10, top 11, bottom 5.
-        XCTAssertEqual(s.size[0] - p.size[0], 16)
-        XCTAssertEqual(s.size[1] - p.size[1], 16)
-        XCTAssertEqual(s.label[0] - p.label[0], 6)
-        XCTAssertEqual(s.label[1] - p.label[1], 11)
+        XCTAssertEqual(s.size, p.size)
+        XCTAssertEqual(s.labels, p.labels)
+        XCTAssertEqual(s.labels.count, 2)
     }
 }
 
@@ -64,24 +60,25 @@ private func render<V: View>(_ view: V) throws -> Widget {
     return widget
 }
 
-/// Allocates `root` at its natural size; that size and the label's origin.
-private func layout(_ root: Widget) -> (size: [Int], label: [Int]) {
+/// Allocates `root` at its natural size; that size and each label's origin.
+private func layout(_ root: Widget) -> (size: [Int], labels: [[Int]]) {
     var width: gint = 0, height: gint = 0
     gtk_widget_measure(root, GTK_ORIENTATION_HORIZONTAL, -1, nil, &width, nil, nil)
     gtk_widget_measure(root, GTK_ORIENTATION_VERTICAL, width, nil, &height, nil, nil)
     gtk_widget_allocate(root, width, height, -1, nil)
-    var label: Widget?
+    var labels: [Widget] = []
     func walk(_ widget: Widget) {
-        if gtk_swift_is_label(widget) != 0 { label = widget }
+        if gtk_swift_is_label(widget) != 0 { labels.append(widget) }
         var child = gtk_widget_get_first_child(widget)
         while let c = child { walk(c); child = gtk_widget_get_next_sibling(c) }
     }
     walk(root)
-    var origin = graphene_point_t()
-    var zero = graphene_point_t()
-    if let label {
+    let origins = labels.map { label -> [Int] in
+        var origin = graphene_point_t()
+        var zero = graphene_point_t()
         _ = gtk_widget_compute_point(label, root, &zero, &origin)
+        return [Int(origin.x), Int(origin.y)]
     }
-    return ([Int(width), Int(height)], [Int(origin.x), Int(origin.y)])
+    return ([Int(width), Int(height)], origins)
 }
 #endif
