@@ -14,10 +14,11 @@ import Foundation
 ///
 /// ## Policy notes (see docs/architecture/icon-symbols.md M-Symbols-3)
 ///
-/// - **`.fill` variants collapse to their outlined counterpart** for V1.
-///   SF distinguishes `folder` vs `folder.fill`; our single committed
-///   static font is outlined-only, so both names map to the same Material
-///   glyph. Shipping a filled-companion static is tracked as M-Symbols-3b.
+/// - **`.fill` variants draw filled** (M-Symbols-3b). A `.fill` name maps
+///   to the same Material glyph as its outlined counterpart, and the
+///   backend draws it in the filled companion font
+///   (`MaterialSymbolsResources.roundedFilledFamilyName`) when `isFilled`
+///   says so. Until then both drew outlined.
 /// - **Swift source file, not JSON**, deliberately — compile-time dedup
 ///   checks, trivial grep/edit workflow, no runtime parse cost.
 /// - **Coverage is demand-driven, not comprehensive.** V1 targets
@@ -35,6 +36,14 @@ public enum SFSymbolCompatibility {
     /// name, or nil if the SF name isn't currently mapped.
     public static func materialName(for sfName: String) -> String? {
         map[sfName]
+    }
+
+    /// Whether an SF name is a filled variant (`heart.fill`,
+    /// `person.crop.circle.fill`, `circle.fill.badge.plus`): one of its
+    /// dot-separated parts is `fill`. Such a name draws in the filled
+    /// companion font.
+    public static func isFilled(_ sfName: String) -> Bool {
+        sfName.split(separator: ".").contains("fill")
     }
 
     /// The curated SF→Material map. Keep alphabetized within each

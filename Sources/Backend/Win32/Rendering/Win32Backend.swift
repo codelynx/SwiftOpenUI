@@ -22,14 +22,16 @@ import Observation
 private var materialSymbolsFontRegistered = false
 func win32RegisterBundledIconFont() {
     guard !materialSymbolsFontRegistered else { return }
-    let url = MaterialSymbolsResources.roundedRegularFontURL
-    let added = url.path.withCString(encodedAs: UTF16.self) { wstr -> Int32 in
-        AddFontResourceExW(wstr, DWORD(FR_PRIVATE), nil)
-    }
-    if added == 0 {
-        // Non-fatal: Material Symbols glyphs will render as missing-font
-        // boxes. Flag it so a developer notices.
-        debugPrint("SwiftOpenUI: AddFontResourceExW failed for \(url.path)")
+    // The outlined font and its filled companion (for SF `.fill` names).
+    for url in [MaterialSymbolsResources.roundedRegularFontURL, MaterialSymbolsResources.roundedFilledFontURL] {
+        let added = url.path.withCString(encodedAs: UTF16.self) { wstr -> Int32 in
+            AddFontResourceExW(wstr, DWORD(FR_PRIVATE), nil)
+        }
+        if added == 0 {
+            // Non-fatal: Material Symbols glyphs will render as missing-font
+            // boxes. Flag it so a developer notices.
+            debugPrint("SwiftOpenUI: AddFontResourceExW failed for \(url.path)")
+        }
     }
     materialSymbolsFontRegistered = true
 }

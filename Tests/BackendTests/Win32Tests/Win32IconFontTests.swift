@@ -53,6 +53,8 @@ final class Win32IconFontTests: XCTestCase {
     /// `MaterialSymbolsResources.roundedRegularFamilyName` (that module isn't
     /// a dependency of this test target).
     private let iconFamily = "Material Symbols Rounded"
+    /// `MaterialSymbolsResources.roundedFilledFamilyName`.
+    private let filledFamily = "Material Symbols Rounded Filled"
 
     /// Without `.font()`, the glyph is sized by its image scale.
     func testIconWithoutFontUsesImageScaleSize() throws {
@@ -77,6 +79,62 @@ final class Win32IconFontTests: XCTestCase {
         let box = size(hwnd)
         XCTAssertTrue(box.0 > expected / 2 && box.0 <= expected && box.1 > expected / 2 && box.1 <= expected,
                       "box \(box) for em \(expected)")
+    }
+
+    /// An SF `.fill` name draws in the filled companion font (M-Symbols-3b);
+    /// its outlined counterpart in the outlined one.
+    func testFillNamesUseTheFilledFamily() throws {
+        let ctx = testContext()
+        for (name, family) in [("star.fill", filledFamily), ("heart.fill", filledFamily), ("person.fill", filledFamily),
+                               ("star", iconFamily), ("heart", iconFamily)] {
+            let hwnd = try XCTUnwrap(winRenderView(Image(systemName: name), in: ctx))
+            XCTAssertEqual(try XCTUnwrap(controlFont(hwnd)).face, family, name)
+        }
+    }
+
+    /// `.font()` resizes a filled symbol and keeps it filled.
+    func testFontKeepsAFilledSymbolFilled() throws {
+        let ctx = testContext()
+        let hwnd = try XCTUnwrap(winRenderView(Image(systemName: "star.fill").font(.system(size: 40)), in: ctx))
+        let font = try XCTUnwrap(controlFont(hwnd))
+        XCTAssertEqual(font.face, filledFamily)
+        XCTAssertEqual(font.height, Int32((Double(Int32(40 * dpiScaleFactor(for: ctx.parent))) * win32SymbolEmPerFontSize).rounded()))
+    }
+
+    /// The filled heart really is filled: drawn at the same size, it has
+    /// far more ink than the outlined one (a missing font would draw the
+    /// same fallback glyph for both). A heart, not a star: a star's thick
+    /// outline already covers most of it.
+    func testFilledGlyphHasMoreInk() throws {
+        let ctx = testContext()
+        func ink(_ name: String) throws -> Int {
+            // Large, where a fill and an outline differ clearly.
+            let hwnd = try XCTUnwrap(winRenderView(Image(systemName: name).font(.system(size: 40)), in: ctx))
+            let raw = SendMessageW(hwnd, UINT(WM_GETFONT), 0, 0)
+            let hfont = try XCTUnwrap(HFONT(bitPattern: Int(raw)))
+            var buffer = [WCHAR](repeating: 0, count: 8)
+            GetWindowTextW(hwnd, &buffer, 8)
+            let screen = GetDC(nil)
+            defer { ReleaseDC(nil, screen) }
+            let dc = CreateCompatibleDC(screen)
+            defer { DeleteDC(dc) }
+            let side: Int32 = 128
+            let bitmap = CreateCompatibleBitmap(screen, side, side)
+            defer { DeleteObject(bitmap) }
+            let oldBitmap = SelectObject(dc, bitmap)
+            let oldFont = SelectObject(dc, hfont)
+            var rect = RECT(left: 0, top: 0, right: side, bottom: side)
+            FillRect(dc, &rect, GetStockObject(WHITE_BRUSH).map { HBRUSH(OpaquePointer($0)) })
+            SetBkMode(dc, TRANSPARENT)
+            DrawTextW(dc, buffer, -1, &rect, UINT(DT_SINGLELINE | DT_NOPREFIX))
+            var count = 0
+            for y in 0..<side { for x in 0..<side where GetPixel(dc, x, y) & 0xFF < 128 { count += 1 } }
+            SelectObject(dc, oldFont)
+            SelectObject(dc, oldBitmap)
+            return count
+        }
+        let filled = try ink("heart.fill"), outlined = try ink("heart")
+        XCTAssertGreaterThan(filled, outlined * 2, "filled \(filled) vs outlined \(outlined)")
     }
 
     /// A symbol with no font is the same as one under `.font(.body)`, as in

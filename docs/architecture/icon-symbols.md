@@ -220,7 +220,8 @@ this milestone doesn't solve those.
    gap vs macOS; acceptance criterion is "doesn't crash or render
    blank," not "pixel-perfect fill/outline contrast." A follow-up
    (call it M-Symbols-3b) adds the filled-companion static if the
-   gap becomes practically annoying.
+   gap becomes practically annoying. **Superseded 2026-12-11:**
+   M-Symbols-3b shipped; see below.
 
 2. **Swift source file for the map, not JSON.** The mapping lives
    in `Sources/SwiftOpenUISymbols/SFSymbolCompatibility.swift` as a
@@ -275,14 +276,27 @@ case .systemName(let sfName):
 lists each SF name the map supports, the Material equivalent, and
 any fidelity notes (e.g. `"folder.fill" rendered as outlined`).
 
-### M-Symbols-3b — Filled variant support (optional follow-up)
+### M-Symbols-3b — Filled variant support
 
-Scope: ship `MaterialSymbolsRounded-Regular-Filled.ttf` (~1.7 MB)
-alongside the existing outlined static, update the renderer to pick
-the filled font when an SF name ends in `.fill`, and update the
-compatibility map to carry a boolean/enum alongside each Material
-name. Only undertaken if `.fill` fidelity becomes a concrete pain
-point after M-Symbols-3 ships.
+Shipped 2026-12-11, after the three-way layout comparison showed
+`star.fill` / `heart.fill` drawn outlined on every non-macOS backend.
+
+- `MaterialSymbolsRounded-Regular-Filled.ttf` (~1.8 MB, `FILL=1`) ships
+  beside the outlined static, under its own family name,
+  `Material Symbols Rounded Filled`
+  (`MaterialSymbolsResources.roundedFilledFontURL` /
+  `roundedFilledFamilyName` / `familyName(filled:)`), so a backend
+  registers both. Total bundled font: ~3.5 MB.
+- No per-entry flag in the map: `SFSymbolCompatibility.isFilled(_:)`
+  says an SF name is filled when one of its dot-separated parts is
+  `fill` (`heart.fill`, `person.crop.circle.fill`), which is how SF
+  names its fill variants. A `.fill` name maps to the same Material
+  glyph as its outlined counterpart and is drawn in the filled family.
+- Backends: Win32 registers both fonts and draws `.fill` names filled,
+  keeping the family when `.font()` resizes the symbol. Web and GTK4
+  follow by handoff; Android when its backend is next worked on.
+- `Image(material:)` names stay outlined; there's no fill option on that
+  API yet.
 
 ### M-Symbols-4 — Expanding coverage
 
@@ -307,14 +321,11 @@ product decision) keeps both tracks honest.
 - **System-wide font installation.** Process-local only. Users or
   distro packagers may install `fonts-google-material-symbols` system-
   wide if they prefer; apps won't depend on it.
-- **Runtime variable-font axis control.** The bundled static font fixes
-  `wght=400, FILL=0, GRAD=0, opsz=24`. SF's `foo.fill` semantics are
-  handled in M-Symbols-3 by mapping the `.fill` variants to the same
-  outlined Material glyph as their non-filled counterparts — a
-  documented visual gap vs macOS, acceptable for V1. Shipping a
-  filled-companion static (~1.7 MB added for ~3.4 MB total bundled
-  font) or switching to the full variable font (~14.8 MB) is tracked
-  as optional milestone M-Symbols-3b.
+- **Runtime variable-font axis control.** The bundled static fonts fix
+  `wght=400, GRAD=0, opsz=24`, one at `FILL=0` and one at `FILL=1`
+  (M-Symbols-3b). SF's `foo.fill` names draw with the `FILL=1` static;
+  other weights, grades and optical sizes would need the full variable
+  font (~14.8 MB) and aren't planned.
 - **Multiple Material styles (Outlined, Rounded, Sharp).** Only Rounded
   ships, chosen for the closest visual match to SF Symbols. Additional
   styles could be added later if demand exists.

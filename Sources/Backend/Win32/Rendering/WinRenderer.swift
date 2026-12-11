@@ -3684,8 +3684,8 @@ private func applyFontRecursively(hwnd: HWND, hfont: HFONT) {
 private let iconFontCleanupSubclassID: UINT_PTR = 21
 
 /// Creates the bundled Material Symbols font at `pixelHeight`.
-private func createMaterialSymbolsFont(pixelHeight: Int32) -> HFONT? {
-    MaterialSymbolsResources.roundedRegularFamilyName.withCString(encodedAs: UTF16.self) { namePtr in
+private func createMaterialSymbolsFont(pixelHeight: Int32, filled: Bool = false) -> HFONT? {
+    MaterialSymbolsResources.familyName(filled: filled).withCString(encodedAs: UTF16.self) { namePtr in
         CreateFontW(
             -pixelHeight, 0, 0, 0,
             FW_REGULAR,
@@ -3740,6 +3740,19 @@ func win32FitSymbolBoxToGlyph(_ hwnd: HWND) {
 /// sets the symbol size and `.imageScale` scales relative to it. The glyph
 /// font is re-created in the Material Symbols family at that size, the
 /// control is resized to fit, and the previous icon font is freed.
+/// Whether a symbol's Static draws in the filled companion family.
+func win32SymbolIsFilled(_ hwnd: HWND) -> Bool {
+    guard let current = HFONT(bitPattern: UInt(bitPattern: Int(SendMessageW(hwnd, UINT(WM_GETFONT), 0, 0)))) else {
+        return false
+    }
+    var logFont = LOGFONTW()
+    guard GetObjectW(current, Int32(MemoryLayout<LOGFONTW>.size), &logFont) != 0 else { return false }
+    let face = withUnsafeBytes(of: logFont.lfFaceName) { raw in
+        String(decoding: raw.bindMemory(to: WCHAR.self).prefix { $0 != 0 }, as: UTF16.self)
+    }
+    return face == MaterialSymbolsResources.roundedFilledFamilyName
+}
+
 /// A Material Symbol's em for text of a given size: a symbol under
 /// `.font(.body)` is the same as one with no font (`ImageScale.medium`'s
 /// em at body size). Its ink is about 0.7 of the em, an SF Symbol's about
@@ -3750,7 +3763,10 @@ private func applyFontSizeToIcon(_ hwnd: HWND, hfont: HFONT, scaleRatio: Double)
     var logFont = LOGFONTW()
     guard GetObjectW(hfont, Int32(MemoryLayout<LOGFONTW>.size), &logFont) != 0 else { return }
     let pixelHeight = Int32((Double(abs(logFont.lfHeight)) * win32SymbolEmPerFontSize * scaleRatio).rounded())
-    guard pixelHeight > 0, let iconFont = createMaterialSymbolsFont(pixelHeight: pixelHeight) else { return }
+    // Keep the symbol's family, filled or outlined.
+    guard pixelHeight > 0,
+          let iconFont = createMaterialSymbolsFont(pixelHeight: pixelHeight, filled: win32SymbolIsFilled(hwnd))
+    else { return }
 
     SendMessageW(hwnd, UINT(WM_SETFONT), WPARAM(UInt(bitPattern: iconFont)), 1)
 
@@ -5341,7 +5357,9 @@ extension Image: WinRenderable {
             // A symbol spaces like text in a stack, as in SwiftUI.
             let hwnd: HWND?
             if let materialName = SFSymbolCompatibility.materialName(for: name) {
-                hwnd = winCreateMaterialSymbol(name: materialName, scale: scale, in: context)
+                // A `.fill` name draws in the filled companion font.
+                hwnd = winCreateMaterialSymbol(name: materialName, scale: scale,
+                                               filled: SFSymbolCompatibility.isFilled(name), in: context)
             } else {
                 hwnd = winCreateSystemIcon(name: name, in: context)
             }
@@ -5367,6 +5385,7 @@ extension Image: WinRenderable {
     /// codepoint — a missing name renders as the `help_outline` glyph.
     private func winCreateMaterialSymbol(name: String,
                                          scale: ImageScale,
+                                         filled: Bool = false,
                                          in context: RenderContext) -> HWND? {
         let codepoint = MaterialSymbolsCodepoints.codepoint(for: name)
             ?? MaterialSymbolsCodepoints.missingGlyphCodepoint
@@ -5381,7 +5400,7 @@ extension Image: WinRenderable {
         let dpiScale = dpiScaleFactor(for: context.parent)
         let pixelHeight = Int32(Double(scale.pointSize) * dpiScale)
         win32RegisterBundledIconFont()
-        let hfont = createMaterialSymbolsFont(pixelHeight: pixelHeight)
+        let hfont = createMaterialSymbolsFont(pixelHeight: pixelHeight, filled: filled)
 
         // Box must track the DPI-scaled font height or the glyph is cropped.
         let size = materialSymbolBoxSize(pixelHeight: pixelHeight, for: context.parent)

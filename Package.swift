@@ -44,6 +44,7 @@ var targets: [Target] = [
         path: "Sources/SwiftOpenUISymbols",
         resources: [
             .copy("Resources/MaterialSymbolsRounded-Regular.ttf"),
+            .copy("Resources/MaterialSymbolsRounded-Regular-Filled.ttf"),
             .copy("Resources/LICENSES"),
             .copy("Resources/README.md"),
         ]
