@@ -25,8 +25,8 @@ Last updated: 2026-12-04
 | Color | Y | Y | Y | Y | Y | Y | RGBA, hex, HSB constructors |
 | Spacer | Y | Y | Y | Y | Y | Y | |
 | Divider | Y | Y | Y | Y | Y | Y | |
-| VStack | Y | Y | Y | Y | Y | Y | |
-| HStack | Y | Y | Y | Y | Y | Y | |
+| VStack | Y | Y | Y | Y | Y | Y | A stack's content splits into separate children only when it's list content (`stackElements(of:)`); a real stack, even as the only child, stays one child (#311: core/Win32 #325, Web #401, GTK4 #402; Android open, #399) |
+| HStack | Y | Y | Y | Y | Y | Y | A stack's content splits into separate children only when it's list content (`stackElements(of:)`); a real stack, even as the only child, stays one child (#311: core/Win32 #325, Web #401, GTK4 #402; Android open, #399) |
 | ZStack | Y | Y | Y | Y | Y | Y | |
 | Group | Y | Y | Y | Y | Y | Y | |
 | ForEach | Y | Y | Y | Y | Y | Y | Identifiable, keyPath, Range |
