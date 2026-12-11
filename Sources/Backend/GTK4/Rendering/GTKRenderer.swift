@@ -134,49 +134,50 @@ public func gtkRenderChildren<V: View>(_ view: V) -> [OpaquePointer] {
     if let multi = view as? GTKMultiChildRenderable {
         return multi.gtkRenderChildren()
     }
-    // A modifier over list content contributes its modified elements, each
-    // at the element's path (#5).
-    if view is MultiChildView || isDistributedList(view) {
+    // List content contributes its elements, a modifier over it its
+    // modified elements (#5), a GridRow outside a Grid its cells (#261).
+    // A real container (a stack, a Form) is one child, laid out by itself:
+    // `VStack { HStack { a; b } }` puts a and b side by side (#311).
+    if let elements = stackElements(of: view) {
         // Each child inside its path, so its identity survives an `if`
         // above it showing or hiding (#173).
-        return identifiedChildren(of: view).flatMap { child -> [OpaquePointer] in
-            // A GridRow outside a Grid acts like a Group: its cells join
-            // this container, each at its own path (#261). A Grid collects
-            // its rows itself and never gets here.
-            if isGridRow(child.view), let cells = stackElements(of: child.view) {
-                return cells.map { cell in
-                    withViewPath(child.path + cell.path) { gtkRenderAnyView(cell.view) }
-                }
-            }
-            return [withViewPath(child.path) { gtkRenderAnyView(child.view) }]
+        return gtkSplicingLooseGridRows(elements).map { child in
+            withViewPath(child.path) { gtkRenderAnyView(child.view) }
         }
     }
     return [gtkRenderView(view)]
 }
 
+/// A GridRow outside a Grid acts like a Group: its cells join the
+/// enclosing container, each at its own path (#261). A Grid collects its
+/// rows itself and never gets here.
+private func gtkSplicingLooseGridRows(
+    _ children: [(path: ViewPath, view: any View)]
+) -> [(path: ViewPath, view: any View)] {
+    children.flatMap { child -> [(path: ViewPath, view: any View)] in
+        if isGridRow(child.view), let cells = stackElements(of: child.view) {
+            return cells.map { (child.path + $0.path, $0.view) }
+        }
+        return [child]
+    }
+}
+
 /// The descriptors of a stack's children, matching the widgets
-/// gtkRenderChildren makes: a modifier over list content as its modified
-/// elements (#5), a loose GridRow as its cells (#261).
+/// gtkRenderChildren makes: list content as its elements, a modifier over
+/// it as its modified elements (#5), a loose GridRow as its cells (#261),
+/// anything else, a real container included, as one child (#311).
 private func gtkDescribeStackChildren(_ content: any View) -> [GTK4DescriptorNode] {
-    if isDistributedList(content) {
-        return gtkDescribeElements(identifiedChildren(of: content))
+    guard let elements = stackElements(of: content) else {
+        return [gtkDescribeAnyView(content)]
     }
-    if content is MultiChildView {
-        return gtkDescribeChildren(of: content)
-    }
-    return [gtkDescribeAnyView(content)]
+    return gtkDescribeElements(gtkSplicingLooseGridRows(elements))
 }
 
 /// A multi-child view's children's descriptors, a loose GridRow as its
 /// cells, as gtkRenderChildren renders them (#261), each with the path it
 /// renders at (#330).
 func gtkDescribeChildren(of view: any View) -> [GTK4DescriptorNode] {
-    gtkDescribeElements(identifiedChildren(of: view).flatMap { child -> [(path: ViewPath, view: any View)] in
-        if isGridRow(child.view), let cells = stackElements(of: child.view) {
-            return cells.map { (child.path + $0.path, $0.view) }
-        }
-        return [child]
-    })
+    gtkDescribeElements(gtkSplicingLooseGridRows(identifiedChildren(of: view)))
 }
 
 /// Render an existential (any View).
