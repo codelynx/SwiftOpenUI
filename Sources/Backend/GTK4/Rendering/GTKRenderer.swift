@@ -2133,23 +2133,32 @@ extension FontModifiedView: GTKRenderable, GTKDescribable {
 
     public func gtkCreateWidget() -> OpaquePointer {
         let widget = widgetFromOpaque(gtkRenderView(content))
-        let css: String
-        switch font {
-        case .largeTitle:  css = "font-size: 28px;"
-        case .title:       css = "font-size: 24px;"
-        case .title2:      css = "font-size: 20px; font-weight: bold;"
-        case .title3:      css = "font-size: 18px;"
-        case .headline:    css = "font-weight: bold;"
-        case .subheadline: css = "font-size: 12px; font-weight: bold;"
-        case .body:        css = "font-size: 14px;"
-        case .callout:     css = "font-size: 12px;"
-        case .footnote:    css = "font-size: 10px;"
-        case .caption:     css = "font-size: 12px;"
-        case .caption2:    css = "font-size: 10px; font-weight: bold;"
-        case .custom(let size, _, _): css = "font-size: \(Int(size))px;"
-        }
-        applyCSSToWidget(widget, properties: css)
+        applyCSSToWidget(widget, properties: gtkFontCSS(font))
         return opaqueFromWidget(widget)
+    }
+}
+
+/// CSS for `.font(_:)`. A font changed in place takes a full rebuild
+/// (`.fontStyle` isn't a narrow intent), so this is the only mapping.
+///
+/// As in SwiftUI, every text style is regular weight except `.headline`,
+/// which is semibold (bold here, as before), so only `.headline` sets a
+/// weight. Leaving it out elsewhere keeps a `.bold()` or `.fontWeight(_:)`
+/// on the same text; a `.custom` font sets only its size.
+func gtkFontCSS(_ font: Font) -> String {
+    switch font {
+    case .largeTitle:  return "font-size: 28px;"
+    case .title:       return "font-size: 24px;"
+    case .title2:      return "font-size: 20px;"
+    case .title3:      return "font-size: 18px;"
+    case .headline:    return "font-weight: bold;"
+    case .subheadline: return "font-size: 12px;"
+    case .body:        return "font-size: 14px;"
+    case .callout:     return "font-size: 12px;"
+    case .footnote:    return "font-size: 10px;"
+    case .caption:     return "font-size: 12px;"
+    case .caption2:    return "font-size: 10px;"
+    case .custom(let size, _, _): return "font-size: \(Int(size))px;"
     }
 }
 
