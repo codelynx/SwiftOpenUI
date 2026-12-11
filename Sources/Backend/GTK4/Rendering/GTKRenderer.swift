@@ -4442,17 +4442,28 @@ extension ClipShapeView: GTKRenderable {
 extension ShadowView: GTKRenderable {
     public func gtkCreateWidget() -> OpaquePointer {
         let widget = widgetFromOpaque(gtkRenderView(content))
-        let r = Int(color.red * 255)
-        let g = Int(color.green * 255)
-        let b = Int(color.blue * 255)
-        let a = String(format: "%.2f", color.alpha)
-        let css = """
-            box-shadow: \(Int(x))px \(Int(y))px \(Int(radius))px rgba(\(r),\(g),\(b),\(a));
-            margin: \(Int(radius))px;
-            """
-        applyCSSToWidget(widget, properties: css)
+        applyCSSToWidget(widget, properties: gtkShadowCSS(color: color, radius: radius, x: x, y: y))
         return opaqueFromWidget(widget)
     }
+}
+
+/// CSS for `.shadow(color:radius:x:y:)`.
+///
+/// SwiftUI's `radius` is about the blur's standard deviation (σ), while a
+/// CSS blur length is 2σ (GSK blurs with σ = blur / 2), so the blur is
+/// `2 × radius`. Each margin leaves room for the blur on that side, shifted
+/// by the offset, so a neighbor isn't drawn over the shadow's visible tail.
+func gtkShadowCSS(color: Color, radius: Double, x: Double, y: Double) -> String {
+    let r = Int(color.red * 255)
+    let g = Int(color.green * 255)
+    let b = Int(color.blue * 255)
+    let a = String(format: "%.2f", color.alpha)
+    let blur = Int((2 * max(radius, 0)).rounded())
+    let dx = Int(x), dy = Int(y)
+    return """
+        box-shadow: \(dx)px \(dy)px \(blur)px rgba(\(r),\(g),\(b),\(a));
+        margin: \(max(0, blur - dy))px \(max(0, blur + dx))px \(max(0, blur + dy))px \(max(0, blur - dx))px;
+        """
 }
 
 // MARK: - Rotation GTK extension
