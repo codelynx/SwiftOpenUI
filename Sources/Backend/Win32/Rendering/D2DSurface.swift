@@ -358,15 +358,15 @@ private func fontParametersForD2D(_ font: Font) -> (fontSize: Float, bold: Bool,
     switch font {
     case .largeTitle:  return (28, false, false)
     case .title:       return (24, false, false)
-    case .title2:      return (20, true, false)
+    case .title2:      return (20, false, false)
     case .title3:      return (18, false, false)
     case .headline:    return (14, true, false)
-    case .subheadline: return (12, true, false)
+    case .subheadline: return (12, false, false)
     case .body:        return (14, false, false)
     case .callout:     return (12, false, false)
     case .footnote:    return (10, false, false)
     case .caption:     return (12, false, false)
-    case .caption2:    return (10, true, false)
+    case .caption2:    return (10, false, false)
     case .custom(let size, let w, _):
         let bold = w == .bold || w == .semibold || w == .heavy || w == .black
         return (Float(size), bold, false)
