@@ -197,6 +197,8 @@ public class WebViewHost: AnyViewHost, DependencyTrackingHost {
         WebViewHost.nextHostID += 1
         hostID = WebViewHost.nextHostID
         _ = container.setAttribute(webHostAttribute, "\(hostID)")
+        // In a stack, a host spaces as the view it shows.
+        webSetSpacingRole(container, .content)
         WebViewHost.byID[hostID] = WeakWebViewHost(host: self)
     }
 
@@ -480,6 +482,9 @@ public class WebViewHost: AnyViewHost, DependencyTrackingHost {
             webAdoptFlexRoot(container, child: element)
             endPass()
         }
+        // The new content may space differently from the old in the
+        // stacks around this host.
+        webRefreshDefaultSpacing(around: container)
 
         // --- Scroll: restore the offsets this pass's ScrollViews stored
         // (#175) once the new DOM is in place, before focus (which keeps

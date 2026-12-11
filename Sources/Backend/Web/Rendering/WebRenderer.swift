@@ -1087,6 +1087,7 @@ extension BoldView: WebRenderable {
         let child = webRenderView(content)
         let wrapper = document.createElement("span")
         wrapper.style = .string("font-weight: bold;")
+        webSetSpacingRole(wrapper, .content)
         _ = wrapper.appendChild(child)
         return wrapper
     }
@@ -1097,6 +1098,7 @@ extension ItalicView: WebRenderable {
         let child = webRenderView(content)
         let wrapper = document.createElement("span")
         wrapper.style = .string("font-style: italic;")
+        webSetSpacingRole(wrapper, .content)
         _ = wrapper.appendChild(child)
         return wrapper
     }
@@ -1119,6 +1121,7 @@ extension FontWeightView: WebRenderable {
         case .black:      w = 900
         }
         wrapper.style = .string("font-weight: \(w);")
+        webSetSpacingRole(wrapper, .content)
         _ = wrapper.appendChild(child)
         return wrapper
     }
@@ -2541,6 +2544,7 @@ func webStackStyle(mainAxis: Axis, spacing: Int, alignItems: String) -> String {
 /// along the axes its children do, plus `alsoExpands` (a lazy stack's
 /// cross axis).
 func webMakeStack(mainAxis: Axis, spacing: Int, alignItems: String, alsoExpands: Axis = [],
+                  perPairSpacing: Bool = false,
                   _ renderChildren: ((JSValue) -> Void) -> Void) -> JSValue {
     let div = document.createElement("div")
     div.style = .string(webStackStyle(mainAxis: mainAxis, spacing: spacing, alignItems: alignItems))
@@ -2554,6 +2558,9 @@ func webMakeStack(mainAxis: Axis, spacing: Int, alignItems: String, alsoExpands:
         children.append(child)
     }
     webCancelGapsAroundSpacers(children, gap: spacing, mainAxis: mainAxis)
+    // SwiftUI's default spacing differs per pair of neighbors in a column
+    // (`defaultStackSpacing`); in a row it is always the one gap.
+    if perPairSpacing { webMarkDefaultSpacingVStack(div, gap: spacing) }
     webApplyLayoutPriorities(children)
     webSetFlexAxes(div, flex)
     return div
@@ -2561,8 +2568,13 @@ func webMakeStack(mainAxis: Axis, spacing: Int, alignItems: String, alsoExpands:
 
 extension VStack: WebRenderable, WebDescribable {
     public func webCreateElement() -> JSValue {
-        webMakeStack(mainAxis: .vertical, spacing: resolveStackSpacing(spacing),
-                     alignItems: webCSSAlignItems(alignment)) { webRenderChildren(content, $0) }
+        let stack = webMakeStack(mainAxis: .vertical, spacing: resolveStackSpacing(spacing),
+                                 alignItems: webCSSAlignItems(alignment),
+                                 perPairSpacing: webUsesPerPairSpacing(mainAxis: .vertical, spacing: spacing)) {
+            webRenderChildren(content, $0)
+        }
+        webSetSpacingRole(stack, .vStack)
+        return stack
     }
 
     public func webDescribeNode() -> WebDescriptorNode {
@@ -2578,8 +2590,10 @@ extension VStack: WebRenderable, WebDescribable {
 
 extension HStack: WebRenderable, WebDescribable {
     public func webCreateElement() -> JSValue {
-        webMakeStack(mainAxis: .horizontal, spacing: resolveStackSpacing(spacing),
-                     alignItems: webCSSAlignItems(alignment)) { webRenderChildren(content, $0) }
+        let stack = webMakeStack(mainAxis: .horizontal, spacing: resolveStackSpacing(spacing),
+                                 alignItems: webCSSAlignItems(alignment)) { webRenderChildren(content, $0) }
+        webSetSpacingRole(stack, .hStack)
+        return stack
     }
 
     public func webDescribeNode() -> WebDescriptorNode {
@@ -2897,6 +2911,7 @@ extension FrameView: WebRenderable, WebDescribable {
                                         minWidth: minWidth, maxWidth: maxWidth,
                                         minHeight: minHeight, maxHeight: maxHeight))
         webSetFlexAxes(wrapper, flex)
+        webSetSpacingRole(wrapper, .content)
         _ = wrapper.appendChild(child)
         return wrapper
     }
@@ -2960,6 +2975,7 @@ extension BackgroundView: WebRenderable, WebDescribable {
             contentAxes.formUnion(webFlexAxes(fromAttribute: stack.children[index].getAttribute(webFlexAttribute).string))
         }
         webSetFlexAxes(stack, contentAxes)
+        webSetSpacingRole(stack, .content)
         return stack
     }
 
@@ -3012,6 +3028,7 @@ extension FontModifiedView: WebRenderable, WebDescribable {
         let wrapper = document.createElement("div")
         // Symbols inside take their size from the font (webMaterialSymbolCSS).
         wrapper.style = .string(css + " \(webSymbolFontSizeProperty): \(webFontPointSize(font))px;")
+        webSetSpacingRole(wrapper, .content)
         _ = wrapper.appendChild(child)
         webAdoptFlexRoot(wrapper, child: child)
         return wrapper
@@ -3023,6 +3040,7 @@ extension BorderView: WebRenderable, WebDescribable {
         let child = webRenderView(content)
         let wrapper = document.createElement("div")
         wrapper.style = .string(webBorderCSS(width: width, color: color.cssColor))
+        webSetSpacingRole(wrapper, .content)
         _ = wrapper.appendChild(child)
         webAdoptFlexRoot(wrapper, child: child)
         return wrapper
@@ -3606,8 +3624,11 @@ extension SwiftOpenUI.Image: WebRenderable {
             }
             return img
         case .systemName(let name):
-            return webMaterialSymbolElement(webMaterialName(forSystemName: name), scale: scale,
-                                            accessibleName: name)
+            // SwiftUI spaces a symbol as text in a stack.
+            let symbol = webMaterialSymbolElement(webMaterialName(forSystemName: name), scale: scale,
+                                                  accessibleName: name)
+            webSetSpacingRole(symbol, .text)
+            return symbol
         case .materialSymbol(let name):
             return webMaterialSymbolElement(name, scale: scale, accessibleName: name)
         case .decoded(_, let width, let height, _):
