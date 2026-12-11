@@ -2994,6 +2994,32 @@ extension BackgroundView: WebRenderable, WebDescribable {
     }
 }
 
+/// The CSS for a `.font(_:)`: its size, and its weight. As in SwiftUI,
+/// every text style is regular weight except `.headline`, which is
+/// semibold; a custom font takes the weight it names.
+func webFontCSS(_ font: Font) -> String {
+    switch font {
+    case .headline:
+        return "font-size: \(Int(webFontPointSize(font)))px; font-weight: 600;"
+    case .largeTitle, .title, .title2, .title3, .subheadline, .body, .callout, .footnote, .caption, .caption2:
+        return "font-size: \(Int(webFontPointSize(font)))px;"
+    case .custom(let size, let weight, _):
+        let w: String
+        switch weight {
+        case .ultraLight: w = "100"
+        case .thin:       w = "200"
+        case .light:      w = "300"
+        case .regular:    w = "400"
+        case .medium:     w = "500"
+        case .semibold:   w = "600"
+        case .bold:       w = "700"
+        case .heavy:      w = "800"
+        case .black:      w = "900"
+        }
+        return "font-size: \(size)px; font-weight: \(w);"
+    }
+}
+
 extension FontModifiedView: WebRenderable, WebDescribable {
     public func webDescribeNode() -> WebDescriptorNode {
         WebDescriptorNode(
@@ -3004,27 +3030,7 @@ extension FontModifiedView: WebRenderable, WebDescribable {
 
     public func webCreateElement() -> JSValue {
         let child = webRenderView(content)
-        let css: String
-        let presetSize = "font-size: \(Int(webFontPointSize(font)))px;"
-        switch font {
-        case .largeTitle, .title, .title2: css = presetSize + " font-weight: bold;"
-        case .title3, .headline: css = presetSize + " font-weight: 600;"
-        case .subheadline, .body, .callout, .footnote, .caption, .caption2: css = presetSize
-        case .custom(let size, let weight, _):
-            let w: String
-            switch weight {
-            case .ultraLight: w = "100"
-            case .thin:       w = "200"
-            case .light:      w = "300"
-            case .regular:    w = "400"
-            case .medium:     w = "500"
-            case .semibold:   w = "600"
-            case .bold:       w = "700"
-            case .heavy:      w = "800"
-            case .black:      w = "900"
-            }
-            css = "font-size: \(size)px; font-weight: \(w);"
-        }
+        let css = webFontCSS(font)
         let wrapper = document.createElement("div")
         // Symbols inside take their size from the font (webMaterialSymbolCSS).
         wrapper.style = .string(css + " \(webSymbolFontSizeProperty): \(webFontPointSize(font))px;")
