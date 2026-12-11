@@ -241,3 +241,28 @@ final class WebScrollViewFlexTests: XCTestCase {
     }
 }
 
+
+/// A Slider takes the width offered, as in SwiftUI (macOS 27.2.1): in
+/// HStack { Slider; Text("50").frame(width: 32) } it fills the row up to the
+/// Text, rather than keeping the browser's 135px default.
+final class WebSliderFlexTests: XCTestCase {
+
+    func testSliderExpandsHorizontallyOnly() {
+        XCTAssertEqual(webSliderFlexAxes, .horizontal)
+    }
+
+    /// Beside a fixed-width Text in an HStack, the Slider grows into the rest
+    /// of the row and may shrink below its default width.
+    func testSliderGrowsAlongARow() {
+        let css = webFlexChildCSS(webSliderFlexAxes, mainAxis: .horizontal)
+        XCTAssertEqual(css.map(\.property), ["flex", "min-width"])
+        XCTAssertEqual(css.map(\.value), ["1e6 1 0", "0"])
+    }
+
+    /// In a VStack it spans the column's width and keeps its own height.
+    func testSliderStretchesAcrossAColumn() {
+        let css = webFlexChildCSS(webSliderFlexAxes, mainAxis: .vertical)
+        XCTAssertEqual(css.map(\.property), ["align-self", "width", "min-width"])
+        XCTAssertFalse(css.contains { $0.property == "flex" })
+    }
+}

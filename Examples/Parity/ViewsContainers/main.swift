@@ -97,6 +97,15 @@ struct ParityViewsContainersView: View {
                     Text("(Win32 stock icons)")
                         .font(.caption)
                         .foregroundColor(Color(red: 0.5, green: 0.5, blue: 0.5))
+                    #elseif canImport(BackendWeb)
+                    HStack(spacing: 8) {
+                        Image(systemName: "star.fill")
+                        Image(systemName: "heart.fill")
+                        Image(systemName: "gear")
+                    }
+                    Text("(Material Symbols for SF names)")
+                        .font(.caption)
+                        .foregroundColor(Color(red: 0.5, green: 0.5, blue: 0.5))
                     #else
                     HStack(spacing: 8) {
                         Image(systemName: "starred")

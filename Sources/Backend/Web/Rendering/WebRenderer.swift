@@ -3179,6 +3179,10 @@ extension Toggle: WebRenderable {
     }
 }
 
+/// A Slider takes the width offered, as in SwiftUI: the rest of an HStack
+/// beside a fixed-width Text, the width of a VStack. Its height is its own.
+let webSliderFlexAxes: Axis = .horizontal
+
 extension Slider: WebRenderable, WebDescribable {
     public func webCreateElement() -> JSValue {
         let input = document.createElement("input")
@@ -3200,6 +3204,7 @@ extension Slider: WebRenderable, WebDescribable {
         }
         _ = input.addEventListener("input", handler)
         webMarkHostedNodeKind(input, kind: .slider)
+        webSetFlexAxes(input, webSliderFlexAxes)
 
         // Interactive deferral: suppress host rebuilds during pointer drag
         let host = WebViewHost.currentRebuilding
