@@ -10,7 +10,9 @@ import SwiftOpenUI
 // children have what they can take, and there's no spacing beside a Spacer.
 // The fallback HStack and VStack install this layout when a Spacer or two
 // or more flexible children are present, and take each child's length along
-// the stack's axis from core's `distributeStackSpace`.
+// the stack's axis from core's `distributeStackSpace`. A VStack with default
+// spacing always installs it: its gaps differ per pair of neighbors
+// (`gtkDefaultVStackGaps`), which a GtkBox's one spacing can't express.
 
 /// Data key for a Spacer's own `minLength`, stored as `minLength + 1` so that
 /// 0 is distinct from "not set". Absent means `defaultSpacerMinLength`.
@@ -122,8 +124,10 @@ func gtkStackChildCap(_ widget: UnsafeMutablePointer<GtkWidget>, horizontal: Boo
 
 private final class StackSpaceContext {
     let horizontal: Bool
-    let spacing: Int
-    init(horizontal: Bool, spacing: Int) {
+    /// Nil for a VStack's default spacing, decided per pair of neighbors
+    /// (`gtkDefaultVStackGaps`).
+    let spacing: Int?
+    init(horizontal: Bool, spacing: Int?) {
         self.horizontal = horizontal
         self.spacing = spacing
     }
@@ -157,11 +161,12 @@ func gtkStackNeedsSpaceDistribution(
     return flexible >= 2
 }
 
-/// Replace `box`'s GtkBox layout with the SwiftUI stack split.
+/// Replace `box`'s GtkBox layout with the SwiftUI stack split. A nil
+/// `spacing` is a VStack's default: a gap per pair of neighbors.
 func gtkInstallStackSpaceLayout(
     _ box: UnsafeMutablePointer<GtkWidget>,
     horizontal: Bool,
-    spacing: Int
+    spacing: Int?
 ) {
     let ctx = StackSpaceContext(horizontal: horizontal, spacing: spacing)
     let ptr = Unmanaged.passRetained(ctx).toOpaque()
@@ -206,6 +211,13 @@ func gtkStackGaps(isSpacer: [Bool], spacing: Int) -> [Int] {
     return (0..<(isSpacer.count - 1)).map { i in
         isSpacer[i] || isSpacer[i + 1] ? 0 : spacing
     }
+}
+
+/// The gaps between these measured children: `spacing` beside every pair
+/// but a Spacer's, or with no `spacing`, the default per pair.
+private func gtkStackGaps(_ measures: [StackChildMeasure], spacing: Int?) -> [Int] {
+    guard let spacing else { return gtkDefaultVStackGaps(measures.map(\.child)) }
+    return gtkStackGaps(isSpacer: measures.map(\.isSpacer), spacing: spacing)
 }
 
 struct StackAssignment {
@@ -258,11 +270,11 @@ func gtkStackAssignLengths(
     horizontal: Bool,
     total: Int,
     crossSize: Int = -1,
-    spacing: Int
+    spacing: Int?
 ) -> [StackAssignment] {
     let measures = gtkStackMeasureChildren(box, horizontal: horizontal, crossSize: crossSize)
     guard !measures.isEmpty else { return [] }
-    let gaps = gtkStackGaps(isSpacer: measures.map(\.isSpacer), spacing: spacing)
+    let gaps = gtkStackGaps(measures, spacing: spacing)
     let available = Double(total - gaps.reduce(0, +))
     var sizes = distributeStackSpace(available, children: measures.map(\.kind))
 
@@ -317,8 +329,7 @@ private let stackSpaceMeasureCallback: @convention(c) (
         // out the spacing beside a Spacer.
         let measures = gtkStackMeasureChildren(box, horizontal: ctx.horizontal,
                                                crossSize: Int(forSize))
-        let gaps = gtkStackGaps(isSpacer: measures.map(\.isSpacer), spacing: ctx.spacing)
-            .reduce(0, +)
+        let gaps = gtkStackGaps(measures, spacing: ctx.spacing).reduce(0, +)
         minOut?.pointee = gint(measures.reduce(0) { $0 + $1.min } + gaps)
         natOut?.pointee = gint(measures.reduce(0) { $0 + $1.natural } + gaps)
         return

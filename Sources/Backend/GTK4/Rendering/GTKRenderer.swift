@@ -24,8 +24,10 @@ private func gtkMarkLayoutHelper(_ widget: UnsafeMutablePointer<GtkWidget>) {
     gtk_widget_set_can_target(widget, 0)
 }
 
-private func gtkVStackSpacing(_ spacing: Int) -> Int {
-    spacing == stackDefaultSpacing ? 0 : resolveStackSpacing(spacing)
+/// A VStack's uniform spacing, or nil for the default, which is decided
+/// per pair of neighbors (`gtkDefaultVStackGaps`).
+private func gtkVStackSpacing(_ spacing: Int) -> Int? {
+    spacing == stackDefaultSpacing ? nil : resolveStackSpacing(spacing)
 }
 
 /// Convert a Double pixel dimension into an integer GTK size. GTK widgets
@@ -122,6 +124,8 @@ public func gtkRenderView<V: View>(_ view: V) -> OpaquePointer {
 /// a vertical box.
 private func gtkRenderChildrenInVerticalBox<V: View>(_ view: V) -> OpaquePointer {
     let box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0)!
+    // Its elements one above another, touching: a VStack's edges.
+    gtkMarkSpacingEdge(box, .vStack)
     gtkAppendChildrenPropagatingExpand(
         to: box,
         widgets: gtkRenderChildren(view).map(widgetFromOpaque)
@@ -244,6 +248,7 @@ extension Text: GTKRenderable, GTKDescribable {
         gtk_widget_set_hexpand(label, 0)
         gtk_widget_set_vexpand(label, 0)
         gtkMarkHostedNodeKind(label, kind: .text)
+        gtkMarkSpacingEdge(label, .text)
         return opaqueFromWidget(label)
     }
 
@@ -942,7 +947,9 @@ extension VStack: GTKRenderable, GTKDescribable {
         return GTK4DescriptorNode(
             kind: .vStack, typeName: "VStack",
             props: .vStack(GTK4VStackDescriptor(
-                spacing: gtkVStackSpacing(spacing),
+                // The default records as the default (its gaps depend on
+                // the children, which the descriptor already compares).
+                spacing: gtkVStackSpacing(spacing) ?? stackDefaultSpacing,
                 alignment: gtkHorizontalAlignmentDescriptor(alignment))),
             children: childDescs)
     }
@@ -972,10 +979,11 @@ extension VStack: GTKRenderable, GTKDescribable {
 
 private func gtkRenderFallbackVStack(
     _ children: [UnsafeMutablePointer<GtkWidget>],
-    spacing: Int,
+    spacing: Int?,
     alignment: HorizontalAlignment
 ) -> OpaquePointer {
-    let box = gtk_box_new(GTK_ORIENTATION_VERTICAL, gint(spacing))!
+    let box = gtk_box_new(GTK_ORIENTATION_VERTICAL, gint(spacing ?? 0))!
+    gtkMarkSpacingEdge(box, .vStack)
     var needsHExpand = false
     var needsVExpand = false
 
@@ -1003,8 +1011,11 @@ private func gtkRenderFallbackVStack(
     }
     if needsHExpand { gtk_widget_set_hexpand(box, 1) }
     if needsVExpand { gtk_widget_set_vexpand(box, 1) }
-    // SwiftUI's split (#131), as in the HStack.
-    if gtkStackNeedsSpaceDistribution(children, horizontal: false) {
+    // SwiftUI's split (#131), as in the HStack. A GtkBox has one spacing,
+    // so default spacing, a gap per pair of neighbors, always takes the
+    // stack layout; it reads the neighbors at layout time, so children
+    // that change in place are followed.
+    if spacing == nil || gtkStackNeedsSpaceDistribution(children, horizontal: false) {
         gtkInstallStackSpaceLayout(box, horizontal: false, spacing: spacing)
     }
     return opaqueFromWidget(box)
@@ -1059,6 +1070,7 @@ private func gtkRenderSharedHStack(
             childSizes: sizes, spacing: Double(spacing), alignment: alignment)
         return (layout.containerSize, layout.childPlacements)
     }
+    gtkMarkSpacingEdge(wrapper, .hStack)
     return opaqueFromWidget(wrapper)
 }
 
@@ -1068,6 +1080,7 @@ private func gtkRenderFallbackHStack(
     alignment: VerticalAlignment
 ) -> OpaquePointer {
     let box = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, gint(spacing))!
+    gtkMarkSpacingEdge(box, .hStack)
     var needsHExpand = false
     var needsVExpand = false
     let gtkAlign: GtkAlign
@@ -1197,6 +1210,7 @@ extension Group: GTKRenderable {
     public func gtkCreateWidget() -> OpaquePointer {
         // Transparent to layout — see gtkAppendChildrenPropagatingExpand.
         let box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0)!
+        gtkMarkSpacingEdge(box, .vStack)
         gtkAppendChildrenPropagatingExpand(
             to: box,
             widgets: gtkRenderChildren(content).map(widgetFromOpaque)
@@ -1211,6 +1225,7 @@ extension ForEach: GTKRenderable {
         // child of the surrounding stack. It must be transparent to layout —
         // see gtkAppendChildrenPropagatingExpand and GTK4ForEachFillTests.
         let box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0)!
+        gtkMarkSpacingEdge(box, .vStack)
         gtkAppendChildrenPropagatingExpand(
             to: box,
             widgets: data.map { item in
@@ -1367,6 +1382,8 @@ extension FrameView: GTKRenderable, GTKDescribable {
         // through it to a stack (#142).
         if widgetFromOpaque(widget) != child {
             gtkMarkLayoutTraitsPassthrough(widgetFromOpaque(widget), .priority)
+            // And the content's edge, for default stack spacing.
+            gtkMarkSpacingEdge(widgetFromOpaque(widget), .passthrough)
         }
         return widget
     }
@@ -1458,6 +1475,7 @@ extension FrameView: GTKRenderable, GTKDescribable {
         let slot: UnsafeMutablePointer<GtkWidget>
         if clips {
             slot = gtk_swift_clip_window_new(child, clipSize[0], clipSize[1])
+            gtkMarkClipWindowSpacingEdge(slot, content: child)
         } else {
             slot = gtkFrameSlot()
             gtk_box_append(boxPointer(slot), child)
@@ -1790,6 +1808,7 @@ private func gtkFrameSlot() -> UnsafeMutablePointer<GtkWidget> {
     let manager = gtk_swift_custom_layout_new(
         gtkConstantSizeRequestMode, gtkFrameSlotMeasure, gtkFrameSlotAllocate)!
     gtk_swift_widget_set_layout_manager(slot, manager)
+    gtkMarkSpacingEdge(slot, .passthrough)
     return slot
 }
 
@@ -1928,6 +1947,7 @@ private func gtkChangeFrameSlot(_ wrapper: UnsafeMutablePointer<GtkWidget>) {
     let slot: UnsafeMutablePointer<GtkWidget>
     if let clipSize {
         slot = gtk_swift_clip_window_new(content, clipSize[0], clipSize[1])
+        gtkMarkClipWindowSpacingEdge(slot, content: content)
     } else {
         slot = gtkFrameSlot()
         gtk_box_append(boxPointer(slot), content)
@@ -2011,14 +2031,18 @@ extension BackgroundView: GTKRenderable, GTKDescribable {
             return opaqueFromWidget(widget)
         }
 
+        // A background keeps its content's edge for default stack spacing.
+        let wrapper: OpaquePointer
         if gtkCanRenderNativeBackground(background) {
-            return gtkRenderBackground(content: content, background: background, alignment: alignment)
+            wrapper = gtkRenderBackground(content: content, background: background, alignment: alignment)
+        } else {
+            wrapper = gtkRenderView(ZStack(alignment: alignment) {
+                self.background
+                content
+            })
         }
-
-        return gtkRenderView(ZStack(alignment: alignment) {
-            self.background
-            content
-        })
+        gtkMarkSpacingEdge(widgetFromOpaque(wrapper), .passthrough)
+        return wrapper
     }
 }
 
@@ -4855,7 +4879,10 @@ extension Image: GTKRenderable {
                 ))
             }
             #endif
-            return opaqueFromWidget(gtkRenderMaterialSymbolLabel(materialName, scale: scale))
+            let symbol = gtkRenderMaterialSymbolLabel(materialName, scale: scale)
+            // SwiftUI spaces a symbol like text in a stack.
+            gtkMarkSpacingEdge(symbol, .text)
+            return opaqueFromWidget(symbol)
 
         case .filePath(let path):
             // Use GtkPicture (GTK4's scalable image widget) rather than
@@ -5249,6 +5276,7 @@ extension _ViewModifierContent: GTKRenderable {
 extension TupleView: GTKRenderable {
     public func gtkCreateWidget() -> OpaquePointer {
         let box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0)!
+        gtkMarkSpacingEdge(box, .vStack)
         for (path, child) in identifiedChildren(of: self) {
             let widget = withViewPath(path) { gtkRenderAnyView(child) }
             gtk_box_append(boxPointer(box), widgetFromOpaque(widget))
@@ -8117,6 +8145,9 @@ private func gtkRenderStatefulView<V: View>(_ view: V) -> OpaquePointer {
     GTKViewHost.setCurrentRebuilding(previousHost)
 
     let child = widgetFromOpaque(widget)
+    // A state host keeps its content's edge for default stack spacing,
+    // read at layout time, so a rebuilt content is followed.
+    gtkMarkSpacingEdge(host.container, .passthrough)
     let childHexpand = gtk_widget_get_hexpand(child) != 0
     let childVexpand = gtk_widget_get_vexpand(child) != 0
     gtk_widget_set_hexpand(host.container, childHexpand ? 1 : 0)
