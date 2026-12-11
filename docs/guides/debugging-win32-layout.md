@@ -54,6 +54,10 @@ If you're driving from outside the process (PowerShell + P/Invoke), the same
 - **`measureText` (GDI) and `D2DRenderer.measureText` (DirectWrite) disagree
   by a few px.** Real, but rarely the cause of a *visible* clip — a control
   sized to the widest option with a small pad tolerates it. Don't start here.
+- **A `Text` has no padding.** Its Static is sized to GDI's extent of its
+  text in its own font (`winTextLineSize`), the same measure the text
+  wrapping uses. If a text clips or wraps early, compare its window width
+  with that extent before suspecting the layout; don't add padding back.
 
 ## Order of operations
 
