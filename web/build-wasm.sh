@@ -49,11 +49,13 @@ if [[ -d Resources ]]; then
     cp -R Resources "$WEB_EXAMPLES/Resources"
 fi
 
-# The bundled Material Symbols font (and its license), loaded by the Web
-# backend from fonts/ beside the pages when a symbol is first drawn.
+# The bundled Material Symbols fonts, outlined and filled (and their
+# license), loaded by the Web backend from fonts/ beside the pages when a
+# symbol is first drawn.
 SYMBOLS="Sources/SwiftOpenUISymbols/Resources"
 mkdir -p "$WEB_EXAMPLES/fonts"
-cp "$SYMBOLS/MaterialSymbolsRounded-Regular.ttf" "$SYMBOLS/LICENSES/Material-Symbols-Apache-2.0.txt" "$WEB_EXAMPLES/fonts/"
+cp "$SYMBOLS/MaterialSymbolsRounded-Regular.ttf" "$SYMBOLS/MaterialSymbolsRounded-Regular-Filled.ttf" \
+   "$SYMBOLS/LICENSES/Material-Symbols-Apache-2.0.txt" "$WEB_EXAMPLES/fonts/"
 
 FAILED=()
 SDK_HINT=""

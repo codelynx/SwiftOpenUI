@@ -3541,9 +3541,31 @@ extension List: WebRenderable {
 /// web/build-wasm.sh and registered once at startup (webRegisterSymbolFont).
 let webSymbolFontURL = "fonts/MaterialSymbolsRounded-Regular.ttf"
 
+/// Its filled instance, for SF `.fill` names (`SFSymbolCompatibility.isFilled`).
+let webFilledSymbolFontURL = "fonts/MaterialSymbolsRounded-Regular-Filled.ttf"
+
+/// The symbol font faces the page registers: each family and its URL.
+let webSymbolFontFaces: [(family: String, url: String)] = [
+    (MaterialSymbolsResources.roundedRegularFamilyName, webSymbolFontURL),
+    (MaterialSymbolsResources.roundedFilledFamilyName, webFilledSymbolFontURL),
+]
+
 /// Set by `.font()` to its point size, so a symbol inside takes the font's
 /// size, as in SwiftUI (and Win32 since #144).
 let webSymbolFontSizeProperty = "--swiftopenui-font-size"
+
+/// Whether an SF name draws in the filled family: a `.fill` name the map
+/// knows. The placeholder for an unknown name stays outlined.
+func webSystemSymbolIsFilled(_ name: String) -> Bool {
+    SFSymbolCompatibility.isFilled(name) && SFSymbolCompatibility.materialName(for: name) != nil
+}
+
+/// The glyph element for an SF name (`Image(systemName:)`, a Label's
+/// `systemImage`): its Material glyph, filled for a `.fill` name.
+func webSystemSymbolElement(_ name: String, scale: ImageScale) -> JSValue {
+    webMaterialSymbolElement(webMaterialName(forSystemName: name), scale: scale, accessibleName: name,
+                             filled: webSystemSymbolIsFilled(name))
+}
 
 /// The Material name drawn for `Image(systemName:)`: the SF→Material map,
 /// or the `help_outline` placeholder for a name it doesn't know, as GTK4.
@@ -3574,11 +3596,11 @@ func webFontPointSize(_ font: Font) -> Double {
 /// the font's ligatures replace. Its size is the image scale's point size,
 /// or inside `.font()` the font's size scaled by `.imageScale` relative to
 /// `.medium`; its color is inherited, so `.foregroundColor` applies.
-func webMaterialSymbolCSS(scale: ImageScale) -> String {
+func webMaterialSymbolCSS(scale: ImageScale, filled: Bool = false) -> String {
     let medium = Double(ImageScale.medium.pointSize)
     let ratio = Double(scale.pointSize) / medium
     let ratioText = ratio == 1 ? "1" : String(ratio)
-    return "font-family: '\(MaterialSymbolsResources.roundedRegularFamilyName)'; "
+    return "font-family: '\(MaterialSymbolsResources.familyName(filled: filled))'; "
         + "font-size: calc(var(\(webSymbolFontSizeProperty), \(Int(medium))px) * \(ratioText)); "
         + "font-weight: normal; font-style: normal; line-height: 1; letter-spacing: normal; "
         + "text-transform: none; white-space: nowrap; font-feature-settings: 'liga'; "
@@ -3588,26 +3610,28 @@ func webMaterialSymbolCSS(scale: ImageScale) -> String {
 /// A glyph element. `accessibleName` is the name the app gave (the SF name
 /// for `Image(systemName:)`), so a screen reader doesn't read the drawn
 /// Material name, which for an unmapped SF name is the placeholder's.
-func webMaterialSymbolElement(_ name: String, scale: ImageScale, accessibleName: String) -> JSValue {
+func webMaterialSymbolElement(_ name: String, scale: ImageScale, accessibleName: String,
+                              filled: Bool = false) -> JSValue {
     let span = document.createElement("span")
     span.textContent = .string(name)
-    span.style = .string(webMaterialSymbolCSS(scale: scale))
+    span.style = .string(webMaterialSymbolCSS(scale: scale, filled: filled))
     _ = span.setAttribute("role", "img")
     _ = span.setAttribute("aria-label", accessibleName)
     return span
 }
 
-/// Registers the bundled Material Symbols font with the page once. The
-/// browser downloads it only when a symbol is first drawn; until then (at
+/// Registers the bundled Material Symbols fonts (outlined and filled) with
+/// the page once. The browser downloads each only when a symbol in it is
+/// first drawn; until then (at
 /// most 3s) symbol text stays invisible rather than showing the name.
 func webRegisterSymbolFont() {
     guard let fontFace = JSObject.global.FontFace.function,
           let fonts = document.fonts.object else { return }
-    let descriptors = JSObject.global.Object.function!.new()
-    descriptors.display = "block"
-    let face = fontFace.new(MaterialSymbolsResources.roundedRegularFamilyName,
-                            "url(\(webSymbolFontURL))", descriptors)
-    _ = fonts.add?(face)
+    for (family, url) in webSymbolFontFaces {
+        let descriptors = JSObject.global.Object.function!.new()
+        descriptors.display = "block"
+        _ = fonts.add?(fontFace.new(family, "url(\(url))", descriptors))
+    }
 }
 
 extension SwiftOpenUI.Image: WebRenderable {
@@ -3631,8 +3655,7 @@ extension SwiftOpenUI.Image: WebRenderable {
             return img
         case .systemName(let name):
             // SwiftUI spaces a symbol as text in a stack.
-            let symbol = webMaterialSymbolElement(webMaterialName(forSystemName: name), scale: scale,
-                                                  accessibleName: name)
+            let symbol = webSystemSymbolElement(name, scale: scale)
             webSetSpacingRole(symbol, .text)
             return symbol
         case .materialSymbol(let name):
@@ -3732,8 +3755,7 @@ extension SwiftOpenUI.Label: WebRenderable {
             img.style = "width: 16px; height: 16px; object-fit: contain;"
             _ = container.appendChild(img)
         } else if let sysName = systemImage {
-            _ = container.appendChild(webMaterialSymbolElement(
-                webMaterialName(forSystemName: sysName), scale: .medium, accessibleName: sysName))
+            _ = container.appendChild(webSystemSymbolElement(sysName, scale: .medium))
         }
 
         let text = document.createTextNode(title)
