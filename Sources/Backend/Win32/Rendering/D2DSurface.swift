@@ -771,7 +771,10 @@ func createD2DSurface<V: View>(
 
     let values = D2DEffectValues(opacity: opacity, scale: scale, angle: angle, blur: Float(blurRadius))
     let state = D2DSurfaceState(hwnd: container, values: values, animation: animation, from: from) { rt, brush, width, height, now in
-        withD2DState({ $0 = D2DDrawState(); $0.opacity = now.opacity }) {
+        // Fresh state, but kept where the caller placed the drawing (the
+        // margin of a halo's bitmap).
+        withD2DState({ let placed = $0.transform; $0 = D2DDrawState(); $0.transform = placed
+                       $0.opacity = now.opacity }) {
             if centerScaled {
                 // The content at its natural size in the middle of the
                 // surface (larger than the slot by the growth), scaled and

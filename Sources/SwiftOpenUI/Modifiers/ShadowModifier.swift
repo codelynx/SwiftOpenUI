@@ -18,7 +18,7 @@ extension View {
         color: Color = Color(red: 0, green: 0, blue: 0, opacity: 0.33),
         radius: Double = 4,
         x: Double = 0,
-        y: Double = 2
+        y: Double = 0
     ) -> ShadowView<Self> {
         ShadowView(content: self, color: color, radius: max(0, radius), x: x, y: y)
     }

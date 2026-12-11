@@ -9363,10 +9363,30 @@ private func win32EffectSurface<Content: View>(content: Content, target: D2DEffe
         let cosA = abs(cos(radians)), sinA = abs(sin(radians))
         drawn = (drawn.width * cosA + drawn.height * sinA, drawn.width * sinA + drawn.height * cosA)
     }
+    let reach = transformReach(natural: natural, drawn: drawn, dpiScale: dpiScale)
+    // With layered child windows, the scaled or turned content draws into
+    // a see-through halo around the slot, as a blur does, so the views
+    // beside it show through where it overflows; an opaque lifted window
+    // larger than the slot covered them with its background. The lifted
+    // window keeps the slot's size and an empty region.
+    if win32LayeredChildrenSupported {
+        var surface: HWND?
+        let placeholder = win32CreateLiftedLayer(in: context, geometry: Win32LiftGeometry()) {
+            surface = createD2DSurface(view: content, opacity: target.opacity, scale: target.scale,
+                                       angle: target.angle, haloSpread: max(reach, 1), slotSize: natural,
+                                       centerScaled: true, from: from, context: $0)
+            return surface
+        }
+        if let placeholder, let layer = win32LiftedLayer(placeholder: placeholder) {
+            SetWindowRgn(layer.lifted, CreateRectRgn(0, 0, 0, 0), false)
+            win32AttachHalo(to: layer, reach: max(reach, 1)) { _, _, _ in [] }  // the surface pushes its pixels
+            if let surface { win32D2DSurfaceState(surface)?.refreshHalo() }
+        }
+        return placeholder
+    }
     return win32CreateLiftedLayer(
         in: context,
-        geometry: Win32LiftGeometry(outset: transformReach(natural: natural, drawn: drawn, dpiScale: dpiScale),
-                                    contentFillsLifted: true)
+        geometry: Win32LiftGeometry(outset: reach, contentFillsLifted: true)
     ) {
         createD2DSurface(view: content, opacity: target.opacity, scale: target.scale, angle: target.angle,
                          slotSize: natural, centerScaled: true, from: from, context: $0)

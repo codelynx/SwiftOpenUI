@@ -77,10 +77,12 @@ final class Win32TransformEffectTests: XCTestCase {
         return size(screenRect(plain))
     }
 
-    /// The placeholder and the drawn surface of a lifted effect.
+    /// The placeholder and what a lifted effect draws: its see-through
+    /// halo with layered child windows, else the lifted surface.
     private func lifted(_ hwnd: HWND) throws -> (slot: RECT, drawn: RECT) {
         let layer = try XCTUnwrap(win32LiftedLayer(placeholder: hwnd), "the effect is lifted")
-        return (screenRect(hwnd), screenRect(try XCTUnwrap(layer.content)))
+        let drawn = try layer.halo.map(\.hwnd) ?? XCTUnwrap(layer.content)
+        return (screenRect(hwnd), screenRect(drawn))
     }
 
     func testScaleUpKeepsTheSlotAndDrawsPastIt() throws {
@@ -100,7 +102,8 @@ final class Win32TransformEffectTests: XCTestCase {
         let hwnd = try XCTUnwrap(winRenderView(Text("0.7x").scaleEffect(0.7), in: testContext()))
         let (slot, drawn) = try lifted(hwnd)
         XCTAssertEqual(size(slot).0, plain.0, "the slot is the unscaled width, as in SwiftUI")
-        XCTAssertEqual(size(drawn).0, plain.0, "nothing to draw past the slot")
+        // (The halo keeps a pixel's margin.)
+        XCTAssertLessThanOrEqual(size(drawn).0, plain.0 + 2, "nothing to draw past the slot")
     }
 
     func testScaledSiblingDoesNotMoveItsNeighbors() throws {
@@ -132,5 +135,36 @@ final class Win32TransformEffectTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(size(drawn).0, side - 1)
         XCTAssertGreaterThanOrEqual(size(drawn).1, side - 1)
         XCTAssertEqual(slot.top - drawn.top, drawn.bottom - slot.bottom, "centered vertically")
+    }
+
+    /// The part of a scaled view past its slot is see-through, as in
+    /// SwiftUI: an opaque lifted window covered the view below it with the
+    /// background color (the "1.5x" label over "Button 1.3x").
+    func testOverflowOfAScaledViewIsSeeThrough() throws {
+        try XCTSkipUnless(win32LayeredChildrenSupported, "needs layered child windows")
+        let hwnd = try XCTUnwrap(winRenderView(Text("1.5x").scaleEffect(1.5), in: testContext()))
+        let layer = try XCTUnwrap(win32LiftedLayer(placeholder: hwnd))
+        let region = CreateRectRgn(0, 0, 0, 0)
+        defer { DeleteObject(region) }
+        XCTAssertEqual(GetWindowRgn(layer.lifted, region), NULLREGION, "the lifted window shows nothing itself")
+        let halo = try XCTUnwrap(layer.halo)
+        let (pixels, width) = halo.lastPushed
+        XCTAssertGreaterThan(width, 0, "the scaled text is drawn in the halo")
+        let height = pixels.count / width
+        for (x, y) in [(0, 0), (width - 1, 0), (0, height - 1), (width - 1, height - 1)] {
+            XCTAssertEqual(pixels[y * width + x] >> 24, 0, "corner (\(x), \(y)) is see-through")
+        }
+        XCTAssertTrue(pixels.contains { $0 >> 24 == 255 }, "the glyphs are drawn")
+        XCTAssertGreaterThan(pixels.filter { $0 >> 24 == 0 }.count, pixels.count / 3,
+                            "around the glyphs is see-through, not background")
+        // Centered over the slot: as much drawn left of the middle as right.
+        var columns = [Int]()
+        for x in 0..<width where (0..<height).contains(where: { pixels[$0 * width + x] >> 24 != 0 }) {
+            columns.append(x)
+        }
+        let first = try XCTUnwrap(columns.first), last = try XCTUnwrap(columns.last)
+        // (Glyph side bearings differ by a few pixels; shifted by the margin
+        // it was off by twice the margin.)
+        XCTAssertLessThanOrEqual(abs(first - (width - 1 - last)), 6, "centered, not shifted by the margin")
     }
 }
