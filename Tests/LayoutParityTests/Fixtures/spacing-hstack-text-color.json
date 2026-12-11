@@ -1,0 +1,39 @@
+{
+  "capturedAt" : "2026-12-11T06:30:45Z",
+  "platform" : "macOS-SwiftUI",
+  "root" : {
+    "children" : [
+      {
+        "children" : [
+
+        ],
+        "height" : 16,
+        "tag" : "CGDrawingLayer",
+        "viewType" : "CGDrawingLayer",
+        "width" : 33,
+        "x" : 0,
+        "y" : 2
+      },
+      {
+        "children" : [
+
+        ],
+        "height" : 20,
+        "tag" : "CALayer",
+        "viewType" : "CALayer",
+        "width" : 40,
+        "x" : 41,
+        "y" : 0
+      }
+    ],
+    "height" : 20,
+    "tag" : "_TtGC7SwiftUI13NSHostingViewVS_7AnyView_",
+    "viewType" : "NSViewBackingLayer",
+    "width" : 81,
+    "x" : 0,
+    "y" : 0
+  },
+  "rootHeight" : 600,
+  "rootWidth" : 400,
+  "scenario" : "spacing-hstack-text-color"
+}
