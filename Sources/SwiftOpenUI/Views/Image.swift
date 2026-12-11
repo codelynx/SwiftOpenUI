@@ -6,11 +6,14 @@ public enum ImageScale {
     case medium
     case large
 
+    /// A symbol's em at body size. Backends size a symbol by its ratio to
+    /// `.medium` (20): small 0.8 and large 1.3, close to SwiftUI's measured
+    /// 0.79 and 1.28 (#428; before, 14 and 24 gave 0.70 and 1.20).
     public var pointSize: Int {
         switch self {
-        case .small: return 14
+        case .small: return 16
         case .medium: return 20
-        case .large: return 24
+        case .large: return 26
         }
     }
 }

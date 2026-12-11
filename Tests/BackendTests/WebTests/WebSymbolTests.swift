@@ -32,9 +32,9 @@ final class WebSymbolTests: XCTestCase {
         XCTAssertTrue(webMaterialSymbolCSS(scale: .medium)
             .contains("font-size: calc(var(--swiftopenui-font-size, 17px) * 1.428571);"))
         XCTAssertTrue(webMaterialSymbolCSS(scale: .large)
-            .contains("font-size: calc(var(--swiftopenui-font-size, 17px) * 1.714286);"))
+            .contains("font-size: calc(var(--swiftopenui-font-size, 17px) * 1.857143);"))
         XCTAssertTrue(webMaterialSymbolCSS(scale: .small)
-            .contains("font-size: calc(var(--swiftopenui-font-size, 17px) * 1.0);"))
+            .contains("font-size: calc(var(--swiftopenui-font-size, 17px) * 1.142857);"))
     }
 
     /// The sizes .font() renders with on Web, which symbols inside take.

@@ -76,7 +76,15 @@ final class Phase3ViewTests: XCTestCase {
 
     func testImageScale() {
         let image = Image(systemName: "edit-copy").imageScale(.large)
-        XCTAssertEqual(image.scale.pointSize, 24)
+        XCTAssertEqual(image.scale.pointSize, 26)
+    }
+
+    /// Small and large relative to medium are close to SwiftUI's measured
+    /// 0.79 and 1.28 (#428).
+    func testImageScaleRatiosMatchSwiftUI() {
+        let medium = Double(ImageScale.medium.pointSize)
+        XCTAssertEqual(Double(ImageScale.small.pointSize) / medium, 0.79, accuracy: 0.02)
+        XCTAssertEqual(Double(ImageScale.large.pointSize) / medium, 1.28, accuracy: 0.03)
     }
 
     func testViewImageScaleReachesImagesBelow() {
@@ -119,7 +127,7 @@ final class Phase3ViewTests: XCTestCase {
     func testImageResizableComposesWithImageScale() {
         let image = Image(systemName: "star").resizable().imageScale(.large)
         XCTAssertTrue(image.isResizable)
-        XCTAssertEqual(image.scale.pointSize, 24)
+        XCTAssertEqual(image.scale.pointSize, 26)
     }
 
     // MARK: - List
