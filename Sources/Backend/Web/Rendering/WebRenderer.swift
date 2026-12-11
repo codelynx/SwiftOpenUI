@@ -136,6 +136,87 @@ public func webRenderView<V: View>(_ view: V) -> JSValue {
     return webRenderView(view.body)
 }
 
+// MARK: - Style modifiers over list content
+
+/// A style modifier (`.foregroundColor`, `.font`, `.bold`, ...) that, over
+/// list content, applies to each element on Web, as in SwiftUI.
+///
+/// Core leaves these modifiers on the list as one unit, because every
+/// element inherits the style anyway (docs/proposals/modifier-distribution.md).
+/// On Web, though, the modifier's wrapper is a box of its own: in a stack,
+/// `Group { a; b; c }.foregroundColor(.cyan)` would put a, b and c inside
+/// that box, out of the stack's column, so they ran on one line.
+protocol WebDistributableStyle {
+    /// The modified content.
+    var webStyledContent: any View { get }
+    /// This modifier, with the same parameters, around `child`.
+    func webStyled(_ child: any View) -> any View
+}
+
+extension ForegroundColorView: WebDistributableStyle {
+    var webStyledContent: any View { content }
+    func webStyled(_ child: any View) -> any View {
+        func wrap<C: View>(_ c: C) -> any View { c.foregroundColor(color) }
+        return wrap(child)
+    }
+}
+
+extension FontModifiedView: WebDistributableStyle {
+    var webStyledContent: any View { content }
+    func webStyled(_ child: any View) -> any View {
+        func wrap<C: View>(_ c: C) -> any View { c.font(font) }
+        return wrap(child)
+    }
+}
+
+extension BoldView: WebDistributableStyle {
+    var webStyledContent: any View { content }
+    func webStyled(_ child: any View) -> any View {
+        func wrap<C: View>(_ c: C) -> any View { c.bold() }
+        return wrap(child)
+    }
+}
+
+extension ItalicView: WebDistributableStyle {
+    var webStyledContent: any View { content }
+    func webStyled(_ child: any View) -> any View {
+        func wrap<C: View>(_ c: C) -> any View { c.italic() }
+        return wrap(child)
+    }
+}
+
+extension FontWeightView: WebDistributableStyle {
+    var webStyledContent: any View { content }
+    func webStyled(_ child: any View) -> any View {
+        func wrap<C: View>(_ c: C) -> any View { c.fontWeight(weight) }
+        return wrap(child)
+    }
+}
+
+/// The elements of list content under style modifiers, each with the
+/// modifiers applied, or nil when `view` isn't a style modifier over list
+/// content. Nested styles (`ForEach(...).bold().foregroundColor(.red)`)
+/// apply in the same order.
+func webStyledListElements(of view: any View) -> [(path: ViewPath, view: any View)]? {
+    guard let style = view as? any WebDistributableStyle else { return nil }
+    let content = style.webStyledContent
+    guard let elements = webStyledListElements(of: content) ?? listElements(of: content) else { return nil }
+    return elements.map { ($0.path, style.webStyled($0.view)) }
+}
+
+/// The views a Web container lays out for `content`: core's
+/// `stackElements(of:)`, with list content under a style modifier, there or
+/// as one of the elements (`Text("x"); Group { ... }.bold()`), spliced in as
+/// its styled elements, each at the element's path inside the list's.
+func webStackElements(of view: any View) -> [(path: ViewPath, view: any View)]? {
+    guard let elements = webStyledListElements(of: view) ?? stackElements(of: view) else { return nil }
+    guard elements.contains(where: { $0.view is any WebDistributableStyle }) else { return elements }
+    return elements.flatMap { element -> [(path: ViewPath, view: any View)] in
+        guard let styled = webStyledListElements(of: element.view) else { return [element] }
+        return styled.map { (element.path + $0.path, $0.view) }
+    }
+}
+
 /// Call a closure for each child of a view, avoiding intermediate array allocations.
 public func webRenderChildren<V: View>(_ view: V, _ body: (JSValue) -> Void) {
     if let multi = view as? WebMultiChildRenderable {
@@ -145,7 +226,7 @@ public func webRenderChildren<V: View>(_ view: V, _ body: (JSValue) -> Void) {
     // List content contributes its elements, and a modifier over it its
     // modified elements, each at the element's path (#5). A real stack is
     // one child, not its children (#311).
-    if let elements = stackElements(of: view) {
+    if let elements = webStackElements(of: view) {
         // Each child inside its path, so its identity survives an `if`
         // above it showing or hiding (#173).
         for child in elements {
@@ -187,7 +268,7 @@ public func flattenChildren<V: View>(_ view: V) -> [any View] {
 /// content, a modified list's included (#5), else the one view, a real
 /// stack included (#311).
 func webDescribeChildren<V: View>(_ content: V) -> [WebDescriptorNode] {
-    if let elements = stackElements(of: content) {
+    if let elements = webStackElements(of: content) {
         return elements.map { webDescribeAnyView($0.view) }
     }
     return [webDescribeView(content)]
