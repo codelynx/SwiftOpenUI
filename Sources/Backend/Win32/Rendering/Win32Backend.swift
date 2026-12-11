@@ -17,8 +17,10 @@ import Observation
 ///
 /// Idempotent: calling again just re-adds the same file, which is a no-op
 /// for a font already private-registered to this process.
+/// Also called the first time a symbol is created, so one rendered before
+/// `run()` (a test, an embedding host) gets its font, not a fallback.
 private var materialSymbolsFontRegistered = false
-private func win32RegisterBundledIconFont() {
+func win32RegisterBundledIconFont() {
     guard !materialSymbolsFontRegistered else { return }
     let url = MaterialSymbolsResources.roundedRegularFontURL
     let added = url.path.withCString(encodedAs: UTF16.self) { wstr -> Int32 in
