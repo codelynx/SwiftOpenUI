@@ -45,7 +45,7 @@ final class WebSymbolFontSizeTests: XCTestCase {
         let font = Font.system(size: 40)
         XCTAssertLessThan(symbolEm(font, .small), symbolEm(font, .medium))
         XCTAssertLessThan(symbolEm(font, .medium), symbolEm(font, .large))
-        XCTAssertEqual(symbolEm(font, .large), 40 * 20 / 14 * 1.2, accuracy: 0.001)
+        XCTAssertEqual(symbolEm(font, .large), 40 * 20 / 14 * 1.3, accuracy: 0.001)
     }
 
     /// Each wrapper sets the property itself, so the innermost .font()
@@ -59,7 +59,7 @@ final class WebSymbolFontSizeTests: XCTestCase {
     func testFilledStaysFilledWhenResized() {
         let css = webMaterialSymbolCSS(scale: .large, filled: true)
         XCTAssertTrue(css.contains("font-family: '\(MaterialSymbolsResources.roundedFilledFamilyName)';"))
-        XCTAssertEqual(em(css, fontSize: 40) ?? 0, 40 * 20 / 14 * 1.2, accuracy: 0.001)
+        XCTAssertEqual(em(css, fontSize: 40) ?? 0, 40 * 20 / 14 * 1.3, accuracy: 0.001)
     }
 
     /// The box is the em square, a block so a .font() wrapper's line height
