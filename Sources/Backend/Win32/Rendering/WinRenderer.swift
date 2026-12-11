@@ -1,3 +1,4 @@
+// Window placement: `SetWindowPos` / `DeferWindowPos` here are Win32TallScrollContent.swift's (#292), not WinSDK's; don't call WinSDK's or `MoveWindow` directly.
 import WinSDK
 import CWin32
 import CWin32Bridge
@@ -4845,9 +4846,20 @@ final class ScrollViewState {
     /// apart from actual ones (`Win32TallScrollContent.swift`). Once on, it
     /// stays on: the placement is right at any height.
     private(set) var isTall = false
+    /// Where the content's windows are in tall mode.
+    let tallTable = Win32TallTable()
 
     func updateTallMode() {
-        if !isTall, !isVirtual, contentHeight > win32MaxScrollContentHeight { isTall = true }
+        guard !isTall, !isVirtual, contentHeight > win32MaxScrollContentHeight else { return }
+        isTall = true
+        win32TallScrollViewCount += 1
+    }
+
+    /// Called when the ScrollView's window is destroyed.
+    func endTallMode() {
+        guard isTall else { return }
+        isTall = false
+        win32TallScrollViewCount -= 1
     }
 
     init(scrollsHorizontally: Bool, scrollsVertically: Bool = true) {
@@ -5230,9 +5242,11 @@ private let scrollViewWndProc: WNDPROC = { (hwnd, uMsg, wParam, lParam) in
     case UINT(WM_NCDESTROY):
         let userData = win32_GetWindowLongPtrW(hwnd!, GWLP_USERDATA)
         if userData != 0 {
-            Unmanaged<ScrollViewState>.fromOpaque(
+            let state = Unmanaged<ScrollViewState>.fromOpaque(
                 UnsafeMutableRawPointer(bitPattern: Int(userData))!
-            ).release()
+            )
+            state.takeUnretainedValue().endTallMode()
+            state.release()
         }
         return DefWindowProcW(hwnd, uMsg, wParam, lParam)
 
@@ -10275,7 +10289,7 @@ extension ScrollViewReader: WinRenderable {
                     // In tall content, by where layout put it: on screen it
                     // may be clamped or shifted (#292).
                     if let state = winScrollViewState(of: p), state.isTall, let content = state.child,
-                       let logical = win32LogicalOffsetY(of: target, in: content) {
+                       let logical = win32LogicalOffsetY(of: target, in: content, state: state) {
                         contentY = logical
                     }
 
