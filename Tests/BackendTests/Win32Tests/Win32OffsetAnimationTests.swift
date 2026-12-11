@@ -260,7 +260,8 @@ final class Win32OffsetAnimationTests: XCTestCase {
         XCTAssertEqual(state.targetScale, 1.5, accuracy: 0.001)
         var s = RECT(), d = RECT()
         GetWindowRect(slot, &s)
-        GetWindowRect(try XCTUnwrap(layer.content), &d)
+        // What draws: the see-through halo with layered child windows.
+        GetWindowRect(try layer.halo.map(\.hwnd) ?? XCTUnwrap(layer.content), &d)
         XCTAssertGreaterThan(d.right - d.left, (s.right - s.left) * 7 / 5, "room for the scaled width")
     }
 
@@ -290,7 +291,7 @@ final class Win32OffsetAnimationTests: XCTestCase {
         let layer = try XCTUnwrap(win32LiftedLayer(placeholder: placeholder))
         var slot = RECT(), drawn = RECT()
         GetWindowRect(placeholder, &slot)
-        GetWindowRect(layer.lifted, &drawn)
+        GetWindowRect(layer.halo?.hwnd ?? layer.lifted, &drawn)
         let diagonal = Double((slot.right - slot.left) * (slot.right - slot.left)
                               + (slot.bottom - slot.top) * (slot.bottom - slot.top)).squareRoot()
         XCTAssertGreaterThanOrEqual(Double(drawn.right - drawn.left), diagonal - 2)

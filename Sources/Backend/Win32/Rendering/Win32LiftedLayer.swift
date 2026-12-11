@@ -460,6 +460,8 @@ final class Win32LiftHalo {
     /// `width` × `height` pixels with `reach` pixels around it.
     let render: (_ width: Int, _ height: Int, _ reach: Int) -> [UInt32]
     fileprivate var drawnSize = SIZE(cx: 0, cy: 0)
+    /// The pixels last pushed, and their width (for tests).
+    fileprivate(set) var lastPushed: (pixels: [UInt32], width: Int) = ([], 0)
 
     fileprivate init(hwnd: HWND, reach: Double, render: @escaping (Int, Int, Int) -> [UInt32]) {
         self.hwnd = hwnd
@@ -513,6 +515,7 @@ nonisolated(unsafe) var win32HaloPushCount = 0
 func win32PushHalo(_ halo: Win32LiftHalo, pixels: [UInt32], width: Int, height: Int) {
     guard IsWindow(halo.hwnd), width > 0, height > 0, pixels.count == width * height else { return }
     win32HaloPushCount += 1
+    halo.lastPushed = (pixels, width)
     var pixels = pixels
     let full = SIZE(cx: LONG(width), cy: LONG(height))
     let screen = GetDC(nil)
