@@ -588,6 +588,10 @@ private let focusTrackingProc: SUBCLASSPROC = { (hwnd, uMsg, wParam, lParam, uId
     }
 }
 
+/// The Divider line's opacity over its background: black at 10%, macOS's
+/// light separator color.
+let win32DividerAlpha: Float = 0.1
+
 extension Divider: WinRenderable {
     public func winCreateWidget(in context: RenderContext) -> HWND? {
         registerD2DViewClassIfNeeded(hInstance: context.hInstance)
@@ -604,10 +608,12 @@ extension Divider: WinRenderable {
 
         SetPropW(hwnd, dividerPropName, HANDLE(bitPattern: 1))
 
-        let state = D2DViewState(hwnd: hwnd, r: 60.0/255, g: 60.0/255, b: 64.0/255)
+        let state = D2DViewState(hwnd: hwnd, r: 0, g: 0, b: 0)
         state.drawCallback = { rt, brush, w, h in
-            // Draw a subtle 1px separator centered in the area.
-            d2d1_SolidColorBrush_SetColor(brush, 60.0/255, 60.0/255, 64.0/255, 1)
+            // A 1px separator centered in the area, in the light separator
+            // color (black at 10%, as macOS draws it), over the inherited
+            // background. It was a dark-theme gray, near-black on white.
+            d2d1_SolidColorBrush_SetColor(brush, 0, 0, 0, win32DividerAlpha)
             if w >= h {
                 let lineY = h / 2
                 d2d1_RenderTarget_FillRectangle(rt, brush, 0, lineY, w, 1)
@@ -4328,6 +4334,10 @@ extension Slider: WinRenderable {
         guard let hwnd = hwnd else { return nil }
         win32KeyControl(hwnd, Self.self)  // #291
         markHostedNodeKind(hwnd, .slider)
+        // As in SwiftUI, a slider takes the width it's offered (in an
+        // HStack, the room its fixed-size siblings leave); 200 is its width
+        // where nothing offers one.
+        markExpandWidth(hwnd)
 
         let state = D2DSliderState(hwnd: hwnd, binding: value, range: range, step: step)
         let ptr = Unmanaged.passRetained(state).toOpaque()
@@ -5652,9 +5662,33 @@ extension Stepper: WinRenderable {
 
         let totalW = buttonsX + 2 * buttonW + px(2, for: context.parent)
         SetWindowPos(container, nil, 0, 0, totalW, rowH, UINT(SWP_NOZORDER | SWP_NOMOVE))
+        // Its label is a static control, which paints the dialog gray unless
+        // its parent answers WM_CTLCOLORSTATIC; this container's class
+        // doesn't, so it takes the background around it like a stack's.
+        SetWindowSubclass(container, inheritedBackgroundProc, 0, 0)
 
         win32KeyControl(container, Self.self)  // #291
         return container
+    }
+}
+
+/// A plain container that shows the background around it: erases with
+/// it, and passes its static and button children's color requests up, so
+/// a BackgroundView ancestor's brush (or the window's) paints them.
+private let inheritedBackgroundProc: SUBCLASSPROC = { (hwnd, uMsg, wParam, lParam, _, _) in
+    switch uMsg {
+    case UINT(WM_ERASEBKGND):
+        return eraseWithInheritedBackground(hwnd: hwnd!, wParam: wParam)
+    case UINT(WM_CTLCOLORSTATIC), UINT(WM_CTLCOLORBTN):
+        if let parent = GetParent(hwnd!) {
+            return SendMessageW(parent, uMsg, wParam, lParam)
+        }
+        return DefSubclassProc(hwnd, uMsg, wParam, lParam)
+    case UINT(WM_NCDESTROY):
+        RemoveWindowSubclass(hwnd, inheritedBackgroundProc, 0)
+        return DefSubclassProc(hwnd, uMsg, wParam, lParam)
+    default:
+        return DefSubclassProc(hwnd, uMsg, wParam, lParam)
     }
 }
 
