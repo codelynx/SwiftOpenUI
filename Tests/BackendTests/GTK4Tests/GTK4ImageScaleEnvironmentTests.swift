@@ -79,15 +79,17 @@ private func spin() {
     for _ in 0..<50 { _ = g_main_context_iteration(nil, 0) }
 }
 
-/// The size requested by each symbol (a GtkLabel sized to its scale's point
-/// size), in tree order.
+/// The width of each symbol (an em square holding the glyph's label, its
+/// em its scale's point size at body size), in tree order.
 private func symbolSizes(in root: Widget) -> [Int] {
     var sizes: [Int] = []
     func walk(_ widget: Widget) {
-        if gtk_swift_is_label(widget) != 0 {
-            var width: gint = -1, height: gint = -1
-            gtk_widget_get_size_request(widget, &width, &height)
-            if width > 0 { sizes.append(Int(width)) }
+        if gtk_swift_is_label(widget) != 0,
+           String(cString: gtk_label_get_label(OpaquePointer(widget))).hasPrefix("<span font_family="),
+           let box = gtk_widget_get_parent(widget) {
+            var width: gint = 0
+            gtk_widget_measure(box, GTK_ORIENTATION_HORIZONTAL, -1, nil, &width, nil, nil)
+            sizes.append(Int(width))
         }
         var child = gtk_widget_get_first_child(widget)
         while let c = child {

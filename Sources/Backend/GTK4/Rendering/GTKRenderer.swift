@@ -5006,10 +5006,12 @@ private func gtkRenderMaterialSymbolLabel(
 ) -> UnsafeMutablePointer<GtkWidget> {
     let label = gtk_label_new(nil)!
     gtk_swift_label_set_markup(label, gtkMaterialSymbolMarkup(name, filled: filled))
-    setWidgetDouble(label, key: gtkSymbolScaleRatioKey,
+    // The symbol is an em square (`gtkSymbolBox`) holding the label.
+    let box = gtkSymbolBox(holding: label)
+    setWidgetDouble(box, key: gtkSymbolScaleRatioKey,
                     value: Double(scale.pointSize) / Double(ImageScale.medium.pointSize))
-    gtkSizeSymbol(label, fontSize: gtkBodyFontSize)
-    return label
+    gtkSizeSymbol(box, fontSize: gtkBodyFontSize)
+    return box
 }
 
 /// The Pango markup for a Material Symbols glyph: its name, in the filled
@@ -5036,15 +5038,69 @@ private let gtkSymbolFontSizedKey = "swiftopenui-symbol-font-sized"
 /// size at body size), as on Win32 (`win32SymbolEmPerFontSize`).
 let gtkSymbolEmPerFontSize = Double(ImageScale.medium.pointSize) / gtkBodyFontSize
 
-/// Size a symbol label for text of `fontSize` px: its em is that size ×
-/// `gtkSymbolEmPerFontSize` × its image-scale ratio, and its box at least
-/// the em, so the glyph isn't clipped.
-private func gtkSizeSymbol(_ label: UnsafeMutablePointer<GtkWidget>, fontSize: Double) {
-    let ratio = getWidgetDouble(label, key: gtkSymbolScaleRatioKey) ?? 1
+/// Size a symbol for text of `fontSize` px: its em is that size ×
+/// `gtkSymbolEmPerFontSize` × its image-scale ratio. `symbol` is the
+/// symbol's box (`gtkSymbolBox`), which is that em square.
+private func gtkSizeSymbol(_ symbol: UnsafeMutablePointer<GtkWidget>, fontSize: Double) {
+    let ratio = getWidgetDouble(symbol, key: gtkSymbolScaleRatioKey) ?? 1
     let em = fontSize * gtkSymbolEmPerFontSize * ratio
-    gtk_swift_label_set_absolute_size(label, em)
-    let px = gint(em.rounded(.up))
-    gtk_widget_set_size_request(label, px, px)
+    setWidgetDouble(symbol, key: gtkSymbolEmKey, value: em)
+    if let label = gtk_widget_get_first_child(symbol) {
+        gtk_swift_label_set_absolute_size(label, em)
+    }
+    gtk_widget_queue_resize(symbol)
+}
+
+/// A symbol's em in px, on its box.
+private let gtkSymbolEmKey = "swiftopenui-symbol-em"
+
+/// The box of a symbol: one em square (rounded up to whole px), as on Web
+/// (#426), not the label's text line, which is about 1.2 em tall. The
+/// label sits at its natural size with its glyph's ink centred in the box;
+/// a glyph larger than the box isn't clipped.
+private func gtkSymbolBox(holding label: UnsafeMutablePointer<GtkWidget>) -> UnsafeMutablePointer<GtkWidget> {
+    let box = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0)!
+    gtk_box_append(boxPointer(box), label)
+    let manager = gtk_swift_custom_layout_new(
+        symbolBoxRequestModeCallback, symbolBoxMeasureCallback, symbolBoxAllocateCallback)!
+    gtk_swift_widget_set_layout_manager(box, manager)
+    return box
+}
+
+private let symbolBoxRequestModeCallback: @convention(c) (
+    UnsafeMutablePointer<GtkWidget>?
+) -> GtkSizeRequestMode = { _ in GTK_SIZE_REQUEST_CONSTANT_SIZE }
+
+private let symbolBoxMeasureCallback: @convention(c) (
+    UnsafeMutablePointer<GtkWidget>?, GtkOrientation, gint,
+    UnsafeMutablePointer<gint>?, UnsafeMutablePointer<gint>?,
+    UnsafeMutablePointer<gint>?, UnsafeMutablePointer<gint>?
+) -> Void = { widget, _, _, minOut, natOut, minBase, natBase in
+    minBase?.pointee = -1
+    natBase?.pointee = -1
+    guard let box = widget else { return }
+    let size = gint((getWidgetDouble(box, key: gtkSymbolEmKey) ?? 0).rounded(.up))
+    minOut?.pointee = size
+    natOut?.pointee = size
+}
+
+private let symbolBoxAllocateCallback: @convention(c) (
+    UnsafeMutablePointer<GtkWidget>?, gint, gint, gint
+) -> Void = { widget, width, height, _ in
+    guard let box = widget, let label = gtk_widget_get_first_child(box) else { return }
+    var w: gint = 0, h: gint = 0
+    gtk_widget_measure(label, GTK_ORIENTATION_HORIZONTAL, -1, nil, &w, nil, nil)
+    gtk_widget_measure(label, GTK_ORIENTATION_VERTICAL, -1, nil, &h, nil, nil)
+    // At its natural size the label draws its layout at its origin, so the
+    // ink's centre in the label is the layout's ink centre.
+    var ink = PangoRectangle()
+    pango_layout_get_extents(gtk_label_get_layout(OpaquePointer(label)), &ink, nil)
+    let scale = Double(PANGO_SCALE)
+    let inkCenterX = (Double(ink.x) + Double(ink.width) / 2) / scale
+    let inkCenterY = (Double(ink.y) + Double(ink.height) / 2) / scale
+    let x = ink.width > 0 ? (Double(width) / 2 - inkCenterX).rounded() : Double(width - w) / 2
+    let y = ink.height > 0 ? (Double(height) / 2 - inkCenterY).rounded() : Double(height - h) / 2
+    gtk_swift_allocate_child(label, gint(x), gint(y), w, h, -1)
 }
 
 /// Size the symbols in `widget`'s subtree for a `.font()` of `fontSize`
