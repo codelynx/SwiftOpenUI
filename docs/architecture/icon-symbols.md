@@ -294,9 +294,8 @@ Shipped 2026-12-11, after the three-way layout comparison showed
   glyph as its outlined counterpart and is drawn in the filled family.
 - Backends: Win32 (#419), GTK4 (#420) and Web (#421) register both
   fonts and draw a mapped `.fill` name filled; an unmapped name's
-  placeholder stays outlined. On Win32 and Web a symbol resized by
-  `.font()` stays filled; GTK4 symbols don't follow `.font()` yet
-  (#422). Android when its backend is next worked on.
+  placeholder stays outlined. A symbol resized by `.font()` stays
+  filled on all three (GTK4 sizing: #424, fixing #422). Android when its backend is next worked on.
 - `Image(material:)` names stay outlined; there's no fill option on that
   API yet.
 
