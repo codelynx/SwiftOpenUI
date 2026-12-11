@@ -205,6 +205,9 @@ Evidence: `docs/evidence/win32-default-text-font/`. Not yet checked at 125% or 1
 
 | Fix | Commit | Impact |
 |-----|--------|--------|
+| `.shadow()` offsets default to 0 (core), as in SwiftUI | `6eca68f` | ParityModifiers `.shadow()` row: the Card's gray shadow is even on all four sides, as on macOS (before: 2 pt lower, dark only below, on Win32 and Web). Found in the Mac three-way comparison |
+| Scaled and rotated Direct2D views overflow see-through (halo window) | `f5637d6` | ParityModifiers `.scaleEffect()` row: "1.5x" no longer paints a white box over the top border of "Button 1.3x" below it; the rotated labels and green bar blend over their neighbors. Found in the Mac three-way comparison |
+| Direct2D controls (Pickers, Slider, Canvas, shapes) draw in native-effect snapshots; no paint loop in hidden windows | `44caaab` | A segmented Picker or Slider under `.scaleEffect`, `.rotationEffect` or `.blur` is drawn instead of blank; covered by `Win32NativeEffectTests` |
 | `.scaleEffect` / `.rotationEffect` on native controls, drawn from live snapshots | `b771090` | ParityModifiers `.scaleEffect()` and `.rotationEffect()` rows, new native controls: "Button 1.3x", "Toggle 0.8x", "Button 10°" and a TextField at −8° draw scaled and turned; clicking the turned field and typing updates it (before: native controls ignored both) |
 | `.blur` on native controls, drawn from live snapshots | `515f4bb` | ParityModifiers `.blur()` row, new native controls: "Blurred field" (TextField) and "Blurred toggle" draw blurred and stay usable; clicking the field and typing updates the blurred text (before: native controls ignored `.blur`) |
 | Blur spreads draw in a see-through halo window | `47dc75c` | ParityModifiers `.blur()` row, screen grab: same blur, its spread now blended over what is beside it instead of over a copy of the background |

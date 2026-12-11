@@ -282,6 +282,9 @@ as `D2DEffectValues`.
   Under the layered window, inside a hidden window (an unshown window or
   a hidden tab), that brought `WM_PAINT` back without end. They now use
   `BeginPaint`/`EndPaint`, and a test guards it.
+- A `.scaleEffect` or `.rotationEffect` over Direct2D content (a Text or
+  a shape) draws into a see-through halo too, as a blur does, so its
+  overflow no longer covers the views beside it with the background.
 
 **Verified in ParityModifiers:**
 - a Button at 1.3×, a Toggle at 0.8×, a Button at 10° and a TextField
