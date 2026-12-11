@@ -37,22 +37,22 @@ final class GTK4FilledSymbolTests: XCTestCase {
     }
 
     /// `.font()` is CSS on the label; the markup's family wins, so the
-    /// symbol stays filled. A scale change keeps it filled too.
+    /// symbol stays filled. A scale change keeps it filled too. (Sizes:
+    /// GTK4SymbolFontSizeTests.)
     func testFontAndScaleKeepAFilledSymbolFilled() throws {
         let sized = try symbolMarkup(Image(systemName: "star.fill").font(.system(size: 40)))
         XCTAssertEqual(family(in: sized), filled, sized)
         for scale in [ImageScale.small, .medium, .large] {
             let markup = try symbolMarkup(Image(systemName: "star.fill").imageScale(scale))
             XCTAssertEqual(family(in: markup), filled, markup)
-            XCTAssertTrue(markup.contains("font_size=\"\(scale.pointSize * 1000)\""), markup)
         }
     }
 
     func testMarkupHelper() {
-        XCTAssertEqual(gtkMaterialSymbolMarkup("star", scale: .medium, filled: true),
-                       "<span font_family=\"\(filled)\" font_size=\"20000\">star</span>")
-        XCTAssertEqual(gtkMaterialSymbolMarkup("star", scale: .small, filled: false),
-                       "<span font_family=\"\(outlined)\" font_size=\"14000\">star</span>")
+        XCTAssertEqual(gtkMaterialSymbolMarkup("star", filled: true),
+                       "<span font_family=\"\(filled)\">star</span>")
+        XCTAssertEqual(gtkMaterialSymbolMarkup("star", filled: false),
+                       "<span font_family=\"\(outlined)\">star</span>")
     }
 
     // MARK: FontConfig and drawing
@@ -68,8 +68,8 @@ final class GTK4FilledSymbolTests: XCTestCase {
     /// box, and is solid at its center, where the outline is empty: the
     /// fill really is on.
     func testFilledGlyphHasMoreInk() throws {
-        let outline = draw(gtkMaterialSymbolMarkup("star", scale: .large, filled: false), png: "star-outlined")
-        let solid = draw(gtkMaterialSymbolMarkup("star", scale: .large, filled: true), png: "star-filled")
+        let outline = draw(sized(gtkMaterialSymbolMarkup("star", filled: false)), png: "star-outlined")
+        let solid = draw(sized(gtkMaterialSymbolMarkup("star", filled: true)), png: "star-filled")
         XCTAssertGreaterThan(outline.total, 0, "the outlined star didn't draw")
         XCTAssertGreaterThan(solid.total, outline.total * 6 / 5,
                              "filled \(solid.total) vs outlined \(outline.total)")
@@ -101,6 +101,11 @@ private func symbolMarkup<V: View>(_ view: V) throws -> String {
     }
     let label = try XCTUnwrap(find(root))
     return String(cString: gtk_label_get_label(OpaquePointer(label)))
+}
+
+/// `markup` at 18 pt (24 px at 96 dpi, a large symbol's em).
+private func sized(_ markup: String) -> String {
+    "<span font_size=\"18pt\">\(markup)</span>"
 }
 
 /// The `font_family` a span names.

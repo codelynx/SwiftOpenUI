@@ -1016,6 +1016,18 @@ gtk_swift_label_set_strikethrough(GtkWidget *label, gboolean strikethrough) {
     pango_attr_list_unref(newAttrs);
 }
 
+/// Set a label's text size in device units (px), over the size its CSS
+/// gives it. Keeps the label's other attributes.
+static inline void
+gtk_swift_label_set_absolute_size(GtkWidget *label, double px) {
+    PangoAttrList *attrs = gtk_label_get_attributes(GTK_LABEL(label));
+    PangoAttrList *newAttrs = attrs ? pango_attr_list_copy(attrs) : pango_attr_list_new();
+    pango_attr_list_change(newAttrs,
+        pango_attr_size_new_absolute((int)(px * PANGO_SCALE + 0.5)));
+    gtk_label_set_attributes(GTK_LABEL(label), newAttrs);
+    pango_attr_list_unref(newAttrs);
+}
+
 // --- GtkAlertDialog shims (GTK 4.10+) ---
 
 static inline gpointer
