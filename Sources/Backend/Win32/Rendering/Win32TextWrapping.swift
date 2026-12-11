@@ -138,7 +138,7 @@ private func stackHeightForWidth(_ info: StackLayoutInfo, _ width: Int32) -> Int
         for i in info.children.indices {
             total += spacers[i] ? spacerMinLength(info.children[i]) : lengths[i]
         }
-        return total + stackGaps(isSpacer: spacers, spacing: info.spacing).reduce(0, +)
+        return total + stackGaps(info, isSpacer: spacers).reduce(0, +)
     case .horizontal:
         let (_, widths) = stackMainAxisLayout(info: info, available: width, axis: .horizontal)
         var tallest: Int32 = 0
@@ -393,7 +393,7 @@ func win32MinWidth(_ hwnd: HWND, natural: Win32NaturalPair) -> Int32 {
             sum += w
         }
         guard info.direction == .horizontal else { return min(widest, natural.width) }
-        return min(sum + stackGaps(isSpacer: spacers, spacing: info.spacing).reduce(0, +), natural.width)
+        return min(sum + stackGaps(info, isSpacer: spacers).reduce(0, +), natural.width)
     }
     if GetWindowSubclass(hwnd, zStackLayoutProc, 1, &ref), ref != 0 {
         let info = Unmanaged<ZStackLayoutInfo>

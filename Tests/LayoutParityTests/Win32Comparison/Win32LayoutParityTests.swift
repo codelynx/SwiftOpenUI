@@ -134,19 +134,23 @@ final class Win32LayoutParityTests: XCTestCase {
     ///   Requires implementing SwiftUI's priority-based flex distribution
     ///   algorithm. Not a simple layout bug.
     static let knownStructuralResiduals: Set<String> = [
-        // Text height cascade (a Win32 line is 19 px, SF's 16 pt). Text
-        // was padded twice until it was sized to its GDI extent, which
-        // fixed vstack-spacing-20, vstack-nested, zero-spacing-vstack,
-        // complex-nested, the two scrollview-vertical scenarios and
-        // mixed-fixed-flexible-hstack.
-        "vstack-default",
-        "vstack-leading",
-        "vstack-trailing",
-        "frame-maxwidth-infinity-with-minheight",
-        "nested-alignment-override",
-        // Cross-axis cascade
+        // A Win32 line is 19 px, SF's 16 pt: different fonts, expected.
+        // (Text-pair scenarios match since a VStack's default gap between
+        // texts is 0, as in SwiftUI: `defaultStackSpacing`.)
         "sidebar-detail-split",
         "toolbar-content-layout",
+        // Default spacing between kinds of views: every gap matches macOS
+        // (0 between text-like neighbors in a VStack, 8 otherwise). What
+        // differs is the 19 px line height (above)...
+        "spacing-text-color",
+        "spacing-text-background-text",
+        // ...native Button and Toggle, which macOS records as several
+        // layers and Win32 as one control of its own size...
+        "spacing-text-button",
+        "spacing-text-toggle",
+        "spacing-hstack-text-button",
+        // ...and a symbol's size: Win32 draws it in a 24 px box, macOS 14.5.
+        "spacing-text-image",
     ]
 
     func testCompareAllScenariosAgainstReference() throws {

@@ -108,6 +108,19 @@ let allLayoutScenarios: [(name: String, view: AnyView)] = [
     ("scrollview-vertical-hstack-sibling", AnyView(scenario_scrollViewVerticalHStackSibling)),
     ("scrollview-both-axes-hstack-sibling", AnyView(scenario_scrollViewBothAxesHStackSibling)),
     ("scrollview-vertical-fixed-frame", AnyView(scenario_scrollViewVerticalFixedFrame)),
+    // === Default stack spacing between kinds of views (no spacing: argument) ===
+    ("spacing-text-title-text", AnyView(scenario_spacingTextTitleText)),
+    ("spacing-text-headline-caption", AnyView(scenario_spacingTextHeadlineCaption)),
+    ("spacing-text-button", AnyView(scenario_spacingTextButton)),
+    ("spacing-text-color", AnyView(scenario_spacingTextColor)),
+    ("spacing-color-color", AnyView(scenario_spacingColorColor)),
+    ("spacing-text-padded-text", AnyView(scenario_spacingTextPaddedText)),
+    ("spacing-text-background-text", AnyView(scenario_spacingTextBackgroundText)),
+    ("spacing-text-toggle", AnyView(scenario_spacingTextToggle)),
+    ("spacing-text-image", AnyView(scenario_spacingTextImage)),
+    ("spacing-nested-vstacks", AnyView(scenario_spacingNestedVStacks)),
+    ("spacing-hstack-text-button", AnyView(scenario_spacingHStackTextButton)),
+    ("spacing-hstack-text-color", AnyView(scenario_spacingHStackTextColor)),
 ]
 
 // MARK: - Basic Views
@@ -725,4 +738,99 @@ var scenario_scrollViewVerticalFixedFrame: some View {
     }
     .background(Color.yellow)
     .frame(width: 120, height: 60)
+}
+
+// MARK: - Default stack spacing between kinds of views
+//
+// SwiftUI picks the default gap per pair of neighbors; these record the
+// gaps for pairs other than Text/Text (vstack-default: 0, hstack-default: 8).
+
+var scenario_spacingTextTitleText: some View {
+    VStack {
+        Text("Title").font(.title)
+        Text("Body")
+    }
+}
+
+var scenario_spacingTextHeadlineCaption: some View {
+    VStack {
+        Text("Head").font(.headline)
+        Text("Cap").font(.caption)
+    }
+}
+
+var scenario_spacingTextButton: some View {
+    VStack {
+        Text("Label")
+        Button("Tap") {}
+    }
+}
+
+var scenario_spacingTextColor: some View {
+    VStack {
+        Text("Label")
+        Color.blue.frame(width: 40, height: 20)
+    }
+}
+
+var scenario_spacingColorColor: some View {
+    VStack {
+        Color.red.frame(width: 40, height: 20)
+        Color.blue.frame(width: 40, height: 20)
+    }
+}
+
+var scenario_spacingTextPaddedText: some View {
+    VStack {
+        Text("A")
+        Text("B").padding(4)
+    }
+}
+
+var scenario_spacingTextBackgroundText: some View {
+    VStack {
+        Text("A")
+        Text("B").background(Color.yellow)
+    }
+}
+
+var scenario_spacingTextToggle: some View {
+    VStack {
+        Text("Label")
+        Toggle("On", isOn: .constant(true))
+    }
+}
+
+var scenario_spacingTextImage: some View {
+    VStack {
+        Text("Label")
+        Image(systemName: "star.fill")
+    }
+}
+
+var scenario_spacingNestedVStacks: some View {
+    VStack {
+        VStack {
+            Text("A")
+            Text("B")
+        }
+        VStack {
+            Text("C")
+            Text("D")
+        }
+    }
+}
+
+var scenario_spacingHStackTextButton: some View {
+    HStack {
+        Text("Label")
+        Button("Tap") {}
+    }
+}
+
+var scenario_spacingHStackTextColor: some View {
+    HStack {
+        Text("Label")
+        Color.blue.frame(width: 40, height: 20)
+    }
 }

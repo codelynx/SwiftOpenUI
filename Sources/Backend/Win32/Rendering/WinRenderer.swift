@@ -2375,6 +2375,7 @@ extension VStack: WinRenderable {
             flexibleIndices: flexibleIndices,
             crossAlignment: crossAlign
         )
+        info.usesDefaultSpacing = self.spacing < 0
         let infoPtr = Unmanaged.passRetained(info).toOpaque()
         win32_SetWindowLongPtrW(container, GWLP_USERDATA, LONG_PTR(Int(bitPattern: infoPtr)))
         SetWindowSubclass(container, stackLayoutProc, 1, DWORD_PTR(UInt(bitPattern: infoPtr)))
@@ -2397,7 +2398,8 @@ extension VStack: WinRenderable {
 
         if flexibleIndices.isEmpty && !hasExpandingChild {
             let childSizes = info.naturalSizes.map { ViewSize(width: Double($0.width), height: Double($0.height)) }
-            let result = computeVStackLayout(childSizes: childSizes, spacing: Double(spacing), alignment: alignment)
+            let gaps = stackGaps(info, isSpacer: childHwnds.map { _ in false }).map(Double.init)
+            let result = computeVStackLayout(childSizes: childSizes, gaps: gaps, alignment: alignment)
             SetWindowPos(container, nil, 0, 0,
                          Int32(result.containerSize.width), Int32(result.containerSize.height),
                          UINT(SWP_NOZORDER | SWP_NOMOVE))
@@ -5299,10 +5301,15 @@ extension Image: WinRenderable {
             // Symbol, render via the bundled Material Symbols Rounded font
             // so cross-platform code using `Image(systemName:)` sees real
             // icons on Windows. Otherwise fall back to stock icons / text.
+            // A symbol spaces like text in a stack, as in SwiftUI.
+            let hwnd: HWND?
             if let materialName = SFSymbolCompatibility.materialName(for: name) {
-                return winCreateMaterialSymbol(name: materialName, scale: scale, in: context)
+                hwnd = winCreateMaterialSymbol(name: materialName, scale: scale, in: context)
+            } else {
+                hwnd = winCreateSystemIcon(name: name, in: context)
             }
-            return winCreateSystemIcon(name: name, in: context)
+            if let hwnd { win32MarkTextSpacingEdge(hwnd) }
+            return hwnd
         case .filePath(let path):
             return winCreateFileImage(path: path, in: context)
         case .materialSymbol(let name):
