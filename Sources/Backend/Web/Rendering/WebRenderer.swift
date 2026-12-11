@@ -142,12 +142,13 @@ public func webRenderChildren<V: View>(_ view: V, _ body: (JSValue) -> Void) {
         multi.webForEachChild(body)
         return
     }
-    // A modifier over list content contributes its modified elements, each
-    // at the element's path (#5).
-    if view is MultiChildView || isDistributedList(view) {
+    // List content contributes its elements, and a modifier over it its
+    // modified elements, each at the element's path (#5). A real stack is
+    // one child, not its children (#311).
+    if let elements = stackElements(of: view) {
         // Each child inside its path, so its identity survives an `if`
         // above it showing or hiding (#173).
-        for child in identifiedChildren(of: view) {
+        for child in elements {
             body(withViewPath(child.path) { webRenderAnyView(child.view) })
         }
         return
@@ -183,12 +184,10 @@ public func flattenChildren<V: View>(_ view: V) -> [any View] {
 }
 
 /// The descriptors of a container's children: each element of list
-/// content, a modified list's included (#5), else the one view.
+/// content, a modified list's included (#5), else the one view, a real
+/// stack included (#311).
 func webDescribeChildren<V: View>(_ content: V) -> [WebDescriptorNode] {
-    if let multi = content as? MultiChildView {
-        return multi.children.map(webDescribeAnyView)
-    }
-    if isDistributedList(content), let elements = listElements(of: content) {
+    if let elements = stackElements(of: content) {
         return elements.map { webDescribeAnyView($0.view) }
     }
     return [webDescribeView(content)]
