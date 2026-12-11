@@ -143,7 +143,7 @@ public func androidRenderView<V: View>(_ view: V) -> RenderNode {
     if view is AndroidMultiChildRenderable || view is MultiChildView {
         let node = RenderNode(type: "group")
         node.id = nodeId
-        node.children = androidRenderChildren(view)
+        node.children = androidRenderOwnChildren(view)
         return node
     }
 
@@ -175,20 +175,33 @@ private func androidAdoptState<V: View>(_ view: V) {
     }
 }
 
-/// Render children from a view, each at its path (so its identity survives
-/// an `if` above it showing or hiding, #173).
+/// Render a container's content as its children, each at its path (so its
+/// identity survives an `if` above it showing or hiding, #173). List
+/// content contributes its elements, a modifier over it its modified
+/// elements (#5), a loose GridRow its cells (#261). A real stack is one
+/// child, laid out by itself (#311, #399).
 public func androidRenderChildren<V: View>(_ view: V) -> [RenderNode] {
     if let multi = view as? AndroidMultiChildRenderable {
         return multi.androidRenderChildren()
     }
-    // A modifier over list content contributes its modified elements, each
-    // at the element's path (#5).
-    if view is MultiChildView || isDistributedList(view) {
-        return identifiedChildren(of: view).map { child in
+    if let elements = stackElements(of: view) {
+        return elements.map { child in
             withViewPath(child.path) { androidRenderAnyView(child.view) }
         }
     }
     return [androidRenderView(view)]
+}
+
+/// The children of a multi-child view rendered on its own as a group node
+/// (a bare builder block, `ForEach`, a `Form` without a renderer): its own
+/// children, each at its path.
+private func androidRenderOwnChildren<V: View>(_ view: V) -> [RenderNode] {
+    if let multi = view as? AndroidMultiChildRenderable {
+        return multi.androidRenderChildren()
+    }
+    return identifiedChildren(of: view).map { child in
+        withViewPath(child.path) { androidRenderAnyView(child.view) }
+    }
 }
 
 /// Render an existential (any View).
