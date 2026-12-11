@@ -14,6 +14,15 @@ final class GTK4SymbolFontSizeTests: XCTestCase {
     override class func setUp() {
         super.setUp()
         _ = gtk_init_check()
+        // As in a full run, where earlier tests draw text first: Pango's
+        // font map exists before the symbol fonts are registered.
+        if gtk_is_initialized() != 0 {
+            let label = gtk_label_new("text")!
+            g_object_ref_sink(gpointer(label))
+            var ink = PangoRectangle()
+            pango_layout_get_pixel_extents(gtk_label_get_layout(OpaquePointer(label)), &ink, nil)
+            g_object_unref(gpointer(label))
+        }
         gtkRegisterBundledIconFonts()
     }
 
@@ -30,6 +39,10 @@ final class GTK4SymbolFontSizeTests: XCTestCase {
         let plain = try measureSymbol(Image(systemName: "star.fill"))
         let big = try measureSymbol(Image(systemName: "star.fill").font(.system(size: 40)))
         XCTAssertEqual(big.em, 40 * 20 / 14, accuracy: 0.01)
+        // One glyph about an em wide: the name's ligature fired, rather
+        // than the letters "star" being drawn as text.
+        XCTAssertEqual(big.glyphs, 1, "the symbol drew as text")
+        XCTAssertLessThan(Double(big.ink.width), big.em * 1.2, "the symbol drew as text")
         // The ink grows with the em (40 / 14 of the plain one).
         XCTAssertEqual(Double(big.ink.height) / Double(plain.ink.height), 40.0 / 14, accuracy: 0.25)
         XCTAssertGreaterThan(big.ink.width, plain.ink.width * 2)
@@ -69,6 +82,18 @@ final class GTK4SymbolFontSizeTests: XCTestCase {
         XCTAssertEqual(inner.em, 12 * 20 / 14, accuracy: 0.01)
     }
 
+    /// Fonts registered after Pango's font map exists still reach new
+    /// labels: here the map draws a label before registering again (in a
+    /// filtered run, before the first registration).
+    func testRegistrationReachesAnExistingFontMap() throws {
+        _ = try measureSymbol(Text("before"))
+        gtkRegisterBundledIconFonts()
+        for view in [AnyView(Image(systemName: "star")), AnyView(Image(systemName: "star.fill").font(.system(size: 40)))] {
+            let symbol = try measureSymbol(view)
+            XCTAssertEqual(symbol.glyphs, 1, "the symbol drew as text")
+        }
+    }
+
     func testAResizedSymbolKeepsItsFamily() throws {
         let filled = try measureSymbol(Image(systemName: "star.fill").font(.system(size: 40)))
         XCTAssertEqual(filled.family, MaterialSymbolsResources.roundedFilledFamilyName)
@@ -92,6 +117,8 @@ private struct SymbolMeasure {
     /// The label's natural size.
     var box: (width: Int, height: Int)
     var family: String?
+    /// Glyphs the layout shapes: 1 when the name's ligature fires.
+    var glyphs: Int
 }
 
 /// Render `view` in a window (so its CSS applies) and measure its symbol.
@@ -120,8 +147,14 @@ private func measureSymbol<V: View>(_ view: V) throws -> SymbolMeasure {
     gtk_widget_measure(label, GTK_ORIENTATION_HORIZONTAL, -1, nil, &natW, nil, nil)
     gtk_widget_measure(label, GTK_ORIENTATION_VERTICAL, -1, nil, &natH, nil, nil)
     let markup = String(cString: gtk_label_get_label(OpaquePointer(label)))
+    var glyphs = 0
+    var run = pango_layout_get_line_readonly(layout, 0)?.pointee.runs
+    while let r = run {
+        glyphs += Int(r.pointee.data.assumingMemoryBound(to: PangoGlyphItem.self).pointee.glyphs.pointee.num_glyphs)
+        run = r.pointee.next
+    }
     return SymbolMeasure(em: layoutEm(layout), ink: ink,
-                         box: (Int(natW), Int(natH)), family: family(in: markup))
+                         box: (Int(natW), Int(natH)), family: family(in: markup), glyphs: glyphs)
 }
 
 /// The pixel size the layout's text is set at: the context font's, unless

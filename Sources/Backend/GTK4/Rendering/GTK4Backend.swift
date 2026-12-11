@@ -24,6 +24,12 @@ func gtkRegisterBundledIconFonts() {
             print("SwiftOpenUI: failed to register bundled Material Symbols font at \(url.path)")
         }
     }
+    // A Pango font map keeps the font list it read when it was made, so
+    // fonts added after it exists don't reach it: a symbol would draw its
+    // name as text. Drop this thread's default map; widgets made from here
+    // on get a fresh one that has the fonts. (The app registers before GTK
+    // starts, when there's no map yet; a late call, as in tests, needs it.)
+    pango_cairo_font_map_set_default(nil)
 }
 
 /// Recursively search a widget tree for a navigation-provided window titlebar.
