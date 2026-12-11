@@ -109,6 +109,78 @@ final class MacOSLayoutReferenceTests: XCTestCase {
         print(snapshot.root)
     }
 
+    func testCapture_spacingTextTitleText() throws {
+        let snapshot = try captureAndSave("spacing-text-title-text", AnyView(scenario_spacingTextTitleText))
+        XCTAssertGreaterThan(snapshot.root.children.count, 0)
+        print(snapshot.root)
+    }
+
+    func testCapture_spacingTextHeadlineCaption() throws {
+        let snapshot = try captureAndSave("spacing-text-headline-caption", AnyView(scenario_spacingTextHeadlineCaption))
+        XCTAssertGreaterThan(snapshot.root.children.count, 0)
+        print(snapshot.root)
+    }
+
+    func testCapture_spacingTextButton() throws {
+        let snapshot = try captureAndSave("spacing-text-button", AnyView(scenario_spacingTextButton))
+        XCTAssertGreaterThan(snapshot.root.children.count, 0)
+        print(snapshot.root)
+    }
+
+    func testCapture_spacingTextColor() throws {
+        let snapshot = try captureAndSave("spacing-text-color", AnyView(scenario_spacingTextColor))
+        XCTAssertGreaterThan(snapshot.root.children.count, 0)
+        print(snapshot.root)
+    }
+
+    func testCapture_spacingColorColor() throws {
+        let snapshot = try captureAndSave("spacing-color-color", AnyView(scenario_spacingColorColor))
+        XCTAssertGreaterThan(snapshot.root.children.count, 0)
+        print(snapshot.root)
+    }
+
+    func testCapture_spacingTextPaddedText() throws {
+        let snapshot = try captureAndSave("spacing-text-padded-text", AnyView(scenario_spacingTextPaddedText))
+        XCTAssertGreaterThan(snapshot.root.children.count, 0)
+        print(snapshot.root)
+    }
+
+    func testCapture_spacingTextBackgroundText() throws {
+        let snapshot = try captureAndSave("spacing-text-background-text", AnyView(scenario_spacingTextBackgroundText))
+        XCTAssertGreaterThan(snapshot.root.children.count, 0)
+        print(snapshot.root)
+    }
+
+    func testCapture_spacingTextToggle() throws {
+        let snapshot = try captureAndSave("spacing-text-toggle", AnyView(scenario_spacingTextToggle))
+        XCTAssertGreaterThan(snapshot.root.children.count, 0)
+        print(snapshot.root)
+    }
+
+    func testCapture_spacingTextImage() throws {
+        let snapshot = try captureAndSave("spacing-text-image", AnyView(scenario_spacingTextImage))
+        XCTAssertGreaterThan(snapshot.root.children.count, 0)
+        print(snapshot.root)
+    }
+
+    func testCapture_spacingNestedVStacks() throws {
+        let snapshot = try captureAndSave("spacing-nested-vstacks", AnyView(scenario_spacingNestedVStacks))
+        XCTAssertGreaterThan(snapshot.root.children.count, 0)
+        print(snapshot.root)
+    }
+
+    func testCapture_spacingHStackTextButton() throws {
+        let snapshot = try captureAndSave("spacing-hstack-text-button", AnyView(scenario_spacingHStackTextButton))
+        XCTAssertGreaterThan(snapshot.root.children.count, 0)
+        print(snapshot.root)
+    }
+
+    func testCapture_spacingHStackTextColor() throws {
+        let snapshot = try captureAndSave("spacing-hstack-text-color", AnyView(scenario_spacingHStackTextColor))
+        XCTAssertGreaterThan(snapshot.root.children.count, 0)
+        print(snapshot.root)
+    }
+
     // MARK: - Capture Helpers
 
     private func skipUnlessDumping() throws {

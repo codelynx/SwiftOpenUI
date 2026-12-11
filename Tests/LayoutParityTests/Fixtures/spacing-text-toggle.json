@@ -1,0 +1,93 @@
+{
+  "capturedAt" : "2026-12-11T06:30:45Z",
+  "platform" : "macOS-SwiftUI",
+  "root" : {
+    "children" : [
+      {
+        "children" : [
+
+        ],
+        "height" : 16,
+        "tag" : "CGDrawingLayer",
+        "viewType" : "CGDrawingLayer",
+        "width" : 33,
+        "x" : 3,
+        "y" : 0
+      },
+      {
+        "children" : [
+
+        ],
+        "height" : 16,
+        "tag" : "CALayer",
+        "viewType" : "CALayer",
+        "width" : 16,
+        "x" : 0.5,
+        "y" : 25
+      },
+      {
+        "children" : [
+
+        ],
+        "height" : 16,
+        "tag" : "CALayer",
+        "viewType" : "CALayer",
+        "width" : 16,
+        "x" : 0.5,
+        "y" : 25
+      },
+      {
+        "children" : [
+          {
+            "children" : [
+
+            ],
+            "height" : 9.5,
+            "tag" : "CAShapeLayer",
+            "viewType" : "CAShapeLayer",
+            "width" : 10,
+            "x" : 3.5,
+            "y" : 28
+          }
+        ],
+        "height" : 9.5,
+        "tag" : "ColorShapeLayer",
+        "viewType" : "ColorShapeLayer",
+        "width" : 10,
+        "x" : 3.5,
+        "y" : 28
+      },
+      {
+        "children" : [
+
+        ],
+        "height" : 16,
+        "tag" : "CGDrawingLayer",
+        "viewType" : "CGDrawingLayer",
+        "width" : 17.5,
+        "x" : 21.5,
+        "y" : 24.5
+      },
+      {
+        "children" : [
+
+        ],
+        "height" : 16.5,
+        "tag" : "_TtC7SwiftUIP33_B9E8471D77A01696E0731B43A95A934614_FocusRingView",
+        "viewType" : "NSViewBackingLayer",
+        "width" : 38.5,
+        "x" : 0.5,
+        "y" : 24.5
+      }
+    ],
+    "height" : 41,
+    "tag" : "_TtGC7SwiftUI13NSHostingViewVS_7AnyView_",
+    "viewType" : "NSViewBackingLayer",
+    "width" : 39,
+    "x" : 0,
+    "y" : 0
+  },
+  "rootHeight" : 600,
+  "rootWidth" : 400,
+  "scenario" : "spacing-text-toggle"
+}
