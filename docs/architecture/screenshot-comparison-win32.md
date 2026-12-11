@@ -98,7 +98,7 @@ Reference: `screenshots/macos/` (real SwiftUI) vs `screenshots/windows/` (SwiftO
 |--------|-------|-------|--------|
 | Toggle + Value: ON | Correct | Correct | OK |
 | Slider + driven bar | Native | D2D custom | Good |
-| Image (system) | SF Symbols | Win32 stock icons (labeled) | OK |
+| Image (system) | SF Symbols `star.fill`, `heart.fill`, `gear` | Material Symbols for the same names: star and heart filled, gear outlined, about the same size (recaptured at `6ec3e7f`) | Good |
 | ScrollView | Hugs content width | Fills width, content centered (SwiftUI centering) | Open -- ScrollView width |
 | List | Rows leading-aligned, inset, separators | Rows leading-aligned, no inset or separators | Minor |
 | Overall | Complete | Complete | A- |
@@ -205,6 +205,9 @@ Evidence: `docs/evidence/win32-default-text-font/`. Not yet checked at 125% or 1
 
 | Fix | Commit | Impact |
 |-----|--------|--------|
+| `.imageScale(.small)` / `.large` are 0.8 / 1.3 of medium (core `ImageScale` 16 / 20 / 26), as in SwiftUI (#428) | `8276a59` | Small and large symbols are 2–5 px larger at large fonts (a 40 pt star: 32 / 41 / 53 px of ink, against macOS's 34 / 43 / 55); medium is unchanged. Stock icons sized by scale grow with it. Found in the four-platform symbol comparison (`84-symbol-sizes`, finding 4) |
+| ParityViewsContainers shows the same SF names on every backend (`star.fill`, `heart.fill`, `gear`) instead of Win32 stock icons | `b39e811` | ParityViewsContainers Image (system): the row matches macOS's icons (before: ⓘ, ⚠ and a shield, labelled as stock icons). The stock-icon fallback still serves SF names the Material map lacks |
+| SF `.fill` names draw filled, from a bundled filled Material Symbols font (M-Symbols-3b) | `2ec4271` | ParityViewsContainers: `star.fill` and `heart.fill` are solid, as on macOS (before: outlined on every non-macOS backend). `.font()` keeps a filled symbol filled. Found in the final three-way layout recheck (`76-layout-compare`, N1); GTK4 #420 and Web #421 followed |
 | A symbol (`Image(systemName:)`) is sized to its glyph, and `.font(.body)` gives the same symbol as no font | `73ec679` | ParityMaterialSymbols: the glyphs look the same but take their own size (a star 16 × 14 px, before 24 × 24), so rows of symbols and symbols beside text sit as on macOS (14.5 × 14 pt). Under `.font()` symbols are 20/14 larger than before, matching an unstyled symbol. Layout parity: `spacing-text-image` matches macOS |
 | A stack's default gap depends on its neighbors, as in SwiftUI: 0 between text-like views in a VStack, 8 otherwise (`defaultStackSpacing` in core) | `5bf4049` | A default-spacing `VStack` of Texts (or symbols, or rows of text) is set like lines of text, 19 px apart, instead of 8 px apart per pair. The parity examples set explicit spacing and don't change. Layout parity: 5 more scenarios match macOS. Measured from the macOS `spacing-*` fixtures (#409) |
 | `.subheadline`, `.title2` and `.caption2` are regular weight, as in SwiftUI; only `.headline` is bold | `380f104` | Every parity example: the gray section headers ("VStack", "Toggle", "Slider"…) are regular weight, as on macOS and Web (before: bold only on Windows). Found in the Mac recheck of `76-layout-compare` (R1) |
