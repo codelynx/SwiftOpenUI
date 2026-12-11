@@ -351,9 +351,18 @@ extension VStack: AndroidRenderable {
         node.props["alignment"] = "\(alignment)"
         node.children = androidRenderChildren(content)
 
+        // Default spacing: a gap per pair of laid-out neighbors (#414).
+        let gaps = androidVStackGaps(spacing: spacing, children: node.children)
+        if let gaps {
+            node.props["gaps"] = gaps.map(String.init).joined(separator: ",")
+        }
+
         // Precision Layout: compute absolute positions for children if safe
         if androidCanUsePrecisionLayout(node.children) {
-            applyPrecisionVStackLayout(node: node, spacing: Double(spacingValue), alignment: alignment)
+            applyPrecisionVStackLayout(node: node,
+                                       gaps: gaps?.map(Double.init)
+                                           ?? Array(repeating: Double(spacingValue), count: max(node.children.count - 1, 0)),
+                                       alignment: alignment)
         }
 
         return node
@@ -377,14 +386,12 @@ extension HStack: AndroidRenderable {
     }
 }
 
-private func applyPrecisionVStackLayout(node: RenderNode, spacing: Double, alignment: HorizontalAlignment) {
+private func applyPrecisionVStackLayout(node: RenderNode, gaps: [Double], alignment: HorizontalAlignment) {
     let context = AndroidLayoutMeasureContext(children: node.children)
-    let result = computeVStackLayout(
-        subviews: node.children.indices.map(LayoutSubview.init(index:)),
-        context: context,
-        spacing: spacing,
-        alignment: alignment
-    )
+    let sizes = node.children.indices.map {
+        context.measure(LayoutSubview(index: $0), proposal: .unspecified).size
+    }
+    let result = computeVStackLayout(childSizes: sizes, gaps: gaps, alignment: alignment)
     
     // Set container size
     node.layout = ["width": result.containerSize.width, "height": result.containerSize.height]
@@ -622,6 +629,8 @@ extension BackgroundView: AndroidRenderable {
         }
 
         let node = RenderNode(type: "zstack")
+        // Spaced by its content's edge, not as a ZStack (#414).
+        node.props[androidSpacingContentProp] = "1"
         node.children = [androidRenderView(background), androidRenderView(content)]
         return node
     }

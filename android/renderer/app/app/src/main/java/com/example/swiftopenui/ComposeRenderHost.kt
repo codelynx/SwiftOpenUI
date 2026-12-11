@@ -608,12 +608,21 @@ object ComposeRenderHost {
                 else -> Alignment.CenterHorizontally
             }
 
+            // Default spacing: a gap per pair of neighbors (#414).
+            val laidOut = (0 until children.length()).map { children.getJSONObject(it) }
+                .filter { isLaidOutType(it.optString("type", "")) }
+            val gaps = stackGaps(if (props.has("gaps")) props.optString("gaps") else null, laidOut.size)
+
             Column(
                 modifier = Modifier.fillMaxWidth(),
-                verticalArrangement = Arrangement.spacedBy(spacing.dp),
+                verticalArrangement = Arrangement.spacedBy((if (gaps != null) 0 else spacing).dp),
                 horizontalAlignment = hAlign
             ) {
-                RenderChildren(children, onNewJson)
+                if (gaps != null) {
+                    RenderChildrenWithGaps(laidOut, gaps, onNewJson)
+                } else {
+                    RenderChildren(children, onNewJson)
+                }
             }
         }
     }
@@ -1058,6 +1067,22 @@ object ComposeRenderHost {
             if (type == "spacer") {
                 Spacer(modifier = Modifier.weight(1f))
             } else if (!isModalType(type)) {
+                RenderNode(child, onNewJson)
+            }
+        }
+    }
+
+    /** A column's laid-out children with a gap Spacer before each but the
+     *  first (#414). A Spacer child still takes the free space by weight. */
+    @Composable
+    private fun ColumnScope.RenderChildrenWithGaps(laidOut: List<JSONObject>, gaps: List<Int>, onNewJson: (String) -> Unit) {
+        laidOut.forEachIndexed { i, child ->
+            if (i > 0 && gaps[i - 1] > 0) {
+                Spacer(modifier = Modifier.height(gaps[i - 1].dp))
+            }
+            if (child.optString("type", "") == "spacer") {
+                Spacer(modifier = Modifier.weight(1f))
+            } else {
                 RenderNode(child, onNewJson)
             }
         }
