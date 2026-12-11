@@ -3358,11 +3358,17 @@ extension HelpView: WebRenderable {
     }
 }
 
+/// The CSS `box-shadow` for `.shadow(color:radius:x:y:)`. SwiftUI's radius is
+/// about the blur's standard deviation, and a CSS blur length is twice it.
+func webBoxShadowCSS(x: Double, y: Double, radius: Double, color: Color) -> String {
+    "\(x)px \(y)px \(2 * radius)px \(color.cssColor)"
+}
+
 extension ShadowView: WebRenderable {
     public func webCreateElement() -> JSValue {
         let child = webRenderView(content)
         let wrapper = document.createElement("div")
-        wrapper.style = .string("display: inline-block; box-shadow: \(x)px \(y)px \(radius)px \(color.cssColor);")
+        wrapper.style = .string("display: inline-block; box-shadow: \(webBoxShadowCSS(x: x, y: y, radius: radius, color: color));")
         _ = wrapper.appendChild(child)
         return wrapper
     }
