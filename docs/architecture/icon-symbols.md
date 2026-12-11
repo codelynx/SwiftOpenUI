@@ -292,9 +292,11 @@ Shipped 2026-12-11, after the three-way layout comparison showed
   `fill` (`heart.fill`, `person.crop.circle.fill`), which is how SF
   names its fill variants. A `.fill` name maps to the same Material
   glyph as its outlined counterpart and is drawn in the filled family.
-- Backends: Win32 registers both fonts and draws `.fill` names filled,
-  keeping the family when `.font()` resizes the symbol. Web and GTK4
-  follow by handoff; Android when its backend is next worked on.
+- Backends: Win32 (#419), GTK4 (#420) and Web (#421) register both
+  fonts and draw a mapped `.fill` name filled; an unmapped name's
+  placeholder stays outlined. On Win32 and Web a symbol resized by
+  `.font()` stays filled; GTK4 symbols don't follow `.font()` yet
+  (#422). Android when its backend is next worked on.
 - `Image(material:)` names stay outlined; there's no fill option on that
   API yet.
 

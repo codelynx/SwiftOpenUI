@@ -88,31 +88,15 @@ struct ParityViewsContainersView: View {
                         Image(systemName: "heart.fill")
                         Image(systemName: "gear")
                     }
-                    #elseif canImport(BackendWin32)
-                    HStack(spacing: 8) {
-                        Image(systemName: "info.circle")
-                        Image(systemName: "exclamationmark.triangle")
-                        Image(systemName: "shield")
-                    }
-                    Text("(Win32 stock icons)")
-                        .font(.caption)
-                        .foregroundColor(Color(red: 0.5, green: 0.5, blue: 0.5))
-                    #elseif canImport(BackendWeb)
+                    #else
+                    // The same SF names on every backend: they draw the
+                    // bundled Material Symbols, `.fill` ones filled.
                     HStack(spacing: 8) {
                         Image(systemName: "star.fill")
                         Image(systemName: "heart.fill")
                         Image(systemName: "gear")
                     }
                     Text("(Material Symbols for SF names)")
-                        .font(.caption)
-                        .foregroundColor(Color(red: 0.5, green: 0.5, blue: 0.5))
-                    #else
-                    HStack(spacing: 8) {
-                        Image(systemName: "starred")
-                        Image(systemName: "emblem-favorite")
-                        Image(systemName: "preferences-system")
-                    }
-                    Text("(GTK icon theme names)")
                         .font(.caption)
                         .foregroundColor(Color(red: 0.5, green: 0.5, blue: 0.5))
                     #endif
