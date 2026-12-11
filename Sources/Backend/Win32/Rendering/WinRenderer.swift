@@ -4846,19 +4846,26 @@ final class ScrollViewState {
     /// apart from actual ones (`Win32TallScrollContent.swift`). Once on, it
     /// stays on: the placement is right at any height.
     private(set) var isTall = false
-    /// Where the content's windows are in tall mode.
+    /// Wide mode (#435): the same along x, for non-virtual content wider
+    /// than `win32MaxScrollContentHeight` in a horizontal ScrollView.
+    private(set) var isWide = false
+    /// Where the content's windows are in tall or wide mode.
     let tallTable = Win32TallTable()
 
+    /// Turn tall or wide mode on once the content is past the limit.
     func updateTallMode() {
-        guard !isTall, !isVirtual, contentHeight > win32MaxScrollContentHeight else { return }
-        isTall = true
-        win32TallScrollViewCount += 1
+        guard !isVirtual else { return }
+        let wasLarge = isTall || isWide
+        if !isTall, contentHeight > win32MaxScrollContentHeight { isTall = true }
+        if !isWide, scrollsHorizontally, contentWidth > win32MaxScrollContentHeight { isWide = true }
+        if !wasLarge, isTall || isWide { win32TallScrollViewCount += 1 }
     }
 
     /// Called when the ScrollView's window is destroyed.
     func endTallMode() {
-        guard isTall else { return }
+        guard isTall || isWide else { return }
         isTall = false
+        isWide = false
         win32TallScrollViewCount -= 1
     }
 
@@ -10286,20 +10293,29 @@ extension ScrollViewReader: WinRenderable {
                     si.fMask = UINT(SIF_POS)
                     GetScrollInfo(p, INT(SB_VERT), &si)
                     var contentY = pt.y + si.nPos  // viewport-relative + current scroll = content-relative
-                    // In tall content, by where layout put it: on screen it
-                    // may be clamped or shifted (#292).
-                    if let state = winScrollViewState(of: p), state.isTall, let content = state.child,
-                       let logical = win32LogicalOffsetY(of: target, in: content, state: state) {
-                        contentY = logical
+                    var contentX = pt.x + (winScrollViewState(of: p)?.scrollX ?? 0)
+                    // In tall or wide content, by where layout put it: on
+                    // screen it may be clamped or shifted (#292, #435).
+                    if let state = winScrollViewState(of: p), state.isTall || state.isWide,
+                       let content = state.child,
+                       let logical = win32LogicalOffset(of: target, in: content, state: state) {
+                        if state.isTall { contentY = logical.y }
+                        if state.isWide { contentX = logical.x }
                     }
 
                     // Scroll by a 32-bit position: a scroll message carries
                     // only 16 bits, too few for a long lazy stack (#287).
                     // Note: anchor parameter is ignored — always scrolls target
-                    // to top of viewport. Anchor-based positioning deferred.
+                    // to the leading edge of the viewport. Anchor-based
+                    // positioning deferred.
                     if let state = winScrollViewState(of: p) {
-                        state.requestedY = nil
-                        winScrollViewScroll(p, state: state, to: max(contentY, 0))
+                        if state.scrollsVertically {
+                            state.requestedY = nil
+                            winScrollViewScroll(p, state: state, to: max(contentY, 0))
+                        }
+                        if state.scrollsHorizontally {
+                            winScrollViewScrollX(p, state: state, to: max(contentX, 0))
+                        }
                     }
                     break
                 }
