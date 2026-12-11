@@ -1,5 +1,5 @@
 // Parity: Views — Layout
-// Owner: VStack, HStack, ZStack, Group, ForEach, AnyView, EmptyView,
+// Owner: VStack, HStack, ZStack, Group, ForEach, AnyView, EmptyView, default stack spacing,
 //        Alignment, Edge/Edge.Set, EdgeInsets, ProposedViewSize
 // See: docs/architecture/swiftui-parity-matrix.md § Views + § Layout System
 
@@ -20,6 +20,9 @@ import BackendWeb
 #endif
 
 struct ParityViewsLayoutView: View {
+    /// A light fill that shows each item's extent in "Default spacing".
+    static let spacingTint = Color(red: 1.0, green: 0.93, blue: 0.6)
+
     @State private var showOptional = true
     @State private var forEachCount = 3
 
@@ -69,6 +72,43 @@ struct ParityViewsLayoutView: View {
                     .frame(width: 60)
                     .background(Color(red: 0.15, green: 0.15, blue: 0.15))
                 }
+            }
+
+            Divider()
+
+            // MARK: - Default spacing
+
+            // No spacing: argument, so each gap is SwiftUI's default for the
+            // pair: text over text touches, anything else is 8 apart.
+            VStack(alignment: .leading, spacing: 4) {
+                Text("Default spacing")
+                    .font(.subheadline)
+                    .foregroundColor(.gray)
+                HStack(alignment: .top, spacing: 16) {
+                    VStack {
+                        Text("Text").background(Self.spacingTint)
+                        Text("Text").background(Self.spacingTint)
+                    }
+                    VStack {
+                        Text("Title").font(.title3).background(Self.spacingTint)
+                        Text("Body").background(Self.spacingTint)
+                    }
+                    VStack {
+                        Text("Text").background(Self.spacingTint)
+                        Button("Button") {}
+                    }
+                    VStack {
+                        Text("Text").background(Self.spacingTint)
+                        Color.blue.frame(width: 40, height: 14)
+                    }
+                    VStack {
+                        Text("Text").background(Self.spacingTint)
+                        Text("Padded").padding(4).background(Self.spacingTint)
+                    }
+                }
+                Text("0 between texts; 8 beside a button, a color or padding")
+                    .font(.caption)
+                    .foregroundColor(Color(red: 0.5, green: 0.5, blue: 0.5))
             }
 
             Divider()
