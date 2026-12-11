@@ -7,19 +7,22 @@ import Foundation
 import Observation
 #endif
 
-/// Register bundled Material Symbols font with FontConfig for this process
-/// only, so Pango / GtkLabel can resolve "Material Symbols Rounded" as a
-/// font family. The font file is shipped inside SwiftOpenUISymbols' resource
-/// bundle; this call makes it visible to FontConfig without installing it
+/// Register the bundled Material Symbols fonts with FontConfig for this
+/// process only, so Pango / GtkLabel can resolve "Material Symbols Rounded"
+/// and, for SF `.fill` names, "Material Symbols Rounded Filled" as font
+/// families. The font files ship inside SwiftOpenUISymbols' resource
+/// bundle; this makes them visible to FontConfig without installing them
 /// to the user's system font directory. Idempotent — calling it more than
-/// once just re-adds the same file.
-private func gtkRegisterBundledIconFont() {
-    let url = MaterialSymbolsResources.roundedRegularFontURL
-    let result = url.path.withCString { gtk_swift_fc_app_font_add_file($0) }
-    if result == 0 {
-        // Non-fatal: icons will render as empty glyphs / fallback text but
-        // nothing else breaks. Flag it so a developer notices.
-        print("SwiftOpenUI: failed to register bundled Material Symbols font at \(url.path)")
+/// once just re-adds the same files.
+func gtkRegisterBundledIconFonts() {
+    for url in [MaterialSymbolsResources.roundedRegularFontURL,
+                MaterialSymbolsResources.roundedFilledFontURL] {
+        let result = url.path.withCString { gtk_swift_fc_app_font_add_file($0) }
+        if result == 0 {
+            // Non-fatal: icons will render as empty glyphs / fallback text
+            // but nothing else breaks. Flag it so a developer notices.
+            print("SwiftOpenUI: failed to register bundled Material Symbols font at \(url.path)")
+        }
     }
 }
 
@@ -634,7 +637,7 @@ public struct GTK4Backend: RenderBackend {
         // its default font map. Safe to call multiple times but cheapest
         // to do exactly once per process, and must happen before any widget
         // asks Pango to resolve the "Material Symbols Rounded" family.
-        gtkRegisterBundledIconFont()
+        gtkRegisterBundledIconFonts()
 
         // Spelled as a raw value rather than G_APPLICATION_DEFAULT_FLAGS: that
         // enumerator is not visible to the Swift importer on every GLib version

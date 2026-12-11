@@ -4888,7 +4888,12 @@ extension Image: GTKRenderable {
                 ))
             }
             #endif
-            let symbol = gtkRenderMaterialSymbolLabel(materialName, scale: scale)
+            // An SF `.fill` name draws in the filled family (M-Symbols-3b);
+            // the missing-symbol placeholder stays outlined.
+            let mapped = SFSymbolCompatibility.materialName(for: sfName) != nil
+            let symbol = gtkRenderMaterialSymbolLabel(
+                materialName, scale: scale,
+                filled: mapped && SFSymbolCompatibility.isFilled(sfName))
             // SwiftUI spaces a symbol like text in a stack.
             gtkMarkSpacingEdge(symbol, .text)
             return opaqueFromWidget(symbol)
@@ -4973,36 +4978,41 @@ extension Image: GTKRenderable {
 
 /// Render a Material Symbols glyph as a GtkLabel via Pango markup.
 /// Shared helper used by both `.materialSymbol` and `.systemName` (the
-/// latter via the SF→Material compatibility map). The Material Symbols
-/// Rounded family is registered process-locally at backend startup by
-/// `gtkRegisterBundledIconFont()`; OpenType ligatures in the font
-/// substitute the literal name ("search", "folder_open", ...) into the
-/// icon glyph during text shaping.
+/// latter via the SF→Material compatibility map). Both Material Symbols
+/// Rounded families, outlined and filled, are registered process-locally at
+/// backend startup by `gtkRegisterBundledIconFonts()`; OpenType ligatures
+/// in the font substitute the literal name ("search", "folder_open", ...)
+/// into the icon glyph during text shaping.
 ///
-/// Pango's font_size attribute uses thousandths of a point, hence
-/// `scale.pointSize * 1000`. The widget is clamped to a point-size box
-/// for consistency with the other `gtk_image`-based Image cases.
+/// The widget is clamped to a point-size box for consistency with the
+/// other `gtk_image`-based Image cases.
 private func gtkRenderMaterialSymbolLabel(
     _ name: String,
-    scale: ImageScale
+    scale: ImageScale,
+    filled: Bool = false
 ) -> UnsafeMutablePointer<GtkWidget> {
     let label = gtk_label_new(nil)!
-    let familyName = gtkEscapeMarkup(MaterialSymbolsRoundedFamilyName)
-    let escapedName = gtkEscapeMarkup(name)
-    let markup = """
-        <span font_family="\(familyName)" font_size="\(scale.pointSize * 1000)">\(escapedName)</span>
-        """
-    gtk_swift_label_set_markup(label, markup)
+    gtk_swift_label_set_markup(label, gtkMaterialSymbolMarkup(name, scale: scale, filled: filled))
     let px = gint(scale.pointSize)
     gtk_widget_set_size_request(label, px, px)
     return label
 }
 
-/// Material Symbols Rounded font family name, resolved via SwiftOpenUISymbols.
-/// Used by the .materialSymbol Image renderer. Kept as a file-scope constant
-/// to keep the Pango markup construction tight.
-private let MaterialSymbolsRoundedFamilyName: String =
-    MaterialSymbolsResources.roundedRegularFamilyName
+/// The Pango markup for a Material Symbols glyph: its name, in the filled
+/// family for an SF `.fill` name (`SFSymbolCompatibility.isFilled`), else
+/// the outlined one. The markup fixes the family and size, so a `.font()`
+/// around the symbol (CSS on the label) doesn't change either, and a scale
+/// changed by state rebuilds through here: a filled symbol stays filled.
+///
+/// Pango's font_size attribute uses thousandths of a point, hence
+/// `scale.pointSize * 1000`.
+func gtkMaterialSymbolMarkup(_ name: String, scale: ImageScale, filled: Bool) -> String {
+    let familyName = gtkEscapeMarkup(MaterialSymbolsResources.familyName(filled: filled))
+    let escapedName = gtkEscapeMarkup(name)
+    return """
+        <span font_family="\(familyName)" font_size="\(scale.pointSize * 1000)">\(escapedName)</span>
+        """
+}
 
 /// Minimal Pango-markup-safe escape. Pango's markup parser treats these
 /// characters specially; escape the four that show up in user-supplied icon
