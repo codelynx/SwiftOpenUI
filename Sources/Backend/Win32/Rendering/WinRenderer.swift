@@ -4705,6 +4705,7 @@ extension ScrollView: WinRenderable {
         scrollState.child = child
         scrollState.contentWidth = contentW
         scrollState.contentHeight = contentH
+        scrollState.updateTallMode()
         win32WarnIfTooTallToScroll(scrollState)
         if let (store, identity) = keptOffset {
             if let points = store.value(Double.self, for: identity), points > 0 {
@@ -4839,6 +4840,15 @@ final class ScrollViewState {
     /// The same along x, for a horizontal lazy stack.
     var anchorShiftX: Int32 = 0
     var isVirtual: Bool { virtualContent != nil }
+    /// Tall mode (#292): non-virtual content taller than
+    /// `win32MaxScrollContentHeight`. Windows in it keep logical positions
+    /// apart from actual ones (`Win32TallScrollContent.swift`). Once on, it
+    /// stays on: the placement is right at any height.
+    private(set) var isTall = false
+
+    func updateTallMode() {
+        if !isTall, !isVirtual, contentHeight > win32MaxScrollContentHeight { isTall = true }
+    }
 
     init(scrollsHorizontally: Bool, scrollsVertically: Bool = true) {
         self.scrollsHorizontally = scrollsHorizontally
@@ -4856,27 +4866,28 @@ final class ScrollViewState {
     }
 }
 
-/// The tallest content a ScrollView can show: Windows keeps a child
-/// window's position within 16 bits of its parent's origin (-32768...32767
-/// px), so content scrolled past that, or placed below it, stays at the
-/// limit (#292). Virtual mode (a lazy stack or grid as the whole content,
-/// and `List`) has no such limit.
+/// The tallest content a ScrollView scrolls by moving one window: Windows
+/// keeps a child window's position within 16 bits of its parent's origin
+/// (-32768...32767 px). Taller non-virtual content scrolls in tall mode
+/// (#292, `Win32TallScrollContent.swift`). Virtual mode (a lazy stack or grid
+/// as the whole content, and `List`) has no such limit.
 let win32MaxScrollContentHeight: Int32 = 32767
 
 /// Set once the warning ran (internal for tests).
 var win32WarnedTooTallToScroll = false
 
-/// In debug builds, warn once when non-virtual ScrollView content is taller
-/// than `win32MaxScrollContentHeight`: the rows past it don't show (#292).
+/// In debug builds, warn once when non-virtual ScrollView content reaches
+/// `win32MaxWindowExtent`: Windows caps a window's height there, so the rows
+/// past it don't show, even in tall mode (#292).
 func win32WarnIfTooTallToScroll(_ state: ScrollViewState) {
     #if DEBUG
     guard !win32WarnedTooTallToScroll, !state.isVirtual,
-          state.contentHeight > win32MaxScrollContentHeight else { return }
+          state.contentHeight >= win32MaxWindowExtent else { return }
     win32WarnedTooTallToScroll = true
-    print("SwiftOpenUI (Win32): ScrollView content is \(state.contentHeight) px tall. "
-          + "Windows can't place a child window more than 32,767 px from its parent, "
-          + "so content past that point doesn't show (#292). For long lists, use "
-          + "LazyVStack, LazyVGrid or List as the ScrollView's content.")
+    print("SwiftOpenUI (Win32): ScrollView content is at least \(state.contentHeight) px tall. "
+          + "Windows caps a window's height at 65,535 px, so content past that point "
+          + "doesn't show (#292). For long lists, use LazyVStack, LazyVGrid or List "
+          + "as the ScrollView's content.")
     #endif
 }
 
@@ -5003,7 +5014,7 @@ private func registerScrollViewClassIfNeeded(hInstance: HINSTANCE) {
     wc.hInstance = hInstance
     wc.hbrBackground = GetSysColorBrush(COLOR_WINDOW)
     wc.lpszClassName = scrollViewClassName
-    RegisterClassExW(&wc)
+    win32ScrollViewClassAtom = RegisterClassExW(&wc)
 }
 
 private let scrollViewWndProc: WNDPROC = { (hwnd, uMsg, wParam, lParam) in
@@ -5029,6 +5040,7 @@ private let scrollViewWndProc: WNDPROC = { (hwnd, uMsg, wParam, lParam) in
                 state.naturalContentHeight = natural
                 state.contentHeight = win32HeightForWidth(child, childW,
                                                           natural: (state.contentWidth, natural))
+                state.updateTallMode()
             }
             let maxScroll = state.scrollsVertically
                 ? max(0, state.contentHeight - (rect.bottom - rect.top)) : 0
@@ -10259,7 +10271,13 @@ extension ScrollViewReader: WinRenderable {
                     si.cbSize = UINT(MemoryLayout<SCROLLINFO>.size)
                     si.fMask = UINT(SIF_POS)
                     GetScrollInfo(p, INT(SB_VERT), &si)
-                    let contentY = pt.y + si.nPos  // viewport-relative + current scroll = content-relative
+                    var contentY = pt.y + si.nPos  // viewport-relative + current scroll = content-relative
+                    // In tall content, by where layout put it: on screen it
+                    // may be clamped or shifted (#292).
+                    if let state = winScrollViewState(of: p), state.isTall, let content = state.child,
+                       let logical = win32LogicalOffsetY(of: target, in: content) {
+                        contentY = logical
+                    }
 
                     // Scroll by a 32-bit position: a scroll message carries
                     // only 16 bits, too few for a long lazy stack (#287).
