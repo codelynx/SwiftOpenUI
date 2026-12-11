@@ -21,8 +21,10 @@ final class GTK4SymbolBoxTests: XCTestCase {
         ("no font", AnyView(Image(systemName: "star.fill")), 20),
         (".title", AnyView(Image(systemName: "star.fill").font(.title)), 24 * 20 / 14),
         ("40 pt", AnyView(Image(systemName: "star.fill").font(.system(size: 40))), 40 * 20 / 14),
-        ("40 pt small", AnyView(Image(systemName: "star.fill").imageScale(.small).font(.system(size: 40))), 40),
-        ("40 pt large", AnyView(Image(systemName: "star.fill").imageScale(.large).font(.system(size: 40))), 40 * 24 / 14),
+        ("40 pt small", AnyView(Image(systemName: "star.fill").imageScale(.small).font(.system(size: 40))),
+         40 * Double(ImageScale.small.pointSize) / 14),
+        ("40 pt large", AnyView(Image(systemName: "star.fill").imageScale(.large).font(.system(size: 40))),
+         40 * Double(ImageScale.large.pointSize) / 14),
         ("gear", AnyView(Image(systemName: "gear")), 20),
         ("material", AnyView(Image(material: "favorite").font(.title)), 24 * 20 / 14),
     ]
