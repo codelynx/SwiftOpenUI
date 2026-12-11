@@ -3030,10 +3030,8 @@ extension FontModifiedView: WebRenderable, WebDescribable {
 
     public func webCreateElement() -> JSValue {
         let child = webRenderView(content)
-        let css = webFontCSS(font)
         let wrapper = document.createElement("div")
-        // Symbols inside take their size from the font (webMaterialSymbolCSS).
-        wrapper.style = .string(css + " \(webSymbolFontSizeProperty): \(webFontPointSize(font))px;")
+        wrapper.style = .string(webFontWrapperCSS(font))
         webSetSpacingRole(wrapper, .content)
         _ = wrapper.appendChild(child)
         webAdoptFlexRoot(wrapper, child: child)
@@ -3592,19 +3590,41 @@ func webFontPointSize(_ font: Font) -> Double {
     }
 }
 
+/// CSS for a `.font()` wrapper: the font, plus its plain size in
+/// `--swiftopenui-font-size` for the symbols inside. Each wrapper sets its
+/// own, so the innermost `.font()` wins; text never reads the property.
+func webFontWrapperCSS(_ font: Font) -> String {
+    webFontCSS(font) + " \(webSymbolFontSizeProperty): \(webFontPointSize(font))px;"
+}
+
+/// A symbol's em per point of the font in effect: `ImageScale.medium` (20)
+/// at a 14 pt body, so its ink is about the font's size, as on macOS. The
+/// same factor as Win32's `win32SymbolEmPerFontSize` and GTK4's
+/// `gtkSymbolEmPerFontSize`.
+let webSymbolEmPerFontSize = Double(ImageScale.medium.pointSize) / 14
+
+/// What a symbol's em is the font size times: the factor above, scaled by
+/// `.imageScale` relative to `.medium`. Rounded to 6 places for the CSS.
+func webSymbolEmScale(_ scale: ImageScale) -> Double {
+    let ratio = Double(scale.pointSize) / Double(ImageScale.medium.pointSize)
+    return (webSymbolEmPerFontSize * ratio * 1_000_000).rounded() / 1_000_000
+}
+
 /// CSS for a Material Symbols glyph. The glyph is the symbol's name, which
-/// the font's ligatures replace. Its size is the image scale's point size,
-/// or inside `.font()` the font's size scaled by `.imageScale` relative to
-/// `.medium`; its color is inherited, so `.foregroundColor` applies.
+/// the font's ligatures replace. Its em is the font in effect (Web's body
+/// size with no `.font()`) × `webSymbolEmScale`, so no font is the same as
+/// `.font(.body)`. The box is the em square, the glyph filling it: a block,
+/// so a `.font()` wrapper's line height doesn't add to it. Its color is
+/// inherited, so `.foregroundColor` applies.
 func webMaterialSymbolCSS(scale: ImageScale, filled: Bool = false) -> String {
-    let medium = Double(ImageScale.medium.pointSize)
-    let ratio = Double(scale.pointSize) / medium
-    let ratioText = ratio == 1 ? "1" : String(ratio)
+    let body = webFontPointSize(.body)
+    let bodyText = body == body.rounded() ? String(Int(body)) : String(body)
     return "font-family: '\(MaterialSymbolsResources.familyName(filled: filled))'; "
-        + "font-size: calc(var(\(webSymbolFontSizeProperty), \(Int(medium))px) * \(ratioText)); "
+        + "font-size: calc(var(\(webSymbolFontSizeProperty), \(bodyText)px) * \(webSymbolEmScale(scale))); "
         + "font-weight: normal; font-style: normal; line-height: 1; letter-spacing: normal; "
         + "text-transform: none; white-space: nowrap; font-feature-settings: 'liga'; "
-        + "display: inline-block; width: 1em; height: 1em; overflow: hidden; user-select: none;"
+        + "display: block; width: 1em; height: 1em; text-align: center; "
+        + "overflow: hidden; user-select: none;"
 }
 
 /// A glyph element. `accessibleName` is the name the app gave (the SF name
