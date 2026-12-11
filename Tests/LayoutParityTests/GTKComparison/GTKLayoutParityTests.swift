@@ -64,6 +64,22 @@ final class GTKLayoutParityTests: XCTestCase {
         "sidebar-detail-split",
         "scrollview-vertical-hstack-sibling",
         "scrollview-vertical-fixed-frame",
+        // Default spacing between kinds of views: every gap matches macOS
+        // (0 between text-like neighbors in a VStack, 8 otherwise,
+        // `defaultStackSpacing`). What differs is how the views are
+        // recorded or sized:
+        // - a native Button or Toggle, which macOS records as several
+        //   layers and GTK as a control whose leaf is its inner label (a
+        //   Button's label 5 px inside it), or icon and label;
+        "spacing-text-button",
+        "spacing-text-toggle",
+        "spacing-hstack-text-button",
+        // - a `.background(Color)` on a Text, recorded by macOS as a layer
+        //   of its own and by GTK as the Text's own CSS background;
+        "spacing-text-background-text",
+        // - the Linux font's 36 pt "Label" against SF's 33, moving the
+        //   Color after it 3 pt right (the 8 pt gap matches).
+        "spacing-hstack-text-color",
     ]
 
     func testCompareAllScenariosAgainstReference() throws {
