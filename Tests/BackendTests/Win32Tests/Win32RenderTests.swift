@@ -2514,7 +2514,7 @@ final class Win32RenderTests: XCTestCase {
         let startLP = LPARAM(Int16(10)) | (LPARAM(Int16(10)) << 16)
         let moveLP = LPARAM(Int16(30)) | (LPARAM(Int16(20)) << 16)
         SendMessageW(hwnd, UINT(WM_LBUTTONDOWN), 0, startLP)
-        SendMessageW(hwnd, UINT(WM_MOUSEMOVE), 0, moveLP)
+        SendMessageW(hwnd, UINT(WM_MOUSEMOVE), WPARAM(MK_LBUTTON), moveLP)
 
         XCTAssertNotNil(lastTranslation)
         XCTAssertEqual(lastTranslation!.width, 20, accuracy: 0.1)
@@ -2566,7 +2566,7 @@ final class Win32RenderTests: XCTestCase {
         let startLP = LPARAM(Int16(5)) | (LPARAM(Int16(5)) << 16)
         let moveLP = LPARAM(Int16(50)) | (LPARAM(Int16(50)) << 16)
         SendMessageW(hwnd, UINT(WM_LBUTTONDOWN), 0, startLP)
-        SendMessageW(hwnd, UINT(WM_MOUSEMOVE), 0, moveLP)  // exceeds threshold
+        SendMessageW(hwnd, UINT(WM_MOUSEMOVE), WPARAM(MK_LBUTTON), moveLP)  // exceeds threshold
         SendMessageW(hwnd, UINT(WM_LBUTTONUP), 0, moveLP)
         XCTAssertTrue(ended, "Drag gesture should fire onEnded after exceeding minimumDistance")
     }
@@ -2584,7 +2584,7 @@ final class Win32RenderTests: XCTestCase {
         let startLP = LPARAM(Int16(10)) | (LPARAM(Int16(10)) << 16)
         let moveLP = LPARAM(Int16(30)) | (LPARAM(Int16(20)) << 16)
         SendMessageW(staticHwnd, UINT(WM_LBUTTONDOWN), 0, startLP)
-        SendMessageW(staticHwnd, UINT(WM_MOUSEMOVE), 0, moveLP)
+        SendMessageW(staticHwnd, UINT(WM_MOUSEMOVE), WPARAM(MK_LBUTTON), moveLP)
 
         XCTAssertEqual(model.count, 1,
                        "Drag gesture onChanged should run with the render-time environment installed")
@@ -2605,7 +2605,7 @@ final class Win32RenderTests: XCTestCase {
         let startLP = LPARAM(Int16(5)) | (LPARAM(Int16(5)) << 16)
         let moveLP = LPARAM(Int16(50)) | (LPARAM(Int16(50)) << 16)
         SendMessageW(staticHwnd, UINT(WM_LBUTTONDOWN), 0, startLP)
-        SendMessageW(staticHwnd, UINT(WM_MOUSEMOVE), 0, moveLP)
+        SendMessageW(staticHwnd, UINT(WM_MOUSEMOVE), WPARAM(MK_LBUTTON), moveLP)
         SendMessageW(staticHwnd, UINT(WM_LBUTTONUP), 0, moveLP)
 
         XCTAssertEqual(model.count, 1,
