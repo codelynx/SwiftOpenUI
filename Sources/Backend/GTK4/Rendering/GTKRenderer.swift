@@ -2134,32 +2134,45 @@ extension FontModifiedView: GTKRenderable, GTKDescribable {
     public func gtkCreateWidget() -> OpaquePointer {
         let widget = widgetFromOpaque(gtkRenderView(content))
         applyCSSToWidget(widget, properties: gtkFontCSS(font))
+        // Symbols take their size from the font too (#422). Their markup
+        // fixes the size, which CSS can't override, so size them here.
+        gtkSizeSymbols(in: widget, fontSize: gtkFontPixelSize(font))
         return opaqueFromWidget(widget)
     }
 }
+
+/// A font's size in px. `.headline` is body size, as in SwiftUI.
+func gtkFontPixelSize(_ font: Font) -> Double {
+    switch font {
+    case .largeTitle:  return 28
+    case .title:       return 24
+    case .title2:      return 20
+    case .title3:      return 18
+    case .headline:    return gtkBodyFontSize
+    case .subheadline: return 12
+    case .body:        return gtkBodyFontSize
+    case .callout:     return 12
+    case .footnote:    return 10
+    case .caption:     return 12
+    case .caption2:    return 10
+    case .custom(let size, _, _): return size
+    }
+}
+
+/// `.font(.body)`'s size, the size a symbol with no font is drawn for.
+let gtkBodyFontSize: Double = 14
 
 /// CSS for `.font(_:)`. A font changed in place takes a full rebuild
 /// (`.fontStyle` isn't a narrow intent), so this is the only mapping.
 ///
 /// As in SwiftUI, every text style is regular weight except `.headline`,
 /// which is semibold (bold here, as before), so only `.headline` sets a
-/// weight. Leaving it out elsewhere keeps a `.bold()` or `.fontWeight(_:)`
-/// on the same text; a `.custom` font sets only its size.
+/// weight, and no size (the text keeps the size around it). Leaving the
+/// weight out elsewhere keeps a `.bold()` or `.fontWeight(_:)` on the same
+/// text; a `.custom` font sets only its size.
 func gtkFontCSS(_ font: Font) -> String {
-    switch font {
-    case .largeTitle:  return "font-size: 28px;"
-    case .title:       return "font-size: 24px;"
-    case .title2:      return "font-size: 20px;"
-    case .title3:      return "font-size: 18px;"
-    case .headline:    return "font-weight: bold;"
-    case .subheadline: return "font-size: 12px;"
-    case .body:        return "font-size: 14px;"
-    case .callout:     return "font-size: 12px;"
-    case .footnote:    return "font-size: 10px;"
-    case .caption:     return "font-size: 12px;"
-    case .caption2:    return "font-size: 10px;"
-    case .custom(let size, _, _): return "font-size: \(Int(size))px;"
-    }
+    if case .headline = font { return "font-weight: bold;" }
+    return "font-size: \(Int(gtkFontPixelSize(font)))px;"
 }
 
 extension BorderView: GTKRenderable, GTKDescribable {
@@ -4984,34 +4997,71 @@ extension Image: GTKRenderable {
 /// in the font substitute the literal name ("search", "folder_open", ...)
 /// into the icon glyph during text shaping.
 ///
-/// The widget is clamped to a point-size box for consistency with the
-/// other `gtk_image`-based Image cases.
+/// The symbol is sized for body text; an enclosing `.font()` resizes it
+/// (`gtkSizeSymbols`).
 private func gtkRenderMaterialSymbolLabel(
     _ name: String,
     scale: ImageScale,
     filled: Bool = false
 ) -> UnsafeMutablePointer<GtkWidget> {
     let label = gtk_label_new(nil)!
-    gtk_swift_label_set_markup(label, gtkMaterialSymbolMarkup(name, scale: scale, filled: filled))
-    let px = gint(scale.pointSize)
-    gtk_widget_set_size_request(label, px, px)
+    gtk_swift_label_set_markup(label, gtkMaterialSymbolMarkup(name, filled: filled))
+    setWidgetDouble(label, key: gtkSymbolScaleRatioKey,
+                    value: Double(scale.pointSize) / Double(ImageScale.medium.pointSize))
+    gtkSizeSymbol(label, fontSize: gtkBodyFontSize)
     return label
 }
 
 /// The Pango markup for a Material Symbols glyph: its name, in the filled
 /// family for an SF `.fill` name (`SFSymbolCompatibility.isFilled`), else
-/// the outlined one. The markup fixes the family and size, so a `.font()`
-/// around the symbol (CSS on the label) doesn't change either, and a scale
-/// changed by state rebuilds through here: a filled symbol stays filled.
-///
-/// Pango's font_size attribute uses thousandths of a point, hence
-/// `scale.pointSize * 1000`.
-func gtkMaterialSymbolMarkup(_ name: String, scale: ImageScale, filled: Bool) -> String {
+/// the outlined one. The markup fixes the family, so a `.font()` around
+/// the symbol (CSS on the label) doesn't change it: a resized filled symbol
+/// stays filled. The size is a label attribute (`gtkSizeSymbol`).
+func gtkMaterialSymbolMarkup(_ name: String, filled: Bool) -> String {
     let familyName = gtkEscapeMarkup(MaterialSymbolsResources.familyName(filled: filled))
     let escapedName = gtkEscapeMarkup(name)
     return """
-        <span font_family="\(familyName)" font_size="\(scale.pointSize * 1000)">\(escapedName)</span>
+        <span font_family="\(familyName)">\(escapedName)</span>
         """
+}
+
+/// A symbol label's `.imageScale` relative to `.medium`. Set on every
+/// symbol label, so it also marks one.
+private let gtkSymbolScaleRatioKey = "swiftopenui-symbol-scale-ratio"
+/// Set once a `.font()` has sized a symbol: the innermost font wins.
+private let gtkSymbolFontSizedKey = "swiftopenui-symbol-font-sized"
+
+/// A Material Symbol's em for text of a given size: a symbol under
+/// `.font(.body)` is the same as one with no font (`ImageScale.medium`'s
+/// size at body size), as on Win32 (`win32SymbolEmPerFontSize`).
+let gtkSymbolEmPerFontSize = Double(ImageScale.medium.pointSize) / gtkBodyFontSize
+
+/// Size a symbol label for text of `fontSize` px: its em is that size ×
+/// `gtkSymbolEmPerFontSize` × its image-scale ratio, and its box at least
+/// the em, so the glyph isn't clipped.
+private func gtkSizeSymbol(_ label: UnsafeMutablePointer<GtkWidget>, fontSize: Double) {
+    let ratio = getWidgetDouble(label, key: gtkSymbolScaleRatioKey) ?? 1
+    let em = fontSize * gtkSymbolEmPerFontSize * ratio
+    gtk_swift_label_set_absolute_size(label, em)
+    let px = gint(em.rounded(.up))
+    gtk_widget_set_size_request(label, px, px)
+}
+
+/// Size the symbols in `widget`'s subtree for a `.font()` of `fontSize`
+/// px, except those an inner `.font()` already sized.
+private func gtkSizeSymbols(in widget: UnsafeMutablePointer<GtkWidget>, fontSize: Double) {
+    let gobject = UnsafeMutableRawPointer(widget).assumingMemoryBound(to: GObject.self)
+    if getWidgetDouble(widget, key: gtkSymbolScaleRatioKey) != nil {
+        guard g_object_get_data(gobject, gtkSymbolFontSizedKey) == nil else { return }
+        gtkSizeSymbol(widget, fontSize: fontSize)
+        g_object_set_data(gobject, gtkSymbolFontSizedKey, UnsafeMutableRawPointer(bitPattern: 1))
+        return
+    }
+    var child = gtk_widget_get_first_child(widget)
+    while let c = child {
+        gtkSizeSymbols(in: c, fontSize: fontSize)
+        child = gtk_widget_get_next_sibling(c)
+    }
 }
 
 /// Minimal Pango-markup-safe escape. Pango's markup parser treats these
