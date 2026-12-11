@@ -4451,19 +4451,21 @@ extension ShadowView: GTKRenderable {
 ///
 /// SwiftUI's `radius` is about the blur's standard deviation (σ), while a
 /// CSS blur length is 2σ (GSK blurs with σ = blur / 2), so the blur is
-/// `2 × radius`. Each margin leaves room for the blur on that side, shifted
-/// by the offset, so a neighbor isn't drawn over the shadow's visible tail.
+/// `2 × radius`.
+///
+/// As in SwiftUI, the shadow takes no layout space (#395): there is no
+/// margin, so the view keeps its size and its neighbors stay put. GTK draws
+/// a `box-shadow` past the widget's allocation, over its neighbors, unless
+/// an ancestor clips: `.clipped()`, `.clipShape()`, a `.frame` smaller than
+/// its content, a scroll viewport or the window edge, which clip in SwiftUI
+/// too.
 func gtkShadowCSS(color: Color, radius: Double, x: Double, y: Double) -> String {
     let r = Int(color.red * 255)
     let g = Int(color.green * 255)
     let b = Int(color.blue * 255)
     let a = String(format: "%.2f", color.alpha)
     let blur = Int((2 * max(radius, 0)).rounded())
-    let dx = Int(x), dy = Int(y)
-    return """
-        box-shadow: \(dx)px \(dy)px \(blur)px rgba(\(r),\(g),\(b),\(a));
-        margin: \(max(0, blur - dy))px \(max(0, blur + dx))px \(max(0, blur + dy))px \(max(0, blur - dx))px;
-        """
+    return "box-shadow: \(Int(x))px \(Int(y))px \(blur)px rgba(\(r),\(g),\(b),\(a));"
 }
 
 // MARK: - Rotation GTK extension
