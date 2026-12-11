@@ -172,11 +172,25 @@ public func computeVStackLayout(
     spacing: Double = 0,
     alignment: HorizontalAlignment = .center
 ) -> StackLayoutResult {
+    computeVStackLayout(childSizes: childSizes,
+                        gaps: Array(repeating: spacing, count: max(0, childSizes.count - 1)),
+                        alignment: alignment)
+}
+
+/// Vertical stack sizing and placement with its own gap after each child
+/// but the last (`gaps[i]` between child `i` and `i + 1`), as a stack with
+/// default spacing has (`defaultStackSpacing`).
+public func computeVStackLayout(
+    childSizes: [ViewSize],
+    gaps: [Double],
+    alignment: HorizontalAlignment = .center
+) -> StackLayoutResult {
     let containerWidth = childSizes.map(\.width).max() ?? 0
-    let totalSpacing = max(0, Double(max(0, childSizes.count - 1))) * spacing
+    let totalSpacing = gaps.prefix(max(0, childSizes.count - 1)).reduce(0, +)
     let containerHeight = childSizes.reduce(0) { $0 + $1.height } + totalSpacing
 
     var y = 0.0
+    var index = 0
     let placements = childSizes.map { childSize in
         let x: Double
         switch alignment {
@@ -192,7 +206,8 @@ public func computeVStackLayout(
             origin: ViewPoint(x: x, y: y),
             size: childSize
         )
-        y += childSize.height + spacing
+        y += childSize.height + (index < gaps.count ? gaps[index] : 0)
+        index += 1
         return placement
     }
 

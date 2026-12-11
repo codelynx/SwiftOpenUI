@@ -132,6 +132,9 @@ class StackLayoutInfo {
     /// False where the natural size can't be derived from this row alone
     /// (grid rows share column widths), so propagation stops below it.
     var tracksNaturalSize = true
+    /// The stack was given no spacing, so each gap is SwiftUI's default
+    /// for its two neighbors (`defaultStackSpacing`), not `spacing`.
+    var usesDefaultSpacing = false
 
     init(direction: StackDirection, spacing: Int32, children: [HWND],
          flexibleIndices: Set<Int>, crossAlignment: Int = 1) {
@@ -174,7 +177,7 @@ func stackNaturalSize(info: StackLayoutInfo,
         totalMain += i < spacers.count && spacers[i] ? spacerMinLength(info.children[i]) : along
         maxCross = max(maxCross, across)
     }
-    totalMain += stackGaps(isSpacer: spacers, spacing: info.spacing).reduce(0, +)
+    totalMain += stackGaps(info, isSpacer: spacers).reduce(0, +)
     switch info.direction {
     case .vertical:
         return (width: maxCross, height: totalMain)
@@ -260,7 +263,7 @@ func stackMainAxisLayout(info: StackLayoutInfo, available: Int32,
                          naturalLengths: [Int32]? = nil) -> (positions: [Int32], lengths: [Int32]) {
     let children = info.children
     let spacers = children.map(isSpacerHwnd)
-    let gaps = stackGaps(isSpacer: spacers, spacing: info.spacing)
+    let gaps = stackGaps(info, isSpacer: spacers)
 
     let flexChildren: [StackFlexChild] = children.indices.map { i in
         let child = children[i]
@@ -313,6 +316,25 @@ func stackGaps(isSpacer: [Bool], spacing: Int32) -> [Int32] {
     return (0..<(isSpacer.count - 1)).map { i in
         isSpacer[i] || isSpacer[i + 1] ? 0 : spacing
     }
+}
+
+/// The stack's gaps between its children: `spacing`, or with default
+/// spacing in a VStack, SwiftUI's default for each pair of neighbors (0
+/// between text-like ones). None beside a Spacer.
+func stackGaps(_ info: StackLayoutInfo, isSpacer: [Bool]) -> [Int32] {
+    var gaps = stackGaps(isSpacer: isSpacer, spacing: info.spacing)
+    guard info.usesDefaultSpacing, info.direction == .vertical else { return gaps }
+    let standard = resolveStackSpacing(stackDefaultSpacing)
+    for i in gaps.indices where gaps[i] != 0 {
+        let points = defaultStackSpacing(
+            between: win32VerticalSpacingEdge(info.children[i], top: false),
+            and: win32VerticalSpacingEdge(info.children[i + 1], top: true),
+            axis: .vertical)
+        // `spacing` is the standard gap in pixels; scale from it.
+        gaps[i] = points == standard ? info.spacing
+            : Int32((Double(info.spacing) * Double(points) / Double(standard)).rounded())
+    }
+    return gaps
 }
 
 // MARK: - ZStack layout
