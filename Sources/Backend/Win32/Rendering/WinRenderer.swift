@@ -3759,15 +3759,15 @@ private func createHFont(for font: Font, hwnd: HWND) -> HFONT? {
     switch font {
     case .largeTitle:  height = Int32(28 * scale); weight = FW_REGULAR; italic = false
     case .title:       height = Int32(24 * scale); weight = FW_REGULAR; italic = false
-    case .title2:      height = Int32(20 * scale); weight = FW_BOLD; italic = false
+    case .title2:      height = Int32(20 * scale); weight = FW_REGULAR; italic = false
     case .title3:      height = Int32(18 * scale); weight = FW_REGULAR; italic = false
     case .headline:    height = Int32(14 * scale); weight = FW_BOLD; italic = false
-    case .subheadline: height = Int32(12 * scale); weight = FW_BOLD; italic = false
+    case .subheadline: height = Int32(12 * scale); weight = FW_REGULAR; italic = false
     case .body:        height = Int32(defaultBodyFontSize * scale); weight = FW_REGULAR; italic = false
     case .callout:     height = Int32(12 * scale); weight = FW_REGULAR; italic = false
     case .footnote:    height = Int32(10 * scale); weight = FW_REGULAR; italic = false
     case .caption:     height = Int32(12 * scale); weight = FW_REGULAR; italic = false
-    case .caption2:    height = Int32(10 * scale); weight = FW_BOLD; italic = false
+    case .caption2:    height = Int32(10 * scale); weight = FW_REGULAR; italic = false
     case .custom(let size, let w, _):
         height = Int32(size * scale)
         switch w {

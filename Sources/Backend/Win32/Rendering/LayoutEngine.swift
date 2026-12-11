@@ -95,15 +95,15 @@ func fontParameters(for font: SwiftOpenUI.Font, hwnd: HWND) -> (fontSize: Float,
     switch font {
     case .largeTitle:  return (28 * scale, false, false)
     case .title:       return (24 * scale, false, false)
-    case .title2:      return (20 * scale, true, false)
+    case .title2:      return (20 * scale, false, false)
     case .title3:      return (18 * scale, false, false)
     case .headline:    return (14 * scale, true, false)
-    case .subheadline: return (12 * scale, true, false)
+    case .subheadline: return (12 * scale, false, false)
     case .body:        return (Float(defaultBodyFontSize) * scale, false, false)
     case .callout:     return (12 * scale, false, false)
     case .footnote:    return (10 * scale, false, false)
     case .caption:     return (12 * scale, false, false)
-    case .caption2:    return (10 * scale, true, false)
+    case .caption2:    return (10 * scale, false, false)
     case .custom(let size, let w, _):
         let bold = w == .bold || w == .semibold || w == .heavy || w == .black
         return (Float(size) * scale, bold, false)
