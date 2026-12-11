@@ -1,4 +1,5 @@
 import XCTest
+import Foundation
 @testable import SwiftOpenUI
 @testable import BackendWin32
 import WinSDK
@@ -70,10 +71,27 @@ final class Win32IconFontTests: XCTestCase {
             Image(systemName: "star").font(.system(size: 40)), in: ctx))
         let font = try XCTUnwrap(controlFont(hwnd))
         XCTAssertEqual(font.face, iconFamily)
-        let expected = Int32(40 * dpiScaleFactor(for: ctx.parent))
+        let expected = Int32((Double(Int32(40 * dpiScaleFactor(for: ctx.parent))) * win32SymbolEmPerFontSize).rounded())
         XCTAssertEqual(font.height, expected)
-        let box = expected + px(4, for: ctx.parent)
-        XCTAssertTrue(size(hwnd) == (box, box), "box \(size(hwnd)) for font \(expected)")
+        // The box fits the glyph, inside the em.
+        let box = size(hwnd)
+        XCTAssertTrue(box.0 > expected / 2 && box.0 <= expected && box.1 > expected / 2 && box.1 <= expected,
+                      "box \(box) for em \(expected)")
+    }
+
+    /// A symbol with no font is the same as one under `.font(.body)`, as in
+    /// SwiftUI, and its box is its glyph (a star is about 16 × 14 px at
+    /// 100%, against 14.5 × 14 pt on macOS), not the font height plus room.
+    func testPlainSymbolMatchesBodyAndFitsItsGlyph() throws {
+        let ctx = testContext()
+        let plain = try XCTUnwrap(winRenderView(Image(systemName: "star.fill"), in: ctx))
+        let body = try XCTUnwrap(winRenderView(Image(systemName: "star.fill").font(.body), in: ctx))
+        XCTAssertEqual(try XCTUnwrap(controlFont(plain)).height, try XCTUnwrap(controlFont(body)).height)
+        XCTAssertTrue(size(plain) == size(body), "plain \(size(plain)) vs body \(size(body))")
+        let em = try XCTUnwrap(controlFont(plain)).height
+        XCTAssertLessThan(size(plain).0, em + px(4, for: ctx.parent), "narrower than the old font-height box")
+        XCTAssertLessThan(size(plain).1, em, "shorter than the em")
+        XCTAssertGreaterThan(size(plain).1, em / 2)
     }
 
     /// `.imageScale` scales relative to the font, as in SwiftUI.
@@ -84,7 +102,7 @@ final class Win32IconFontTests: XCTestCase {
         let font = try XCTUnwrap(controlFont(hwnd))
         let ratio = Double(ImageScale.large.pointSize) / Double(ImageScale.medium.pointSize)
         let fontPx = Double(Int32(40 * dpiScaleFactor(for: ctx.parent)))
-        XCTAssertEqual(font.height, Int32((fontPx * ratio).rounded()))
+        XCTAssertEqual(font.height, Int32((fontPx * win32SymbolEmPerFontSize * ratio).rounded()))
     }
 
     /// A `.font()` on a container sizes icons inside it, and text beside
@@ -100,7 +118,7 @@ final class Win32IconFontTests: XCTestCase {
             child = GetWindow(c, UINT(GW_HWNDNEXT))
         }
         let expected = Int32(30 * dpiScaleFactor(for: ctx.parent))
-        XCTAssertEqual(faces[iconFamily], expected)
+        XCTAssertEqual(faces[iconFamily], Int32((Double(expected) * win32SymbolEmPerFontSize).rounded()))
         XCTAssertEqual(faces["Segoe UI"], expected)
     }
 }

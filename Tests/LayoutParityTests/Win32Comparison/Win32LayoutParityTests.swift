@@ -144,13 +144,11 @@ final class Win32LayoutParityTests: XCTestCase {
         // differs is the 19 px line height (above)...
         "spacing-text-color",
         "spacing-text-background-text",
-        // ...native Button and Toggle, which macOS records as several
-        // layers and Win32 as one control of its own size...
+        // ...and native Button and Toggle, which macOS records as several
+        // layers and Win32 as one control of its own size.
         "spacing-text-button",
         "spacing-text-toggle",
         "spacing-hstack-text-button",
-        // ...and a symbol's size: Win32 draws it in a 24 px box, macOS 14.5.
-        "spacing-text-image",
     ]
 
     func testCompareAllScenariosAgainstReference() throws {

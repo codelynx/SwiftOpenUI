@@ -3700,20 +3700,56 @@ private func createMaterialSymbolsFont(pixelHeight: Int32) -> HFONT? {
     }
 }
 
-/// Glyph box for a Material Symbols font of `pixelHeight`: the font height
-/// plus a little room, or the glyph is cropped.
+/// Glyph box for a Material Symbols font of `pixelHeight`, before the
+/// glyph is measured: the font height plus a little room.
 private func materialSymbolBoxSize(pixelHeight: Int32, for hwnd: HWND) -> Int32 {
     pixelHeight + px(4, for: hwnd)
+}
+
+/// Size a symbol's Static to its glyph's ink, as SwiftUI sizes a symbol
+/// image to its drawing (a body-size star is about 14.5 × 14 pt on macOS;
+/// the font-height box was 24 × 24 px). The Static centers its line
+/// (`SS_CENTER | SS_CENTERIMAGE`), so the box is the smallest one around
+/// that center that holds all the ink, which keeps an off-center glyph
+/// whole. Leaves the box alone if the glyph can't be measured.
+func win32FitSymbolBoxToGlyph(_ hwnd: HWND) {
+    var buffer = [WCHAR](repeating: 0, count: 8)
+    guard GetWindowTextW(hwnd, &buffer, Int32(buffer.count)) > 0,
+          let hfont = HFONT(bitPattern: UInt(bitPattern: Int(SendMessageW(hwnd, UINT(WM_GETFONT), 0, 0)))),
+          let unit = UnicodeScalar(UInt32(buffer[0])) else { return }
+    let hdc = GetDC(hwnd)
+    defer { ReleaseDC(hwnd, hdc) }
+    let old = SelectObject(hdc, hfont)
+    defer { SelectObject(hdc, old) }
+    var tm = TEXTMETRICW()
+    GetTextMetricsW(hdc, &tm)
+    var gm = GLYPHMETRICS()
+    var identity = MAT2(eM11: FIXED(fract: 0, value: 1), eM12: FIXED(), eM21: FIXED(), eM22: FIXED(fract: 0, value: 1))
+    guard GetGlyphOutlineW(hdc, UINT(unit.value), UINT(GGO_METRICS), &gm, 0, nil, &identity) != GDI_ERROR,
+          gm.gmBlackBoxX > 0, gm.gmBlackBoxY > 0 else { return }
+    // Ink relative to the cell: x from the advance's start, y from its top.
+    let inkLeft = Double(gm.gmptGlyphOrigin.x), inkRight = inkLeft + Double(gm.gmBlackBoxX)
+    let inkTop = Double(tm.tmAscent - gm.gmptGlyphOrigin.y), inkBottom = inkTop + Double(gm.gmBlackBoxY)
+    let centerX = Double(gm.gmCellIncX) / 2, centerY = Double(tm.tmHeight) / 2
+    let width = Int32((2 * max(centerX - inkLeft, inkRight - centerX)).rounded(.up))
+    let height = Int32((2 * max(centerY - inkTop, inkBottom - centerY)).rounded(.up))
+    SetWindowPos(hwnd, nil, 0, 0, width, height, UINT(SWP_NOZORDER | SWP_NOMOVE | SWP_NOACTIVATE))
 }
 
 /// Sizes an icon glyph to an enclosing `.font()`: as in SwiftUI, the font
 /// sets the symbol size and `.imageScale` scales relative to it. The glyph
 /// font is re-created in the Material Symbols family at that size, the
 /// control is resized to fit, and the previous icon font is freed.
+/// A Material Symbol's em for text of a given size: a symbol under
+/// `.font(.body)` is the same as one with no font (`ImageScale.medium`'s
+/// em at body size). Its ink is about 0.7 of the em, an SF Symbol's about
+/// 1.1× the font size, so the em is larger than the text's.
+let win32SymbolEmPerFontSize = Double(ImageScale.medium.pointSize) / defaultBodyFontSize
+
 private func applyFontSizeToIcon(_ hwnd: HWND, hfont: HFONT, scaleRatio: Double) {
     var logFont = LOGFONTW()
     guard GetObjectW(hfont, Int32(MemoryLayout<LOGFONTW>.size), &logFont) != 0 else { return }
-    let pixelHeight = Int32((Double(abs(logFont.lfHeight)) * scaleRatio).rounded())
+    let pixelHeight = Int32((Double(abs(logFont.lfHeight)) * win32SymbolEmPerFontSize * scaleRatio).rounded())
     guard pixelHeight > 0, let iconFont = createMaterialSymbolsFont(pixelHeight: pixelHeight) else { return }
 
     SendMessageW(hwnd, UINT(WM_SETFONT), WPARAM(UInt(bitPattern: iconFont)), 1)
@@ -3731,6 +3767,7 @@ private func applyFontSizeToIcon(_ hwnd: HWND, hfont: HFONT, scaleRatio: Double)
 
     let size = materialSymbolBoxSize(pixelHeight: pixelHeight, for: hwnd)
     SetWindowPos(hwnd, nil, 0, 0, size, size, UINT(SWP_NOZORDER | SWP_NOMOVE))
+    win32FitSymbolBoxToGlyph(hwnd)
 }
 
 /// Prevents HFONT leak — DeleteObject on WM_NCDESTROY.
@@ -5343,6 +5380,7 @@ extension Image: WinRenderable {
         // `.imageScale(.large)` produces visually comparable glyphs.
         let dpiScale = dpiScaleFactor(for: context.parent)
         let pixelHeight = Int32(Double(scale.pointSize) * dpiScale)
+        win32RegisterBundledIconFont()
         let hfont = createMaterialSymbolsFont(pixelHeight: pixelHeight)
 
         // Box must track the DPI-scaled font height or the glyph is cropped.
@@ -5370,6 +5408,7 @@ extension Image: WinRenderable {
             let ptr = Unmanaged.passRetained(info).toOpaque()
             SetWindowSubclass(hwnd, fontCleanupProc, iconFontCleanupSubclassID,
                               DWORD_PTR(UInt(bitPattern: ptr)))
+            win32FitSymbolBoxToGlyph(hwnd)
         }
         return hwnd
     }

@@ -92,15 +92,20 @@ final class Win32ImageScaleTests: XCTestCase {
     }
 
     func testContainerScaleReachesImagesBelowAndAnImageOwnWins() throws {
-        let large = try size(Image(systemName: "star").imageScale(.large)).height
-        let small = try size(Image(systemName: "star").imageScale(.small)).height
+        // Each symbol's box fits its own glyph, so compare each with the
+        // same symbol alone at the scale it should get.
+        let expected = [
+            try size(Image(systemName: "star").imageScale(.large)).height,
+            try size(Image(systemName: "info.circle").imageScale(.large)).height,
+            try size(Image(systemName: "trash").imageScale(.small)).height,
+        ]
         let root = try XCTUnwrap(winRenderView(HStack {
             Image(systemName: "star")
             Image(systemName: "info.circle")
             Image(systemName: "trash").imageScale(.small)
         }.imageScale(.large), in: testContext()))
         let heights = children(of: root).map(height)
-        XCTAssertEqual(heights, [large, large, small])
+        XCTAssertEqual(heights, expected)
     }
 
     /// Measured by width: the test's host container keeps its first
