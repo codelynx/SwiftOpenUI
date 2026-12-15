@@ -64,6 +64,10 @@ func gtkAttachPointerTracking(to widget: UnsafeMutablePointer<GtkWidget>) {
     // current allocation. The widget pointer rides as user_data so the handler
     // can read the live size.
     guard let motion = gtk_event_controller_motion_new() else { return }
+    // Capture phase so motion is observed even while a child control (e.g. a
+    // Slider mid-drag) consumes the event in the bubble phase — a global monitor
+    // must not go blind during those interactions.
+    gtk_event_controller_set_propagation_phase(motion, GTK_PHASE_CAPTURE)
     g_signal_connect_data(
         gpointer(motion), "motion",
         unsafeBitCast({ (_: OpaquePointer?, x: Double, y: Double, ud: gpointer?) in
@@ -83,28 +87,37 @@ func gtkAttachPointerTracking(to widget: UnsafeMutablePointer<GtkWidget>) {
     )
     gtk_widget_add_controller(widget, motion)
 
-    // Primary-button state. A window-level GtkGestureClick in the default
-    // (bubble) phase sees presses not consumed by an interactive child — enough
-    // for a baseline Mouse.Click; motion (x/y) is the fully-covered case.
-    guard let click = gtk_gesture_click_new() else { return }
-    gtk_swift_gesture_single_set_button(click, 1) // primary button
+    // Primary-button state via a capture-phase legacy event controller, modelled
+    // on GTKFocusState's `gtkTrackPointerPresses`. Capture phase sees raw button
+    // events before a child control can claim the sequence (a bubble-phase click
+    // gesture misses presses/releases a Button or Slider consumes); watching
+    // release AND touch-cancel/grab-broken clears the state even when the grab is
+    // lost or a child claims the sequence, so the reported state never sticks at
+    // `true`. The handler returns FALSE (0) so events still flow to the UI.
+    guard let legacy = gtk_event_controller_legacy_new() else { return }
+    gtk_event_controller_set_propagation_phase(legacy, GTK_PHASE_CAPTURE)
     g_signal_connect_data(
-        gpointer(click), "pressed",
-        unsafeBitCast({ (_: gpointer?, _: gint, _: Double, _: Double, _: gpointer?) in
-            MainActor.assumeIsolated { GTK4PointerTracking.onButton?(true) }
-        } as @convention(c) (gpointer?, gint, Double, Double, gpointer?) -> Void,
+        gpointer(legacy), "event",
+        unsafeBitCast({ (_: gpointer?, event: OpaquePointer?, _: gpointer?) -> gboolean in
+            switch gdk_event_get_event_type(event) {
+            case GDK_BUTTON_PRESS:
+                if gdk_button_event_get_button(event) == 1 {
+                    MainActor.assumeIsolated { GTK4PointerTracking.onButton?(true) }
+                }
+            case GDK_BUTTON_RELEASE:
+                if gdk_button_event_get_button(event) == 1 {
+                    MainActor.assumeIsolated { GTK4PointerTracking.onButton?(false) }
+                }
+            case GDK_TOUCH_CANCEL, GDK_GRAB_BROKEN:
+                MainActor.assumeIsolated { GTK4PointerTracking.onButton?(false) }
+            default:
+                break
+            }
+            return 0 // let the event through
+        } as @convention(c) (gpointer?, OpaquePointer?, gpointer?) -> gboolean,
         to: GCallback.self),
         nil, nil,
         GConnectFlags(rawValue: 0)
     )
-    g_signal_connect_data(
-        gpointer(click), "released",
-        unsafeBitCast({ (_: gpointer?, _: gint, _: Double, _: Double, _: gpointer?) in
-            MainActor.assumeIsolated { GTK4PointerTracking.onButton?(false) }
-        } as @convention(c) (gpointer?, gint, Double, Double, gpointer?) -> Void,
-        to: GCallback.self),
-        nil, nil,
-        GConnectFlags(rawValue: 0)
-    )
-    gtk_swift_add_gesture(widget, click)
+    gtk_widget_add_controller(widget, legacy)
 }
