@@ -7,8 +7,8 @@ import CWin32Bridge
 
 // #292: Windows keeps a child window's position within 16 bits of its
 // parent's origin. Non-virtual ScrollView content taller than 32,767 px
-// scrolls in tall mode, so every row shows where layout put it. Debug builds
-// warn only when the content reaches the 65,535 px cap on a window's height.
+// scrolls in tall mode, so every row shows where layout put it, also past the
+// 65,535 px Windows allows a window's height (#436).
 
 private var testWindow: HWND!
 private var testHInstance: HINSTANCE!
@@ -102,7 +102,7 @@ private func rows(in scroller: HWND) -> [Int: HWND] {
 /// `hwnd`'s top and bottom on screen, in `scroller`'s client area.
 private func shownSpan(_ hwnd: HWND, in scroller: HWND) -> (top: Int32, bottom: Int32) {
     var rect = RECT()
-    GetWindowRect(hwnd, &rect)
+    WinSDK.GetWindowRect(hwnd, &rect)
     var pt = POINT(x: rect.left, y: rect.top)
     ScreenToClient(scroller, &pt)
     return (pt.y, pt.y + rect.bottom - rect.top)
@@ -110,7 +110,7 @@ private func shownSpan(_ hwnd: HWND, in scroller: HWND) -> (top: Int32, bottom: 
 
 private func viewHeight(_ scroller: HWND) -> Int32 {
     var rect = RECT()
-    GetClientRect(scroller, &rect)
+    WinSDK.GetClientRect(scroller, &rect)
     return rect.bottom - rect.top
 }
 
@@ -118,19 +118,19 @@ private func viewHeight(_ scroller: HWND) -> Int32 {
 /// scroll view's client area, and inside each one's window region.
 private func isShown(_ hwnd: HWND, in scroller: HWND) -> Bool {
     var rect = RECT()
-    GetWindowRect(hwnd, &rect)
+    WinSDK.GetWindowRect(hwnd, &rect)
     let center = POINT(x: (rect.left + rect.right) / 2, y: (rect.top + rect.bottom) / 2)
     var window = GetParent(hwnd)
     while let w = window {
         var bounds = RECT()
         if w == scroller {
-            GetClientRect(w, &bounds)
+            WinSDK.GetClientRect(w, &bounds)
             var origin = POINT(x: 0, y: 0)
             ClientToScreen(w, &origin)
             OffsetRect(&bounds, origin.x, origin.y)
             return PtInRect(&bounds, center)
         }
-        GetWindowRect(w, &bounds)
+        WinSDK.GetWindowRect(w, &bounds)
         guard PtInRect(&bounds, center) else { return false }
         let region = CreateRectRgn(0, 0, 0, 0)
         defer { DeleteObject(region) }
@@ -225,7 +225,6 @@ final class Win32TallScrollContentTests: XCTestCase {
         if let parent = testWindow {
             while let child = GetWindow(parent, UINT(GW_CHILD)) { DestroyWindow(child) }
         }
-        win32WarnedTooTallToScroll = false
         super.tearDown()
     }
 
@@ -381,36 +380,46 @@ final class Win32TallScrollContentTests: XCTestCase {
         XCTAssertLessThanOrEqual(shownSpan(last, in: s).bottom, span.top)
     }
 
-    #if DEBUG
-    func testContentPastTheWindowHeightCapWarns() throws {
-        win32WarnedTooTallToScroll = false
-        _ = try XCTUnwrap(winRenderView(ScrollView {
-            VStack { ForEach(0..<4000, id: \.self) { Text("row \($0)") } }
-        }, in: testContext()))
-        XCTAssertTrue(win32WarnedTooTallToScroll)
+    /// #436: content taller than the 65,535 px Windows allows a window
+    /// keeps its height, and the end shows the last row in place.
+    func testContentPastTheWindowCapShowsLastRow() throws {
+        let (s, state) = try makeTall(rows: 4000)
+        let g = try rowGeometry(s)
+        XCTAssertGreaterThan(state.contentHeight, win32MaxWindowExtent, "content not past the cap")
+        XCTAssertGreaterThanOrEqual(state.contentHeight, g.first + 3999 * g.pitch + g.height,
+                                    "content height cut at the cap")
+        winScrollViewScroll(s, state: state, to: .max)
+        XCTAssertEqual(state.scrollY, state.contentHeight - viewHeight(s))
+        let last = try XCTUnwrap(rows(in: s)[3999])
+        let span = shownSpan(last, in: s)
+        XCTAssertLessThanOrEqual(span.bottom, viewHeight(s))
+        XCTAssertGreaterThan(span.top, viewHeight(s) - 3 * g.pitch, "last row isn't at the end")
+        XCTAssertTrue(isShown(last, in: s))
+        assertVisibleRowsInPlace(s, state, count: 4000, geometry: g)
     }
 
-    func testTallContentUnderTheCapDoesNotWarn() throws {
-        win32WarnedTooTallToScroll = false
-        let (_, state) = try makeTall()
-        XCTAssertGreaterThan(state.contentHeight, 32767)
-        XCTAssertFalse(win32WarnedTooTallToScroll)
+    /// #436: on both sides of the cap, rows show where layout put them.
+    func testRowsAroundTheWindowCapShowInPlace() throws {
+        let (s, state) = try makeTall(rows: 4000)
+        let g = try rowGeometry(s)
+        for offset: Int32 in [60_000, 65_400, 70_000, 40_000] {
+            winScrollViewScroll(s, state: state, to: offset)
+            XCTAssertEqual(state.scrollY, offset)
+            assertVisibleRowsInPlace(s, state, count: 4000, geometry: g)
+        }
     }
 
-    func testShortContentDoesNotWarn() throws {
-        win32WarnedTooTallToScroll = false
-        _ = try XCTUnwrap(winRenderView(ScrollView {
-            VStack { ForEach(0..<20, id: \.self) { Text("row \($0)") } }
-        }, in: testContext()))
-        XCTAssertFalse(win32WarnedTooTallToScroll)
+    /// #436: paging down to the end of content past the cap and back up.
+    func testPagingThroughContentPastTheWindowCap() throws {
+        let (s, state) = try makeTall(rows: 4000)
+        let g = try rowGeometry(s)
+        for _ in 0..<400 { SendMessageW(s, UINT(WM_VSCROLL), WPARAM(SB_PAGEDOWN), 0) }
+        XCTAssertEqual(state.scrollY, state.contentHeight - viewHeight(s))
+        assertVisibleRowsInPlace(s, state, count: 4000, geometry: g)
+        for step in 0..<400 {
+            SendMessageW(s, UINT(WM_VSCROLL), WPARAM(SB_PAGEUP), 0)
+            if step % 13 == 0 { assertVisibleRowsInPlace(s, state, count: 4000, geometry: g) }
+        }
+        XCTAssertEqual(state.scrollY, 0)
     }
-
-    func testTallLazyContentDoesNotWarn() throws {
-        win32WarnedTooTallToScroll = false
-        _ = try XCTUnwrap(winRenderView(ScrollView {
-            LazyVStack { ForEach(0..<5000, id: \.self) { Text("row \($0)") } }
-        }, in: testContext()))
-        XCTAssertFalse(win32WarnedTooTallToScroll)
-    }
-    #endif
 }

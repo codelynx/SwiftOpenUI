@@ -4701,13 +4701,17 @@ extension ScrollView: WinRenderable {
         let displayH = axes.contains(.vertical)
             ? min(contentH, px(200, for: context.parent))
             : contentH + GetSystemMetricsForDpi(SM_CYHSCROLL, win32_GetDpiForWindow(context.parent))
-        SetWindowPos(container, nil, 0, 0, contentW, displayH, UINT(SWP_NOZORDER | SWP_NOMOVE))
+        // The ScrollView's own window is at most as large as Windows allows
+        // (#436): only the windows in its content keep a larger logical
+        // size. Before layout sizes it, a lazy stack in it builds the items
+        // its visible area covers.
+        let displayW = min(contentW, win32MaxWindowExtent)
+        SetWindowPos(container, nil, 0, 0, displayW, displayH, UINT(SWP_NOZORDER | SWP_NOMOVE))
 
         scrollState.child = child
         scrollState.contentWidth = contentW
         scrollState.contentHeight = contentH
         scrollState.updateTallMode()
-        win32WarnIfTooTallToScroll(scrollState)
         if let (store, identity) = keptOffset {
             if let points = store.value(Double.self, for: identity), points > 0 {
                 scrollState.requestedY = px(points, for: container)
@@ -4743,7 +4747,9 @@ extension ScrollView: WinRenderable {
 
         // Size child to its natural width, full content height (in virtual
         // mode, the visible area; the first resize sets it exactly).
-        SetWindowPos(child, nil, 0, 0, contentW, scrollState.isVirtual ? min(contentH, displayH) : contentH, UINT(SWP_NOZORDER))
+        SetWindowPos(child, nil, 0, 0,
+                     scrollState.isVirtual ? displayW : contentW,
+                     scrollState.isVirtual ? min(contentH, displayH) : contentH, UINT(SWP_NOZORDER))
 
         // Set initial scroll range
         updateScrollRange(container, state: scrollState)
@@ -4760,7 +4766,8 @@ extension ScrollView: WinRenderable {
         GetClientRect(container, &clientRect)
         let scrollbarW = (windowRect.right - windowRect.left) - (clientRect.right - clientRect.left)
         if scrollbarW > 0, axes.contains(.vertical) {
-            SetWindowPos(container, nil, 0, 0, contentW + scrollbarW, displayH, UINT(SWP_NOZORDER | SWP_NOMOVE))
+            SetWindowPos(container, nil, 0, 0, min(contentW + scrollbarW, win32MaxWindowExtent), displayH,
+                         UINT(SWP_NOZORDER | SWP_NOMOVE))
         }
 
         // A ScrollView is flexible along the axes it scrolls on. On the other
@@ -4888,27 +4895,10 @@ final class ScrollViewState {
 /// The tallest content a ScrollView scrolls by moving one window: Windows
 /// keeps a child window's position within 16 bits of its parent's origin
 /// (-32768...32767 px). Taller non-virtual content scrolls in tall mode
-/// (#292, `Win32TallScrollContent.swift`). Virtual mode (a lazy stack or grid
+/// (#292, `Win32TallScrollContent.swift`), also past the 65,535 px Windows
+/// allows a window (#436). Virtual mode (a lazy stack or grid
 /// as the whole content, and `List`) has no such limit.
 let win32MaxScrollContentHeight: Int32 = 32767
-
-/// Set once the warning ran (internal for tests).
-var win32WarnedTooTallToScroll = false
-
-/// In debug builds, warn once when non-virtual ScrollView content reaches
-/// `win32MaxWindowExtent`: Windows caps a window's height there, so the rows
-/// past it don't show, even in tall mode (#292).
-func win32WarnIfTooTallToScroll(_ state: ScrollViewState) {
-    #if DEBUG
-    guard !win32WarnedTooTallToScroll, !state.isVirtual,
-          state.contentHeight >= win32MaxWindowExtent else { return }
-    win32WarnedTooTallToScroll = true
-    print("SwiftOpenUI (Win32): ScrollView content is at least \(state.contentHeight) px tall. "
-          + "Windows caps a window's height at 65,535 px, so content past that point "
-          + "doesn't show (#292). For long lists, use LazyVStack, LazyVGrid or List "
-          + "as the ScrollView's content.")
-    #endif
-}
 
 /// The state of `hwnd` when it is a ScrollView's window.
 func winScrollViewState(of hwnd: HWND) -> ScrollViewState? {

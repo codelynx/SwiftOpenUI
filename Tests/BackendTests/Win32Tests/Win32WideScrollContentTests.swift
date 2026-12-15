@@ -104,7 +104,7 @@ private func columns(in scroller: HWND) -> [Int: HWND] {
 /// `hwnd`'s leading and trailing edge on screen, in `scroller`'s client area.
 private func shownSpan(_ hwnd: HWND, in scroller: HWND) -> (left: Int32, right: Int32) {
     var rect = RECT()
-    GetWindowRect(hwnd, &rect)
+    WinSDK.GetWindowRect(hwnd, &rect)
     var pt = POINT(x: rect.left, y: rect.top)
     ScreenToClient(scroller, &pt)
     return (pt.x, pt.x + rect.right - rect.left)
@@ -112,7 +112,7 @@ private func shownSpan(_ hwnd: HWND, in scroller: HWND) -> (left: Int32, right: 
 
 private func viewWidth(_ scroller: HWND) -> Int32 {
     var rect = RECT()
-    GetClientRect(scroller, &rect)
+    WinSDK.GetClientRect(scroller, &rect)
     return rect.right - rect.left
 }
 
@@ -120,19 +120,19 @@ private func viewWidth(_ scroller: HWND) -> Int32 {
 /// scroll view's client area, and inside each one's window region.
 private func isShown(_ hwnd: HWND, in scroller: HWND) -> Bool {
     var rect = RECT()
-    GetWindowRect(hwnd, &rect)
+    WinSDK.GetWindowRect(hwnd, &rect)
     let center = POINT(x: (rect.left + rect.right) / 2, y: (rect.top + rect.bottom) / 2)
     var window = GetParent(hwnd)
     while let w = window {
         var bounds = RECT()
         if w == scroller {
-            GetClientRect(w, &bounds)
+            WinSDK.GetClientRect(w, &bounds)
             var origin = POINT(x: 0, y: 0)
             ClientToScreen(w, &origin)
             OffsetRect(&bounds, origin.x, origin.y)
             return PtInRect(&bounds, center)
         }
-        GetWindowRect(w, &bounds)
+        WinSDK.GetWindowRect(w, &bounds)
         guard PtInRect(&bounds, center) else { return false }
         let region = CreateRectRgn(0, 0, 0, 0)
         defer { DeleteObject(region) }
@@ -234,7 +234,6 @@ final class Win32WideScrollContentTests: XCTestCase {
     func testEndOfWideContentShowsLastColumn() throws {
         let (s, state) = try makeWide()
         XCTAssertGreaterThan(state.contentWidth, 32767, "content not wide enough")
-        XCTAssertLessThan(state.contentWidth, 65535, "content past the window cap (#436)")
         let g = try columnGeometry(s)
         winScrollViewScrollX(s, state: state, to: .max)
         XCTAssertEqual(state.scrollX, state.contentWidth - viewWidth(s))
@@ -244,6 +243,29 @@ final class Win32WideScrollContentTests: XCTestCase {
         XCTAssertGreaterThan(span.left, viewWidth(s) - 3 * g.pitch, "last column isn't at the end")
         XCTAssertTrue(isShown(last, in: s))
         assertVisibleColumnsInPlace(s, state, count: 1000, geometry: g)
+    }
+
+    /// #436: content wider than the 65,535 px Windows allows a window keeps
+    /// its width, and the end shows the last column in place.
+    func testContentPastTheWindowCapShowsLastColumn() throws {
+        let (s, state) = try makeWide(columns: 2200)
+        let g = try columnGeometry(s)
+        XCTAssertGreaterThan(state.contentWidth, win32MaxWindowExtent, "content not past the cap")
+        XCTAssertGreaterThanOrEqual(state.contentWidth, g.first + 2199 * g.pitch + g.width,
+                                    "content width cut at the cap")
+        winScrollViewScrollX(s, state: state, to: .max)
+        XCTAssertEqual(state.scrollX, state.contentWidth - viewWidth(s))
+        let last = try XCTUnwrap(columns(in: s)[2199])
+        let span = shownSpan(last, in: s)
+        XCTAssertLessThanOrEqual(span.right, viewWidth(s))
+        XCTAssertGreaterThan(span.left, viewWidth(s) - 3 * g.pitch, "last column isn't at the end")
+        XCTAssertTrue(isShown(last, in: s))
+        assertVisibleColumnsInPlace(s, state, count: 2200, geometry: g)
+        for offset: Int32 in [60_000, 65_400, 70_000] {
+            winScrollViewScrollX(s, state: state, to: offset)
+            XCTAssertEqual(state.scrollX, offset)
+            assertVisibleColumnsInPlace(s, state, count: 2200, geometry: g)
+        }
     }
 
     /// In the middle, around 40,000 px, columns show where layout put them.

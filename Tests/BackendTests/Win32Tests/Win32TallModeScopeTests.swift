@@ -141,15 +141,51 @@ final class Win32TallModeScopeTests: XCTestCase {
         XCTAssertEqual(propsAtDestroy, [], "props left at WM_NCDESTROY")
     }
 
-    /// Every placement in the Win32 backend goes through the tall-mode
-    /// chokepoint: no direct WinSDK placement call outside its file.
+    /// A window asked to be larger than Windows allows reads at its logical
+    /// size until it is resized within the cap (#436).
+    func testOversizedWindowReadsAtItsLogicalSize() throws {
+        let context = testContext()
+        let window = try XCTUnwrap(testClassName.withUnsafeBufferPointer { name in
+            CreateWindowExW(0, name.baseAddress!, nil, DWORD(WS_CHILD), 0, 0, 10, 10,
+                            context.parent, nil, context.hInstance, nil)
+        })
+        defer { DestroyWindow(window) }
+        BackendWin32.SetWindowPos(window, nil, 0, 0, 70_000, 80_000, UINT(SWP_NOZORDER | SWP_NOMOVE))
+        var actual = RECT()
+        WinSDK.GetWindowRect(window, &actual)
+        XCTAssertEqual(actual.bottom - actual.top, win32MaxWindowExtent, "Windows didn't cap the height")
+        XCTAssertEqual(actual.right - actual.left, win32MaxWindowExtent, "Windows didn't cap the width")
+        var rect = RECT()
+        BackendWin32.GetWindowRect(window, &rect)
+        XCTAssertEqual(rect.right - rect.left, 70_000)
+        XCTAssertEqual(rect.bottom - rect.top, 80_000)
+        BackendWin32.GetClientRect(window, &rect)
+        XCTAssertEqual(rect.right - rect.left, 70_000)
+        XCTAssertEqual(rect.bottom - rect.top, 80_000)
+
+        // Only one axis past the cap.
+        BackendWin32.SetWindowPos(window, nil, 0, 0, 300, 90_000, UINT(SWP_NOZORDER | SWP_NOMOVE))
+        BackendWin32.GetWindowRect(window, &rect)
+        XCTAssertEqual(rect.right - rect.left, 300)
+        XCTAssertEqual(rect.bottom - rect.top, 90_000)
+
+        BackendWin32.SetWindowPos(window, nil, 0, 0, 300, 500, UINT(SWP_NOZORDER | SWP_NOMOVE))
+        XCTAssertNil(win32OversizedWindows[window], "kept after a resize within the cap")
+        BackendWin32.GetClientRect(window, &rect)
+        XCTAssertEqual(rect.right - rect.left, 300)
+        XCTAssertEqual(rect.bottom - rect.top, 500)
+    }
+
+    /// Every placement and size read in the Win32 backend goes through the
+    /// tall-mode chokepoint: no direct WinSDK call outside its file.
     func testNoPlacementBypassesTheChokepoint() throws {
         let root = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent().deletingLastPathComponent()
             .deletingLastPathComponent().deletingLastPathComponent()
         let backend = root.appendingPathComponent("Sources/Backend/Win32")
         let enumerator = try XCTUnwrap(FileManager.default.enumerator(at: backend, includingPropertiesForKeys: nil))
-        let forbidden = ["WinSDK.SetWindowPos", "WinSDK.DeferWindowPos", "MoveWindow("]
+        let forbidden = ["WinSDK.SetWindowPos", "WinSDK.DeferWindowPos", "MoveWindow(",
+                         "WinSDK.GetWindowRect", "WinSDK.GetClientRect"]
         var scanned = 0
         var offenders: [String] = []
         for case let url as URL in enumerator where url.pathExtension == "swift" {
