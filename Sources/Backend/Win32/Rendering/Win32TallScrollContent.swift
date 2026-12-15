@@ -2,24 +2,25 @@ import WinSDK
 import CWin32
 import CWin32Bridge
 
-// MARK: - Tall ScrollView content (#292)
+// MARK: - Tall and wide ScrollView content (#292, #435)
 //
 // Windows keeps a child window's position within 16 bits of its parent's
 // origin (-32768...32767 px): `SetWindowPos` clamps anything further. A
-// non-virtual ScrollView scrolls by moving one content window as tall as
+// non-virtual ScrollView scrolls by moving one content window as large as
 // its content, so content past 32,767 px used to stay blank.
 //
-// When a ScrollView's content is taller than that ("tall mode"), each
-// window's *logical* position (the one layout asked for) is kept apart from
-// its *actual* one:
+// When a ScrollView's content is taller than that ("tall mode", y) or wider
+// ("wide mode", x), each window's *logical* position (the one layout asked
+// for) is kept apart from its *actual* one, on that axis:
 //
-// - A tall container (taller than `win32TallBound`, with children) whose top
-//   is far above the visible area is shifted down by `d` px, a multiple of
-//   `win32TallQuantum`, so it stays within reach of the visible area. Its
-//   children are placed `d` px higher in it, so on screen every window that
-//   can be seen is exactly where its logical position puts it. A window
-//   region clips the shifted container to its logical extent, so the part
-//   moved past its bottom neither paints nor takes clicks.
+// - A large container (longer than `win32TallBound` on the axis, with
+//   children) whose leading edge is far before the visible area is shifted
+//   forward by `d` px, a multiple of `win32TallQuantum`, so it stays within
+//   reach of the visible area. Its children are placed `d` px back in it, so
+//   on screen every window that can be seen is exactly where its logical
+//   position puts it. A window region clips the shifted container to its
+//   logical extent, on both axes at once, so the part moved past its trailing
+//   edge neither paints nor takes clicks.
 // - Windows far from the visible area may still clamp; they stay out of view
 //   (the visible area must be under ~16,000 px tall).
 //
@@ -31,8 +32,8 @@ import CWin32Bridge
 // in a table on the ScrollView's state (`Win32TallTable`), not in window
 // properties, so nothing is left on a window when it is destroyed.
 
-/// A tall container is shifted only when its top is more than this far above
-/// the visible area; the shift keeps its top within `win32TallQuantum` of it.
+/// A large container is shifted only when its leading edge is more than this
+/// far before the visible area; the shift keeps its top within `win32TallQuantum` of it.
 let win32TallBound: Int32 = 16384
 /// Shifts are multiples of this, so scrolling moves one window most of the
 /// time and re-places a tall container's children only every 8,192 px.
@@ -41,82 +42,93 @@ let win32TallQuantum: Int32 = 8192
 /// than this is cut off even in tall mode.
 let win32MaxWindowExtent: Int32 = 65535
 
-/// How many ScrollViews are in tall mode (internal for tests). While it is
-/// 0, a placement in 16-bit range takes WinSDK's path with no extra work.
+/// How many ScrollViews are in tall or wide mode (internal for tests). While
+/// it is 0, a placement in 16-bit range takes WinSDK's path with no extra
+/// work.
 var win32TallScrollViewCount = 0
 
-/// Where a tall-mode ScrollView's content windows are: kept on its state,
-/// so it goes away with it.
+/// A position or shift on both axes.
+struct Win32Offset: Equatable {
+    var x: Int32
+    var y: Int32
+    static let zero = Win32Offset(x: 0, y: 0)
+    static func + (a: Win32Offset, b: Win32Offset) -> Win32Offset { Win32Offset(x: a.x + b.x, y: a.y + b.y) }
+    static func - (a: Win32Offset, b: Win32Offset) -> Win32Offset { Win32Offset(x: a.x - b.x, y: a.y - b.y) }
+}
+
+/// Where a tall or wide ScrollView's content windows are: kept on its
+/// state, so it goes away with it.
 final class Win32TallTable {
     struct Placement {
-        /// The y layout gave the window in its parent.
-        var logicalY: Int32
-        /// The y it was placed at (after any shift and Windows' clamp).
-        /// When the window is no longer there, it was moved by a plain
-        /// placement, and its actual y is its logical one.
-        var placedY: Int32
-        /// Its shift as a tall container (0 for others).
-        var shift: Int32 = 0
+        /// The position layout gave the window in its parent.
+        var logical: Win32Offset
+        /// The position it was placed at (after any shift and Windows'
+        /// clamp). On an axis where the window is no longer there, it was
+        /// moved by a plain placement, and its actual position is its
+        /// logical one.
+        var placed: Win32Offset
+        /// Its shift as a large container (0 for others).
+        var shift: Win32Offset = .zero
     }
 
     private(set) var placements: [HWND: Placement] = [:]
-    /// The children of a container taller than `win32TallBound`, by
-    /// container: the only ones a scroll can move without a shift change.
-    /// Dropped when any child of the container is placed.
-    var tallChildren: [HWND: [HWND]] = [:]
+    /// The children of a container longer than `win32TallBound` on a large
+    /// axis, by container: the only ones a scroll can move without a shift
+    /// change. Dropped when any child of the container is placed.
+    var largeChildren: [HWND: [HWND]] = [:]
     private var pruneAt = 4096
 
     func placement(of hwnd: HWND) -> Placement? { placements[hwnd] }
 
-    func record(_ hwnd: HWND, logicalY: Int32, placedY: Int32, shift: Int32? = nil) {
-        let keptShift = shift ?? placements[hwnd]?.shift ?? 0
-        placements[hwnd] = Placement(logicalY: logicalY, placedY: win32Clamp16(placedY), shift: keptShift)
+    func record(_ hwnd: HWND, logical: Win32Offset, placed: Win32Offset, shift: Win32Offset? = nil) {
+        let keptShift = shift ?? placements[hwnd]?.shift ?? .zero
+        placements[hwnd] = Placement(logical: logical,
+                                     placed: Win32Offset(x: win32Clamp16(placed.x), y: win32Clamp16(placed.y)),
+                                     shift: keptShift)
         if placements.count > pruneAt {
             placements = placements.filter { IsWindow($0.key) }
-            tallChildren = tallChildren.filter { IsWindow($0.key) }
+            largeChildren = largeChildren.filter { IsWindow($0.key) }
             pruneAt = max(4096, placements.count * 2)
         }
     }
 
-    /// `hwnd`'s logical y, given its actual y in its parent.
-    func logicalY(of hwnd: HWND, actualY: Int32) -> Int32 {
-        guard let entry = placements[hwnd], entry.placedY == actualY else { return actualY }
-        return entry.logicalY
+    /// `hwnd`'s logical position, given its actual one in its parent.
+    func logical(of hwnd: HWND, actual: Win32Offset) -> Win32Offset {
+        guard let entry = placements[hwnd] else { return actual }
+        return Win32Offset(x: entry.placed.x == actual.x ? entry.logical.x : actual.x,
+                           y: entry.placed.y == actual.y ? entry.logical.y : actual.y)
     }
 
-    func shift(of hwnd: HWND) -> Int32 { placements[hwnd]?.shift ?? 0 }
+    func shift(of hwnd: HWND) -> Win32Offset { placements[hwnd]?.shift ?? .zero }
 }
 
-/// Where Windows puts a child asked to go to `y`.
-func win32Clamp16(_ y: Int32) -> Int32 { min(max(y, -32768), 32767) }
+/// Where Windows puts a child asked to go to `v` on one axis.
+func win32Clamp16(_ v: Int32) -> Int32 { min(max(v, -32768), 32767) }
 
 /// Where `hwnd`'s client origin is on screen.
-private func clientOrigin(_ hwnd: HWND) -> POINT {
+private func clientOrigin(_ hwnd: HWND) -> Win32Offset {
     var point = POINT(x: 0, y: 0)
     ClientToScreen(hwnd, &point)
-    return point
+    return Win32Offset(x: point.x, y: point.y)
 }
 
-/// `hwnd`'s actual y in its parent's client area.
-private func actualY(of hwnd: HWND, in parent: HWND) -> Int32 {
-    var rect = RECT()
-    GetWindowRect(hwnd, &rect)
-    return rect.top - clientOrigin(parent).y
-}
+private func origin(of rect: RECT) -> Win32Offset { Win32Offset(x: rect.left, y: rect.top) }
 
-/// `hwnd`'s logical y in `content`'s client area (`content` being a
+/// `hwnd`'s logical position in `content`'s client area (`content` being a
 /// ScrollView's content window above it), or nil when `content` isn't above
-/// it. Equals the on-screen offset except in tall content, where it is the
-/// position past 32,767 px that layout gave it.
-func win32LogicalOffsetY(of hwnd: HWND, in content: HWND, state: ScrollViewState) -> Int32? {
-    var y: Int32 = 0
+/// it. Equals the on-screen offset except in tall or wide content, where it
+/// is the position past 32,767 px that layout gave it.
+func win32LogicalOffset(of hwnd: HWND, in content: HWND, state: ScrollViewState) -> Win32Offset? {
+    var offset = Win32Offset.zero
     var window = hwnd
     while window != content {
         guard let parent = GetParent(window) else { return nil }
-        y += state.tallTable.logicalY(of: window, actualY: actualY(of: window, in: parent))
+        var rect = RECT()
+        GetWindowRect(window, &rect)
+        offset = offset + state.tallTable.logical(of: window, actual: origin(of: rect) - clientOrigin(parent))
         window = parent
     }
-    return y
+    return offset
 }
 
 /// The class atom of ScrollView windows, set when the class is registered.
@@ -139,41 +151,58 @@ private func enclosingScrollView(from window: HWND) -> (HWND, ScrollViewState)? 
     return nil
 }
 
-/// The shift a window gets at logical top `top` (in the ScrollView's client
-/// area) with height `height`: none unless it is a tall container whose top
-/// is more than `win32TallBound` above the visible area.
-private func tallShift(top: Int32, height: Int32, isContainer: Bool) -> Int32 {
-    guard isContainer, height > win32TallBound, top < -win32TallBound else { return 0 }
-    let needed = -win32TallBound - top
+/// The shift a window gets on one axis at logical leading edge `lead` (in
+/// the ScrollView's client area) with length `length`: none unless it is a
+/// container longer than `win32TallBound` whose leading edge is more than
+/// that far before the visible area.
+private func largeShift(lead: Int32, length: Int32, isContainer: Bool) -> Int32 {
+    guard isContainer, length > win32TallBound, lead < -win32TallBound else { return 0 }
+    let needed = -win32TallBound - lead
     return (needed + win32TallQuantum - 1) / win32TallQuantum * win32TallQuantum
 }
 
-private func isTallContainer(_ hwnd: HWND) -> Bool {
+private func hasChildWindows(_ hwnd: HWND) -> Bool {
     GetWindow(hwnd, UINT(GW_CHILD)) != nil && !isScrollViewWindow(hwnd)
 }
 
+/// Whether a window of this size is long on an axis the ScrollView is large
+/// on: only those can need a shift.
+private func isLarge(width: Int32, height: Int32, state: ScrollViewState) -> Bool {
+    (state.isTall && height > win32TallBound) || (state.isWide && width > win32TallBound)
+}
+
+/// A window's shift at logical position `lead` (in the ScrollView's client
+/// area) with this size.
+private func largeShift(lead: Win32Offset, width: Int32, height: Int32, isContainer: Bool,
+                        state: ScrollViewState) -> Win32Offset {
+    Win32Offset(x: state.isWide ? largeShift(lead: lead.x, length: width, isContainer: isContainer) : 0,
+                y: state.isTall ? largeShift(lead: lead.y, length: height, isContainer: isContainer) : 0)
+}
+
 /// Clip `hwnd` to its logical extent: a window shifted by `shift` reaches
-/// that far past its logical bottom.
-private func applyRegion(_ hwnd: HWND, _ shift: Int32, old: Int32, width: Int32, height: Int32, sizeChanged: Bool) {
-    if shift != 0, shift != old || sizeChanged {
-        SetWindowRgn(hwnd, CreateRectRgn(0, 0, width, max(0, height - shift)), true)
-    } else if shift == 0, old != 0 {
+/// that far past its logical trailing edges.
+private func applyRegion(_ hwnd: HWND, _ shift: Win32Offset, old: Win32Offset,
+                         width: Int32, height: Int32, sizeChanged: Bool) {
+    if shift != .zero, shift != old || sizeChanged {
+        SetWindowRgn(hwnd, CreateRectRgn(0, 0, max(0, width - shift.x), max(0, height - shift.y)), true)
+    } else if shift == .zero, old != .zero {
         SetWindowRgn(hwnd, nil, true)
     }
 }
 
 /// Re-place `parent`'s children after it moved or its shift changed.
-/// `trueTop` and `actualTop` are `parent`'s logical and actual top in the
-/// ScrollView's client area. With an unchanged shift only tall children can
-/// need a new place (their own shift follows their top), and those are
-/// cached per container, so a scroll step doesn't query every row; after a
-/// shift change every child moves by it, in one deferred batch.
-private func updateTallChildren(of parent: HWND, trueTop: Int32, actualTop: Int32,
-                                shiftChanged: Bool, table: Win32TallTable) {
-    let origin = clientOrigin(parent)
+/// `trueLead` and `actualLead` are `parent`'s logical and actual origin in
+/// the ScrollView's client area. With an unchanged shift only large
+/// children can need a new place (their own shift follows their position),
+/// and those are cached per container, so a scroll step doesn't query every
+/// row; after a shift change every child moves by it, in one deferred batch.
+private func updateLargeChildren(of parent: HWND, trueLead: Win32Offset, actualLead: Win32Offset,
+                                 shiftChanged: Bool, state: ScrollViewState) {
+    let table = state.tallTable
+    let parentOrigin = clientOrigin(parent)
     let candidates: [HWND]
-    var collectsTall = false
-    if !shiftChanged, let cached = table.tallChildren[parent],
+    var collectsLarge = false
+    if !shiftChanged, let cached = table.largeChildren[parent],
        cached.allSatisfy({ IsWindow($0) && GetParent($0) == parent }) {
         candidates = cached
     } else {
@@ -184,131 +213,135 @@ private func updateTallChildren(of parent: HWND, trueTop: Int32, actualTop: Int3
             next = GetWindow(child, UINT(GW_HWNDNEXT))
         }
         candidates = all
-        collectsTall = true
+        collectsLarge = true
     }
 
-    var tallKids: [HWND] = []
-    var batch: [(hwnd: HWND, x: Int32, y: Int32)] = []
+    var largeKids: [HWND] = []
+    var batch: [(hwnd: HWND, at: Win32Offset)] = []
     for child in candidates {
         var rect = RECT()
         GetWindowRect(child, &rect)
-        let height = rect.bottom - rect.top
-        let tall = height > win32TallBound
-        if tall { tallKids.append(child) }
-        guard shiftChanged || tall else { continue }
-        let actualRel = rect.top - origin.y
-        let logical = table.logicalY(of: child, actualY: actualRel)
-        let top = trueTop + logical
+        let width = rect.right - rect.left, height = rect.bottom - rect.top
+        let large = isLarge(width: width, height: height, state: state)
+        if large { largeKids.append(child) }
+        guard shiftChanged || large else { continue }
+        let actualRel = origin(of: rect) - parentOrigin
+        let logical = table.logical(of: child, actual: actualRel)
+        let lead = trueLead + logical
         let old = table.shift(of: child)
-        let shift = tallShift(top: top, height: height, isContainer: tall && isTallContainer(child))
-        let actual = top + shift
-        let rel = actual - actualTop
+        let shift = largeShift(lead: lead, width: width, height: height,
+                               isContainer: large && hasChildWindows(child), state: state)
+        let actual = lead + shift
+        let rel = actual - actualLead
         // Before the move: layout run by it places the grandchildren with
         // the new shift.
-        table.record(child, logicalY: logical, placedY: rel, shift: shift)
-        applyRegion(child, shift, old: old, width: rect.right - rect.left, height: height, sizeChanged: false)
-        if tall || shift != old {
+        table.record(child, logical: logical, placed: rel, shift: shift)
+        applyRegion(child, shift, old: old, width: width, height: height, sizeChanged: false)
+        if large || shift != old {
             // Its children are placed from where it is: move it now.
             if rel != actualRel {
-                WinSDK.SetWindowPos(child, nil, rect.left - origin.x, rel, 0, 0,
+                WinSDK.SetWindowPos(child, nil, rel.x, rel.y, 0, 0,
                                     UINT(SWP_NOZORDER | SWP_NOSIZE | SWP_NOACTIVATE))
             }
-            updateTallChildren(of: child, trueTop: top, actualTop: actual,
-                               shiftChanged: shift != old, table: table)
+            updateLargeChildren(of: child, trueLead: lead, actualLead: actual,
+                                shiftChanged: shift != old, state: state)
         } else if rel != actualRel {
-            batch.append((child, rect.left - origin.x, rel))
+            batch.append((child, rel))
         }
     }
-    if collectsTall { table.tallChildren[parent] = tallKids }
+    if collectsLarge { table.largeChildren[parent] = largeKids }
     guard !batch.isEmpty else { return }
     let flags = UINT(SWP_NOZORDER | SWP_NOSIZE | SWP_NOACTIVATE)
     var hdwp = BeginDeferWindowPos(Int32(batch.count))
     for move in batch {
         guard let pending = hdwp else { break }
-        hdwp = WinSDK.DeferWindowPos(pending, move.hwnd, nil, move.x, move.y, 0, 0, flags)
+        hdwp = WinSDK.DeferWindowPos(pending, move.hwnd, nil, move.at.x, move.at.y, 0, 0, flags)
     }
     if let hdwp, EndDeferWindowPos(hdwp) { return }
     // A batch can fail (out of memory): place them one by one.
     for move in batch {
-        WinSDK.SetWindowPos(move.hwnd, nil, move.x, move.y, 0, 0, flags)
+        WinSDK.SetWindowPos(move.hwnd, nil, move.at.x, move.at.y, 0, 0, flags)
     }
 }
 
 /// Every window placement in this module: WinSDK's `SetWindowPos`, keeping
-/// logical positions apart from actual ones in tall ScrollView content
-/// (#292). See the top of this file.
+/// logical positions apart from actual ones in tall or wide ScrollView
+/// content (#292, #435). See the top of this file.
 @discardableResult
 func SetWindowPos(_ hWnd: HWND?, _ hWndInsertAfter: HWND?, _ X: Int32, _ Y: Int32,
                   _ cx: Int32, _ cy: Int32, _ uFlags: UINT) -> Bool {
     let moves = uFlags & UINT(SWP_NOMOVE) == 0
-    let outOfRange = moves && Y != win32Clamp16(Y)
+    let outOfRange = moves && (X != win32Clamp16(X) || Y != win32Clamp16(Y))
     guard win32TallScrollViewCount > 0 || outOfRange,
           let hwnd = hWnd, GetWindowLongW(hwnd, GWL_STYLE) & LONG(WS_CHILD) != 0,
           let parent = GetParent(hwnd), let (scrollView, state) = enclosingScrollView(from: parent) else {
         return WinSDK.SetWindowPos(hWnd, hWndInsertAfter, X, Y, cx, cy, uFlags)
     }
     let table = state.tallTable
-    guard state.isTall else {
-        // Not tall yet: content is laid out before its ScrollView knows its
-        // height. Keep where layout put a window Windows will clamp.
-        if outOfRange { table.record(hwnd, logicalY: Y, placedY: Y) }
+    let requested = Win32Offset(x: X, y: Y)
+    guard state.isTall || state.isWide else {
+        // Not tall or wide yet: content is laid out before its ScrollView
+        // knows its size. Keep where layout put a window Windows will clamp.
+        if outOfRange { table.record(hwnd, logical: requested, placed: requested) }
         return WinSDK.SetWindowPos(hWnd, hWndInsertAfter, X, Y, cx, cy, uFlags)
     }
-    table.tallChildren[parent] = nil
+    table.largeChildren[parent] = nil
 
-    // The parent's logical and actual top in the ScrollView's client area.
-    let viewOrigin = clientOrigin(scrollView)
+    // The parent's logical and actual origin in the ScrollView's client area.
     let parentOrigin = clientOrigin(parent)
-    let actualParentTop = parentOrigin.y - viewOrigin.y
-    let trueParentTop = actualParentTop - table.shift(of: parent)
+    let actualParentLead = parentOrigin - clientOrigin(scrollView)
+    let trueParentLead = actualParentLead - table.shift(of: parent)
 
     var rect = RECT()
     GetWindowRect(hwnd, &rect)
     let resizes = uFlags & UINT(SWP_NOSIZE) == 0
     let width = resizes ? cx : rect.right - rect.left
     let height = resizes ? cy : rect.bottom - rect.top
-    let logical = moves ? Y : table.logicalY(of: hwnd, actualY: rect.top - parentOrigin.y)
-    let top = trueParentTop + logical
+    let logical = moves ? requested : table.logical(of: hwnd, actual: origin(of: rect) - parentOrigin)
+    let lead = trueParentLead + logical
     let old = table.shift(of: hwnd)
-    let shift = tallShift(top: top, height: height,
-                          isContainer: height > win32TallBound && isTallContainer(hwnd))
-    let actual = top + shift
+    let large = isLarge(width: width, height: height, state: state)
+    let shift = largeShift(lead: lead, width: width, height: height,
+                           isContainer: large && hasChildWindows(hwnd), state: state)
+    let actual = lead + shift
+    let rel = actual - actualParentLead
     let sizeChanged = resizes && (width != rect.right - rect.left || height != rect.bottom - rect.top)
     // Before the move: layout run by it places the children with the new
     // shift.
-    table.record(hwnd, logicalY: logical, placedY: actual - actualParentTop, shift: shift)
+    table.record(hwnd, logical: logical, placed: rel, shift: shift)
     applyRegion(hwnd, shift, old: old, width: width, height: height, sizeChanged: sizeChanged)
 
     var flags = uFlags
-    var x = X
     if !moves, shift != old {
         // Only resized, but its shift moves it.
         flags &= ~UINT(SWP_NOMOVE)
-        x = rect.left - parentOrigin.x
     }
-    let result = WinSDK.SetWindowPos(hwnd, hWndInsertAfter, x, actual - actualParentTop, cx, cy, flags)
-    if height > win32TallBound || shift != old {
-        updateTallChildren(of: hwnd, trueTop: top, actualTop: actual, shiftChanged: shift != old, table: table)
+    let result = WinSDK.SetWindowPos(hwnd, hWndInsertAfter, rel.x, rel.y, cx, cy, flags)
+    if large || shift != old {
+        updateLargeChildren(of: hwnd, trueLead: lead, actualLead: actual, shiftChanged: shift != old, state: state)
     }
     return result
 }
 
-/// `DeferWindowPos` for the rows of a lazy stack or grid: in tall content,
-/// placed as `SetWindowPos` places a window that isn't a tall container.
+/// `DeferWindowPos` for the rows of a lazy stack or grid: in tall or wide
+/// content, placed as `SetWindowPos` places a window that isn't a large
+/// container.
 func DeferWindowPos(_ hWinPosInfo: HDWP?, _ hWnd: HWND?, _ hWndInsertAfter: HWND?,
                     _ x: Int32, _ y: Int32, _ cx: Int32, _ cy: Int32, _ uFlags: UINT) -> HDWP? {
     let moves = uFlags & UINT(SWP_NOMOVE) == 0
-    let outOfRange = moves && y != win32Clamp16(y)
+    let outOfRange = moves && (x != win32Clamp16(x) || y != win32Clamp16(y))
     guard win32TallScrollViewCount > 0 || outOfRange, moves,
           let hwnd = hWnd, let parent = GetParent(hwnd),
           let (_, state) = enclosingScrollView(from: parent) else {
         return WinSDK.DeferWindowPos(hWinPosInfo, hWnd, hWndInsertAfter, x, y, cx, cy, uFlags)
     }
     let table = state.tallTable
-    let placed = state.isTall ? y - table.shift(of: parent) : y
-    if state.isTall || outOfRange {
-        if state.isTall { table.tallChildren[parent] = nil }
-        table.record(hwnd, logicalY: y, placedY: placed)
+    let requested = Win32Offset(x: x, y: y)
+    let large = state.isTall || state.isWide
+    let placed = large ? requested - table.shift(of: parent) : requested
+    if large || outOfRange {
+        if large { table.largeChildren[parent] = nil }
+        table.record(hwnd, logical: requested, placed: placed)
     }
-    return WinSDK.DeferWindowPos(hWinPosInfo, hWnd, hWndInsertAfter, x, placed, cx, cy, uFlags)
+    return WinSDK.DeferWindowPos(hWinPosInfo, hWnd, hWndInsertAfter, placed.x, placed.y, cx, cy, uFlags)
 }

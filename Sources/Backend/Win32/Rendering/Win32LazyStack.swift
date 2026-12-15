@@ -1073,13 +1073,11 @@ final class Win32LazyStackState: Win32ViewportObserver {
     /// else its place in the content window.
     private func contentTop() -> Int32 {
         guard !isVirtual, let content = scrollState?.child, IsWindow(content) else { return 0 }
-        // Vertically by where layout put it: tall content can shift or
-        // clamp it on screen (#292).
-        if isVertical, let state = scrollState,
-           let y = win32LogicalOffsetY(of: hwnd, in: content, state: state) { return y }
-        var point = POINT(x: 0, y: 0)
-        MapWindowPoints(hwnd, content, &point, 1)
-        return isVertical ? point.y : point.x
+        // By where layout put it: tall or wide content can shift or clamp
+        // it on screen (#292, #435).
+        guard let state = scrollState,
+              let offset = win32LogicalOffset(of: hwnd, in: content, state: state) else { return 0 }
+        return isVertical ? offset.y : offset.x
     }
 
     /// The scroll view's position along the axis.

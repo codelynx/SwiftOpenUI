@@ -145,6 +145,7 @@ private enum Win32NaturalSizer {
                 scroll.contentWidth = natural.width
                 scroll.contentHeight = natural.height
                 scroll.naturalContentHeight = natural.height
+                scroll.updateTallMode()
                 win32WarnIfTooTallToScroll(scroll)
             }
         }
