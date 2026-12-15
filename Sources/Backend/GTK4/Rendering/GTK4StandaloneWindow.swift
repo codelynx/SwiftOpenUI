@@ -83,9 +83,37 @@ extension GTK4Backend {
         gtk_window_set_title(winPtr, title)
         gtk_window_set_default_size(winPtr, gint(width), gint(height))
 
+        // Scope keyboard-shortcut / focused-value dispatch to this window while
+        // rendering its content (shortcuts are keyed by windowID). This path is
+        // typically invoked from another window's action, so the caller's
+        // environment is saved and restored around the render rather than left
+        // mutated — unlike WindowGroup.gtkRender, which runs during app setup.
+        let callerEnv: EnvironmentValues = getCurrentEnvironment()
+        var windowEnv: EnvironmentValues = callerEnv
+        windowEnv.windowID = Int(bitPattern: winPtr)
+        setCurrentEnvironment(windowEnv)
+
         let contentWidget: UnsafeMutablePointer<GtkWidget> = widgetFromOpaque(gtkRenderView(content()))
-        gtkConfigureRootContentToFillWindow(contentWidget)
-        gtk_window_set_child(winPtr, contentWidget)
+
+        // A hosted NavigationStack stashes its header bar on the content widget
+        // under "gtk-swift-window-titlebar"; promote it to the window titlebar
+        // so Back/toolbar actions appear, matching the WindowGroup path.
+        if let titlebarWidget: UnsafeMutablePointer<GtkWidget> = findTitlebar(in: contentWidget) {
+            gtk_window_set_titlebar(winPtr, titlebarWidget)
+        }
+
+        setCurrentEnvironment(callerEnv)
+
+        // Use the shared root container (not forced fill) so only roots that
+        // request expansion fill the window — a natural-sized view stays
+        // natural-sized, as in both WindowGroup/run window paths.
+        let rootWidget: UnsafeMutablePointer<GtkWidget> = gtkRootContentContainer(contentWidget)
+        gtk_window_set_child(winPtr, rootWidget)
+
+        let winWidget: UnsafeMutablePointer<GtkWidget> = widgetPointer(winPtr)
+        gtkSetupMenuBarIfNeeded(winPtr: winWidget, contentWidget: rootWidget, windowID: Int(bitPattern: winPtr))
+        gtkAttachKeyboardShortcutController(to: winWidget)
+        gtkAttachWindowActivationHandler(to: winWidget)
 
         let handle: GTK4StandaloneWindowHandle = GTK4StandaloneWindowHandle(winPtr: winPtr)
 
