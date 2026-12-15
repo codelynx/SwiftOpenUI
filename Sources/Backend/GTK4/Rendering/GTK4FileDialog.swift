@@ -46,7 +46,12 @@ public enum GTK4FileDialog {
         suggestedName: String?,
         completion: @escaping (String?) -> Void
     ) {
-        let user: UnsafeMutableRawPointer = Unmanaged.passRetained(Box(completion)).toOpaque()
+        // Capture the presenter's environment now: the dialog completion fires
+        // asynchronously, after the button action returns and the ambient
+        // environment has been restored, so an unbound completion could read
+        // stale environment values or trap on an injected @Environment(_.self).
+        let boundCompletion: (String?) -> Void = bindActionToCurrentEnvironment(completion)
+        let user: UnsafeMutableRawPointer = Unmanaged.passRetained(Box(boundCompletion)).toOpaque()
 
         func withTitle<T>(_ body: (UnsafePointer<CChar>?) -> T) -> T {
             if let title: String = title { return title.withCString(body) }
