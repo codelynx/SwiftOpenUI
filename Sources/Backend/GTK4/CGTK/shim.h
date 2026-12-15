@@ -1155,6 +1155,27 @@ gtk_swift_file_dialog_save_finish(gpointer dialog,
         GTK_FILE_DIALOG(dialog), result, error);
 }
 
+// Return 1 if `error` is a user cancel/dismiss
+// (GTK_DIALOG_ERROR_DISMISSED or G_IO_ERROR_CANCELLED), 0 otherwise; a NULL
+// error returns 0. Lets Swift tell a cancel apart from a genuine failure,
+// since gtk_file_dialog_*_finish signals both by returning NULL.
+static inline int
+gtk_swift_file_dialog_error_is_cancel(GError *error) {
+    if (error == NULL) return 0;
+    if (error->domain == gtk_dialog_error_quark() &&
+        error->code == GTK_DIALOG_ERROR_DISMISSED) return 1;
+    if (error->domain == g_io_error_quark() &&
+        error->code == G_IO_ERROR_CANCELLED) return 1;
+    return 0;
+}
+
+// Emit `msg` on GTK's warning log domain (g_warning is a variadic macro and
+// isn't callable from Swift).
+static inline void
+gtk_swift_file_dialog_log_warning(const char *msg) {
+    g_warning("%s", msg);
+}
+
 // --- GtkFileFilter shims ---
 
 static inline gpointer

@@ -64,9 +64,21 @@ public enum GTK4FileDialog {
     private static let trampoline: GAsyncReadyCallback = { _, result, user in
         guard let user else { return }
         let box: Box = Unmanaged<Box>.fromOpaque(user).takeRetainedValue()
+        // Capture the GError so a real failure (portal refusal, a non-native
+        // file GTK can't resolve, an I/O error) isn't silently reported as a
+        // user cancel: *_finish signals both by returning NULL. Dismiss/cancel
+        // stays a `nil` path; any other error is logged.
+        var error: UnsafeMutablePointer<GError>? = nil
         let file: gpointer? = box.save
-            ? gtk_swift_file_dialog_save_finish(box.dialog, result, nil)
-            : gtk_swift_file_dialog_open_finish(box.dialog, result, nil)
+            ? gtk_swift_file_dialog_save_finish(box.dialog, result, &error)
+            : gtk_swift_file_dialog_open_finish(box.dialog, result, &error)
+        if let error {
+            if gtk_swift_file_dialog_error_is_cancel(error) == 0 {
+                let message: String = error.pointee.message.map { String(cString: $0) } ?? "unknown error"
+                "GTK4FileDialog: \(message)".withCString { gtk_swift_file_dialog_log_warning($0) }
+            }
+            g_error_free(error)
+        }
         let path: String? = file.flatMap { resolvePath($0) }
         if let file { g_object_unref(file) }
         g_object_unref(box.dialog)
@@ -85,7 +97,12 @@ public enum GTK4FileDialog {
         // stale environment values or trap on an injected @Environment(_.self).
         let boundCompletion: (String?) -> Void = bindActionToCurrentEnvironment(completion)
 
-        guard let dialog: gpointer = gtk_swift_file_dialog_new() else { return }
+        // If the dialog can't be created the caller is still owed a result, or
+        // it waits on a completion that never fires.
+        guard let dialog: gpointer = gtk_swift_file_dialog_new() else {
+            boundCompletion(nil)
+            return
+        }
         if let title: String = title {
             title.withCString { gtk_swift_file_dialog_set_title(dialog, $0) }
         }
