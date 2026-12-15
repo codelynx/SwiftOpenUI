@@ -111,15 +111,26 @@ The workaround is `d2d1_shim.cpp`: a C++ file that wraps each COM call in a `ext
 
 ### Known limits
 
-- **ScrollView content taller than 32,767 px (#292).** Windows keeps a child
-  window's position within 16 bits of its parent's origin (-32768...32767
-  px; sizes aren't limited). A ScrollView scrolls by moving one content
-  window, so with eager content taller than that, the content scrolled past
-  the limit, or placed below it, stays at the limit and doesn't show.
-  32,767 px is about 1,000 text rows. A `LazyVStack` or `LazyVGrid` that is
-  the ScrollView's whole content, and `List`, use virtual mode and have no
-  limit: use them for long lists. Debug builds print a warning once when
-  non-virtual content passes the limit (`win32WarnIfTooTallToScroll`).
+- **ScrollView content larger than 32,767 px (#292, #435).** Windows keeps a
+  child window's position within 16 bits of its parent's origin
+  (-32768...32767 px). A non-virtual ScrollView scrolls by moving one content
+  window, so content past that point used to stay blank. When the content is
+  taller (tall mode) or, in a horizontal ScrollView, wider (wide mode) than
+  that, each window's layout position is kept apart from its actual one
+  (`Win32TallScrollContent.swift`): a large container far before the visible
+  area is shifted in 8,192 px steps and its children moved back by the same
+  amount, with a window region clipping it to its real extent. Every
+  placement goes through that file's `SetWindowPos` / `DeferWindowPos`, which
+  shadow WinSDK's; a test fails on a direct WinSDK or `MoveWindow` call
+  elsewhere. Content under the limit takes the plain WinSDK path.
+- **ScrollView content larger than 65,535 px (#436).** Windows also caps a
+  window's size at 65,535 px, so non-virtual content past that on either axis
+  is cut off, even in tall or wide mode. That's about 2,000 text rows. A
+  `LazyVStack` or `LazyVGrid` that is the ScrollView's whole content (or a
+  `LazyHStack` / `LazyHGrid` in a horizontal one), and `List`, use virtual
+  mode and have no limit: use them for long lists. Debug builds print a
+  warning once when non-virtual content reaches 65,535 px tall
+  (`win32WarnIfTooTallToScroll`).
 - Thread-local environment via `TlsAlloc` / `TlsGetValue`
 - Delayed callback environment binding for actions, menus, lifecycle hooks, and gestures that may
   read `@Environment(...)` after render scope has ended. See
