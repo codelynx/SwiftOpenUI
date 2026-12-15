@@ -8,36 +8,69 @@ import Foundation
 ///
 /// Both calls are non-blocking: the dialog runs on the GTK main loop and the
 /// completion fires later on that same thread with the chosen path, or `nil`
-/// when the user cancels. The dialog is parented to the active window by the
-/// shim. Call from the UI (GTK main) thread.
+/// when the user cancels. The dialog is parented to the active window. Call from
+/// the UI (GTK main) thread.
+///
+/// Built on the existing `gtk_swift_file_dialog_*` shims (`_new`, `_set_title`,
+/// `_set_initial_name`, `_open`/`_open_finish`, `_save`/`_save_finish`).
 public enum GTK4FileDialog {
 
     /// Present an Open dialog. `completion(path)` runs on the GTK main thread
-    /// with the chosen path, or `nil` if cancelled.
+    /// with the chosen path/URI, or `nil` if cancelled.
     public static func open(title: String? = nil, _ completion: @escaping (String?) -> Void) {
         present(save: false, title: title, suggestedName: nil, completion: completion)
     }
 
     /// Present a Save dialog pre-filled with `suggestedName`. `completion(path)`
-    /// runs on the GTK main thread with the chosen path, or `nil` if cancelled.
+    /// runs on the GTK main thread with the chosen path/URI, or `nil` if
+    /// cancelled.
     public static func save(title: String? = nil, suggestedName: String, _ completion: @escaping (String?) -> Void) {
         present(save: true, title: title, suggestedName: suggestedName, completion: completion)
     }
 
-    /// Retains the escaping completion across the C async boundary.
+    /// Retains the completion and the dialog across the async boundary; released
+    /// exactly once by the trampoline.
     private final class Box {
         let completion: (String?) -> Void
-        init(_ completion: @escaping (String?) -> Void) { self.completion = completion }
+        let dialog: gpointer
+        let save: Bool
+        init(completion: @escaping (String?) -> Void, dialog: gpointer, save: Bool) {
+            self.completion = completion
+            self.dialog = dialog
+            self.save = save
+        }
     }
 
-    // Captures nothing, so it is a valid @convention(c) function pointer. Unpacks
-    // the retained box, converts the C path (NULL → nil), and invokes it once.
-    private static let trampoline: @convention(c) (UnsafePointer<CChar>?, UnsafeMutableRawPointer?) -> Void = {
-        (path: UnsafePointer<CChar>?, user: UnsafeMutableRawPointer?) in
-        guard let user: UnsafeMutableRawPointer = user else { return }
+    /// Resolve the chosen `GFile` to a string: prefer the local path, fall back
+    /// to the URI for non-local (portal/remote) files, which `g_file_get_path`
+    /// reports as `NULL`. Both C strings are owned and freed here.
+    private static func resolvePath(_ file: gpointer) -> String? {
+        if let p = gtk_swift_gfile_get_path(file) {
+            let s: String = String(cString: p)
+            g_free(UnsafeMutableRawPointer(mutating: p))
+            return s
+        }
+        if let u = gtk_swift_gfile_get_uri(file) {
+            let s: String = String(cString: u)
+            g_free(UnsafeMutableRawPointer(u))
+            return s
+        }
+        return nil
+    }
+
+    // GAsyncReadyCallback — captures nothing, so it is a valid C function
+    // pointer. Unpacks the retained box, finishes the op, resolves path/URI,
+    // releases the GFile and the dialog, and invokes the completion once.
+    private static let trampoline: GAsyncReadyCallback = { _, result, user in
+        guard let user else { return }
         let box: Box = Unmanaged<Box>.fromOpaque(user).takeRetainedValue()
-        let result: String? = path.map { (c: UnsafePointer<CChar>) in String(cString: c) }
-        box.completion(result)
+        let file: gpointer? = box.save
+            ? gtk_swift_file_dialog_save_finish(box.dialog, result, nil)
+            : gtk_swift_file_dialog_open_finish(box.dialog, result, nil)
+        let path: String? = file.flatMap { resolvePath($0) }
+        if let file { g_object_unref(file) }
+        g_object_unref(box.dialog)
+        box.completion(path)
     }
 
     private static func present(
@@ -51,23 +84,24 @@ public enum GTK4FileDialog {
         // environment has been restored, so an unbound completion could read
         // stale environment values or trap on an injected @Environment(_.self).
         let boundCompletion: (String?) -> Void = bindActionToCurrentEnvironment(completion)
-        let user: UnsafeMutableRawPointer = Unmanaged.passRetained(Box(boundCompletion)).toOpaque()
 
-        func withTitle<T>(_ body: (UnsafePointer<CChar>?) -> T) -> T {
-            if let title: String = title { return title.withCString(body) }
-            return body(nil)
+        guard let dialog: gpointer = gtk_swift_file_dialog_new() else { return }
+        if let title: String = title {
+            title.withCString { gtk_swift_file_dialog_set_title(dialog, $0) }
+        }
+        if save, let suggestedName: String = suggestedName {
+            suggestedName.withCString { gtk_swift_file_dialog_set_initial_name(dialog, $0) }
         }
 
+        let user: UnsafeMutableRawPointer = Unmanaged.passRetained(
+            Box(completion: boundCompletion, dialog: dialog, save: save)
+        ).toOpaque()
+        let parent = gtk_swift_get_active_window()
+
         if save {
-            withTitle { (titlePtr: UnsafePointer<CChar>?) in
-                (suggestedName ?? "untitled").withCString { (namePtr: UnsafePointer<CChar>) in
-                    gtk_swift_present_save_dialog(titlePtr, namePtr, user, trampoline)
-                }
-            }
+            gtk_swift_file_dialog_save(dialog, parent, nil, trampoline, user)
         } else {
-            withTitle { (titlePtr: UnsafePointer<CChar>?) in
-                gtk_swift_present_open_dialog(titlePtr, user, trampoline)
-            }
+            gtk_swift_file_dialog_open(dialog, parent, nil, trampoline, user)
         }
     }
 }
