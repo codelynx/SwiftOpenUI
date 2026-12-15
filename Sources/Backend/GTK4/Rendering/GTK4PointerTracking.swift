@@ -37,7 +37,24 @@ public enum GTK4PointerTracking {
     /// Install the pointer sink. Existing windows created before this call are
     /// not retrofitted, but the app's main `WindowGroup` window attaches its
     /// controllers at creation and forwards to whatever is installed here, so
-    /// installing before or after `run(_:)` both work.
+    /// installing before or after `run(_:)` both take effect.
+    ///
+    /// This method is `@MainActor`-isolated. In a package built in the Swift 5
+    /// language mode, top-level code in `main.swift` is not main-actor-isolated,
+    /// so a direct call there before `run(_:)` fails to compile ("call to main
+    /// actor-isolated static method … in a synchronous nonisolated context").
+    /// Wrap it in `MainActor.assumeIsolated` (GTK already runs on the main
+    /// thread, so the assertion holds):
+    ///
+    /// ```swift
+    /// MainActor.assumeIsolated {
+    ///     GTK4PointerTracking.install(
+    ///         onMove: { id, x, y in … },
+    ///         onButton: { id, pressed in … }
+    ///     )
+    /// }
+    /// backend.run(app)
+    /// ```
     ///
     /// - Parameters:
     ///   - onMove: Called with `(windowID, x, y)` on pointer motion, coordinates
