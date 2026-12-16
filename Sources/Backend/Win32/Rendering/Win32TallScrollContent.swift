@@ -24,9 +24,21 @@ import CWin32Bridge
 // - Windows far from the visible area may still clamp; they stay out of view
 //   (the visible area must be under ~16,000 px tall).
 //
+// Windows also caps a window's width and height at 65,535 px
+// (`win32MaxWindowExtent`), so content past that point used to be cut off
+// (#436). A window asked to be larger keeps its *logical* size (the one
+// layout asked for) in `win32OversizedWindows`, and the `GetWindowRect` and
+// `GetClientRect` below report it, so layout, scroll ranges and the regions
+// above see the whole content. The window itself stays 65,535 px long; a
+// large container is shifted to within `win32TallQuantum` past
+// `win32TallBound` of the visible area, so that much of it still covers the
+// visible area. Only windows that can be seen need to be drawn.
+//
 // Every placement in this module goes through the `SetWindowPos` and
 // `DeferWindowPos` below, which shadow WinSDK's (a test fails on a direct
 // `WinSDK.SetWindowPos`, `WinSDK.DeferWindowPos` or `MoveWindow` elsewhere).
+// Every size read goes through the `GetWindowRect` and `GetClientRect`
+// below, the same way.
 // While no ScrollView is in tall mode, a placement in 16-bit range is a
 // straight pass-through, as before tall mode existed. Logical positions live
 // in a table on the ScrollView's state (`Win32TallTable`), not in window
@@ -38,9 +50,69 @@ let win32TallBound: Int32 = 16384
 /// Shifts are multiples of this, so scrolling moves one window most of the
 /// time and re-places a tall container's children only every 8,192 px.
 let win32TallQuantum: Int32 = 8192
-/// Windows caps a window's width and height at 65,535 px: content taller
-/// than this is cut off even in tall mode.
+/// Windows caps a window's width and height at 65,535 px: a window asked to
+/// be larger keeps its logical size apart (#436).
 let win32MaxWindowExtent: Int32 = 65535
+
+/// The logical size of each window that was asked to be larger than
+/// `win32MaxWindowExtent` on an axis (#436); empty almost always, so a size
+/// read checks it at no cost. An entry stays while the window's actual size
+/// is resized within the cap; entries for destroyed windows are pruned.
+var win32OversizedWindows: [HWND: (width: Int32, height: Int32)] = [:]
+private var oversizedPruneAt = 256
+
+/// Keep or drop `hwnd`'s logical size after it is sized to `cx` x `cy`.
+private func recordSize(_ hwnd: HWND, _ cx: Int32, _ cy: Int32) {
+    if cx > win32MaxWindowExtent || cy > win32MaxWindowExtent {
+        win32OversizedWindows[hwnd] = (cx, cy)
+        if win32OversizedWindows.count > oversizedPruneAt {
+            win32OversizedWindows = win32OversizedWindows.filter { IsWindow($0.key) }
+            oversizedPruneAt = max(256, win32OversizedWindows.count * 2)
+        }
+    } else if !win32OversizedWindows.isEmpty {
+        win32OversizedWindows[hwnd] = nil
+    }
+}
+
+/// How much longer than its actual size `hwnd` is, logically, on each axis:
+/// on an axis where it was asked to be larger than the cap and is at the
+/// cap, the difference; otherwise zero (a window being resized, or a handle
+/// reused for a new window, reads as it is).
+private func oversize(_ hwnd: HWND, actual rect: RECT) -> Win32Offset {
+    guard let logical = win32OversizedWindows[hwnd] else { return .zero }
+    let width = rect.right - rect.left, height = rect.bottom - rect.top
+    return Win32Offset(
+        x: logical.width > win32MaxWindowExtent && width == win32MaxWindowExtent ? logical.width - width : 0,
+        y: logical.height > win32MaxWindowExtent && height == win32MaxWindowExtent ? logical.height - height : 0)
+}
+
+/// WinSDK's `GetWindowRect`, with a window larger than Windows allows at
+/// its logical size, from the same top-left corner (#436).
+@discardableResult
+func GetWindowRect(_ hWnd: HWND?, _ lpRect: UnsafeMutablePointer<RECT>?) -> Bool {
+    let result = WinSDK.GetWindowRect(hWnd, lpRect)
+    if !win32OversizedWindows.isEmpty, let hwnd = hWnd, let rect = lpRect {
+        let extra = oversize(hwnd, actual: rect.pointee)
+        rect.pointee.right += extra.x
+        rect.pointee.bottom += extra.y
+    }
+    return result
+}
+
+/// WinSDK's `GetClientRect`, with a window larger than Windows allows at
+/// its logical size (#436).
+@discardableResult
+func GetClientRect(_ hWnd: HWND?, _ lpRect: UnsafeMutablePointer<RECT>?) -> Bool {
+    let result = WinSDK.GetClientRect(hWnd, lpRect)
+    if !win32OversizedWindows.isEmpty, let hwnd = hWnd, let rect = lpRect {
+        var window = RECT()
+        WinSDK.GetWindowRect(hwnd, &window)
+        let extra = oversize(hwnd, actual: window)
+        rect.pointee.right += extra.x
+        rect.pointee.bottom += extra.y
+    }
+    return result
+}
 
 /// How many ScrollViews are in tall or wide mode (internal for tests). While
 /// it is 0, a placement in 16-bit range takes WinSDK's path with no extra
@@ -272,9 +344,12 @@ func SetWindowPos(_ hWnd: HWND?, _ hWndInsertAfter: HWND?, _ X: Int32, _ Y: Int3
                   _ cx: Int32, _ cy: Int32, _ uFlags: UINT) -> Bool {
     let moves = uFlags & UINT(SWP_NOMOVE) == 0
     let outOfRange = moves && (X != win32Clamp16(X) || Y != win32Clamp16(Y))
+    let resizes = uFlags & UINT(SWP_NOSIZE) == 0
     guard win32TallScrollViewCount > 0 || outOfRange,
           let hwnd = hWnd, GetWindowLongW(hwnd, GWL_STYLE) & LONG(WS_CHILD) != 0,
           let parent = GetParent(hwnd), let (scrollView, state) = enclosingScrollView(from: parent) else {
+        // Before the resize: layout run by it reads the logical size.
+        if resizes, let hwnd = hWnd { recordSize(hwnd, cx, cy) }
         return WinSDK.SetWindowPos(hWnd, hWndInsertAfter, X, Y, cx, cy, uFlags)
     }
     let table = state.tallTable
@@ -283,6 +358,7 @@ func SetWindowPos(_ hWnd: HWND?, _ hWndInsertAfter: HWND?, _ X: Int32, _ Y: Int3
         // Not tall or wide yet: content is laid out before its ScrollView
         // knows its size. Keep where layout put a window Windows will clamp.
         if outOfRange { table.record(hwnd, logical: requested, placed: requested) }
+        if resizes { recordSize(hwnd, cx, cy) }
         return WinSDK.SetWindowPos(hWnd, hWndInsertAfter, X, Y, cx, cy, uFlags)
     }
     table.largeChildren[parent] = nil
@@ -292,9 +368,10 @@ func SetWindowPos(_ hWnd: HWND?, _ hWndInsertAfter: HWND?, _ X: Int32, _ Y: Int3
     let actualParentLead = parentOrigin - clientOrigin(scrollView)
     let trueParentLead = actualParentLead - table.shift(of: parent)
 
+    // Its size before this call, logical: read before the new one is kept.
     var rect = RECT()
     GetWindowRect(hwnd, &rect)
-    let resizes = uFlags & UINT(SWP_NOSIZE) == 0
+    if resizes { recordSize(hwnd, cx, cy) }
     let width = resizes ? cx : rect.right - rect.left
     let height = resizes ? cy : rect.bottom - rect.top
     let logical = moves ? requested : table.logical(of: hwnd, actual: origin(of: rect) - parentOrigin)
@@ -330,6 +407,7 @@ func DeferWindowPos(_ hWinPosInfo: HDWP?, _ hWnd: HWND?, _ hWndInsertAfter: HWND
                     _ x: Int32, _ y: Int32, _ cx: Int32, _ cy: Int32, _ uFlags: UINT) -> HDWP? {
     let moves = uFlags & UINT(SWP_NOMOVE) == 0
     let outOfRange = moves && (x != win32Clamp16(x) || y != win32Clamp16(y))
+    if uFlags & UINT(SWP_NOSIZE) == 0, let hwnd = hWnd { recordSize(hwnd, cx, cy) }
     guard win32TallScrollViewCount > 0 || outOfRange, moves,
           let hwnd = hWnd, let parent = GetParent(hwnd),
           let (_, state) = enclosingScrollView(from: parent) else {
