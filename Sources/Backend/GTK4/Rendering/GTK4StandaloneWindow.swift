@@ -114,6 +114,10 @@ extension GTK4Backend {
         gtkSetupMenuBarIfNeeded(winPtr: winWidget, contentWidget: rootWidget, windowID: Int(bitPattern: winPtr))
         gtkAttachKeyboardShortcutController(to: winWidget)
         gtkAttachWindowActivationHandler(to: winWidget)
+        // Forward pointer motion/button to the process-wide sink, as both
+        // WindowGroup/run window paths do, so a standalone window reports
+        // pointer events too (tagged with this window's windowID).
+        gtkAttachPointerTracking(to: winWidget)
 
         let handle: GTK4StandaloneWindowHandle = GTK4StandaloneWindowHandle(winPtr: winPtr)
 
