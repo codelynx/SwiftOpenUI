@@ -33,7 +33,7 @@ func gtkRegisterBundledIconFonts() {
 }
 
 /// Recursively search a widget tree for a navigation-provided window titlebar.
-private func findTitlebar(in widget: UnsafeMutablePointer<GtkWidget>) -> UnsafeMutablePointer<GtkWidget>? {
+func findTitlebar(in widget: UnsafeMutablePointer<GtkWidget>) -> UnsafeMutablePointer<GtkWidget>? {
     let gobject = UnsafeMutableRawPointer(widget).assumingMemoryBound(to: GObject.self)
     if let data = g_object_get_data(gobject, "gtk-swift-window-titlebar") {
         return UnsafeMutableRawPointer(data).assumingMemoryBound(to: GtkWidget.self)
