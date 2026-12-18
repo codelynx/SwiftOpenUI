@@ -5961,6 +5961,36 @@ extension AccessibilityLabelView: GTKRenderable, GTKDescribable {
     }
 }
 
+// MARK: - accessibilityIdentifier GTK extension
+
+extension AccessibilityIdentifierView: GTKRenderable, GTKDescribable {
+    /// As `.accessibilityLabel`: in the descriptor tree, so a changed
+    /// identifier plans an update and the full rebuild sets the new one.
+    public func gtkDescribeNode() -> GTK4DescriptorNode {
+        GTK4DescriptorNode(
+            kind: .widgetProperty, typeName: "AccessibilityIdentifierView",
+            props: .widgetProperty(GTK4WidgetPropertyDescriptor(
+                value: .accessibilityIdentifier(identifier))),
+            children: [gtkDescribeView(content)])
+    }
+
+    /// The identifier becomes the content widget's accessible ID, which
+    /// UI-test tools find it by (AT-SPI `AccessibleId` on GTK 4.22+). It has
+    /// no visual effect. Like Win32's AutomationId, it goes on the content's
+    /// outermost widget, so an outer identifier replaces an inner one on
+    /// the same widget.
+    public func gtkCreateWidget() -> OpaquePointer {
+        let widget = widgetFromOpaque(gtkRenderView(content))
+        gtk_swift_accessible_set_identifier(widget, identifier)
+        return opaqueFromWidget(widget)
+    }
+}
+
+/// `widget`'s identifier from `.accessibilityIdentifier`, or nil.
+func gtkAccessibilityIdentifier(of widget: UnsafeMutablePointer<GtkWidget>) -> String? {
+    gtk_swift_accessible_get_identifier(widget).map { String(cString: $0) }
+}
+
 // MARK: - onExitCommand GTK extension
 
 extension OnExitCommandView: GTKRenderable {
