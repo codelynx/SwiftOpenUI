@@ -38,6 +38,58 @@ final class GTK4PilotParitySurfaceTests: XCTestCase {
         XCTAssertTrue(texts.contains("row-2"), "section rows missing: \(texts)")
     }
 
+    func testSectionViewTypedFooterRendersAfterRows() throws {
+        try requireGTK()
+
+        let widget = widgetFromOpaque(gtkRenderView(
+            List {
+                Section {
+                    Text("row-1")
+                } footer: {
+                    Text("FTR")
+                }
+            }
+        ))
+
+        let texts = labelTexts(in: widget)
+        let row = try XCTUnwrap(texts.firstIndex(of: "row-1"), "section rows missing: \(texts)")
+        let footer = try XCTUnwrap(texts.firstIndex(of: "FTR"), "view-typed footer missing: \(texts)")
+        XCTAssertLessThan(row, footer, "footer should follow the rows: \(texts)")
+    }
+
+    func testSectionViewTypedHeaderAndFooterRenderInOrder() throws {
+        try requireGTK()
+
+        let widget = widgetFromOpaque(gtkRenderView(
+            List {
+                Section {
+                    Text("row-1")
+                } header: {
+                    Text("HDR")
+                } footer: {
+                    Text("FTR")
+                }
+            }
+        ))
+
+        let texts = labelTexts(in: widget)
+        let order = ["HDR", "row-1", "FTR"].compactMap { texts.firstIndex(of: $0) }
+        XCTAssertEqual(order.count, 3, "header, row or footer missing: \(texts)")
+        XCTAssertEqual(order, order.sorted(), "expected header, rows, footer: \(texts)")
+    }
+
+    func testSectionStringFooterStillRenders() throws {
+        try requireGTK()
+
+        let widget = widgetFromOpaque(gtkRenderView(
+            Section(header: "H", footer: "string footer") {
+                Text("row")
+            }
+        ))
+
+        XCTAssertTrue(labelTexts(in: widget).contains("string footer"))
+    }
+
     func testSectionStringHeaderStillRenders() throws {
         try requireGTK()
 

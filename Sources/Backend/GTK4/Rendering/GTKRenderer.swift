@@ -6004,13 +6004,20 @@ extension OnExitCommandView: GTKRenderable {
 // MARK: - Section GTK extension
 
 extension Section: GTKRenderable {
+    /// [Header (a view, or bold text)] [Content] [Footer (a view, or small
+    /// dimmed text)] [Separator]. Header, content and footer are rendered
+    /// at their own child paths (0, 1, 2), as Win32's section stack does,
+    /// so a stateful view in the header or footer doesn't share its
+    /// identity with one in the content.
     public func gtkCreateWidget() -> OpaquePointer {
         let box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 4)!
         let boxPtr = boxPointer(box)
 
         if let headerView {
             // View-typed header (Section { } header: { }) takes precedence.
-            let headerWidget = widgetFromOpaque(gtkRenderAnyView(headerView))
+            let headerWidget = widgetFromOpaque(withViewPathComponent(.child(0)) {
+                gtkRenderAnyView(headerView)
+            })
             gtk_box_append(boxPtr, headerWidget)
         } else if let header = header {
             let label = gtk_label_new(nil)!
@@ -6023,10 +6030,19 @@ extension Section: GTKRenderable {
             gtk_box_append(boxPtr, label)
         }
 
-        let contentWidget = widgetFromOpaque(gtkRenderView(content))
+        let contentWidget = widgetFromOpaque(withViewPathComponent(.child(1)) {
+            gtkRenderView(content)
+        })
         gtk_box_append(boxPtr, contentWidget)
 
-        if let footer = footer {
+        if let footerView {
+            // View-typed footer (Section { } footer: { }) takes precedence.
+            let footerWidget = widgetFromOpaque(withViewPathComponent(.child(2)) {
+                gtkRenderAnyView(footerView)
+            })
+            gtk_widget_set_halign(footerWidget, GTK_ALIGN_START)
+            gtk_box_append(boxPtr, footerWidget)
+        } else if let footer = footer {
             let label = gtk_label_new(footer)!
             gtk_widget_set_halign(label, GTK_ALIGN_START)
             applyCSSToWidget(label, properties: "font-size: 11px; opacity: 0.6;")
