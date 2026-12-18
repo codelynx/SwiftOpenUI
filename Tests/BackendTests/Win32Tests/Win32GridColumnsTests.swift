@@ -55,6 +55,9 @@ private func frame(of text: String, in root: HWND) throws -> RECT {
     return r
 }
 
+/// A frame's horizontal center, doubled to stay in whole pixels.
+private func center2(_ r: RECT) -> Int32 { r.left + r.right }
+
 final class Win32GridColumnsTests: XCTestCase {
     override func tearDown() {
         if let parent = testWindow {
@@ -74,8 +77,9 @@ final class Win32GridColumnsTests: XCTestCase {
         // The second column starts right after a narrow first column.
         XCTAssertLessThan(longer.left - x.left, longer.right - longer.left,
                           "first column as wide as the widest cell")
-        // Cells of one column line up.
-        XCTAssertEqual(z.left, longer.left)
+        // Cells of one column line up: centered in it, as in SwiftUI (#266).
+        XCTAssertEqual(center2(z), center2(longer), accuracy: 2)
+        XCTAssertGreaterThan(z.left, longer.left, "z stretched to its column")
     }
 
     /// Left out, the spacing is SwiftUI's default 8 pt, not 0.
@@ -102,8 +106,8 @@ final class Win32GridColumnsTests: XCTestCase {
         let longText = try frame(of: "long text here", in: root)
         let muchLonger = try frame(of: "much longer text", in: root)
         let b = try frame(of: "b", in: root)
-        XCTAssertEqual(a.left, longText.left)
-        XCTAssertEqual(b.left, muchLonger.left, "second column doesn't line up")
+        XCTAssertEqual(center2(a), center2(longText), accuracy: 2)
+        XCTAssertEqual(center2(b), center2(muchLonger), accuracy: 2, "second column doesn't line up")
         XCTAssertGreaterThanOrEqual(muchLonger.left, longText.right, "columns overlap")
     }
 
@@ -124,8 +128,11 @@ final class Win32GridColumnsTests: XCTestCase {
         let b = try frame(of: "b", in: root)
         let wide = try frame(of: label, in: root)
         XCTAssertGreaterThanOrEqual(wide.right - wide.left, n.right - n.left, "span cut to its columns")
-        XCTAssertEqual(b.right - a.left, wide.right - wide.left, "columns don't fill the span")
-        XCTAssertEqual(b.right - b.left, a.right - a.left, accuracy: 1, "not widened equally")
+        // The two columns share the span equally: a and b sit centered in
+        // its halves (minus the 4 px spacing between them).
+        let column = (wide.right - wide.left - px(4, for: testWindow)) / 2
+        XCTAssertEqual(center2(a), 2 * wide.left + column, accuracy: 2, "column 0 not widened equally")
+        XCTAssertEqual(center2(b), 2 * wide.right - column, accuracy: 2, "column 1 not widened equally")
     }
 
     /// A child of an explicit-row grid that isn't a GridRow spans every
@@ -141,17 +148,17 @@ final class Win32GridColumnsTests: XCTestCase {
         let p = try frame(of: "p", in: root)
         let q = try frame(of: "q", in: root)
         let b = try frame(of: "b", in: root)
-        XCTAssertEqual(p.left, a.left)
         XCTAssertEqual(q.top, p.top, "the HStack was split into cells")
+        XCTAssertEqual(q.left, p.right, "the HStack was split into cells")
         XCTAssertGreaterThan(p.top, a.top)
         XCTAssertGreaterThan(b.top, p.top)
-        XCTAssertLessThan(q.left, longer.left, "q was placed in column 1")
-        // The row's cell is the grid's full width.
+        // The row's cell spans every column: the HStack, at its own width,
+        // is centered across the whole grid (#266), not in column 0.
         let pHwnd = try XCTUnwrap(descendants(of: root).first { windowText(of: $0) == "p" })
         let hstack = try XCTUnwrap(GetParent(pHwnd))
         var r = RECT()
         GetWindowRect(hstack, &r)
-        XCTAssertEqual(r.right, longer.right, "the row doesn't span every column")
+        XCTAssertEqual(center2(r), a.left + longer.right, accuracy: 2, "the row isn't centered across the grid")
     }
 
     // MARK: A GridRow outside a Grid acts like a Group (#261)

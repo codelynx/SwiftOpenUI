@@ -7781,6 +7781,93 @@ extension LazyHStack: WinRenderable {
 }
 
 /// A rendered grid cell: its HWND, column span, and natural size.
+/// A Grid's cells and natural column widths, kept on its window so it can
+/// lay them out again when resized (#266).
+private final class Win32GridLayoutInfo {
+    let rows: [[GridCellInfo]]
+    let columnWidths: [Int32]
+    let hSpacing: Int32
+    let vSpacing: Int32
+    /// A flexible full-width row: the grid takes the width offered.
+    let widens: Bool
+
+    init(rows: [[GridCellInfo]], columnWidths: [Int32], hSpacing: Int32, vSpacing: Int32, widens: Bool) {
+        self.rows = rows
+        self.columnWidths = columnWidths
+        self.hSpacing = hSpacing
+        self.vSpacing = vSpacing
+        self.widens = widens
+    }
+
+    var naturalSize: WinSize {
+        let width = columnWidths.reduce(0, +) + hSpacing * Int32(max(columnWidths.count - 1, 0))
+        let rowHeights = rows.map { $0.map(\.naturalHeight).max() ?? 0 }
+        let height = rowHeights.reduce(0, +) + vSpacing * Int32(max(rowHeights.count - 1, 0))
+        return WinSize(width: width, height: height)
+    }
+
+    /// The column widths at `width`: the natural ones, plus an equal share
+    /// of the width past them when the grid widens (the remainder to the
+    /// first columns), as SwiftUI splits it (#266, report 90).
+    func columnWidths(at width: Int32) -> [Int32] {
+        let extra = width - naturalSize.width
+        guard widens, extra > 0, !columnWidths.isEmpty else { return columnWidths }
+        let count = Int32(columnWidths.count)
+        return columnWidths.enumerated().map { k, natural in
+            natural + extra / count + (Int32(k) < extra % count ? 1 : 0)
+        }
+    }
+}
+
+/// Place a Grid's cells at `width`. A cell that expands across fills its
+/// columns; another keeps its natural width, centered in them, as SwiftUI's
+/// default alignment puts it (#266). Each row is as tall as its tallest cell;
+/// cells sit at its top.
+private func win32LayoutGrid(_ info: Win32GridLayoutInfo, width: Int32) {
+    let widths = info.columnWidths(at: width)
+    var y: Int32 = 0
+    for cells in info.rows {
+        var x: Int32 = 0
+        var rowH: Int32 = 0
+        var col = 0
+        for cell in cells {
+            let spanned = col..<min(widths.count, col + cell.span)
+            let spanW = spanned.reduce(Int32(0)) { $0 + widths[$1] }
+                + info.hSpacing * Int32(max(spanned.count - 1, 0))
+            let cellW = shouldExpandWidth(cell.hwnd) ? spanW : min(cell.naturalWidth, spanW)
+            SetWindowPos(cell.hwnd, nil, x + (spanW - cellW) / 2, y, cellW, cell.naturalHeight,
+                         UINT(SWP_NOZORDER | SWP_NOACTIVATE))
+            x += spanW + info.hSpacing
+            rowH = max(rowH, cell.naturalHeight)
+            col += cell.span
+        }
+        y += rowH + info.vSpacing
+    }
+}
+
+/// Lays a Grid out again when it is resized (#266).
+private let gridLayoutProc: SUBCLASSPROC = { (hwnd, uMsg, wParam, lParam, _, dwRefData) in
+    switch uMsg {
+    case UINT(WM_SIZE):
+        if dwRefData != 0, let hwnd {
+            let info = Unmanaged<Win32GridLayoutInfo>
+                .fromOpaque(UnsafeMutableRawPointer(bitPattern: UInt(dwRefData))!).takeUnretainedValue()
+            var rect = RECT()
+            GetClientRect(hwnd, &rect)
+            win32LayoutGrid(info, width: rect.right - rect.left)
+        }
+        return DefSubclassProc(hwnd, uMsg, wParam, lParam)
+    case UINT(WM_NCDESTROY):
+        if dwRefData != 0 {
+            Unmanaged<Win32GridLayoutInfo>
+                .fromOpaque(UnsafeMutableRawPointer(bitPattern: UInt(dwRefData))!).release()
+        }
+        return DefSubclassProc(hwnd, uMsg, wParam, lParam)
+    default:
+        return DefSubclassProc(hwnd, uMsg, wParam, lParam)
+    }
+}
+
 private struct GridCellInfo {
     let hwnd: HWND
     var span: Int
@@ -7921,11 +8008,14 @@ extension Grid: WinRenderable {
                 if colWidths[i] == 0 { colWidths[i] = px(40, for: context.parent) }
             }
             // A spanning cell wider than its columns widens them equally
-            // (core's computeExplicitGridLayout, #250).
-            for cells in allRowCells {
+            // (core's computeExplicitGridLayout, #250). A flexible
+            // full-width row doesn't: it takes the grid's width instead
+            // (#266).
+            for (rowIndex, cells) in allRowCells.enumerated() {
                 var col = 0
                 for cell in cells {
-                    if cell.span > 1 {
+                    if cell.span > 1,
+                       !(fullWidthRows.contains(rowIndex) && shouldExpandWidth(cell.hwnd)) {
                         let spanned = col..<min(colWidths.count, col + cell.span)
                         let current = spanned.reduce(Int32(0)) { $0 + colWidths[$1] }
                             + Int32(hSpacing) * Int32(max(spanned.count - 1, 0))
@@ -7942,40 +8032,22 @@ extension Grid: WinRenderable {
                 }
             }
 
-            // Pass 3: Position each row's cells using computed column widths
-            var totalH: Int32 = 0
-            let totalW = colWidths.reduce(0, +) + Int32(hSpacing) * Int32(max(maxLogicalCols - 1, 0))
-
-            for cells in allRowCells {
-                var x: Int32 = 0
-                var rowH: Int32 = 0
-                var col = 0
-
-                for cell in cells {
-                    // Width for this cell = sum of spanned columns + spacing between them
-                    var cellW: Int32 = 0
-                    for s in 0..<cell.span {
-                        let colIdx = col + s
-                        if colIdx < colWidths.count {
-                            cellW += colWidths[colIdx]
-                        }
-                    }
-                    cellW += Int32(hSpacing) * Int32(max(cell.span - 1, 0))
-
-                    SetWindowPos(cell.hwnd, nil, x, totalH, cellW, cell.naturalHeight,
-                                 UINT(SWP_NOZORDER))
-                    x += cellW + Int32(hSpacing)
-                    rowH = max(rowH, cell.naturalHeight)
-                    col += cell.span
-                }
-
-                totalH += rowH + Int32(vSpacing)
+            // Pass 3: place the cells, now and on every resize (#266). A
+            // full-width row that is flexible (a Divider, a Color with only
+            // a height) makes the grid take the width offered, as in
+            // SwiftUI; the extra is split equally across the columns.
+            let widens = fullWidthRows.contains { row in
+                allRowCells[row].contains { shouldExpandWidth($0.hwnd) }
             }
-
-            // Remove trailing vSpacing
-            if !allRowCells.isEmpty { totalH -= Int32(vSpacing) }
-
-            SetWindowPos(container, nil, 0, 0, totalW, totalH,
+            let info = Win32GridLayoutInfo(rows: allRowCells, columnWidths: colWidths,
+                                           hSpacing: Int32(hSpacing), vSpacing: Int32(vSpacing),
+                                           widens: widens)
+            let natural = info.naturalSize
+            win32LayoutGrid(info, width: natural.width)
+            if widens { markExpandWidth(container) }
+            let infoPtr = Unmanaged.passRetained(info).toOpaque()
+            SetWindowSubclass(container, gridLayoutProc, 1, DWORD_PTR(UInt(bitPattern: infoPtr)))
+            SetWindowPos(container, nil, 0, 0, natural.width, natural.height,
                          UINT(SWP_NOZORDER | SWP_NOMOVE))
         }
 
