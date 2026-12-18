@@ -93,6 +93,47 @@ gtk_swift_accessible_set_label(GtkWidget *widget, const char *label) {
     }
 }
 
+/// Set the widget's accessible identifier, the ID UI-test tools find it by
+/// (`.accessibilityIdentifier`). GTK has no public setter: the identifier
+/// is the GtkBuildable ID, which only GtkBuilder assigns.
+/// gtk_builder_expose_object assigns it to an existing object; the ID stays
+/// on the object after the builder is freed, and a later call replaces it.
+/// GTK 4.22+ reports it as the accessible ID (gtk_accessible_get_accessible_id,
+/// AT-SPI AccessibleId); older GTK keeps it as the buildable ID only (GTK
+/// Inspector shows it).
+static inline void
+gtk_swift_accessible_set_identifier(GtkWidget *widget, const char *identifier) {
+    if (widget == NULL || identifier == NULL || identifier[0] == '\0') return;
+    GtkBuilder *builder = gtk_builder_new();
+    gtk_builder_expose_object(builder, identifier, G_OBJECT(widget));
+    g_object_unref(builder);
+}
+
+/// The widget's identifier as set above (its GtkBuildable ID), or NULL.
+/// Owned by the widget.
+static inline const char *
+gtk_swift_accessible_get_identifier(GtkWidget *widget) {
+    if (widget == NULL || !GTK_IS_BUILDABLE(widget)) return NULL;
+    return gtk_buildable_get_buildable_id(GTK_BUILDABLE(widget));
+}
+
+/// 1 when this GTK reports the identifier as the widget's accessible ID
+/// (GTK 4.22+), and then copies it into `out` (NUL-terminated, truncated
+/// to `size`); 0 on older GTK. For tests.
+static inline int
+gtk_swift_accessible_copy_accessible_id(GtkWidget *widget, char *out, int size) {
+#if GTK_CHECK_VERSION(4, 22, 0)
+    if (size > 0) out[0] = '\0';
+    char *id = gtk_accessible_get_accessible_id(GTK_ACCESSIBLE(widget));
+    if (id != NULL && size > 0) { g_strlcpy(out, id, (gsize)size); }
+    g_free(id);
+    return 1;
+#else
+    (void)widget; (void)out; (void)size;
+    return 0;
+#endif
+}
+
 // --- Widget type shims ---
 
 static inline gboolean

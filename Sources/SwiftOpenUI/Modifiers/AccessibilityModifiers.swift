@@ -7,7 +7,9 @@
 ///
 /// - Win32: the content window's UI Automation `AutomationId`, by Dynamic
 ///   Annotation.
-/// - GTK4 / Web / Android: pass through via `body` (parity matrix note).
+/// - GTK4: the content widget's accessible ID (AT-SPI `AccessibleId` on
+///   GTK 4.22+; the GtkBuildable ID, shown in GTK Inspector, before that).
+/// - Web / Android: pass through via `body` (parity matrix note).
 public struct AccessibilityIdentifierView<Content: View>: View {
     public let content: Content
     public let identifier: String

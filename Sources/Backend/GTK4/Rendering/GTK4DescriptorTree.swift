@@ -34,7 +34,7 @@ public enum GTK4DescriptorKind: Equatable {
     case vStack
     case zStack
     /// A value-carrying passthrough modifier (`.textSelection` /
-    /// `.accessibilityLabel`) whose effect is applied in `gtkCreateWidget`
+    /// `.accessibilityLabel` / `.accessibilityIdentifier`) whose effect is applied in `gtkCreateWidget`
     /// but must also be re-applied when its value changes on reconcile.
     case widgetProperty
 }
@@ -50,6 +50,7 @@ public struct GTK4DisabledDescriptor: Equatable {
 public enum GTK4WidgetPropertyValue: Equatable {
     case textSelectable(Bool)
     case accessibilityLabel(String)
+    case accessibilityIdentifier(String)
     case layoutPriority(Double)
 }
 
