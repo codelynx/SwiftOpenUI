@@ -128,6 +128,23 @@ final class GTK4ChildStateTests: XCTestCase {
         }
     }
 
+    /// Same-type stateful views in a Section's header, content and footer
+    /// keep separate state: each part renders at its own path.
+    func testSectionHeaderContentAndFooterKeepSeparateState() throws {
+        let probe = Probe()
+        let (window, root) = try presented(SectionParts(probe: probe))
+        defer { close(window) }
+        set(probe.counters["h"], 1)
+        set(probe.counters["b"], 2)
+        set(probe.counters["f"], 3)
+        set(probe.parent, 1)
+        let shown = labelTexts(in: root)
+        XCTAssertTrue(shown.contains("row 0"), "no structural rebuild")
+        for expected in ["h=1", "b=2", "f=3"] {
+            XCTAssertTrue(shown.contains(expected), "\(expected) missing: \(shown)")
+        }
+    }
+
     /// The bug the positional cache was added for: TaskModifierView's
     /// `hasStarted` must survive parent rebuilds, or `.task` re-fires.
     func testTaskInChildDoesNotRefireOnParentRebuilds() throws {
@@ -265,6 +282,24 @@ private struct GridCells: View {
                 GridRow {
                     Counter(label: "g3", probe: probe)
                 }
+            }
+        }
+    }
+}
+
+private struct SectionParts: View {
+    let probe: Probe
+    @SwiftOpenUI.State var count = 0
+    var body: some View {
+        if probe.parent == nil { probe.parent = $count }
+        return VStack {
+            ForEach(0..<count, id: \.self) { Text("row \($0)") }
+            Section {
+                Counter(label: "b", probe: probe)
+            } header: {
+                Counter(label: "h", probe: probe)
+            } footer: {
+                Counter(label: "f", probe: probe)
             }
         }
     }
