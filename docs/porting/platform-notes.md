@@ -70,6 +70,11 @@ example-runner behavior, not a global framework rule.
 - GLib flag constants are spelled as raw values (`GApplicationFlags(rawValue: 0)`,
   `GConnectFlags(rawValue: 0)`) — named enumerators such as `G_APPLICATION_DEFAULT_FLAGS`
   are not visible to the Swift importer on every GLib version (Fedora 44 fails; issue #13)
+- `.accessibilityIdentifier` reaches UI-test tools only on GTK 4.22+. GTK has no public
+  setter for a widget's accessible ID: it's the GtkBuildable ID, which the backend sets with
+  `gtk_builder_expose_object` (#446). GTK 4.22+ reports it over AT-SPI (`AccessibleId`). Older
+  GTK, such as the 4.14 that CI's Ubuntu 24.04 ships, keeps it only as the buildable ID, which
+  GTK Inspector shows
 
 ## Windows (Win32)
 
