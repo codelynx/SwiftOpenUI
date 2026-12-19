@@ -1,12 +1,12 @@
 # RFC: TimelineView
 
-> **Status: draft, request for comment (revision 1, 2026-12-18).**
-> Written against `develop` @ `b65d102`. Follows the decision on
-> [PR #12](https://github.com/codelynx/SwiftOpenUI/pull/12): joshpar's GTK4
+> **Status: draft, request for comment (revision 2, 2026-12-18).**
+> Written against `develop` @ `b65d102`. Revision 2 applies the SwiftUI
+> measurements in report 91 (real SwiftUI, macOS 27.2.1): explicit
+> schedules, cadence, hidden windows, and parent rebuilds. Follows the
+> decision on [PR #12](https://github.com/codelynx/SwiftOpenUI/pull/12): joshpar's GTK4
 > `LiveCanvas` comes into SwiftOpenUI as SwiftUI's `TimelineView`, not as a
 > new view type, and its frame-clock code is the basis for the GTK4 driver.
-> SwiftUI facts marked *to measure* need a Mac capture before they are
-> used as parity arguments.
 
 ## Problem
 
@@ -70,13 +70,14 @@ Built-in schedules, with SwiftUI's static members:
 | `AnimationTimelineSchedule` | `.animation`, `.animation(minimumInterval:paused:)` | As often as the display refreshes, at least `minimumInterval` apart; none while `paused` |
 | `PeriodicTimelineSchedule` | `.periodic(from:by:)` | `start`, `start + interval`, … |
 | `EveryMinuteTimelineSchedule` | `.everyMinute` | The start of each minute |
-| `ExplicitTimelineSchedule` | `.explicit(_:)` | The given dates, then no more updates |
+| `ExplicitTimelineSchedule` | `.explicit(_:)` | The given dates in the given order (not sorted); the last one only ends the timeline and is never shown |
 
 Custom schedules conform to `TimelineSchedule`, as in SwiftUI.
 
-Out of scope for revision 1: `Context.invalidateTimelineContent()`
-(iOS 17), and the low-frequency mode as a real mode. Backends always pass
-`.normal` and report `cadence == .live`.
+Out of scope: `Context.invalidateTimelineContent()` (iOS 17), and the
+low-frequency mode as a real mode. Backends always pass `.normal` and report
+`cadence == .live`. That matches SwiftUI on macOS, which reported `.live` for
+every schedule, in the foreground and the background (report 91, part B).
 
 ### Core logic: the next entry
 
@@ -89,11 +90,29 @@ func timelineEntry<S: TimelineSchedule>(_ schedule: S, start: Date, now: Date)
     -> (current: Date, next: Date?)
 ```
 
-- **Current entry:** the latest entry at or before `now`. If there is none
-  yet, `start` is used. This matches SwiftUI, which renders right away
-  (*to measure*: what `context.date` is before the first explicit date).
-- **Animation:** the backend's frame clock gives the dates. Core only
-  applies `minimumInterval` and `paused`.
+- **Periodic and every minute:** the current entry is the latest grid
+  point at or before `now`, not `start`. `.periodic(from: t0 - 2.5, by: 1)`
+  first shows `t0 - 0.5`; `.everyMinute` first shows the start of the
+  current minute. After that `context.date` is always the exact entry date,
+  never the wall-clock time.
+- **Explicit:** SwiftUI treats the last date as the end of the timeline,
+  not as an entry to show, and uses the dates in the given order. Measured
+  in report 91 (nine cases, which become core tests):
+  ```
+  entries e0 … en-1, in the given order
+  n == 0 → current = now, next = nil       (renders once)
+  n == 1 → current = e0,  next = nil       (past or future)
+  else   → current = latest of e0 … en-2 that is ≤ now, else e0
+           next    = the entry after current, unless it is en-1; else nil
+  ```
+  So `[t0+2, t0+4, t0+6]` shows `t0+2` at once (a future date), `t0+4` at
+  `t0+4`, and never `t0+6`; `[t0-10, t0-5]` shows `t0-10`.
+- **Animation:** the backend's frame clock gives the dates (`context.date`
+  is the frame time). Core only applies `minimumInterval` and `paused`.
+  Pausing stops updates; resuming renders at once with `now` and restarts
+  the `minimumInterval` grid from there.
+- **A schedule change** (for example `paused` toggled) re-renders once at
+  the current entry, then follows the new schedule.
 
 Keeping this in core means schedule behavior is tested once, without
 backends or real time, and every backend agrees on it.
@@ -118,11 +137,15 @@ backends or real time, and every backend agrees on it.
    full rebuild of that host only.
 4. **The parent's rebuild replaces the closure.** If the parent rebuilds
    with a new content closure (it captured new values), the TimelineView
-   host takes the new closure and re-renders at the current entry.
+   host takes the new closure and re-renders at once, with the current
+   entry's date (not a new entry). The next tick stays on schedule.
 5. **No tick while hidden.** Ticks stop while the view isn't shown: an
    unmapped widget, a hidden tab, a page navigated away from, a minimized
    window where the platform stops frames. They resume at the current
-   entry when it's shown again.
+   entry when it's shown again. This is a deliberate difference: SwiftUI
+   on macOS keeps updating a hidden, covered or minimized window. Only side
+   effects in the content closure can tell, and skipping saves work on
+   every backend.
 6. **No queueing.** If a rebuild takes longer than the interval, the next
    tick shows the entry current at that time. Missed entries aren't
    replayed.
@@ -150,7 +173,9 @@ backends or real time, and every backend agrees on it.
 ### Win32
 
 - **`.animation`:** a 16 ms `SetTimer` on the host window, as layered-window
-  fades already do. Other schedules: a one-shot timer to the next entry.
+  fades already do. SwiftUI follows the display's refresh rate (30 Hz on
+  the measured Mac), so about 60 Hz is a fair stand-in. Other schedules: a
+  one-shot timer to the next entry.
 - **In-place updates:** the Win32 in-place update path has no Canvas
   update yet, so a Canvas inside a TimelineView redraws by a full rebuild of
   the TimelineView's host. That's correct, but slower than GTK4. A Canvas
@@ -195,7 +220,10 @@ Core (no backend, no real time):
 1. Each built-in schedule's entries, including `.explicit` running out and
    `.periodic` with a start in the past.
 2. `timelineEntry`: the current entry and the next date at, between and
-   after entries.
+   after entries, with report 91's measured cases as fixtures: explicit
+   cases 1 to 5 and S1 to S5 (last date never shown, not sorted, empty
+   renders once with `now`), periodic from a past start, and
+   `.everyMinute`.
 3. `.animation(minimumInterval:)` and `paused: true`.
 
 Each backend (with an injected clock, so tests don't sleep):
@@ -235,20 +263,21 @@ the coordinator.
 
 ## Open questions
 
-1. **Explicit dates in the past, and before the first one** (*to measure*
-   on a Mac): what does `context.date` show before the first entry, and
-   after the last one?
-2. **Cadence:** always `.live`, or report `.seconds` / `.minutes` for
-   `.periodic` and `.everyMinute` schedules? SwiftUI sets cadence from the
-   system's update mode, not the schedule (*to measure*).
-3. **Heavy content at `.animation`:** is skipping to the current entry
+1. **Heavy content at `.animation`:** is skipping to the current entry
    (rule 6) enough, or should a host whose rebuild takes longer than a
    frame lower its rate on its own?
-4. **Win32 Canvas in place:** worth adding before Win32 phase 3, or after
+2. **Win32 Canvas in place:** worth adding before Win32 phase 3, or after
    measuring a Canvas scope with full rebuilds?
-5. **GeometryReader:** GTK4's GeometryReader re-renders its content from a
+3. **GeometryReader:** GTK4's GeometryReader re-renders its content from a
    tick callback (`geometryRenderContent`), outside any pass and without
    restoring the environment. By reading the code, its content would lose
    `@State` and environment values on resize (not yet tested). If a test
    confirms it, should it move to the same host boundary as
    `TimelineView`? (A separate issue either way.)
+4. **`.periodic(from:)` with a start in the future:** before `start`, is
+   `start` shown or nothing? Not measured yet; core shows `start` until
+   then.
+
+Resolved in revision 2 by report 91: what explicit schedules show before
+the first and after the last date (see "Core logic"), and cadence (always
+`.live`).
