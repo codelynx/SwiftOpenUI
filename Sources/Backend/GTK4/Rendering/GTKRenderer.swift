@@ -5575,8 +5575,19 @@ extension Grid: GTKRenderable {
                 // `.frame(maxWidth: .infinity)`) widens its column: GtkGrid
                 // shares free width among expanding columns, so forcing
                 // every cell to expand would widen them all alike.
+                //
+                // A cell keeps its own width, centered in its column, as
+                // in SwiftUI; a cell that expands horizontally (a Divider
+                // row, a Color, a Spacer, `.frame(maxWidth: .infinity)`)
+                // fills it. That matters once a flexible full-width row
+                // widens the grid to the offered width and GtkGrid splits
+                // the extra equally across the columns it spans (#266).
+                let expands = gtk_widget_compute_expand(widget, GTK_ORIENTATION_HORIZONTAL) != 0
+                    || g_object_get_data(
+                        UnsafeMutableRawPointer(widget).assumingMemoryBound(to: GObject.self),
+                        gtkSwiftSpacerMarker) != nil
                 gtk_widget_set_vexpand(widget, 1)
-                gtk_widget_set_halign(widget, GTK_ALIGN_FILL)
+                gtk_widget_set_halign(widget, expands ? GTK_ALIGN_FILL : GTK_ALIGN_CENTER)
                 gtk_widget_set_valign(widget, GTK_ALIGN_FILL)
                 gtk_swift_grid_attach(grid, widget, gint(col), gint(row), gint(cell.columnSpan), 1)
                 col += cell.columnSpan

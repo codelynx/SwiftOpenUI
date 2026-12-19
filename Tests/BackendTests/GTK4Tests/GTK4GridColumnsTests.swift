@@ -92,7 +92,9 @@ final class GTK4GridColumnsTests: XCTestCase {
     // MARK: GtkGrid fallback
 
     /// A cell that expands forces the GtkGrid fallback. Its column takes
-    /// the free width; the others are sized by their widest cell.
+    /// the free width; the others are sized by their widest cell. Cells
+    /// that don't expand keep their own width, centered in their column
+    /// (#266), so a column is read from its widest cell.
     func testFallbackColumnsSizedByWidestCell() throws {
         try withWindow(Grid(horizontalSpacing: spacing) {
             GridRow { Text("x"); Text("longer label"); Text("fill").frame(maxWidth: .infinity) }
@@ -100,14 +102,18 @@ final class GTK4GridColumnsTests: XCTestCase {
         }) { grid in
             XCTAssertEqual(typeName(grid), "GtkGrid", "not the fallback")
             let cells = try cellBounds(grid, count: 6)
-            assertColumns(cells, columns: 3, rows: 2)
-            XCTAssertLessThan(cells[0].width, cells[1].width, "column 0 isn't narrower than column 1")
-            let natural = try columnWidths(of: Grid(horizontalSpacing: spacing) {
+            let columns = assertCenteredColumns(cells, columns: 3, rows: 2)
+            XCTAssertLessThan(columns[0].width, columns[1].width, "column 0 isn't narrower than column 1")
+            // The shared path sizes each cell to its column: the first row
+            // gives the natural column widths.
+            let natural = Array(try columnWidths(of: Grid(horizontalSpacing: spacing) {
                 GridRow { Text("x"); Text("longer label") }
-            }, cells: 2)
-            XCTAssertEqual(cells[0].width, natural[0], accuracy: 1, "column 0 took free width")
-            XCTAssertEqual(cells[1].width, natural[1], accuracy: 1, "column 1 took free width")
-            XCTAssertGreaterThan(cells[2].width, cells[1].width, "the expanding column didn't take the free width")
+                GridRow { Text("y"); Text("z") }
+            }, cells: 4).prefix(2))
+            XCTAssertEqual(columns[0].width, natural[0], accuracy: 1, "column 0 took free width")
+            XCTAssertEqual(columns[1].width, natural[1], accuracy: 1, "column 1 took free width")
+            XCTAssertGreaterThan(columns[2].width, columns[1].width, "the expanding column didn't take the free width")
+            XCTAssertEqual(cells[2].width, columns[2].width, accuracy: 0.5, "the expanding cell doesn't fill its column")
         }
     }
 
@@ -119,8 +125,8 @@ final class GTK4GridColumnsTests: XCTestCase {
         }) { grid in
             XCTAssertEqual(typeName(grid), "GtkGrid", "not the fallback")
             let cells = try cellBounds(grid, count: 6)
-            assertColumns(cells, columns: 3, rows: 2)
-            XCTAssertLessThan(cells[0].width, cells[1].width, "column 0 isn't narrower than column 1")
+            let columns = assertCenteredColumns(cells, columns: 3, rows: 2)
+            XCTAssertLessThan(columns[0].width, columns[1].width, "column 0 isn't narrower than column 1")
         }
     }
 
@@ -176,9 +182,10 @@ final class GTK4GridColumnsTests: XCTestCase {
                            "the divider doesn't span the grid's width")
             XCTAssertGreaterThan(divider.y, cells[0].y, "the divider isn't below the first row")
             XCTAssertGreaterThan(cells[3].y, divider.y, "the divider isn't above the last row")
-            // Two columns, not three: b and c line up with a and fill.
-            XCTAssertEqual(cells[3].x, cells[0].x, accuracy: 0.5)
-            XCTAssertEqual(cells[4].x, cells[1].x, accuracy: 0.5)
+            // Two columns, not three: b and c are centered in a's and
+            // fill's columns (#266: cells keep their own width).
+            XCTAssertEqual(cells[3].x + cells[3].width / 2, cells[0].x + cells[0].width / 2, accuracy: 1)
+            XCTAssertEqual(cells[4].x + cells[4].width / 2, cells[1].x + cells[1].width / 2, accuracy: 1)
         }
     }
 
@@ -244,6 +251,37 @@ final class GTK4GridColumnsTests: XCTestCase {
                                "row \(row): column \(column) not right after column \(column - 1)", line: line)
             }
         }
+    }
+
+    /// On the GtkGrid fallback, cells keep their own width, centered in
+    /// their column, so a column is its widest cell. Cells of a column share
+    /// a center, cells of a row share y, and each column starts `spacing`
+    /// after the one before. Returns the columns.
+    @discardableResult
+    private func assertCenteredColumns(_ cells: [Bounds], columns: Int, rows: Int, spacing: Int? = nil,
+                                       line: UInt = #line) -> [Bounds] {
+        let spacing = spacing ?? self.spacing
+        var result: [Bounds] = []
+        for column in 0..<columns {
+            let members = (0..<rows).map { cells[$0 * columns + column] }
+            let widest = members.max { $0.width < $1.width }!
+            result.append(widest)
+            for cell in members {
+                XCTAssertEqual(cell.x + cell.width / 2, widest.x + widest.width / 2, accuracy: 1,
+                               "column \(column) isn't centered", line: line)
+            }
+        }
+        for row in 0..<rows {
+            for column in 1..<columns {
+                XCTAssertEqual(cells[row * columns + column].y, cells[row * columns].y, accuracy: 0.5,
+                               "row \(row) doesn't line up", line: line)
+            }
+        }
+        for column in 1..<columns {
+            XCTAssertEqual(result[column].x, result[column - 1].x + result[column - 1].width + Double(spacing),
+                           accuracy: 1, "column \(column) not right after column \(column - 1)", line: line)
+        }
+        return result
     }
 
     /// The widths of the first `cells` cells of `view`, rendered on its own.
