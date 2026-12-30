@@ -34,7 +34,7 @@ public enum GTK4DescriptorKind: Equatable {
     case vStack
     case zStack
     /// A value-carrying passthrough modifier (`.textSelection` /
-    /// `.accessibilityLabel` / `.accessibilityIdentifier`) whose effect is applied in `gtkCreateWidget`
+    /// `.accessibilityLabel` / `.accessibilityIdentifier` / `.buttonStyle`) whose effect is applied in `gtkCreateWidget`
     /// but must also be re-applied when its value changes on reconcile.
     case widgetProperty
 }
@@ -51,6 +51,9 @@ public enum GTK4WidgetPropertyValue: Equatable {
     case textSelectable(Bool)
     case accessibilityLabel(String)
     case accessibilityIdentifier(String)
+    /// `.buttonStyle()`: the style is applied when a button is created, so a
+    /// change rebuilds; an unchanged one keeps the buttons inside (#58).
+    case buttonStyle(ButtonStyleType)
     case layoutPriority(Double)
     case interactiveDismissDisabled(Bool)
 }
