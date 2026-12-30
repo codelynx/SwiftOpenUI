@@ -1,8 +1,32 @@
 /// Placement for toolbar items.
 public enum ToolbarItemPlacement: Equatable, Hashable {
+    /// Wherever the platform puts items by default.
+    case automatic
     case leading
     case trailing
+    /// The most common action, such as adding an item.
     case primaryAction
+    /// Navigation, such as a back or sidebar button.
+    case navigation
+    /// The action that confirms a modal view, such as Done or Save.
+    case confirmationAction
+    /// The action that dismisses a modal view without its changes, such as
+    /// Cancel.
+    case cancellationAction
+    /// The action that deletes or discards, in a modal view.
+    case destructiveAction
+
+    /// The edge of the toolbar the backends put an item at: navigation and
+    /// cancellation lead, as Cancel starts a GNOME header bar and a SwiftUI
+    /// sheet's toolbar; every other placement trails.
+    public var barEdge: HorizontalEdge {
+        switch self {
+        case .leading, .navigation, .cancellationAction:
+            return .leading
+        case .automatic, .trailing, .primaryAction, .confirmationAction, .destructiveAction:
+            return .trailing
+        }
+    }
 }
 
 /// Visibility state for a toolbar container.
@@ -61,6 +85,10 @@ public enum ToolbarContentBuilder {
         ToolbarContent(items: [AnyToolbarItem(expression)])
     }
 
+    public static func buildExpression<Content: View>(_ expression: ToolbarItemGroup<Content>) -> ToolbarContent {
+        ToolbarContent(items: [AnyToolbarItem(expression)])
+    }
+
     public static func buildExpression(_ expression: ToolbarContent) -> ToolbarContent {
         expression
     }
@@ -109,6 +137,23 @@ public struct ToolbarItem<Content: View>: View {
     public var body: Never { fatalError("ToolbarItem is a primitive view") }
 }
 
+/// Several toolbar items at one placement, as in SwiftUI. They are shown
+/// side by side, in the order written.
+public struct ToolbarItemGroup<Content: View>: View {
+    public typealias Body = Never
+
+    public let placement: ToolbarItemPlacement
+    public let content: Content
+
+    public init(placement: ToolbarItemPlacement = .automatic,
+                @ViewBuilder content: () -> Content) {
+        self.placement = placement
+        self.content = content()
+    }
+
+    public var body: Never { fatalError("ToolbarItemGroup is a primitive view") }
+}
+
 /// Type-erased toolbar item.
 public struct AnyToolbarItem {
     public let placement: ToolbarItemPlacement
@@ -117,6 +162,12 @@ public struct AnyToolbarItem {
     public init<Content: View>(_ item: ToolbarItem<Content>) {
         self.placement = item.placement
         self.wrapped = item.content
+    }
+
+    /// A group as one item: its views in a row.
+    public init<Content: View>(_ group: ToolbarItemGroup<Content>) {
+        self.placement = group.placement
+        self.wrapped = HStack { group.content }
     }
 }
 

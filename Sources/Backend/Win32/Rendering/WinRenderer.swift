@@ -7503,11 +7503,11 @@ extension ToolbarView: WinRendersChildrenUntracked, WinRenderable {
             var r = RECT()
             GetWindowRect(itemHwnd, &r)
             let w = r.right - r.left
-            switch item.placement {
+            switch item.placement.barEdge {
             case .leading:
                 SetWindowPos(itemHwnd, nil, leadingX, 0, w, barH, UINT(SWP_NOZORDER))
                 leadingX += w + itemGap
-            case .trailing, .primaryAction:
+            case .trailing:
                 trailingRendered.append((hwnd: itemHwnd, width: w))
             }
         }
@@ -7548,11 +7548,11 @@ extension ToolbarView: WinRendersChildrenUntracked, WinRenderable {
             var r = RECT()
             GetWindowRect(itemHwnd, &r)
             let w = r.right - r.left
-            switch item.placement {
+            switch item.placement.barEdge {
             case .leading:
                 SetWindowPos(itemHwnd, nil, leadingX, itemTop, w, itemH, UINT(SWP_NOZORDER))
                 leadingX += w + gap
-            case .trailing, .primaryAction:
+            case .trailing:
                 trailingItems.append((hwnd: itemHwnd, width: w))
             }
         }
