@@ -2,7 +2,7 @@
 
 Comparison of SwiftUI features and their SwiftOpenUI implementation status across backends.
 
-Last updated: 2026-12-04
+Last updated: 2026-12-30
 
 ## Legend
 
@@ -68,6 +68,7 @@ Last updated: 2026-12-04
 | RoundedRectangle | Y | Y | Y | Y | Y | Y | cornerRadius + RoundedCornerStyle; GTK4: Cairo; Win32: D2D; Web: SVG |
 | Capsule | Y | Y | Y | Y | Y | Y | GTK4: Cairo; Win32: D2D; Web: SVG |
 | Ellipse | Y | Y | Y | Y | Y | Y | GTK4: Cairo; Win32: D2D; Web: SVG |
+| TimelineView | Y | Y | ~ | ~ | ~ | ~ | Core types, the four schedules and the entry logic. No backend drives updates yet: each renders the content once, at the current entry (a static frame), and again only when a parent rebuilds. Backend phases: RFC `docs/proposals/timeline-view.md` |
 | Map | Y | - | - | - | - | - | No core type defined; needs external map library |
 
 ## Modifiers
@@ -233,7 +234,7 @@ Counts of `Y` per table above (a `~` doesn't count); "Rows" is the number of fea
 
 | Category | Rows | Core Implemented | GTK4 | Win32 | Coverage |
 |----------|------|-----------------|------|-------|----------|
-| Views | 53 | 52 | 52 | 48 | 98% |
+| Views | 54 | 53 | 52 | 51 | 98% |
 | Modifiers | 76 | 74 | 70 | 57 | 97% |
 | State & Data | 14 | 10 | 10 | 10 | 71% |
 | Navigation | 8 | 7 | 7 | 7 | 88% |
