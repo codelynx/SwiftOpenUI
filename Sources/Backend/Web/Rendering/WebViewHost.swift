@@ -375,7 +375,7 @@ public class WebViewHost: AnyViewHost, DependencyTrackingHost {
         webRunAppearanceActionsNextFrame(actions)
     }
 
-    /// Tracks what this host's own code reads from @Observable models (#458).
+    /// Tracks what this host's own code reads from @Observable models (#463).
     private lazy var observation = WebObservationTracker { [weak self] in
         self?.observationDidFire = true
         self?.scheduleRebuild()

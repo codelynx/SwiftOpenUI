@@ -3,7 +3,7 @@ import Observation
 @testable import SwiftOpenUI
 @testable import BackendWeb
 
-/// #458: a host tracks only its own @Observable reads, not those of the
+/// #463: a host tracks only its own @Observable reads, not those of the
 /// child hosts built inside its build (the parts that need no DOM).
 final class WebObservationTests: XCTestCase {
 
@@ -84,6 +84,20 @@ final class WebObservationTests: XCTestCase {
         XCTAssertEqual(parent.changes, 0)
         model.a += 1
         XCTAssertEqual(parent.changes, 1)
+    }
+
+    /// A child's first scopes, inside its parent's open scope, aren't ended
+    /// by its own next build, but no longer count.
+    func testAnEnclosedScopeOfAnEarlierBuildIsIgnored() {
+        let model = Model(), parent = Host(), child = Host()
+        parent.build {
+            webTrackOwnReads { child.build { webTrackOwnReads { _ = model.a } } }
+        }
+        child.build { webTrackOwnReads { _ = model.b } }
+        model.a += 1
+        XCTAssertEqual(child.changes, 0, "the last build didn't read a")
+        model.b += 1
+        XCTAssertEqual(child.changes, 1)
     }
 
     func testOutsideABuildNothingIsTracked() {

@@ -1,6 +1,6 @@
 import Observation
 
-// Whose @Observable reads are whose (#458; GTK4: #449).
+// Whose @Observable reads are whose (#463; GTK4: #456, Win32: #470).
 //
 // Swift's observation tracking merges a nested scope's reads into the scope
 // around it, and has no way to suspend that. A child host built inside its
@@ -23,6 +23,10 @@ final class WebObservationTracker {
 
     private let onChange: () -> Void
     private let token = WebBuildToken()
+    /// Changes with each build and at release. A scope left from an earlier
+    /// build is ignored: the token ends most of them, and that end isn't a
+    /// change; an enclosed scope doesn't read the token and stays.
+    private var generation = 0
 
     init(onChange: @escaping () -> Void) { self.onChange = onChange }
 
@@ -40,6 +44,7 @@ final class WebObservationTracker {
 
     /// Stop tracking what the last build read.
     func endScopes() {
+        generation += 1
         token.endScopes()
     }
 
@@ -52,6 +57,7 @@ final class WebObservationTracker {
 
     private func track<T>(_ work: () -> T) -> T {
         let token = token
+        let generation = generation
         // Inside another host's scope the token would be that host's read
         // too, and ending this host's scopes would rebuild it.
         let readsToken = !Self.current.isEnclosed
@@ -59,8 +65,8 @@ final class WebObservationTracker {
             if readsToken { token.track() }
             return work()
         } onChange: { [weak self] in
-            guard !token.isEndingScopes else { return }
-            self?.onChange()
+            guard let self, generation == self.generation else { return }
+            self.onChange()
         }
     }
 }
@@ -70,14 +76,11 @@ final class WebObservationTracker {
 private final class WebBuildToken: Observable, @unchecked Sendable {
     private let registrar = ObservationRegistrar()
     private var value: Int { 0 }
-    private(set) var isEndingScopes = false
 
     func track() { registrar.access(self, keyPath: \.value) }
 
     func endScopes() {
-        isEndingScopes = true
         registrar.withMutation(of: self, keyPath: \.value) {}
-        isEndingScopes = false
     }
 }
 
