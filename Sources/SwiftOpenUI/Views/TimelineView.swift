@@ -268,13 +268,21 @@ public struct AnimationTimelineSchedule: TimelineSchedule, Sendable {
         self.paused = paused
     }
 
+    /// How much earlier than `minimumInterval` a frame may come and still
+    /// update. When the interval is a whole number of display frames
+    /// (1/30 s at 60 Hz), rounding and frame jitter put some frames a
+    /// fraction of a millisecond early; an exact comparison skips them and
+    /// drops 30 fps to 20. 1 ms is well under a frame even at 240 Hz.
+    public static let frameTolerance: TimeInterval = 0.001
+
     /// Whether a frame at `frameTime` should update, given the last update
-    /// at `lastUpdate` (nil before the first). Paused schedules never update;
-    /// otherwise updates are at least `minimumInterval` apart.
+    /// at `lastUpdate` (nil before the first, or after a resume, so the
+    /// first frame renders at once). Paused schedules never update;
+    /// otherwise updates are `minimumInterval` apart, less `frameTolerance`.
     public func shouldUpdate(at frameTime: Date, lastUpdate: Date?) -> Bool {
         if paused { return false }
         guard let lastUpdate, let minimumInterval, minimumInterval > 0 else { return true }
-        return frameTime.timeIntervalSince(lastUpdate) >= minimumInterval
+        return frameTime.timeIntervalSince(lastUpdate) >= minimumInterval - Self.frameTolerance
     }
 
     public struct Entries: Sequence, IteratorProtocol, Sendable {

@@ -187,6 +187,31 @@ final class TimelineViewTests: XCTestCase {
         XCTAssertFalse(paused.shouldUpdate(at: t(10), lastUpdate: t0))
     }
 
+    func testAnimationMinimumIntervalToleratesFrameJitter() {
+        // A 60 Hz frame clock with microsecond timestamps and up to
+        // ±0.4 ms of jitter must keep minimumInterval 1/30 at 30 fps
+        // and 1/60 at 60 fps over one second.
+        let frame = 1.0 / 60
+        let jitter: [TimeInterval] = [0, 0.0004, -0.0004, 0.0001, -0.0003, 0.0002]
+        for (interval, expected) in [(1.0 / 30, 30), (1.0 / 60, 60)] {
+            let s = AnimationTimelineSchedule(minimumInterval: interval)
+            var lastUpdate: Date?
+            var updates = 0
+            for n in 0..<60 {
+                let raw = Double(n) * frame + jitter[n % jitter.count]
+                let time = t((raw * 1_000_000).rounded() / 1_000_000)
+                if s.shouldUpdate(at: time, lastUpdate: lastUpdate) {
+                    updates += 1
+                    lastUpdate = time
+                }
+            }
+            XCTAssertEqual(updates, expected, "minimumInterval \(interval)")
+        }
+        // Still throttles: a frame well short of the interval doesn't update.
+        let s = AnimationTimelineSchedule(minimumInterval: 1.0 / 30)
+        XCTAssertFalse(s.shouldUpdate(at: t(frame), lastUpdate: t0))
+    }
+
     func testAnimationEntries() {
         let s = AnimationTimelineSchedule(minimumInterval: 0.5)
         XCTAssertEqual(Array(s.entries(from: t0, mode: .normal).prefix(3)), [t0, t(0.5), t(1)])

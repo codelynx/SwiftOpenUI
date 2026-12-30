@@ -184,13 +184,22 @@ backends or real time, and every backend agrees on it.
   inside it (the existing `hasDragInFlight` / interaction deferral) and
   keeps applying in-place updates.
 
-**All backends: resuming after a hide.** `TimelineEntryCursor.advance(to:)`
+**All backends: resuming after a long gap.** `TimelineEntryCursor.advance(to:)`
 steps one entry at a time, so resuming a `.periodic(by: 0.01)` timeline
-after an hour hidden would walk about 360,000 entries in one call. On
-resume, the driver makes a new cursor at `now` instead. For `.periodic` and
-`.everyMinute` that lands on the same grid point. An `.explicit` timeline
-keeps its cursor, since its entries are finite and a new start would show
-the first entry again.
+after an hour would walk about 360,000 entries in one call. The gap may be a
+hide, or no gap in visibility at all: the computer waking from sleep with
+the window still mapped. So the rule is about the gap, not the hide: when a
+tick comes more than one entry interval late, or after the view is shown
+again, the driver resets as follows.
+- `.periodic` and `.everyMinute`: a new cursor at `now`. It lands on the
+  same grid point.
+- `.explicit`: keeps its cursor. Its entries are finite, and a new start
+  would show the first entry again.
+- Custom schedules: keep the cursor (the safe default; a new start could
+  show a finite schedule's first entry again). A schedule whose entries
+  are a grid can be special-cased later if the walk proves slow.
+- `.animation`: there's no cursor. Reset `lastUpdate` to nil, so the first
+  frame renders at once.
 
 ### Win32
 
