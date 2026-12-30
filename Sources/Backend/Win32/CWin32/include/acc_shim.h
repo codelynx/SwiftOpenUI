@@ -7,6 +7,15 @@
 #define _UNICODE
 #define WIN32_LEAN_AND_MEAN
 
+// Swift 6.4's WinSDK module map leaves windef.h to whichever submodule
+// includes it first, so a plain `#include <windows.h>` here can leave HWND
+// and the DPI_AWARENESS_CONTEXT macros declared but not visible. Importing
+// the whole module makes them visible; with Swift 6.2 it changes nothing.
+#ifdef __has_feature
+#if __has_feature(modules)
+#pragma clang module import WinSDK
+#endif
+#endif
 #include <windows.h>
 
 #ifdef __cplusplus
