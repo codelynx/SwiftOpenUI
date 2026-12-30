@@ -74,6 +74,10 @@ final class GTK4AlertButtonDismissTests: XCTestCase {
     /// it. A dismissal before that cancels it.
     func testAlertDismissedBeforeItsWindowExists() throws { try dismissEarly(.alert) }
     func testDialogDismissedBeforeItsWindowExists() throws { try dismissEarly(.confirmationDialog) }
+    func testSheetDismissedBeforeItsWindowExists() throws { try dismissEarly(.sheet) }
+    func testItemSheetDismissedBeforeItsWindowExists() throws { try dismissEarly(.itemSheet) }
+    /// A cover's window is made in the pass itself.
+    func testCoverDismissedBeforeItIsShown() throws { try dismissEarly(.cover) }
 
     private func dismissEarly(_ kind: DialogKind) throws {
         guard gtk_is_initialized() != 0 else { throw XCTSkip("GTK could not initialize in this environment.") }
@@ -89,6 +93,8 @@ final class GTK4AlertButtonDismissTests: XCTestCase {
         host.rebuild()
         spin()
         XCTAssertEqual(presentations(in: root).count, 0, "\(kind) presented after its dismissal")
+        // A sheet that never appeared isn't reported as dismissed.
+        if kind != .cover { XCTAssertEqual(probe.dismissals, 0, "\(kind): onDismiss") }
         // Dismissed and presented again before the first window exists: once.
         for shown in [true, false, true] {
             probe.shown.wrappedValue = shown
@@ -96,6 +102,107 @@ final class GTK4AlertButtonDismissTests: XCTestCase {
         }
         spin()
         XCTAssertEqual(presentations(in: root).count, 1, "\(kind)")
+        // Still dismissed from code afterwards.
+        probe.shown.wrappedValue = false
+        spin()
+        XCTAssertEqual(presentations(in: root).count, 0, "\(kind) still open")
+    }
+
+    /// The item changes before the first item's window exists: only the
+    /// new item's sheet is presented.
+    func testItemChangedBeforeItsSheetExists() throws {
+        guard gtk_is_initialized() != 0 else { throw XCTSkip("GTK could not initialize in this environment.") }
+        let probe = Probe()
+        let root = widgetFromOpaque(gtkRenderView(ItemPresenter(probe: probe)))
+        let window = gtk_window_new()!
+        gtk_window_set_child(windowPointer(window), root)
+        gtk_window_present(windowPointer(window))
+        defer { closeAll(root); close(window) }
+        let host = try XCTUnwrap(GTKViewHost.owner(ofContainer: root))
+        probe.item.wrappedValue = SheetItem(id: 2)
+        host.rebuild()
+        spin()
+        XCTAssertEqual(presentations(in: root).count, 1)
+        XCTAssertNil(toplevel("item 1"))
+        XCTAssertNotNil(toplevel("item 2"))
+        XCTAssertEqual(probe.dismissals, 0)
+        // Changed while open: the open sheet is replaced.
+        probe.item.wrappedValue = SheetItem(id: 3)
+        spin()
+        XCTAssertEqual(presentations(in: root).count, 1)
+        XCTAssertNotNil(toplevel("item 3"))
+        XCTAssertEqual(probe.dismissals, 1)
+        probe.item.wrappedValue = nil
+        spin()
+        XCTAssertEqual(presentations(in: root).count, 0)
+        XCTAssertEqual(probe.dismissals, 2)
+    }
+
+    // MARK: - dismiss() in a sheet
+
+    func testDismissActionDismissesTheSheet() throws { try dismissAction(item: false) }
+    func testDismissActionDismissesTheItemSheet() throws { try dismissAction(item: true) }
+
+    /// `dismiss()` resets the binding and calls `onDismiss`, once, and the
+    /// sheet can be presented again.
+    private func dismissAction(item: Bool) throws {
+        let probe = Probe()
+        let (window, root) = try presented(DismissPresenter(probe: probe, item: item))
+        defer { closeAll(root); close(window) }
+        for round in 1...2 {
+            let sheet = try XCTUnwrap(toplevel("presented"), "round \(round) not presented")
+            gtk_widget_activate(try XCTUnwrap(button(in: sheet, labelled: "Close")))
+            spin()
+            XCTAssertEqual(presentations(in: root).count, 0, "round \(round) still open")
+            XCTAssertFalse(probe.shown.wrappedValue, "round \(round): binding not reset")
+            XCTAssertEqual(probe.dismissals, round, "onDismiss")
+            probe.shown.wrappedValue = true
+            spin()
+        }
+        XCTAssertEqual(presentations(in: root).count, 1)
+    }
+
+    /// Called while the sheet's content is rendered, before its window shows.
+    func testDismissActionWhileTheSheetIsRendered() throws {
+        let probe = Probe()
+        probe.dismissInBody = true
+        let (window, root) = try presented(DismissPresenter(probe: probe, item: false))
+        defer { closeAll(root); close(window) }
+        XCTAssertEqual(presentations(in: root).count, 0)
+        XCTAssertFalse(probe.shown.wrappedValue)
+        XCTAssertEqual(probe.dismissals, 1)
+        probe.dismissInBody = false
+        probe.shown.wrappedValue = true
+        spin()
+        XCTAssertEqual(presentations(in: root).count, 1)
+    }
+
+    /// A `dismiss` kept by the app after its sheet went does nothing, also
+    /// to the sheet presented since.
+    func testDismissActionAfterItsSheetIsGone() throws { try lateDismissAction(confirming: false) }
+    func testConfirmingDismissActionAfterItsSheetIsGone() throws { try lateDismissAction(confirming: true) }
+
+    private func lateDismissAction(confirming: Bool) throws {
+        let probe = Probe()
+        let (window, root) = try presented(DismissPresenter(probe: probe, item: false, confirming: confirming))
+        defer { closeAll(root); close(window) }
+        let old = try XCTUnwrap(probe.dismiss)
+        probe.shown.wrappedValue = false
+        spin()
+        XCTAssertEqual(probe.dismissals, 1)
+        old()
+        spin()
+        XCTAssertNil(toplevel("really?"))
+        XCTAssertFalse(probe.confirmShown)
+        XCTAssertEqual(probe.dismissals, 1)
+        probe.shown.wrappedValue = true
+        spin()
+        old()
+        spin()
+        XCTAssertNil(toplevel("really?"))
+        XCTAssertEqual(presentations(in: root).count, 1, "the new sheet was closed")
+        XCTAssertTrue(probe.shown.wrappedValue)
+        XCTAssertEqual(probe.dismissals, 1)
     }
 
     // MARK: - A sheet's dismissal confirmation (#460)
@@ -157,15 +264,27 @@ final class GTK4AlertButtonDismissTests: XCTestCase {
 // MARK: - Fixtures
 
 private enum DialogKind: CustomStringConvertible {
-    case alert, confirmationDialog
-    var description: String { self == .alert ? "alert" : "confirmationDialog" }
+    case alert, confirmationDialog, sheet, itemSheet, cover
+    var description: String {
+        switch self {
+        case .alert: return "alert"
+        case .confirmationDialog: return "confirmationDialog"
+        case .sheet: return "sheet"
+        case .itemSheet: return "sheet(item:)"
+        case .cover: return "fullScreenCover"
+        }
+    }
 }
 
 private final class Probe {
     var shown: Binding<Bool>!
+    var item: Binding<SheetItem?>!
     var tapped: [String] = []
     var confirmShown = false
     var dismissals = 0
+    /// The first `dismiss` a sheet was rendered with.
+    var dismiss: DismissAction?
+    var dismissInBody = false
 }
 
 private struct Presenter: View {
@@ -190,11 +309,78 @@ private struct Presenter: View {
         case .confirmationDialog:
             Text("anchor").confirmationDialog("Dialog", isPresented: $shown, titleVisibility: .visible,
                                               actions: buttons, message: "presented")
+        case .sheet:
+            Text("anchor").sheet(isPresented: $shown, onDismiss: { probe.dismissals += 1 }) { Text("presented") }
+        case .itemSheet:
+            Text("anchor").sheet(
+                item: Binding(get: { shown ? SheetItem() : nil }, set: { shown = $0 != nil }),
+                onDismiss: { probe.dismissals += 1 }) { _ in Text("presented") }
+        case .cover:
+            Text("anchor").fullScreenCover(isPresented: $shown, onDismiss: { probe.dismissals += 1 }) { Text("presented") }
         }
     }
 }
 
-private struct SheetItem: Identifiable { let id = 1 }
+private struct SheetItem: Identifiable { var id = 1 }
+
+private struct ItemPresenter: View {
+    let probe: Probe
+    @SwiftOpenUI.State var item: SheetItem? = SheetItem()
+    var body: some View {
+        probe.item = $item
+        let probe = probe
+        return Text("anchor").sheet(item: $item, onDismiss: { probe.dismissals += 1 }) { item in
+            VStack {
+                Text("presented")
+                Text("item \(item.id)")
+            }
+        }
+    }
+}
+
+private struct DismissPresenter: View {
+    let probe: Probe
+    let item: Bool
+    var confirming = false
+    @SwiftOpenUI.State var shown = true
+    var body: some View {
+        probe.shown = $shown
+        return content
+    }
+
+    @SwiftOpenUI.ViewBuilder
+    private var content: some View {
+        let probe = probe
+        if item {
+            Text("anchor").sheet(
+                item: Binding(get: { shown ? SheetItem() : nil }, set: { shown = $0 != nil }),
+                onDismiss: { probe.dismissals += 1 }) { _ in DismissBody(probe: probe) }
+        } else if confirming {
+            Text("anchor").sheet(isPresented: $shown, onDismiss: { probe.dismissals += 1 }) {
+                DismissBody(probe: probe).dismissalConfirmationDialog(
+                    "really?",
+                    shouldPresent: Binding(get: { probe.confirmShown }, set: { probe.confirmShown = $0 }),
+                    actions: [AlertButton("Discard", role: .destructive) {}])
+            }
+        } else {
+            Text("anchor").sheet(isPresented: $shown, onDismiss: { probe.dismissals += 1 }) { DismissBody(probe: probe) }
+        }
+    }
+}
+
+private struct DismissBody: View {
+    let probe: Probe
+    @Environment(\.dismiss) var dismiss
+    var body: some View {
+        let dismiss = dismiss
+        if probe.dismiss == nil { probe.dismiss = dismiss }
+        if probe.dismissInBody { dismiss() }
+        return VStack {
+            Text("presented")
+            Button("Close") { dismiss() }
+        }
+    }
+}
 
 private struct SheetPresenter: View {
     let probe: Probe
