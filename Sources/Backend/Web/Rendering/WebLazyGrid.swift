@@ -127,7 +127,7 @@ private func webMakeLazyGrid<Data, Content: View>(
     return div
 }
 
-extension LazyVGrid: WebRenderable {
+extension LazyVGrid: WebRendersChildrenUntracked, WebRenderable {
     public func webCreateElement() -> JSValue {
         webMakeLazyGrid(itemAxis: .horizontal, gridItems: gridItems,
                         lineSpacing: resolveStackSpacing(spacing),
@@ -136,7 +136,7 @@ extension LazyVGrid: WebRenderable {
     }
 }
 
-extension LazyHGrid: WebRenderable {
+extension LazyHGrid: WebRendersChildrenUntracked, WebRenderable {
     public func webCreateElement() -> JSValue {
         webMakeLazyGrid(itemAxis: .vertical, gridItems: gridItems,
                         lineSpacing: resolveStackSpacing(spacing),

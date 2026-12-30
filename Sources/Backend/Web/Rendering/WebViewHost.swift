@@ -1,8 +1,5 @@
 import JavaScriptKit
 import SwiftOpenUI
-#if canImport(Observation)
-import Observation
-#endif
 
 /// A host's view identities and lifecycle actions across its passes
 /// (#173). It outlives the host when the host belongs to a parent's pass:
@@ -229,6 +226,7 @@ public class WebViewHost: AnyViewHost, DependencyTrackingHost {
         fullRebuildRequested = false
         rebuildDeferredDuringInteraction = false
         clear()
+        observation.endScopes()
         releaseOwnedChildren()
     }
 
@@ -349,20 +347,22 @@ public class WebViewHost: AnyViewHost, DependencyTrackingHost {
         webRunAppearanceActionsNextFrame(actions)
     }
 
-    /// Build the body with observation tracking for @Observable support.
+    /// Tracks what this host's own code reads from @Observable models (#458).
+    private lazy var observation = WebObservationTracker { [weak self] in
+        self?.observationDidFire = true
+        self?.scheduleRebuild()
+    }
+
+    /// Set when a tracked @Observable property changed: the next rebuild
+    /// builds the body even if no @State it read changed. Tracking is
+    /// one-shot, so a skipped build would also leave the host deaf to
+    /// further changes.
+    private var observationDidFire = false
+
+    /// Build the body with this host's own @Observable reads tracked.
+    /// `buildBody` opens the scopes itself (`webTrackOwnReads`).
     func buildBodyWithTracking() -> JSValue {
-        #if canImport(Observation)
-        if #available(macOS 14.0, iOS 17.0, *) {
-            var result: JSValue = .undefined
-            withObservationTracking {
-                result = buildBody()
-            } onChange: { [weak self] in
-                self?.scheduleRebuild()
-            }
-            return result
-        }
-        #endif
-        return buildBody()
+        observation.build(buildBody)
     }
 
     /// Release old descriptor state and closures to free memory during new render.
@@ -421,11 +421,13 @@ public class WebViewHost: AnyViewHost, DependencyTrackingHost {
         pendingAnimation = nil
         let suppressFocus = suppressFocusRestoreOnce
         suppressFocusRestoreOnce = false
-        let forceFull = fullRebuildRequested
+        let forceFull = fullRebuildRequested || observationDidFire
         fullRebuildRequested = false
+        observationDidFire = false
 
         // Phase 7: skip body evaluation if no storage was mutated since last
-        // render, unless a full rebuild was asked for.
+        // render, unless a full rebuild was asked for or an @Observable
+        // property changed (the snapshot covers only @State and the like).
         if !forceFull, let snapshot = lastInputSnapshot,
            inputsUnchanged(snapshot: snapshot) {
             return
@@ -984,7 +986,7 @@ public func webRenderStatefulView<V: View>(_ view: V) -> JSValue {
     let parent = WebViewHost.currentBuilding
     let lifecycle = parent?.lifecycle.adoptChild(view)
     let host = WebViewHost(buildBody: {
-        webRenderView(mutableView.body)
+        webRenderView(webTrackOwnReads { mutableView.body })
     }, lifecycle: lifecycle)
     host.describeBody = {
         webDescribeView(mutableView.body)
