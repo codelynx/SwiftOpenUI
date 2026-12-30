@@ -3606,6 +3606,16 @@ private func gtkExtractDismissalConfig(from view: Any, depth: Int = 0) -> Dismis
     return nil
 }
 
+/// Keeps a window's memory alive; the window itself may be destroyed.
+private final class GTKWindowReference {
+    let window: UnsafeMutablePointer<GtkWindow>
+    init(_ window: UnsafeMutablePointer<GtkWindow>) {
+        self.window = window
+        g_object_ref(gpointer(window))
+    }
+    deinit { g_object_unref(gpointer(window)) }
+}
+
 /// Present a confirmation dialog directly on top of a sheet window.
 private func gtkPresentConfirmationDialog(
     config: DismissalConfirmationConfiguration,
@@ -3645,6 +3655,7 @@ private func gtkPresentConfirmationDialog(
     let sep = gtk_separator_new(GTK_ORIENTATION_HORIZONTAL)!
     gtk_box_append(boxPointer(vbox), sep)
 
+    let sheet = GTKWindowReference(sheetWin)
     for alertButton in config.buttons {
         let btn = gtk_button_new_with_label(alertButton.label)!
         gtk_widget_set_hexpand(btn, 1)
@@ -3656,6 +3667,10 @@ private func gtkPresentConfirmationDialog(
         let wrappedAction: () -> Void = {
             alertButton.action()
             if shouldDismissSheet {
+                // Destroyed, not closed: closing asks for confirmation
+                // again. `onActualDismiss` only resets the state (#460).
+                // Does nothing if the app has dismissed the sheet already.
+                gtk_window_destroy(sheet.window)
                 onActualDismiss()
             }
         }
@@ -4058,6 +4073,9 @@ extension AlertModifierView: GTKRendersChildrenUntracked, GTKRenderable {
         let gobject = presentation.object
 
         if !gtkTrackOwnReads({ isPresented.wrappedValue }) {
+            // Also when the window doesn't exist yet: its idle callback
+            // then makes none (#459).
+            g_object_set_data(gobject, "swift-alert-active", nil)
             if let dialogPtr = g_object_get_data(gobject, "swift-alert-window") {
                 let dialog = dialogPtr.assumingMemoryBound(to: GtkWindow.self)
                 g_object_set_data(gobject, "swift-alert-window", nil)
@@ -4090,6 +4108,13 @@ extension AlertModifierView: GTKRendersChildrenUntracked, GTKRenderable {
             box.closure()
             return 0
         }, Unmanaged.passRetained(ClosureBox { [anchor, presentation, alertTitle, alertMessage, alertButtons, onDismiss] in
+            // Dismissed before this ran, or presented again since, and an
+            // earlier callback has made the window.
+            guard g_object_get_data(presentation.object, "swift-alert-active") != nil,
+                  g_object_get_data(presentation.object, "swift-alert-window") == nil else {
+                g_object_unref(gpointer(anchor))
+                return
+            }
             guard let root = gtk_widget_get_root(anchor) else {
                 onDismiss()
                 g_object_unref(gpointer(anchor))
@@ -7710,6 +7735,9 @@ extension ConfirmationDialogView: GTKRendersChildrenUntracked, GTKRenderable {
         let gobject = presentation.object
 
         if !gtkTrackOwnReads({ isPresented.wrappedValue }) {
+            // Also when the window doesn't exist yet: its idle callback
+            // then makes none (#459).
+            g_object_set_data(gobject, "swift-dialog-active", nil)
             if let dialogPtr = g_object_get_data(gobject, "swift-dialog-window") {
                 let dialog = dialogPtr.assumingMemoryBound(to: GtkWindow.self)
                 g_object_set_data(gobject, "swift-dialog-window", nil)
@@ -7742,6 +7770,13 @@ extension ConfirmationDialogView: GTKRendersChildrenUntracked, GTKRenderable {
             box.closure()
             return 0
         }, Unmanaged.passRetained(ClosureBox { [anchor, presentation, dialogTitle, dialogTitleVisibility, dialogMessage, dialogButtons, onDismiss] in
+            // Dismissed before this ran, or presented again since, and an
+            // earlier callback has made the window.
+            guard g_object_get_data(presentation.object, "swift-dialog-active") != nil,
+                  g_object_get_data(presentation.object, "swift-dialog-window") == nil else {
+                g_object_unref(gpointer(anchor))
+                return
+            }
             guard let root = gtk_widget_get_root(anchor) else {
                 onDismiss()
                 g_object_unref(gpointer(anchor))
