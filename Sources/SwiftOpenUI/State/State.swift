@@ -26,6 +26,13 @@ public struct State<Value>: AnyStateStorageProvider {
         storage = StateStorage(wrappedValue)
     }
 
+    /// The same as `init(wrappedValue:)`, as in SwiftUI, where it is used
+    /// to set a view's state from its initializer:
+    /// `_count = State(initialValue: count)`.
+    public init(initialValue value: Value) {
+        self.init(wrappedValue: value)
+    }
+
     public var wrappedValue: Value {
         get { storage.value }
         nonmutating set { storage.setValue(newValue) }
