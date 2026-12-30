@@ -3891,7 +3891,7 @@ extension ItemSheetModifierView: GTKRendersChildrenUntracked, GTKRenderable {
         }
 
         // Check if the item identity changed while a sheet is already active
-        let currentIdHash = currentItem.id.hashValue
+        let currentIdHash = gtkTrackOwnReads { currentItem.id.hashValue }
         if g_object_get_data(gobject, "swift-sheet-active") != nil {
             let storedHash = Int(bitPattern: g_object_get_data(gobject, "swift-sheet-item-id"))
             if storedHash == currentIdHash {
@@ -3915,7 +3915,9 @@ extension ItemSheetModifierView: GTKRendersChildrenUntracked, GTKRenderable {
         let sheetBuilder = sheetContent
         let itemBinding = item
         let userOnDismiss = onDismiss
-        let itemDismissalConfig = gtkExtractDismissalConfig(from: sheetBuilder(currentItem))
+        let itemDismissalConfig = gtkTrackOwnReads {
+            gtkExtractDismissalConfig(from: sheetBuilder(currentItem))
+        }
         let info = Unmanaged.passRetained(SheetInfo(
             anchor: anchor,
             presentation: presentation,

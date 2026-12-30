@@ -164,6 +164,36 @@ final class GTK4NestedObservationTests: XCTestCase {
         spin()
     }
 
+    /// A read only the parent makes, and only through a primitive marked
+    /// `GTKRendersChildrenUntracked`, whose own code has to track it.
+    func testReadsByMarkedPrimitivesStillRebuildTheParent() throws {
+        func flag(_ m: Model) -> Binding<Bool> { Binding(get: { m.flag }, set: { m.flag = $0 }) }
+        let setFlag: (Model) -> Void = { $0.flag = true }
+        try assertRebuilds("sheet", change: setFlag) { m in
+            Text("x").sheet(isPresented: flag(m)) { Text("s") }
+        }
+        try assertRebuilds("fullScreenCover", change: setFlag) { m in
+            Text("x").fullScreenCover(isPresented: flag(m)) { Text("s") }
+        }
+        try assertRebuilds("popover", change: setFlag) { m in
+            Text("x").popover(isPresented: flag(m)) { Text("s") }
+        }
+        try assertRebuilds("alert", change: setFlag) { m in
+            Text("x").alert("a", isPresented: flag(m), actions: [], message: "")
+        }
+        try assertRebuilds("sheet(item:) binding", change: setFlag) { m in
+            Text("x").sheet(item: Binding(get: { m.flag ? Item(id: 1) : nil }, set: { _ in })) { _ in Text("s") }
+        }
+        // The builder also runs during the build, to find a dismissal dialog.
+        try assertRebuilds("sheet(item:) content", change: { $0.value = 1 }) { m in
+            Text("x").sheet(item: .constant(Item(id: 1))) { _ in Text("s \(m.value)") }
+        }
+        try assertRebuilds("split view visibility", change: setFlag) { m in
+            NavigationSplitView(columnVisibility: Binding(
+                get: { m.flag ? .detailOnly : .all }, set: { _ in })) { Text("a") } detail: { Text("b") }
+        }
+    }
+
     /// A rebuild replaces the reads of the build before it, those a change
     /// didn't end included. Otherwise they pile up with every rebuild, and
     /// a property the view no longer reads still rebuilds it.
@@ -274,6 +304,18 @@ final class GTK4NestedObservationTests: XCTestCase {
         XCTAssertEqual(bodies["wrapper"], before, "\(name): parent rebuilt", line: line)
     }
 
+    private func assertRebuilds<V: View>(_ name: String, line: UInt = #line, change: (Model) -> Void,
+                                         @ViewBuilder _ content: @escaping (Model) -> V) throws {
+        bodies = [:]
+        let model = Model()
+        let root = try render(Following(model: model, build: content))
+        defer { g_object_unref(gpointer(root)) }
+        let before = try XCTUnwrap(bodies["following"])
+        change(model)
+        spin()
+        XCTAssertGreaterThan(try XCTUnwrap(bodies["following"]), before, "\(name): not tracked", line: line)
+    }
+
     private func assertFollows<V: View>(_ name: String, line: UInt = #line,
                                         @ViewBuilder _ content: @escaping (Model) -> V) throws {
         let model = Model()
@@ -297,6 +339,8 @@ private func count(_ name: String) { bodies[name, default: 0] += 1 }
     var flag = false
     var copy = 0
 }
+
+private struct Item: Identifiable { let id: Int }
 
 private struct Child: View {
     let model: Model
@@ -349,7 +393,10 @@ private struct Wrapper<V: View>: View {
 private struct Following<V: View>: View {
     let model: Model
     let build: (Model) -> V
-    var body: some View { build(model) }
+    var body: some View {
+        count("following")
+        return build(model)
+    }
 }
 
 private struct Stateless: View {
