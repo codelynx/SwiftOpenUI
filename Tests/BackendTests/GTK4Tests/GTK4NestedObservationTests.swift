@@ -20,6 +20,8 @@ final class GTK4NestedObservationTests: XCTestCase {
         super.setUp()
         bodies = [:]
         Child.lastState = nil
+        Expanding.lastState = nil
+        TextWithMeter.lastState = nil
     }
 
     // MARK: - A child's reads stay in the child
@@ -297,7 +299,89 @@ final class GTK4NestedObservationTests: XCTestCase {
         spin()
     }
 
+    // MARK: - A child's widgets replaced since the parent last looked
+
+    /// The child rebuilt during the drag, so the parent's next in-place
+    /// update must find the child's new label, not use its freed one.
+    func testDragGoesOnAfterAChildRebuilt() throws {
+        let model = Model(), ticker = Model()
+        try assertDragGoesOn(DragWithMeter(model: model, ticker: ticker), model: model) { n in
+            ticker.value = n * 10
+        } check: { root, n in
+            XCTAssertTrue(labels(in: root).contains("meter \(n * 10)"), "\(labels(in: root))")
+        }
+    }
+
+    /// The same with a child whose widgets no longer line up with its
+    /// description, which is of a copy with fresh state.
+    func testDragGoesOnAfterAChildChangedShape() throws {
+        let model = Model()
+        try assertDragGoesOn(DragWithExpanding(model: model), model: model) { n in
+            Expanding.lastState?.wrappedValue = n
+        } check: { root, n in
+            XCTAssertEqual(labels(in: root).filter { $0.hasPrefix("row") }.count, n + 1)
+        }
+    }
+
+    /// The in-place update outside a drag, for the parent's own @State.
+    func testStateUpdateInPlaceAfterAChildRebuilt() throws {
+        let ticker = Model()
+        let root = try render(TextWithMeter(ticker: ticker))
+        defer { g_object_unref(gpointer(root)) }
+        let own = try XCTUnwrap(find("GtkLabel", in: root))
+        g_object_ref(gpointer(own))
+        defer { g_object_unref(gpointer(own)) }
+        for n in 1...3 {
+            try replacingLabel("meter", in: root) { ticker.value = n * 10 }
+            TextWithMeter.lastState?.wrappedValue = n
+            spin()
+            XCTAssertEqual(labels(in: root), ["own \(n)", "meter \(n * 10)"])
+            XCTAssertEqual(find("GtkLabel", in: root), own, "rebuilt instead of updated at \(n)")
+        }
+    }
+
     // MARK: - Assertions
+
+    private func assertDragGoesOn<V: View>(_ view: V, model: Model, line: UInt = #line,
+                                           change: (Int) -> Void, check: (Widget, Int) -> Void) throws {
+        let root = try render(view)
+        defer { g_object_unref(gpointer(root)) }
+        let gesture = try XCTUnwrap(dragGesture(in: root))
+        let area = try XCTUnwrap(find("GtkDrawingArea", in: root))
+        g_object_ref(gpointer(area))
+        defer { g_object_unref(gpointer(area)) }
+        emit("begin", on: gesture)
+        for n in 1...4 {
+            emit("drag-update", on: gesture, Double(n), 0)
+            spin()
+            XCTAssertEqual(model.value, n, line: line)
+            XCTAssertEqual(find("GtkDrawingArea", in: root), area, "widget replaced at \(n)", line: line)
+            guard dragGesture(in: root) == gesture else {
+                return XCTFail("drag cancelled at \(n)", line: line)
+            }
+            try replacingLabel(nil, in: root) { change(n) }
+            check(root, n)
+        }
+        emit("end", on: gesture)
+        spin()
+        check(root, 4)
+    }
+
+    /// Run `change`, which rebuilds a child, and free the child's old label
+    /// only after the new one exists. Otherwise the new one can get the old
+    /// one's address, which hides a parent still using the old one.
+    private func replacingLabel(_ prefix: String?, in root: Widget, _ change: () -> Void) throws {
+        var old: Widget?
+        walk(root) {
+            guard old == nil, gtk_swift_is_label($0) != 0, let text = gtk_label_get_text(OpaquePointer($0)) else { return }
+            if prefix.map({ String(cString: text).hasPrefix($0) }) ?? true { old = $0 }
+        }
+        let label = try XCTUnwrap(old)
+        g_object_ref(gpointer(label))
+        change()
+        spin()
+        g_object_unref(gpointer(label))
+    }
 
     private func assertIsolated<V: View>(_ name: String, line: UInt = #line,
                                          @ViewBuilder _ wrap: @escaping (Meter) -> V) throws {
@@ -486,6 +570,42 @@ private struct KnobParent: View {
         // A TextField has no description, so a parent rebuild can't take the
         // in-place path: it replaces the knob and cancels the drag.
         return VStack { Knob(model: model); TextField("t", text: $text) }.padding()
+    }
+}
+
+private struct Expanding: View {
+    nonisolated(unsafe) static var lastState: Binding<Int>?
+    @SwiftOpenUI.State private var extra = 0
+    var body: some View {
+        // First evaluation is the render; later describe passes use copies.
+        if Expanding.lastState == nil { Expanding.lastState = $extra }
+        return VStack { ForEach(0..<(extra + 1)) { Text("row \($0)") } }
+    }
+}
+
+private struct DragWithExpanding: View {
+    let model: Model
+    var body: some View {
+        let v = model.value
+        return VStack {
+            Canvas { ctx, size in
+                ctx.rectangle(x: 0, y: 0, width: Double(v), height: Double(size.height))
+                ctx.fill()
+            }
+            .frame(width: 200, height: 40)
+            .onDrag(minimumDistance: 0, onChanged: { model.value = Int($0.translation.width) })
+            Expanding()
+        }
+    }
+}
+
+private struct TextWithMeter: View {
+    let ticker: Model
+    nonisolated(unsafe) static var lastState: Binding<Int>?
+    @SwiftOpenUI.State private var own = 0
+    var body: some View {
+        if TextWithMeter.lastState == nil { TextWithMeter.lastState = $own }
+        return VStack { Text("own \(own)"); Meter(model: ticker) }
     }
 }
 
