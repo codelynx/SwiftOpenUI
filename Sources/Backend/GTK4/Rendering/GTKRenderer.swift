@@ -3745,6 +3745,17 @@ private class SheetInfo {
     var isCurrent: Bool {
         g_object_get_data(presentation.object, "swift-sheet-active") == Unmanaged.passUnretained(self).toOpaque()
     }
+
+    /// `dismiss()` in the sheet: closes its window as its close button does,
+    /// resetting the binding and calling the app's `onDismiss`. The app can
+    /// keep the action and call it after the sheet went, or while another
+    /// is open: it then does nothing.
+    func dismiss() {
+        guard isCurrent else { return }
+        let window = g_object_get_data(presentation.object, "swift-sheet-window")
+        onDismiss()
+        if let window { gtk_window_destroy(window.assumingMemoryBound(to: GtkWindow.self)) }
+    }
 }
 
 extension SheetModifierView: GTKRendersChildrenUntracked, GTKRenderable {
@@ -3831,16 +3842,23 @@ extension SheetModifierView: GTKRendersChildrenUntracked, GTKRenderable {
             if let config = info.dismissalConfig {
                 // Dismiss action shows confirmation instead of destroying
                 env.dismiss = DismissAction {
+                    guard info.isCurrent else { return }
                     config.isPresented.wrappedValue = true
                     gtkPresentConfirmationDialog(config: config, transientFor: dialogWin, onActualDismiss: info.onDismiss)
                 }
             } else {
-                env.dismiss = DismissAction { gtk_window_destroy(dialogWin) }
+                env.dismiss = DismissAction { info.dismiss() }
             }
             setCurrentEnvironment(env)
             let sheetWidget = widgetFromOpaque(info.render())
             setCurrentEnvironment(previous)
             gtk_window_set_child(dialogWin, sheetWidget)
+            // Dismissed by its own content while that was rendered.
+            guard info.isCurrent else {
+                gtk_window_destroy(dialogWin)
+                g_object_unref(gpointer(info.anchor))
+                return 0
+            }
 
             let anchorObj = info.presentation.object
             g_object_set_data(anchorObj, "swift-sheet-window", gpointer(dialogWin))
@@ -3992,16 +4010,23 @@ extension ItemSheetModifierView: GTKRendersChildrenUntracked, GTKRenderable {
             var env = previous
             if let config = info.dismissalConfig {
                 env.dismiss = DismissAction {
+                    guard info.isCurrent else { return }
                     config.isPresented.wrappedValue = true
                     gtkPresentConfirmationDialog(config: config, transientFor: dialogWin, onActualDismiss: info.onDismiss)
                 }
             } else {
-                env.dismiss = DismissAction { gtk_window_destroy(dialogWin) }
+                env.dismiss = DismissAction { info.dismiss() }
             }
             setCurrentEnvironment(env)
             let sheetWidget = widgetFromOpaque(info.render())
             setCurrentEnvironment(previous)
             gtk_window_set_child(dialogWin, sheetWidget)
+            // Dismissed by its own content while that was rendered.
+            guard info.isCurrent else {
+                gtk_window_destroy(dialogWin)
+                g_object_unref(gpointer(info.anchor))
+                return 0
+            }
 
             let anchorObj = info.presentation.object
             g_object_set_data(anchorObj, "swift-sheet-window", gpointer(dialogWin))
