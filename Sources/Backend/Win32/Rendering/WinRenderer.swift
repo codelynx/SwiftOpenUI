@@ -35,11 +35,15 @@ public protocol WinMultiChildRenderable {
 public func winRenderView<V: View>(_ view: V, in context: RenderContext) -> HWND? {
     // A modifier over list content (`ForEach { … }.border()`) is its
     // modified elements, laid out as a bare list is (#5).
-    if isDistributedList(view) {
+    if win32TrackOwnReads({ isDistributedList(view) }) {
         return winRenderDistributedList(view, in: context)
     }
     if let renderable = view as? WinRenderable {
-        return renderable.winCreateWidget(in: context)
+        // A marked primitive tracks its own reads piece by piece, so child
+        // hosts inside it keep their reads to themselves (#463).
+        return view is WinRendersChildrenUntracked
+            ? renderable.winCreateWidget(in: context)
+            : win32TrackOwnReads { renderable.winCreateWidget(in: context) }
     }
 
     // Composite view with reactive state — wrap in ViewHost
@@ -48,7 +52,7 @@ public func winRenderView<V: View>(_ view: V, in context: RenderContext) -> HWND
     }
 
     // Stateless composite view — recurse through body
-    return winRenderView(view.body, in: context)
+    return winRenderView(win32TrackOwnReads { view.body }, in: context)
 }
 
 /// Render children from a view.
@@ -60,13 +64,13 @@ public func winRenderChildren<V: View>(_ view: V, in context: RenderContext) -> 
     // modified elements (#5), a GridRow outside a Grid its cells (#261).
     // A real container (a stack, a Form) is one child, laid out by itself
     // (#311).
-    if let elements = stackElements(of: view) {
+    if let elements = win32TrackOwnReads({ stackElements(of: view) }) {
         // Each child inside its path, so its identity survives an `if`
         // above it showing or hiding (#173).
         return elements.flatMap { child -> [HWND] in
             // A GridRow outside a Grid acts like a Group: its cells join
             // this container, each at its own path (#261).
-            if isGridRow(child.view), let cells = stackElements(of: child.view) {
+            if isGridRow(child.view), let cells = win32TrackOwnReads({ stackElements(of: child.view) }) {
                 return cells.compactMap { cell in
                     withViewPath(child.path + cell.path) { winRenderAnyView(cell.view, in: context) }
                 }
@@ -120,13 +124,14 @@ private func winRenderStatefulView<V: View>(_ view: V, in context: RenderContext
     let host = Win32ViewHost(
         context: context,
         buildBody: { ctx in
-            winRenderView(view.body, in: ctx)
+            winRenderView(win32TrackOwnReads { view.body }, in: ctx)
         },
         describeBody: {
             winDescribeAnyView(view.body)
         },
         lifecycle: lifecycle
     )
+    host.tracksOwnReads = true
 
     host.captureEnvironment()
     host.captureAnimation()
@@ -182,7 +187,7 @@ func win32CasedText(_ text: String) -> String {
     getCurrentEnvironment().textCase?.apply(to: text) ?? text
 }
 
-extension Text: WinRenderable {
+extension Text: WinRendersChildrenUntracked, WinRenderable {
     public func winCreateWidget(in context: RenderContext) -> HWND? {
         // In the case `.textCase(_:)` gives it, measured as shown.
         let content = win32CasedText(self.content)
@@ -254,7 +259,7 @@ extension Text: WinDescribable {
     }
 }
 
-extension EmptyView: WinRenderable {
+extension EmptyView: WinRendersChildrenUntracked, WinRenderable {
     public func winCreateWidget(in context: RenderContext) -> HWND? {
         win32_CreateChildWindow(
             win32_WC_STATIC(), nil, 0,
@@ -264,7 +269,7 @@ extension EmptyView: WinRenderable {
     }
 }
 
-extension Spacer: WinRenderable {
+extension Spacer: WinRendersChildrenUntracked, WinRenderable {
     public func winCreateWidget(in context: RenderContext) -> HWND? {
         let hwnd = win32_CreateChildWindow(
             win32_WC_STATIC(), nil, 0,
@@ -600,7 +605,7 @@ private let focusTrackingProc: SUBCLASSPROC = { (hwnd, uMsg, wParam, lParam, uId
 /// light separator color.
 let win32DividerAlpha: Float = 0.1
 
-extension Divider: WinRenderable {
+extension Divider: WinRendersChildrenUntracked, WinRenderable {
     public func winCreateWidget(in context: RenderContext) -> HWND? {
         registerD2DViewClassIfNeeded(hInstance: context.hInstance)
 
@@ -653,7 +658,7 @@ func isColorExpandHwnd(_ hwnd: HWND) -> Bool {
     return GetPropW(hwnd, colorExpandPropName) != nil
 }
 
-extension Color: WinRenderable {
+extension Color: WinRendersChildrenUntracked, WinRenderable {
     public func winCreateWidget(in context: RenderContext) -> HWND? {
         registerD2DViewClassIfNeeded(hInstance: context.hInstance)
 
@@ -1105,7 +1110,7 @@ private let selectableTextProc: SUBCLASSPROC = { hwnd, uMsg, wParam, lParam, uId
 
 private let accessibilityNameSubclassID: UINT_PTR = 0x41434331 // "ACC1"
 
-extension AccessibilityLabelView: WinRenderable, WinDescribable {
+extension AccessibilityLabelView: WinRendersChildrenUntracked, WinRenderable, WinDescribable {
     /// The label is the accessible name screen readers announce for the
     /// content's window (Dynamic Annotation, which UI Automation reads
     /// too), in place of its text or an icon's name. It's cleared when the
@@ -1134,7 +1139,7 @@ func win32SetAccessibleLabel(_ hwnd: HWND, _ label: String) {
 
 // MARK: - accessibilityIdentifier Win32 extension
 
-extension AccessibilityIdentifierView: WinRenderable, WinDescribable {
+extension AccessibilityIdentifierView: WinRendersChildrenUntracked, WinRenderable, WinDescribable {
     /// The identifier is the content window's UI Automation AutomationId
     /// (Dynamic Annotation), which test tools find it by.
     public func winCreateWidget(in context: RenderContext) -> HWND? {
@@ -2332,7 +2337,7 @@ public func dispatchCommand(wParam: WPARAM) -> Bool {
 
 // MARK: - Container Win32 extensions
 
-extension VStack: WinRenderable {
+extension VStack: WinRendersChildrenUntracked, WinRenderable {
     public func winCreateWidget(in context: RenderContext) -> HWND? {
         // Spacing is in logical points; convert once.
         let spacing = px(Double(resolveStackSpacing(spacing)), for: context.parent)
@@ -2421,7 +2426,7 @@ extension VStack: WinRenderable {
     }
 }
 
-extension HStack: WinRenderable {
+extension HStack: WinRendersChildrenUntracked, WinRenderable {
     public func winCreateWidget(in context: RenderContext) -> HWND? {
         // Spacing is in logical points; convert once.
         let spacing = px(Double(resolveStackSpacing(spacing)), for: context.parent)
@@ -2512,7 +2517,7 @@ extension HStack: WinRenderable {
     }
 }
 
-extension ZStack: WinRenderable {
+extension ZStack: WinRendersChildrenUntracked, WinRenderable {
     public func winCreateWidget(in context: RenderContext) -> HWND? {
         registerStackClassIfNeeded(hInstance: context.hInstance)
 
@@ -2576,7 +2581,7 @@ extension ZStack: WinRenderable {
     }
 }
 
-extension Group: WinRenderable {
+extension Group: WinRendersChildrenUntracked, WinRenderable {
     public func winCreateWidget(in context: RenderContext) -> HWND? {
         registerStackClassIfNeeded(hInstance: context.hInstance)
 
@@ -2602,11 +2607,11 @@ extension Group: WinRenderable {
     }
 }
 
-extension ForEach: WinRenderable, WinMultiChildRenderable {
+extension ForEach: WinRendersChildrenUntracked, WinRenderable, WinMultiChildRenderable {
     public func winRenderChildren(in context: RenderContext) -> [HWND] {
         data.compactMap { item in
             withViewPathComponent(.element(AnyHashable(item[keyPath: id]))) {
-                winRenderView(content(item), in: context)
+                winRenderView(win32TrackOwnReads { content(item) }, in: context)
             }
         }
     }
@@ -2638,7 +2643,7 @@ extension ForEach: WinRenderable, WinMultiChildRenderable {
     }
 }
 
-extension AnyView: WinRenderable {
+extension AnyView: WinRendersChildrenUntracked, WinRenderable {
     public func winCreateWidget(in context: RenderContext) -> HWND? {
         winRenderAnyView(wrapped, in: context)
     }
@@ -2652,7 +2657,7 @@ extension AnyView: WinDescribable {
     }
 }
 
-extension _ConditionalView: WinRenderable {
+extension _ConditionalView: WinRendersChildrenUntracked, WinRenderable {
     public func winCreateWidget(in context: RenderContext) -> HWND? {
         switch self {
         case .trueContent(let view):
@@ -2663,7 +2668,7 @@ extension _ConditionalView: WinRenderable {
     }
 }
 
-extension Optional: WinRenderable where Wrapped: View {
+extension Optional: WinRendersChildrenUntracked, WinRenderable where Wrapped: View {
     public func winCreateWidget(in context: RenderContext) -> HWND? {
         switch self {
         case .some(let view):
@@ -2675,7 +2680,7 @@ extension Optional: WinRenderable where Wrapped: View {
 
 // MARK: - Modifier Win32 extensions
 
-extension PaddedView: WinRenderable {
+extension PaddedView: WinRendersChildrenUntracked, WinRenderable {
     public func winCreateWidget(in context: RenderContext) -> HWND? {
         registerStackClassIfNeeded(hInstance: context.hInstance)
 
@@ -2838,7 +2843,7 @@ let paddingLayoutProc: SUBCLASSPROC = { (hwnd, uMsg, wParam, lParam, uIdSubclass
     }
 }
 
-extension FrameView: WinRenderable {
+extension FrameView: WinRendersChildrenUntracked, WinRenderable {
     public func winCreateWidget(in context: RenderContext) -> HWND? {
         registerStackClassIfNeeded(hInstance: context.hInstance)
 
@@ -3088,7 +3093,7 @@ let frameLayoutProc: SUBCLASSPROC = { (hwnd, uMsg, wParam, lParam, uIdSubclass, 
     }
 }
 
-extension ForegroundColorView: WinRenderable {
+extension ForegroundColorView: WinRendersChildrenUntracked, WinRenderable {
     public func winCreateWidget(in context: RenderContext) -> HWND? {
         registerStackClassIfNeeded(hInstance: context.hInstance)
 
@@ -3297,7 +3302,7 @@ let foregroundColorProc: SUBCLASSPROC = { (hwnd, uMsg, wParam, lParam, uIdSubcla
     }
 }
 
-extension BackgroundView: WinRenderable {
+extension BackgroundView: WinRendersChildrenUntracked, WinRenderable {
     public func winCreateWidget(in context: RenderContext) -> HWND? {
         // Solid-fill backgrounds — a plain Color, or a Shape filled with a color
         // (the overwhelmingly common case, e.g. `RoundedRectangle().fill(...)`) —
@@ -3624,7 +3629,7 @@ let backgroundShapeProc: SUBCLASSPROC = { (hwnd, uMsg, wParam, lParam, uIdSubcla
     }
 }
 
-extension FontModifiedView: WinRenderable {
+extension FontModifiedView: WinRendersChildrenUntracked, WinRenderable {
     public func winCreateWidget(in context: RenderContext) -> HWND? {
         guard let hwnd = winRenderView(content, in: context) else { return nil }
 
@@ -3912,7 +3917,7 @@ private func remeasureControlIfNeeded(hwnd: HWND, hfont: HFONT) {
     SetPropW(hwnd, gdiMeasuredTextPropName, HANDLE(bitPattern: 1))
 }
 
-extension BorderView: WinRenderable {
+extension BorderView: WinRendersChildrenUntracked, WinRenderable {
     public func winCreateWidget(in context: RenderContext) -> HWND? {
         registerStackClassIfNeeded(hInstance: context.hInstance)
 
@@ -4040,7 +4045,7 @@ private let flatBorderProc: SUBCLASSPROC = { (hwnd, uMsg, wParam, lParam, uIdSub
     }
 }
 
-extension EnvironmentObjectModifierView: WinRenderable {
+extension EnvironmentObjectModifierView: WinRendersChildrenUntracked, WinRenderable {
     public func winCreateWidget(in context: RenderContext) -> HWND? {
         var env = getCurrentEnvironment()
         env.setObject(object)
@@ -4052,7 +4057,7 @@ extension EnvironmentObjectModifierView: WinRenderable {
     }
 }
 
-extension EnvironmentObservableModifierView: WinRenderable {
+extension EnvironmentObservableModifierView: WinRendersChildrenUntracked, WinRenderable {
     public func winCreateWidget(in context: RenderContext) -> HWND? {
         var env = getCurrentEnvironment()
         env.setObject(object)
@@ -4064,7 +4069,7 @@ extension EnvironmentObservableModifierView: WinRenderable {
     }
 }
 
-extension EnvironmentModifierView: WinRenderable {
+extension EnvironmentModifierView: WinRendersChildrenUntracked, WinRenderable {
     public func winCreateWidget(in context: RenderContext) -> HWND? {
         var env = getCurrentEnvironment()
         env[keyPath: keyPath] = value
@@ -4076,7 +4081,7 @@ extension EnvironmentModifierView: WinRenderable {
     }
 }
 
-extension _ViewModifierContent: WinRenderable {
+extension _ViewModifierContent: WinRendersChildrenUntracked, WinRenderable {
     public func winCreateWidget(in context: RenderContext) -> HWND? {
         winRenderAnyView(wrapped.wrapped, in: context)
     }
@@ -5843,7 +5848,7 @@ extension Link: WinRenderable {
 
 // MARK: - Phase 4B: Lifecycle & container modifiers
 
-extension OnAppearView: WinRenderable {
+extension OnAppearView: WinRendersChildrenUntracked, WinRenderable {
     public func winCreateWidget(in context: RenderContext) -> HWND? {
         guard let hwnd = winRenderView(content, in: context) else { return nil }
         let appearAction = bindActionToCurrentEnvironment(action)
@@ -5861,7 +5866,7 @@ extension OnAppearView: WinRenderable {
     }
 }
 
-extension OnDisappearView: WinRenderable {
+extension OnDisappearView: WinRendersChildrenUntracked, WinRenderable {
     public func winCreateWidget(in context: RenderContext) -> HWND? {
         guard let hwnd = winRenderView(content, in: context) else { return nil }
         let disappearAction = bindActionToCurrentEnvironment(action)
@@ -7299,7 +7304,7 @@ extension ToolbarItem: WinRenderable {
 
 // MARK: - Disabled
 
-extension DisabledView: WinRenderable {
+extension DisabledView: WinRendersChildrenUntracked, WinRenderable {
     public func winCreateWidget(in context: RenderContext) -> HWND? {
         // Compose disabled state: once disabled by an ancestor, child cannot re-enable
         let previousEnv = getCurrentEnvironment()
@@ -8924,7 +8929,7 @@ extension HelpView: WinRenderable {
     }
 }
 
-extension CornerRadiusView: WinRenderable {
+extension CornerRadiusView: WinRendersChildrenUntracked, WinRenderable {
     public func winCreateWidget(in context: RenderContext) -> HWND? {
         guard let hwnd = winRenderView(content, in: context) else { return nil }
         if radius > 0 {
@@ -8998,7 +9003,7 @@ extension TextFieldStyleModifier: WinRenderable {
 
 // MARK: - Clip modifiers
 
-extension ClippedView: WinRenderable {
+extension ClippedView: WinRendersChildrenUntracked, WinRenderable {
     public func winCreateWidget(in context: RenderContext) -> HWND? {
         guard let hwnd = winRenderView(content, in: context) else { return nil }
         // Clip to bounding rect via Win32 region
@@ -9396,7 +9401,7 @@ private struct LayeredOpacityValue: Equatable {
     let opacity: Float
 }
 
-extension OpacityView: WinRenderable {
+extension OpacityView: WinRendersChildrenUntracked, WinRenderable {
     public func winCreateWidget(in context: RenderContext) -> HWND? {
         // Content drawn with Direct2D fades on its surface, with the other
         // effects folded into it.
@@ -9443,7 +9448,7 @@ private struct OffsetValue: Equatable {
     let dy: Double
 }
 
-extension OffsetView: WinRenderable {
+extension OffsetView: WinRendersChildrenUntracked, WinRenderable {
     public func winCreateWidget(in context: RenderContext) -> HWND? {
         // The slot keeps the content's size; the content draws from a
         // lifted window moved by the offset, so it isn't clipped at the
@@ -9474,7 +9479,7 @@ extension OffsetView: WinRenderable {
     }
 }
 
-extension ScaleEffectView: WinRenderable {
+extension ScaleEffectView: WinRendersChildrenUntracked, WinRenderable {
     public func winCreateWidget(in context: RenderContext) -> HWND? {
         if isD2DRenderable(content) {
             return win32EffectSurface(self, in: context)
@@ -9892,7 +9897,7 @@ extension KeyboardShortcutView: WinRenderable {
 
 // MARK: - Tag Win32 extension
 
-extension TagView: WinRenderable {
+extension TagView: WinRendersChildrenUntracked, WinRenderable {
     public func winCreateWidget(in context: RenderContext) -> HWND? {
         setCurrentTagValue(tagValue)
         defer { clearCurrentTagValue() }
@@ -10236,7 +10241,7 @@ private func winApplyFontStyle(to hwnd: HWND, weight: Int32? = nil, italic: Bool
     }
 }
 
-extension BoldView: WinRenderable {
+extension BoldView: WinRendersChildrenUntracked, WinRenderable {
     public func winCreateWidget(in context: RenderContext) -> HWND? {
         guard let hwnd = winRenderView(content, in: context) else { return nil }
         winApplyFontStyle(to: hwnd, weight: FW_BOLD, hInstance: context.hInstance)
@@ -10244,7 +10249,7 @@ extension BoldView: WinRenderable {
     }
 }
 
-extension ItalicView: WinRenderable {
+extension ItalicView: WinRendersChildrenUntracked, WinRenderable {
     public func winCreateWidget(in context: RenderContext) -> HWND? {
         guard let hwnd = winRenderView(content, in: context) else { return nil }
         winApplyFontStyle(to: hwnd, italic: true, hInstance: context.hInstance)
@@ -10252,7 +10257,7 @@ extension ItalicView: WinRenderable {
     }
 }
 
-extension FontWeightView: WinRenderable {
+extension FontWeightView: WinRendersChildrenUntracked, WinRenderable {
     public func winCreateWidget(in context: RenderContext) -> HWND? {
         guard let hwnd = winRenderView(content, in: context) else { return nil }
         let w: Int32
@@ -10272,7 +10277,7 @@ extension FontWeightView: WinRenderable {
     }
 }
 
-extension UnderlineView: WinRenderable {
+extension UnderlineView: WinRendersChildrenUntracked, WinRenderable {
     public func winCreateWidget(in context: RenderContext) -> HWND? {
         guard let hwnd = winRenderView(content, in: context) else { return nil }
         if isActive {
@@ -10282,7 +10287,7 @@ extension UnderlineView: WinRenderable {
     }
 }
 
-extension StrikethroughView: WinRenderable {
+extension StrikethroughView: WinRendersChildrenUntracked, WinRenderable {
     public func winCreateWidget(in context: RenderContext) -> HWND? {
         guard let hwnd = winRenderView(content, in: context) else { return nil }
         if isActive {
@@ -10292,7 +10297,7 @@ extension StrikethroughView: WinRenderable {
     }
 }
 
-extension TextCaseView: WinRenderable {
+extension TextCaseView: WinRendersChildrenUntracked, WinRenderable {
     /// Win32 has no text transform: the case goes down in the environment
     /// (`\.textCase`, as in SwiftUI), and each Text applies it to its string
     /// before measuring. `.textCase(nil)` turns an outer one off.
@@ -10308,7 +10313,7 @@ extension TextCaseView: WinRenderable {
 
 // MARK: - ScrollViewReader + ID Win32 extensions
 
-extension IdView: WinRenderable {
+extension IdView: WinRendersChildrenUntracked, WinRenderable {
     public func winCreateWidget(in context: RenderContext) -> HWND? {
         guard let hwnd = withViewPathComponent(.explicit(AnyHashable(id)), {
             winRenderView(content, in: context)
@@ -10553,7 +10558,7 @@ extension PositionView: WinRenderable {
     }
 }
 
-extension LayoutPriorityView: WinRenderable {
+extension LayoutPriorityView: WinRendersChildrenUntracked, WinRenderable {
     public func winCreateWidget(in context: RenderContext) -> HWND? {
         // A stack reads it when splitting its length (#138); wrappers
         // around this view carry it up to the stack's own child.
@@ -10563,7 +10568,7 @@ extension LayoutPriorityView: WinRenderable {
     }
 }
 
-extension FixedSizeView: WinRenderable {
+extension FixedSizeView: WinRendersChildrenUntracked, WinRenderable {
     public func winCreateWidget(in context: RenderContext) -> HWND? {
         // Win32 controls already render at their natural size unless
         // explicitly resized. Horizontally fixed, text in it doesn't wrap
@@ -10681,23 +10686,23 @@ private func winBuildContextMenu(_ hmenu: HMENU, elements: [MenuElement],
 
 // MARK: - onChange Win32 extension
 
-extension OnChangeView: WinRenderable {
+extension OnChangeView: WinRendersChildrenUntracked, WinRenderable {
     public func winCreateWidget(in context: RenderContext) -> HWND? {
-        onChangeCheckAndFire(value: value, action: action)
+        win32TrackOwnReads { onChangeCheckAndFire(value: value, action: action) }
         return winRenderView(content, in: context)
     }
 }
 
-extension OnChangeTwoArgView: WinRenderable {
+extension OnChangeTwoArgView: WinRendersChildrenUntracked, WinRenderable {
     public func winCreateWidget(in context: RenderContext) -> HWND? {
-        onChangeCheckAndFireTwoArg(value: value, action: action)
+        win32TrackOwnReads { onChangeCheckAndFireTwoArg(value: value, action: action) }
         return winRenderView(content, in: context)
     }
 }
 
 // MARK: - Appearance modifier Win32 extensions
 
-extension HiddenView: WinRenderable {
+extension HiddenView: WinRendersChildrenUntracked, WinRenderable {
     public func winCreateWidget(in context: RenderContext) -> HWND? {
         guard let hwnd = winRenderView(content, in: context) else { return nil }
         ShowWindow(hwnd, SW_HIDE)
@@ -12106,7 +12111,7 @@ extension DrawingContext {
 // TupleViews are already MultiChildView, so winRenderChildren handles them.
 // But if they appear as standalone views (not inside a container), we need a fallback.
 
-extension ViewList: WinRenderable {
+extension ViewList: WinRendersChildrenUntracked, WinRenderable {
     public func winCreateWidget(in context: RenderContext) -> HWND? {
         registerStackClassIfNeeded(hInstance: context.hInstance)
 
@@ -12121,7 +12126,7 @@ extension ViewList: WinRenderable {
         var y: Int32 = 0
         var maxW: Int32 = 0
 
-        for (path, child) in identifiedChildren(of: self) {
+        for (path, child) in win32TrackOwnReads({ identifiedChildren(of: self) }) {
             if let hwnd = withViewPath(path, { winRenderAnyView(child, in: childContext) }) {
                 var r = RECT()
                 GetWindowRect(hwnd, &r)
@@ -12138,7 +12143,7 @@ extension ViewList: WinRenderable {
     }
 }
 
-extension TupleView: WinRenderable {
+extension TupleView: WinRendersChildrenUntracked, WinRenderable {
     public func winCreateWidget(in context: RenderContext) -> HWND? {
         let list = ViewList(children)
         return winRenderView(list, in: context)
