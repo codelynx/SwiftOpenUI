@@ -170,7 +170,7 @@ Last updated: 2026-12-30
 | @Observable | Y | Y | Swift Observation framework, withObservationTracking |
 | ObservableObject | Y | Y | Protocol marker |
 | OpenWindowAction (env) | Y | ~ | Environment key for opening Window scenes by ID. GTK/Win32: functional. Web: resolves to no-op default. |
-| @AppStorage | Y | - | |
+| @AppStorage | Y | Y | `UserDefaults` (`.standard` or `store:`), through swift-corelibs-foundation on Linux and Windows. A write rebuilds every view with the same key and store, in any window. A write straight to `UserDefaults`, not through `@AppStorage`, doesn't. Web: not kept across reloads yet (`localStorage` planned) |
 | @SceneStorage | Y | - | |
 | @FetchRequest | Y | - | Core Data specific |
 
