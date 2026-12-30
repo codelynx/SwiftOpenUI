@@ -160,7 +160,7 @@ Last updated: 2026-12-30
 | Feature | SwiftUI | SwiftOpenUI | Notes |
 |---------|---------|-------------|-------|
 | @State | Y | Y | Thread-safe storage |
-| @Binding | Y | Y | .constant() helper |
+| @Binding | Y | Y | .constant() helper; `$value.property` gives a binding to a property (`@dynamicMemberLookup`) |
 | @ObservedObject | Y | Y | |
 | @StateObject | Y | Y | Lazy creation, survives rebuilds |
 | @EnvironmentObject | Y | Y | |
