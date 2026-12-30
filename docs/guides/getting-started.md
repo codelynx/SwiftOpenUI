@@ -111,6 +111,11 @@ All 17 examples (6 Showcase + 11 Parity) work on Linux.
 - Font rendering uses the system sans-serif font (not SF Pro).
 - Image (systemName) renders GTK icon theme names (e.g., `"starred"`, `"emblem-favorite"`), not SF Symbols.
 - Timer-based apps (Stopwatch) work via Foundation RunLoop pumped from a GLib timeout source.
+- In Docker on a Mac, use Swift 6.4 or later. Docker Desktop's `CLOCK_MONOTONIC` has a 1 ms
+  resolution, and up to Swift 6.3 Foundation derives a wrong time base from it
+  ([swift-corelibs-foundation#5485](https://github.com/swiftlang/swift-corelibs-foundation/pull/5485)):
+  timers never fire and `RunLoop.run(mode:before:)` on the main thread doesn't return. As the
+  GLib timeout source pumps that run loop, windows open but stay empty, even HelloWorld's.
 
 ---
 
