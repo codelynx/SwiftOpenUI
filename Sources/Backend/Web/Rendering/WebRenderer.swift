@@ -5564,33 +5564,6 @@ func webObservedContentSize(_ args: [JSValue]) -> (width: Double, height: Double
     return (rect.width.number ?? 0, rect.height.number ?? 0)
 }
 
-/// Retains GeometryReader contexts so ResizeObserver callbacks survive.
-private var _webGeometryContexts: [WebGeometryContext] = []
-
-private class WebGeometryContext {
-    let container: JSValue
-    let contentBuilder: (GeometryProxy) -> JSValue
-    var lastWidth: Double = -1
-    var lastHeight: Double = -1
-
-    init(container: JSValue, contentBuilder: @escaping (GeometryProxy) -> JSValue) {
-        self.container = container
-        self.contentBuilder = contentBuilder
-    }
-
-    func renderWithSize(width: Double, height: Double) {
-        // Only re-render if size actually changed
-        guard width != lastWidth || height != lastHeight else { return }
-        lastWidth = width
-        lastHeight = height
-
-        let proxy = GeometryProxy(size: GeometrySize(width: width, height: height))
-        let child = contentBuilder(proxy)
-        container.innerHTML = ""
-        _ = container.appendChild(child)
-    }
-}
-
 /// A GeometryReader takes the space offered on both axes, as in SwiftUI.
 let webGeometryReaderFlexAxes: Axis = [.horizontal, .vertical]
 
@@ -5599,24 +5572,21 @@ extension GeometryReader: WebRendersChildrenUntracked, WebRenderable {
         let wrapper = document.createElement("div")
         wrapper.style = "width: 100%; flex: 1; position: relative;"
 
-        let contentDiv = document.createElement("div")
-        _ = wrapper.appendChild(contentDiv)
-
-        // Capture the content builder as a function that returns JSValue
+        // The content has a host of its own: built now at the size known so
+        // far (zero at first), and rebuilt when the ResizeObserver reports
+        // another one.
         let builder = content
-        let ctx = WebGeometryContext(container: contentDiv) { proxy in
-            let view = webTrackOwnReads { builder(proxy) }
-            return webRenderView(view)
+        let host = webMakeGeometryHost(for: self) { size in
+            webRenderView(webTrackOwnReads { builder(GeometryProxy(size: size)) })
         }
-        _webGeometryContexts.append(ctx)
+        _ = wrapper.appendChild(host.container)
 
-        // Initial render with zero size — will be updated by ResizeObserver
-        ctx.renderWithSize(width: 0, height: 0)
-
-        // Set up ResizeObserver to detect actual dimensions
-        let observerCallback = webMakeClosure { entries in
-            guard let size = webObservedContentSize(entries) else { return .undefined }
-            ctx.renderWithSize(width: size.width, height: size.height)
+        let observerCallback = webMakeClosure { [weak host] entries in
+            guard let host, !host.isReleased, let size = webObservedContentSize(entries),
+                  size.width != host.lifecycle.geometrySize.width
+                    || size.height != host.lifecycle.geometrySize.height else { return .undefined }
+            host.lifecycle.geometrySize = GeometrySize(width: size.width, height: size.height)
+            host.rebuildNow()
             return .undefined
         }
 

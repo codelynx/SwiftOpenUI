@@ -16,6 +16,10 @@ final class WebLifecycle {
     /// rebuilds (RFC #37). Used when this lifecycle belongs to a stateful
     /// child.
     let childState = ChildStateSlot()
+    /// The size a GeometryReader's content was last built for. A parent's
+    /// rebuild starts from it, so content shown only above some size keeps
+    /// its identity and state.
+    var geometrySize = GeometrySize(width: 0, height: 0)
     /// Lifecycles of the stateful children rendered in this host's passes.
     var children: [ViewIdentity: WebLifecycle] = [:]
 
@@ -126,6 +130,10 @@ public class WebViewHost: AnyViewHost, DependencyTrackingHost {
     /// released. Hosts built outside a pass (the app's root, content an
     /// event handler builds) are retained globally (`_webRetainedHosts`).
     private(set) var ownedChildren: [WebViewHost] = []
+    /// For content that isn't a view of its own (a GeometryReader's): the
+    /// host around it. The @State it reads belongs to that host, which is
+    /// the one a change rebuilds, so its reads count as that host's too.
+    fileprivate(set) weak var readsOwner: WebViewHost?
     /// Set once a parent's pass has replaced this host. A released host
     /// never rebuilds again; its closures may still run (an event on a
     /// detached element, a frame callback), and do nothing harmful.
@@ -289,6 +297,26 @@ public class WebViewHost: AnyViewHost, DependencyTrackingHost {
         guard !isReleased else { return }
         fullRebuildRequested = true
         scheduleRebuild()
+    }
+
+    /// Rebuild the whole body at once, before the frame is painted: for a
+    /// GeometryReader's new size. During an interaction, after it instead.
+    func rebuildNow() {
+        guard !isReleased else { return }
+        guard interactiveUpdateDepth == 0 else { return scheduleFullRebuild() }
+        fullRebuildRequested = true
+        rebuild()
+    }
+
+    /// Count reads made after this host's pass (by a GeometryReader's
+    /// content) as this host's. An empty snapshot already means "rebuild on
+    /// every change", so it stays empty.
+    private func addReads(_ readSet: Set<ObjectIdentifier>, _ snapshots: [StorageSnapshot]) {
+        lastReadSet?.formUnion(readSet)
+        if let snapshot = lastInputSnapshot, !snapshot.isEmpty {
+            lastInputSnapshot = snapshot + snapshots
+        }
+        readsOwner?.addReads(readSet, snapshots)
     }
 
     public func beginInteractiveUpdate() {
@@ -477,6 +505,7 @@ public class WebViewHost: AnyViewHost, DependencyTrackingHost {
             if let tracking = endDependencyTracking() {
                 lastReadSet = tracking.readSet
                 lastInputSnapshot = tracking.snapshots
+                readsOwner?.addReads(tracking.readSet, tracking.snapshots)
             }
             setCurrentEnvironment(previousEnv)
 
@@ -958,7 +987,7 @@ fileprivate struct WeakWebViewHost {
 func webContainingViewHosts(of element: JSValue) -> [WebViewHost] {
     var hosts: [WebViewHost] = []
     var node = element
-    while node.closest.function != nil,
+    while node.object != nil, node.closest.function != nil,
           let container = node.closest("[\(webHostAttribute)]").object {
         if let id = container.getAttribute!(webHostAttribute).string.flatMap({ Int($0) }),
            let host = WebViewHost.byID[id]?.host, !host.isReleased {
@@ -992,6 +1021,27 @@ public func webRenderStatefulView<V: View>(_ view: V) -> JSValue {
         webDescribeView(mutableView.body)
     }
     installState(mutableView, host: host)
+    return webBuildHost(host, parent: parent)
+}
+
+/// A host for `content`, whose size a GeometryReader finds out only after
+/// layout. `view` is the GeometryReader, for its identity in the parent's
+/// pass. Rebuilding this host for a new size releases the content's old
+/// child hosts and keeps their state, as any host's rebuild does.
+func webMakeGeometryHost<V: View>(
+    for view: V, content: @escaping (GeometrySize) -> JSValue
+) -> WebViewHost {
+    webInstallMutationHooks()
+    let parent = WebViewHost.currentBuilding
+    let lifecycle = parent?.lifecycle.adoptChild(view) ?? WebLifecycle()
+    let host = WebViewHost(buildBody: { content(lifecycle.geometrySize) }, lifecycle: lifecycle)
+    host.readsOwner = parent
+    _ = webBuildHost(host, parent: parent)
+    return host
+}
+
+/// Build a new host's content for the first time and return its container.
+private func webBuildHost(_ host: WebViewHost, parent: WebViewHost?) -> JSValue {
     host.captureAnimation()
 
     // Retain the host so it survives beyond this function (scheduleRebuild's
@@ -1018,6 +1068,12 @@ public func webRenderStatefulView<V: View>(_ view: V) -> JSValue {
         if let tracking = endDependencyTracking() {
             host.lastReadSet = tracking.readSet
             host.lastInputSnapshot = tracking.snapshots
+            if host.readsOwner != nil {
+                // The parent's pass is still recording its reads.
+                for snapshot in tracking.snapshots {
+                    if let storage = snapshot.storage { recordDependencyRead(storage) }
+                }
+            }
         }
         _ = host.container.appendChild(element)
         webAdoptFlexRoot(host.container, child: element)

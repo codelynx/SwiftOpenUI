@@ -152,8 +152,9 @@ func webApplyDefaultVStackSpacing(_ stack: JSValue) {
 /// the gaps of each default-spacing VStack around it, as its edges may have
 /// changed.
 func webRefreshDefaultSpacing(around element: JSValue) {
+    // `element` may be off the page, with no parent.
     var node: JSValue = element.parentElement
-    while node.closest.function != nil,
+    while node.object != nil,
           let stack = node.closest("[\(webDefaultSpacingAttribute)]").object {
         webApplyDefaultVStackSpacing(.object(stack))
         node = stack.parentElement
