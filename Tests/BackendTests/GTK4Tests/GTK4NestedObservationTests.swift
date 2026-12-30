@@ -263,9 +263,10 @@ final class GTK4NestedObservationTests: XCTestCase {
         XCTAssertEqual(bodies["knobParent"], before)
     }
 
-    /// The other way round: a drag in the parent, whose updates describe a
-    /// child host's view. The child's own changes don't cancel the drag.
-    func testDragSurvivesAnUnrelatedChildsChanges() throws {
+    /// The other way round: a drag in the parent, whose update describes the
+    /// child host's view. That doesn't subscribe the parent to the child's
+    /// reads, so the child's changes then leave the parent and its drag alone.
+    func testChildsChangesDoNotReachAParentBeingDragged() throws {
         let model = Model(), ticker = Model()
         let root = try render(DragWithMeter(model: model, ticker: ticker))
         defer { g_object_unref(gpointer(root)) }
@@ -274,14 +275,22 @@ final class GTK4NestedObservationTests: XCTestCase {
         g_object_ref(gpointer(area))
         defer { g_object_unref(gpointer(area)) }
         emit("begin", on: gesture)
+        emit("drag-update", on: gesture, 1, 0)
+        spin()
+        XCTAssertEqual(model.value, 1)
+        let before = bodies["dragWithMeter"]
         for n in 1...4 {
-            emit("drag-update", on: gesture, Double(n), 0)
-            spin()
+            // Free the child's old label only after the new one exists, so
+            // the new one can't get its address, which would hide a parent
+            // still using the old one.
+            let oldLabel = try XCTUnwrap(find("GtkLabel", in: root))
+            g_object_ref(gpointer(oldLabel))
             ticker.value = n * 10
             spin()
-            XCTAssertEqual(model.value, n)
-            XCTAssertEqual(find("GtkDrawingArea", in: root), area, "widget replaced at tick \(n)")
+            g_object_unref(gpointer(oldLabel))
             XCTAssertTrue(labels(in: root).contains("meter \(n * 10)"), "\(labels(in: root))")
+            XCTAssertEqual(bodies["dragWithMeter"], before, "parent re-evaluated at tick \(n)")
+            XCTAssertEqual(find("GtkDrawingArea", in: root), area, "widget replaced at tick \(n)")
             guard dragGesture(in: root) == gesture else { return XCTFail("drag cancelled at tick \(n)") }
         }
         emit("end", on: gesture)
@@ -484,6 +493,7 @@ private struct DragWithMeter: View {
     let model: Model
     let ticker: Model
     var body: some View {
+        count("dragWithMeter")
         let v = model.value
         return VStack {
             Canvas { ctx, size in
