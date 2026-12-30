@@ -14,8 +14,9 @@ import Foundation
 // Buttons keep their title, role and action, in the order written. Nothing is
 // added: the OK button of an alert without buttons and the Cancel button of a
 // confirmation dialog come from `DialogButtons`, as for the array forms.
-// Other views in the actions (such as a `TextField`, which SwiftUI shows in
-// alerts) aren't supported yet and are left out.
+// A `TextField` or `SecureField` in an alert's actions becomes one of its
+// `textFields`; other views are left out, as are fields in a confirmation
+// dialog, which SwiftUI doesn't show.
 //
 // A button's title is the text of its label: a `Text`, a `Label`'s title, or
 // the first of those inside the label (through modifiers and stacks). A label
@@ -35,7 +36,8 @@ extension View {
             isPresented: isPresented,
             title: title,
             message: "",
-            buttons: alertButtons(from: actions())
+            buttons: alertButtons(from: actions()),
+            textFields: alertTextFields(from: actions())
         )
     }
 
@@ -52,7 +54,8 @@ extension View {
             isPresented: isPresented,
             title: title,
             message: alertMessage(from: message()),
-            buttons: alertButtons(from: actions())
+            buttons: alertButtons(from: actions()),
+            textFields: alertTextFields(from: actions())
         )
     }
 
@@ -69,7 +72,8 @@ extension View {
             isPresented: presentedBinding(isPresented, whileNotNil: data),
             title: title,
             message: "",
-            buttons: data.map { alertButtons(from: actions($0)) } ?? []
+            buttons: data.map { alertButtons(from: actions($0)) } ?? [],
+            textFields: data.map { alertTextFields(from: actions($0)) } ?? []
         )
     }
 
@@ -87,7 +91,8 @@ extension View {
             isPresented: presentedBinding(isPresented, whileNotNil: data),
             title: title,
             message: data.map { alertMessage(from: message($0)) } ?? "",
-            buttons: data.map { alertButtons(from: actions($0)) } ?? []
+            buttons: data.map { alertButtons(from: actions($0)) } ?? [],
+            textFields: data.map { alertTextFields(from: actions($0)) } ?? []
         )
     }
 
@@ -186,6 +191,32 @@ func alertButtons(from actions: any View) -> [AlertButton] {
     var buttons: [AlertButton] = []
     collectAlertButtons(actions, into: &buttons)
     return buttons
+}
+
+/// The text fields in alert `actions`, in the order written.
+func alertTextFields(from actions: any View) -> [AlertTextField] {
+    var fields: [AlertTextField] = []
+    collectTextFields(actions, into: &fields)
+    return fields
+}
+
+private func collectTextFields(_ view: any View, into fields: inout [AlertTextField]) {
+    if let field = view as? TextField {
+        fields.append(AlertTextField(field.title, text: field.text))
+    } else if let field = view as? SecureField {
+        fields.append(AlertTextField(field.placeholder, text: field.text, isSecure: true))
+    } else if view is AlertButtonSource {
+        return
+    } else if let multi = view as? MultiChildView {
+        for child in multi.children {
+            collectTextFields(child, into: &fields)
+        }
+    } else if let any = view as? AnyView {
+        collectTextFields(any.wrapped, into: &fields)
+    } else if let wrapped = wrappedContent(of: view) {
+        // Modifiers (.textInputAutocapitalization, …) wrap the field.
+        collectTextFields(wrapped, into: &fields)
+    }
 }
 
 /// The text of an alert `message`: its `Text`s (and `Label` titles) joined

@@ -21,6 +21,20 @@ backend.
 
 ---
 
+## 2026-12-31 — GTK4 (contributor) — text fields in alerts
+
+- **Shared surface (core, `Modifiers/AlertModifier.swift`):**
+  - New `AlertTextField` (title, `text` binding, `isSecure`).
+  - New `AlertModifierView.textFields`, filled from a `TextField` or
+    `SecureField` in the view-builder `.alert` actions. It defaults to empty,
+    so the existing initializer still compiles.
+- **Impact:** GTK4 shows the fields above the buttons (an entry, or a
+  password entry; `GTKDialog.Content.textFields`), covered by
+  `GTK4AlertViewBuilderTests`. Win32, Web and Android don't read
+  `textFields` yet: their alerts show without the fields, as before this
+  change. The parity matrix marks alert text fields as GTK4-only.
+- **Ping:** GTK4 contributor; each backend owner to render the fields.
+
 ## 2026-12-04 — Coordinator — view identity, appearance, widget state and child state (RFC #37)
 
 - **Shared surface (core, `Sources/SwiftOpenUI/State/`):**

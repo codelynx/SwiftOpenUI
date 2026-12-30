@@ -103,13 +103,55 @@ final class AlertViewBuilderTests: XCTestCase {
         XCTAssertEqual(alert.buttons.map(\.label), ["OK"])
     }
 
+    func testTextFieldsBecomeAlertTextFieldsAndNotButtons() {
+        var title = "Lesson 1"
+        var password = ""
+        let alert = Text("x").alert("Rename", isPresented: binding()) {
+            TextField("Title", text: Binding(get: { title }, set: { title = $0 }))
+            SecureField("Password", text: Binding(get: { password }, set: { password = $0 }))
+            Button("Cancel", role: .cancel) {}
+            Button("Rename") {}
+        }
+
+        XCTAssertEqual(alert.buttons.map(\.label), ["Cancel", "Rename"])
+        XCTAssertEqual(alert.textFields.map(\.title), ["Title", "Password"])
+        XCTAssertEqual(alert.textFields.map(\.isSecure), [false, true])
+        XCTAssertEqual(alert.textFields[0].text.wrappedValue, "Lesson 1")
+        alert.textFields[0].text.wrappedValue = "Lesson 2"
+        alert.textFields[1].text.wrappedValue = "secret"
+        XCTAssertEqual(title, "Lesson 2")
+        XCTAssertEqual(password, "secret")
+    }
+
+    func testTextFieldInsideAModifierOrConditional() {
+        let asksName = true
+        let alert = Text("x").alert("New Lesson", isPresented: binding()) {
+            if asksName {
+                TextField("Title", text: .constant("")).disabled(false)
+            }
+            Button("Add") {}
+        }
+
+        XCTAssertEqual(alert.textFields.map(\.title), ["Title"])
+    }
+
     func testOtherViewsInTheActionsAreLeftOut() {
         let alert = Text("x").alert("Rename", isPresented: binding()) {
-            TextField("Title", text: .constant(""))
+            Text("Not a button")
             Button("Rename") {}
         }
 
         XCTAssertEqual(alert.buttons.map(\.label), ["Rename"])
+        XCTAssertTrue(alert.textFields.isEmpty)
+    }
+
+    func testPresentingAlertTextFields() {
+        let alert = Text("x").alert("Rename", isPresented: binding(), presenting: "Lesson 3") { name in
+            TextField(name, text: .constant(name))
+            Button("Rename") {}
+        }
+
+        XCTAssertEqual(alert.textFields.map(\.title), ["Lesson 3"])
     }
 
     func testPresentingAlertUsesTheData() {
@@ -152,6 +194,7 @@ final class AlertViewBuilderTests: XCTestCase {
         let alert = Text("x").alert("Old", isPresented: binding(), actions: [AlertButton("Fine")])
 
         XCTAssertEqual(alert.buttons.map(\.label), ["Fine"])
+        XCTAssertTrue(alert.textFields.isEmpty)
     }
 
     // MARK: - Confirmation dialog

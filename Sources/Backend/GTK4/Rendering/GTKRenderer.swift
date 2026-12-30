@@ -4136,7 +4136,8 @@ extension AlertModifierView: GTKRendersChildrenUntracked, GTKRenderable {
             gtkDismissDialog(key: "swift-alert", presentation: presentation)
             return opaqueFromWidget(widget)
         }
-        gtkPresentDialog(.alert, .init(title: title, message: message, buttons: buttons, isPresented: isPresented),
+        gtkPresentDialog(.alert, .init(title: title, message: message, buttons: buttons, isPresented: isPresented,
+                                        textFields: textFields),
                          key: "swift-alert", anchor: anchor, presentation: presentation)
         return opaqueFromWidget(widget)
     }
