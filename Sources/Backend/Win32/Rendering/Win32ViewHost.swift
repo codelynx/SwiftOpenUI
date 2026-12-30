@@ -129,6 +129,97 @@ final class Win32Lifecycle {
     }
 }
 
+// MARK: - Whose @Observable reads are whose (#449, #463)
+//
+// Swift's observation tracking merges a nested scope's reads into the scope
+// around it, and has no way to suspend that. A child host built inside its
+// parent's scope therefore subscribed every ancestor to the child's reads:
+// each change rebuilt the whole window. GTK4 fixed this in #456; this is the
+// same design.
+//
+// A host doesn't wrap its whole build in one scope. It opens a scope only
+// around its own code: evaluating a body, a ForEach's content, a value an
+// `.onChange` compares. Between those, with no scope open, it renders
+// children in the usual order, so a child host's reads reach only the child.
+
+/// Which host the code running now reads for, and whether one of its scopes
+/// is open. UI thread only.
+struct Win32ObservationScope {
+    fileprivate static var current: (owner: Win32ViewHost?, isOpen: Bool) = (nil, false)
+
+    /// How many hosts' tracking scopes are open on the stack now. Swift adds
+    /// whatever a nested scope reads to every scope around it, so a scope
+    /// opened inside another doesn't read its build token: a child's next
+    /// build would change it and so rebuild every host around it too.
+    fileprivate static var openScopes = 0
+
+    /// Run `work`, whose own reads are `owner`'s, starting with no scope
+    /// open; with no owner, nobody's.
+    static func with<T>(owner: Win32ViewHost?, _ work: () -> T) -> T {
+        let previous = current
+        current = (owner, false)
+        defer { current = previous }
+        return work()
+    }
+}
+
+#if canImport(Observation)
+/// Ends observation scopes, which Swift only does when something they read
+/// changes: each scope reads the token, and `endScopes` changes it.
+private final class Win32BuildToken: Observable, @unchecked Sendable {
+    private let registrar = ObservationRegistrar()
+    private let lock = NSLock()
+    /// The thread in `endScopes`, whose `onChange` calls mean no change. A
+    /// real change on another thread meanwhile still counts.
+    private var endingThread: Thread?
+    private var value: Int { 0 }
+
+    var isEndingScopes: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return endingThread === Thread.current
+    }
+
+    func track() { registrar.access(self, keyPath: \.value) }
+
+    func endScopes() {
+        setEndingThread(Thread.current)
+        registrar.withMutation(of: self, keyPath: \.value) {}
+        setEndingThread(nil)
+    }
+
+    private func setEndingThread(_ thread: Thread?) {
+        lock.lock()
+        endingThread = thread
+        lock.unlock()
+    }
+}
+#endif
+
+/// Run `work`, a piece of the current host's own code, with its @Observable
+/// reads tracked: a change to one rebuilds that host. Anything rendered
+/// inside is tracked with it, child hosts included, so render children
+/// outside.
+func win32TrackOwnReads<T>(_ work: () -> T) -> T {
+    guard let owner = Win32ObservationScope.current.owner, !Win32ObservationScope.current.isOpen else {
+        return work()
+    }
+    Win32ObservationScope.current.isOpen = true
+    defer { Win32ObservationScope.current.isOpen = false }
+    return owner.withObservationRebuild(work)
+}
+
+/// A primitive that reads nothing @Observable while it renders itself,
+/// outside `win32TrackOwnReads`: its child views render with no scope open,
+/// so the child hosts among them keep their reads to themselves. A leaf
+/// that only uses its stored values has it too, to save the scope.
+///
+/// A primitive without this is tracked as a whole. That's always safe, but
+/// the parent then also rebuilds for the reads of child hosts inside it.
+/// Before adding it, check `winCreateWidget` and every helper it calls:
+/// wrap every binding read and every call to a closure from the app.
+protocol WinRendersChildrenUntracked {}
+
 public class Win32ViewHost: AnyViewHost, DependencyTrackingHost {
     /// Hosts whose body is being built, innermost last.
     private(set) static var rendering: [Win32ViewHost] = []
@@ -189,6 +280,24 @@ public class Win32ViewHost: AnyViewHost, DependencyTrackingHost {
     /// subscriptions dead after the first change. Mirrors GTK4's
     /// `observationDidFire` flag in `GTKViewHost.swift`.
     private var observationDidFire = false
+
+    /// True when `buildBody` tracks the body's own reads piece by piece
+    /// (`win32TrackOwnReads`), so child hosts build outside this host's
+    /// scopes (#463). False for any other build closure, which is tracked
+    /// as a whole, nested hosts included.
+    var tracksOwnReads = false
+
+    #if canImport(Observation)
+    /// Read in every scope this host opens and changed by each new build,
+    /// which ends the scopes of the build before it.
+    private let buildToken = Win32BuildToken()
+    #endif
+
+    /// Counts this host's builds. A scope remembers the build that opened
+    /// it, and a change seen by a scope from an older build is ignored: a
+    /// nested scope (see `Win32ObservationScope.openScopes`) isn't ended by
+    /// the token. Guarded by `lock`.
+    private var buildGeneration = 0
 
     private let lock = NSLock()
     private var scheduled = false
@@ -389,26 +498,18 @@ public class Win32ViewHost: AnyViewHost, DependencyTrackingHost {
         // `endEnvironmentReadTracking()` after body evaluates.
         beginEnvironmentReadTracking()
 
+        lock.lock()
+        buildGeneration += 1
+        lock.unlock()
         #if canImport(Observation)
-        if #available(macOS 14.0, iOS 17.0, *) {
-            var result: HWND?
-            withObservationTracking {
-                result = buildBody(context)
-            } onChange: { [weak self] in
-                guard let self else { return }
-                self.lock.lock()
-                self.observationDidFire = true
-                self.lock.unlock()
-                self.scheduleRebuild()
-            }
-            if let reads = endEnvironmentReadTracking() {
-                capturedInjectedObjects = reads
-            }
-            return result
-        }
+        // A change ends only the scopes that read it. End the others of the
+        // last build too: they'd pile up on the model with every rebuild,
+        // and rebuild this host for properties it no longer reads.
+        buildToken.endScopes()
         #endif
-
-        let result = buildBody(context)
+        let result = tracksOwnReads
+            ? Win32ObservationScope.with(owner: self) { buildBody(context) }
+            : Win32ObservationScope.with(owner: self) { win32TrackOwnReads { buildBody(context) } }
         if let reads = endEnvironmentReadTracking() {
             capturedInjectedObjects = reads
         }
@@ -421,24 +522,9 @@ public class Win32ViewHost: AnyViewHost, DependencyTrackingHost {
     /// host.
     func trackDeferredChildRender<R>(_ render: () -> R) -> R {
         beginDependencyTracking()
-        var result: R?
-        #if canImport(Observation)
-        if #available(macOS 14.0, iOS 17.0, *) {
-            withObservationTracking {
-                result = render()
-            } onChange: { [weak self] in
-                guard let self else { return }
-                self.lock.lock()
-                self.observationDidFire = true
-                self.lock.unlock()
-                self.scheduleRebuild()
-            }
-        } else {
-            result = render()
-        }
-        #else
-        result = render()
-        #endif
+        // A lazy row is tracked as a whole, as before #463: a child host
+        // inside a row still subscribes this host too.
+        let result: R? = Win32ObservationScope.with(owner: self) { win32TrackOwnReads(render) }
         if let tracking = endDependencyTracking() {
             lastReadSet?.formUnion(tracking.readSet)
             if let snapshot = lastInputSnapshot, !snapshot.isEmpty {
@@ -463,19 +549,41 @@ public class Win32ViewHost: AnyViewHost, DependencyTrackingHost {
     }
 
     /// Describe the body with observation tracking for @Observable support.
+    /// Tracked as one piece: a child host describes as its inputs, without
+    /// evaluating its body, so none of its reads land here.
     public func buildDescriptorWithTracking() -> Win32DescriptorNode {
+        Win32ObservationScope.with(owner: self) { win32TrackOwnReads(describeBody) }
+    }
+
+    /// Run `work` with its @Observable reads tracked; a change to any of them
+    /// schedules an observation-triggered rebuild of this host.
+    fileprivate func withObservationRebuild<T>(_ work: () -> T) -> T {
         #if canImport(Observation)
         if #available(macOS 14.0, iOS 17.0, *) {
-            var result: Win32DescriptorNode?
-            withObservationTracking {
-                result = describeBody()
+            let token = buildToken
+            lock.lock()
+            let generation = buildGeneration
+            lock.unlock()
+            return withObservationTracking {
+                let nested = Win32ObservationScope.openScopes > 0
+                Win32ObservationScope.openScopes += 1
+                defer { Win32ObservationScope.openScopes -= 1 }
+                if !nested { token.track() }
+                return work()
             } onChange: { [weak self] in
-                self?.scheduleRebuild()
+                guard let self, !token.isEndingScopes else { return }
+                self.lock.lock()
+                guard generation == self.buildGeneration else {
+                    self.lock.unlock()
+                    return
+                }
+                self.observationDidFire = true
+                self.lock.unlock()
+                self.scheduleRebuild()
             }
-            return result ?? Win32DescriptorNode(kind: .composite, typeName: "EmptyDescriptor")
         }
         #endif
-        return describeBody()
+        return work()
     }
 
     /// Capture the current environment.
