@@ -3665,8 +3665,7 @@ private func gtkPresentConfirmationDialog(
             "clicked",
             unsafeBitCast({ (_: gpointer?, userData: gpointer?) in
                 let box = Unmanaged<AlertActionBox>.fromOpaque(userData!).takeUnretainedValue()
-                box.action()
-                gtk_window_destroy(windowPointer(box.dialog))
+                alertButtonClicked(box)
             } as @convention(c) (gpointer?, gpointer?) -> Void, to: GCallback.self),
             actionBox,
             { (userData: gpointer?, _: UnsafeMutablePointer<GClosure>?) in
@@ -4016,6 +4015,20 @@ extension ItemSheetModifierView: GTKRenderable {
 // MARK: - Alert GTK extension
 
 /// Holds alert button action + dialog reference for cleanup.
+/// Runs a dialog button's action, then closes the dialog with
+/// `gtk_window_close`, not `gtk_window_destroy`: the dialog's
+/// `close-request` handler resets `isPresented`, as a button dismisses an
+/// alert in SwiftUI. Destroying it skipped that, so `isPresented` stayed
+/// true and the alert couldn't be presented again. If the action already
+/// closed the dialog, closing it again does nothing.
+private func alertButtonClicked(_ box: AlertActionBox) {
+    let dialog = windowPointer(box.dialog)
+    g_object_ref(gpointer(dialog))
+    defer { g_object_unref(gpointer(dialog)) }
+    box.action()
+    gtk_window_close(dialog)
+}
+
 private class AlertActionBox {
     let action: () -> Void
     let dialog: UnsafeMutablePointer<GtkWidget>
@@ -4118,8 +4131,7 @@ extension AlertModifierView: GTKRenderable {
                     "clicked",
                     unsafeBitCast({ (_: gpointer?, userData: gpointer?) in
                         let box = Unmanaged<AlertActionBox>.fromOpaque(userData!).takeUnretainedValue()
-                        box.action()
-                        gtk_window_destroy(windowPointer(box.dialog))
+                        alertButtonClicked(box)
                     } as @convention(c) (gpointer?, gpointer?) -> Void, to: GCallback.self),
                     actionBox,
                     { (userData: gpointer?, _: UnsafeMutablePointer<GClosure>?) in
@@ -7787,8 +7799,7 @@ extension ConfirmationDialogView: GTKRenderable {
                     "clicked",
                     unsafeBitCast({ (_: gpointer?, userData: gpointer?) in
                         let box = Unmanaged<AlertActionBox>.fromOpaque(userData!).takeUnretainedValue()
-                        box.action()
-                        gtk_window_destroy(windowPointer(box.dialog))
+                        alertButtonClicked(box)
                     } as @convention(c) (gpointer?, gpointer?) -> Void, to: GCallback.self),
                     actionBox,
                     { (userData: gpointer?, _: UnsafeMutablePointer<GClosure>?) in
