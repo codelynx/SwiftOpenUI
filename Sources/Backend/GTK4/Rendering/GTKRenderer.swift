@@ -3737,6 +3737,14 @@ private class SheetInfo {
         self.onDismiss = onDismiss
         self.dismissalConfig = dismissalConfig
     }
+
+    /// Whether this is still the presentation to make a window for. The
+    /// window is made in an idle callback; by then the sheet may have been
+    /// dismissed, or presented again (perhaps for another item) with a
+    /// callback of its own.
+    var isCurrent: Bool {
+        g_object_get_data(presentation.object, "swift-sheet-active") == Unmanaged.passUnretained(self).toOpaque()
+    }
 }
 
 extension SheetModifierView: GTKRendersChildrenUntracked, GTKRenderable {
@@ -3755,10 +3763,11 @@ extension SheetModifierView: GTKRendersChildrenUntracked, GTKRenderable {
         let gobject = presentation.object
 
         if !gtkTrackOwnReads({ isPresented.wrappedValue }) {
-            // Dismiss active sheet if binding turned false
+            // Dismiss active sheet if binding turned false. Also one whose
+            // window doesn't exist yet: its idle callback then makes none.
+            g_object_set_data(gobject, "swift-sheet-active", nil)
             if let dialogPtr = g_object_get_data(gobject, "swift-sheet-window") {
                 let dialog = dialogPtr.assumingMemoryBound(to: GtkWindow.self)
-                g_object_set_data(gobject, "swift-sheet-active", nil)
                 g_object_set_data(gobject, "swift-sheet-window", nil)
                 gtk_window_destroy(dialog)
                 onDismiss?()
@@ -3770,7 +3779,6 @@ extension SheetModifierView: GTKRendersChildrenUntracked, GTKRenderable {
         guard g_object_get_data(gobject, "swift-sheet-active") == nil else {
             return opaqueFromWidget(widget)
         }
-        g_object_set_data(gobject, "swift-sheet-active", gpointer(bitPattern: 1))
         g_object_ref(gpointer(anchor))
 
         let sheetView = sheetContent
@@ -3792,9 +3800,15 @@ extension SheetModifierView: GTKRendersChildrenUntracked, GTKRenderable {
             },
             dismissalConfig: dismissalConfig
         )).toOpaque()
+        // Open, and by which presentation: see SheetInfo.isCurrent.
+        g_object_set_data(gobject, "swift-sheet-active", info)
 
         g_idle_add({ userData -> gboolean in
             let info = Unmanaged<SheetInfo>.fromOpaque(userData!).takeRetainedValue()
+            guard info.isCurrent else {
+                g_object_unref(gpointer(info.anchor))
+                return 0
+            }
             guard let root = gtk_widget_get_root(info.anchor) else {
                 info.onDismiss()
                 g_object_unref(gpointer(info.anchor))
@@ -3893,12 +3907,13 @@ extension ItemSheetModifierView: GTKRendersChildrenUntracked, GTKRenderable {
         let gobject = presentation.object
 
         guard let currentItem = gtkTrackOwnReads({ item.wrappedValue }) else {
-            // Dismiss active sheet if item became nil
+            // Dismiss active sheet if item became nil. Also one whose
+            // window doesn't exist yet: its idle callback then makes none.
+            g_object_set_data(gobject, "swift-sheet-active", nil)
+            g_object_set_data(gobject, "swift-sheet-item-id", nil)
             if let dialogPtr = g_object_get_data(gobject, "swift-sheet-window") {
                 let dialog = dialogPtr.assumingMemoryBound(to: GtkWindow.self)
-                g_object_set_data(gobject, "swift-sheet-active", nil)
                 g_object_set_data(gobject, "swift-sheet-window", nil)
-                g_object_set_data(gobject, "swift-sheet-item-id", nil)
                 gtk_window_destroy(dialog)
                 onDismiss?()
             }
@@ -3923,7 +3938,6 @@ extension ItemSheetModifierView: GTKRendersChildrenUntracked, GTKRenderable {
                 onDismiss?()
             }
         }
-        g_object_set_data(gobject, "swift-sheet-active", gpointer(bitPattern: 1))
         g_object_set_data(gobject, "swift-sheet-item-id", gpointer(bitPattern: currentIdHash))
         g_object_ref(gpointer(anchor))
 
@@ -3949,9 +3963,15 @@ extension ItemSheetModifierView: GTKRendersChildrenUntracked, GTKRenderable {
             },
             dismissalConfig: itemDismissalConfig
         )).toOpaque()
+        // Open, and by which presentation: see SheetInfo.isCurrent.
+        g_object_set_data(gobject, "swift-sheet-active", info)
 
         g_idle_add({ userData -> gboolean in
             let info = Unmanaged<SheetInfo>.fromOpaque(userData!).takeRetainedValue()
+            guard info.isCurrent else {
+                g_object_unref(gpointer(info.anchor))
+                return 0
+            }
             guard let root = gtk_widget_get_root(info.anchor) else {
                 info.onDismiss()
                 g_object_unref(gpointer(info.anchor))

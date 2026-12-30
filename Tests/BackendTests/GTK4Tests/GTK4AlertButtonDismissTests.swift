@@ -74,6 +74,10 @@ final class GTK4AlertButtonDismissTests: XCTestCase {
     /// it. A dismissal before that cancels it.
     func testAlertDismissedBeforeItsWindowExists() throws { try dismissEarly(.alert) }
     func testDialogDismissedBeforeItsWindowExists() throws { try dismissEarly(.confirmationDialog) }
+    func testSheetDismissedBeforeItsWindowExists() throws { try dismissEarly(.sheet) }
+    func testItemSheetDismissedBeforeItsWindowExists() throws { try dismissEarly(.itemSheet) }
+    /// A cover's window is made in the pass itself.
+    func testCoverDismissedBeforeItIsShown() throws { try dismissEarly(.cover) }
 
     private func dismissEarly(_ kind: DialogKind) throws {
         guard gtk_is_initialized() != 0 else { throw XCTSkip("GTK could not initialize in this environment.") }
@@ -89,6 +93,8 @@ final class GTK4AlertButtonDismissTests: XCTestCase {
         host.rebuild()
         spin()
         XCTAssertEqual(presentations(in: root).count, 0, "\(kind) presented after its dismissal")
+        // A sheet that never appeared isn't reported as dismissed.
+        if kind != .cover { XCTAssertEqual(probe.dismissals, 0, "\(kind): onDismiss") }
         // Dismissed and presented again before the first window exists: once.
         for shown in [true, false, true] {
             probe.shown.wrappedValue = shown
@@ -96,6 +102,40 @@ final class GTK4AlertButtonDismissTests: XCTestCase {
         }
         spin()
         XCTAssertEqual(presentations(in: root).count, 1, "\(kind)")
+        // Still dismissed from code afterwards.
+        probe.shown.wrappedValue = false
+        spin()
+        XCTAssertEqual(presentations(in: root).count, 0, "\(kind) still open")
+    }
+
+    /// The item changes before the first item's window exists: only the
+    /// new item's sheet is presented.
+    func testItemChangedBeforeItsSheetExists() throws {
+        guard gtk_is_initialized() != 0 else { throw XCTSkip("GTK could not initialize in this environment.") }
+        let probe = Probe()
+        let root = widgetFromOpaque(gtkRenderView(ItemPresenter(probe: probe)))
+        let window = gtk_window_new()!
+        gtk_window_set_child(windowPointer(window), root)
+        gtk_window_present(windowPointer(window))
+        defer { closeAll(root); close(window) }
+        let host = try XCTUnwrap(GTKViewHost.owner(ofContainer: root))
+        probe.item.wrappedValue = SheetItem(id: 2)
+        host.rebuild()
+        spin()
+        XCTAssertEqual(presentations(in: root).count, 1)
+        XCTAssertNil(toplevel("item 1"))
+        XCTAssertNotNil(toplevel("item 2"))
+        XCTAssertEqual(probe.dismissals, 0)
+        // Changed while open: the open sheet is replaced.
+        probe.item.wrappedValue = SheetItem(id: 3)
+        spin()
+        XCTAssertEqual(presentations(in: root).count, 1)
+        XCTAssertNotNil(toplevel("item 3"))
+        XCTAssertEqual(probe.dismissals, 1)
+        probe.item.wrappedValue = nil
+        spin()
+        XCTAssertEqual(presentations(in: root).count, 0)
+        XCTAssertEqual(probe.dismissals, 2)
     }
 
     // MARK: - A sheet's dismissal confirmation (#460)
@@ -157,12 +197,21 @@ final class GTK4AlertButtonDismissTests: XCTestCase {
 // MARK: - Fixtures
 
 private enum DialogKind: CustomStringConvertible {
-    case alert, confirmationDialog
-    var description: String { self == .alert ? "alert" : "confirmationDialog" }
+    case alert, confirmationDialog, sheet, itemSheet, cover
+    var description: String {
+        switch self {
+        case .alert: return "alert"
+        case .confirmationDialog: return "confirmationDialog"
+        case .sheet: return "sheet"
+        case .itemSheet: return "sheet(item:)"
+        case .cover: return "fullScreenCover"
+        }
+    }
 }
 
 private final class Probe {
     var shown: Binding<Bool>!
+    var item: Binding<SheetItem?>!
     var tapped: [String] = []
     var confirmShown = false
     var dismissals = 0
@@ -190,11 +239,34 @@ private struct Presenter: View {
         case .confirmationDialog:
             Text("anchor").confirmationDialog("Dialog", isPresented: $shown, titleVisibility: .visible,
                                               actions: buttons, message: "presented")
+        case .sheet:
+            Text("anchor").sheet(isPresented: $shown, onDismiss: { probe.dismissals += 1 }) { Text("presented") }
+        case .itemSheet:
+            Text("anchor").sheet(
+                item: Binding(get: { shown ? SheetItem() : nil }, set: { shown = $0 != nil }),
+                onDismiss: { probe.dismissals += 1 }) { _ in Text("presented") }
+        case .cover:
+            Text("anchor").fullScreenCover(isPresented: $shown, onDismiss: { probe.dismissals += 1 }) { Text("presented") }
         }
     }
 }
 
-private struct SheetItem: Identifiable { let id = 1 }
+private struct SheetItem: Identifiable { var id = 1 }
+
+private struct ItemPresenter: View {
+    let probe: Probe
+    @SwiftOpenUI.State var item: SheetItem? = SheetItem()
+    var body: some View {
+        probe.item = $item
+        let probe = probe
+        return Text("anchor").sheet(item: $item, onDismiss: { probe.dismissals += 1 }) { item in
+            VStack {
+                Text("presented")
+                Text("item \(item.id)")
+            }
+        }
+    }
+}
 
 private struct SheetPresenter: View {
     let probe: Probe
