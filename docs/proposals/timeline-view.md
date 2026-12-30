@@ -1,9 +1,11 @@
 # RFC: TimelineView
 
-> **Status: draft, request for comment (revision 2, 2026-12-18).**
+> **Status: phase 1 (core) implemented; backend phases open (revision 3, 2026-12-30).**
 > Written against `develop` @ `b65d102`. Revision 2 applies the SwiftUI
 > measurements in report 91 (real SwiftUI, macOS 27.2.1): explicit
-> schedules, cadence, hidden windows, and parent rebuilds. Follows the
+> schedules, cadence, hidden windows, and parent rebuilds. Revision 3 records
+> what phase 1 settled: `TimelineView` has a real `body` as the render-once
+> fallback, and backends walk entries with `TimelineEntryCursor`. Follows the
 > decision on [PR #12](https://github.com/codelynx/SwiftOpenUI/pull/12): joshpar's GTK4
 > `LiveCanvas` comes into SwiftOpenUI as SwiftUI's `TimelineView`, not as a
 > new view type, and its frame-clock code is the basis for the GTK4 driver.
@@ -42,9 +44,12 @@ The SwiftUI surface, unchanged. Core adds the types; backends render.
 
 ```swift
 public struct TimelineView<Schedule: TimelineSchedule, Content: View>: View {
-    public typealias Body = Never
     public init(_ schedule: Schedule,
-                @ViewBuilder content: @escaping (Context) -> Content)
+                @ViewBuilder content: @escaping (TimelineViewDefaultContext) -> Content)
+
+    /// Renders the content once, at the current entry: the fallback for a
+    /// backend that doesn't drive updates.
+    public var body: Content { get }
 
     public struct Context {
         public enum Cadence: Comparable, Sendable { case live, seconds, minutes }
@@ -81,20 +86,29 @@ every schedule, in the foreground and the background (report 91, part B).
 
 ### Core logic: the next entry
 
-Core owns one pure function that every backend uses:
+Core owns the rule, in two forms: a pure function, and a cursor for a
+backend driving a timeline (`TimelineEntryCursor`), which walks the entries
+forward so each tick costs only the entries passed since the last one:
 
 ```swift
 /// The entry to show at `now`, and the date of the next one; nil when the
 /// schedule has no more entries.
 func timelineEntry<S: TimelineSchedule>(_ schedule: S, start: Date, now: Date)
     -> (current: Date, next: Date?)
+
+struct TimelineEntryCursor<Schedule: TimelineSchedule> {
+    init(_ schedule: Schedule, start: Date, mode: TimelineScheduleMode = .normal)
+    mutating func advance(to now: Date) -> (current: Date, next: Date?)
+}
 ```
 
 - **Periodic and every minute:** the current entry is the latest grid
   point at or before `now`, not `start`. `.periodic(from: t0 - 2.5, by: 1)`
   first shows `t0 - 0.5`; `.everyMinute` first shows the start of the
   current minute. After that `context.date` is always the exact entry date,
-  never the wall-clock time.
+  never the wall-clock time. Periodic dates are computed as
+  `start + n × interval`, not summed, so a long-running timeline doesn't
+  drift.
 - **Explicit:** SwiftUI treats the last date as the end of the timeline,
   not as an entry to show, and uses the dates in the given order. Measured
   in report 91 (nine cases, which become core tests):
@@ -190,14 +204,17 @@ backends or real time, and every backend agrees on it.
 ### Android
 
 - Not in the first phases. Until it lands, Android renders the content once,
-  at the current date, and the parity matrix says so. It never fails to
+  at the current entry, and the parity matrix says so. It never fails to
   build.
 
 ### Until a backend supports it
 
-A backend that doesn't implement `TimelineView` yet renders the content once
-with `context.date = Date()`. That's a static frame, not a crash or a blank
-view.
+A backend that doesn't implement `TimelineView` yet renders its `body`, as
+for any composite view: the content once, at the entry current now. That's a
+static frame, not a crash or a blank view, and it needs no backend code. A
+parent rebuild renders it again at the entry current then. A backend that
+drives updates handles `TimelineView` itself, before the fall-through to
+`body`, and calls `makeContent(at:)` for each entry.
 
 ## What happens to LiveCanvas
 
@@ -249,7 +266,7 @@ each backend's limits.
 
 ## Phasing
 
-1. **Core** (coordinator): the types, the four schedules, `timelineEntry`,
+1. **Core** (coordinator, done): the types, the four schedules, `timelineEntry`,
    the fallback render once, and core tests 1 to 3.
 2. **GTK4** (offered to joshpar, from LiveCanvas): host boundary, frame-clock
    and timeout drivers, tests 4 to 12.
