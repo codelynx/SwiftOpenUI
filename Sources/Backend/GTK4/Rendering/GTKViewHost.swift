@@ -666,6 +666,90 @@ private final class AppearanceActionsBox {
     init(_ actions: ViewAppearanceActions) { self.actions = actions }
 }
 
+// MARK: - Whose @Observable reads are whose (#449)
+//
+// Swift's observation tracking merges a nested scope's reads into the scope
+// around it, and has no way to suspend that. A child host built inside its
+// parent's scope therefore subscribed every ancestor to the child's reads:
+// each change rebuilt the whole window, and cancelled the child's drags.
+//
+// So a host doesn't wrap its whole build in one scope. It opens a scope only
+// around its own code: evaluating a body, a ForEach's content, a binding a
+// modifier reads. Between those, with no scope open, it renders children in
+// the usual order, and a child host's reads reach only the child host.
+
+/// Which host the code running now reads for, and whether one of its scopes
+/// is open. Render thread only.
+struct GTKObservationScope {
+    fileprivate static var current: (owner: GTKViewHost?, isOpen: Bool) = (nil, false)
+
+    /// Run `work`, whose own reads are `owner`'s, starting with no scope
+    /// open; with no owner, nobody's.
+    static func with<T>(owner: GTKViewHost?, _ work: () -> T) -> T {
+        let previous = current
+        current = (owner, false)
+        defer { current = previous }
+        return work()
+    }
+}
+
+#if canImport(Observation)
+/// Ends observation scopes, which Swift only does when something they read
+/// changes: each scope reads the token, and `endScopes` changes it.
+private final class GTKBuildToken: Observable, @unchecked Sendable {
+    private let registrar = ObservationRegistrar()
+    private let lock = NSLock()
+    /// The thread in `endScopes`, whose `onChange` calls mean no change. A
+    /// real change on another thread meanwhile still counts.
+    private var endingThread: Thread?
+    private var value: Int { 0 }
+
+    var isEndingScopes: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return endingThread === Thread.current
+    }
+
+    func track() { registrar.access(self, keyPath: \.value) }
+
+    func endScopes() {
+        setEndingThread(Thread.current)
+        registrar.withMutation(of: self, keyPath: \.value) {}
+        setEndingThread(nil)
+    }
+
+    private func setEndingThread(_ thread: Thread?) {
+        lock.lock()
+        endingThread = thread
+        lock.unlock()
+    }
+}
+#endif
+
+/// Run `work`, a piece of the current host's own code, with its @Observable
+/// reads tracked: a change to one rebuilds that host. Anything rendered
+/// inside is tracked with it, child hosts included, so render children
+/// outside.
+func gtkTrackOwnReads<T>(_ work: () -> T) -> T {
+    guard let owner = GTKObservationScope.current.owner, !GTKObservationScope.current.isOpen else {
+        return work()
+    }
+    GTKObservationScope.current.isOpen = true
+    defer { GTKObservationScope.current.isOpen = false }
+    return owner.withObservationRebuild(work)
+}
+
+/// A primitive that reads nothing @Observable while it renders or describes
+/// itself, outside `gtkTrackOwnReads`: its child views render with no scope
+/// open, so the child hosts among them keep their reads to themselves.
+/// A leaf that only uses its stored values has it too, to save the scope.
+///
+/// A primitive without this is tracked as a whole. That's always safe, but
+/// the parent then also rebuilds for the reads of child hosts inside it.
+/// Before adding it, check `gtkCreateWidget` and `gtkDescribeNode`: wrap
+/// every binding read and every call to a closure from the app.
+protocol GTKRendersChildrenUntracked {}
+
 /// GTK4-specific ViewHost that manages a stable GtkBox container.
 /// On state change, rebuilds the body and swaps children.
 /// Preserves focus and cursor position across rebuilds.
@@ -714,6 +798,18 @@ public class GTKViewHost: AnyViewHost, DependencyTrackingHost {
     /// guaranteed to re-run the push before body's next read). Filled
     /// by `endEnvironmentReadTracking()` after each buildBody.
     private var capturedInjectedObjects: [ObjectIdentifier: AnyObject] = [:]
+
+    /// True when `buildBody` tracks the body's own reads piece by piece
+    /// (`gtkTrackOwnReads`), so child hosts build outside this host's
+    /// scopes (#449). False for any other build closure, which is tracked
+    /// as a whole, nested hosts included.
+    var tracksOwnReads = false
+
+    #if canImport(Observation)
+    /// Read in every scope this host opens and changed by each new build,
+    /// which ends the scopes of the build before it.
+    private let buildToken = GTKBuildToken()
+    #endif
 
     /// Install the captured ancestor environment plus every injected
     /// object body read during its last render. Called at each
@@ -897,25 +993,14 @@ public class GTKViewHost: AnyViewHost, DependencyTrackingHost {
         beginEnvironmentReadTracking()
 
         #if canImport(Observation)
-        if #available(macOS 14.0, iOS 17.0, *) {
-            var result: OpaquePointer!
-            withObservationTracking {
-                result = buildBody()
-            } onChange: { [weak self] in
-                guard let self else { return }
-                self.lock.lock()
-                self.observationDidFire = true
-                self.lock.unlock()
-                self.scheduleRebuild()
-            }
-            if let reads = endEnvironmentReadTracking() {
-                capturedInjectedObjects = reads
-            }
-            return result
-        }
+        // A change ends only the scopes that read it. End the others of the
+        // last build too: they'd pile up on the model with every rebuild,
+        // and rebuild this host for properties it no longer reads.
+        buildToken.endScopes()
         #endif
-
-        let result = buildBody()
+        let result = tracksOwnReads
+            ? GTKObservationScope.with(owner: self, buildBody)
+            : GTKObservationScope.with(owner: self) { gtkTrackOwnReads(buildBody) }
         if let reads = endEnvironmentReadTracking() {
             capturedInjectedObjects = reads
         }
@@ -934,24 +1019,9 @@ public class GTKViewHost: AnyViewHost, DependencyTrackingHost {
     /// would start skipping rebuilds that run today.
     func trackDeferredChildRender(_ render: () -> OpaquePointer) -> OpaquePointer {
         beginDependencyTracking()
-        var result: OpaquePointer!
-        #if canImport(Observation)
-        if #available(macOS 14.0, iOS 17.0, *) {
-            withObservationTracking {
-                result = render()
-            } onChange: { [weak self] in
-                guard let self else { return }
-                self.lock.lock()
-                self.observationDidFire = true
-                self.lock.unlock()
-                self.scheduleRebuild()
-            }
-        } else {
-            result = render()
-        }
-        #else
-        result = render()
-        #endif
+        // `render` tracks the row's own reads itself (`gtkTrackOwnReads`);
+        // a stateful view in the row has a host of its own.
+        let result = GTKObservationScope.with(owner: self, render)
         if let tracking = endDependencyTracking() {
             lastReadSet?.formUnion(tracking.readSet)
             if let snapshot = lastInputSnapshot, !snapshot.isEmpty {
@@ -1005,11 +1075,15 @@ public class GTKViewHost: AnyViewHost, DependencyTrackingHost {
 
     /// Run `work` with its @Observable reads tracked; a change to any of them
     /// schedules an observation-triggered rebuild of this host.
-    private func withObservationRebuild<T>(_ work: () -> T) -> T {
+    fileprivate func withObservationRebuild<T>(_ work: () -> T) -> T {
         #if canImport(Observation)
         if #available(macOS 14.0, iOS 17.0, *) {
-            return withObservationTracking(work) { [weak self] in
-                guard let self else { return }
+            let token = buildToken
+            return withObservationTracking {
+                token.track()
+                return work()
+            } onChange: { [weak self] in
+                guard let self, !token.isEndingScopes else { return }
                 self.lock.lock()
                 self.observationDidFire = true
                 self.lock.unlock()
@@ -1071,7 +1145,7 @@ public class GTKViewHost: AnyViewHost, DependencyTrackingHost {
             let previousEnv = getCurrentEnvironment()
             installRebuildEnvironment()
             let described = duringDrag
-                ? withObservationRebuild { gtkDescribeCapturingCanvasPayloads(describeBody) }
+                ? GTKObservationScope.with(owner: self) { gtkDescribeCapturingCanvasPayloads(describeBody) }
                 : gtkDescribeCapturingCanvasPayloads(describeBody)
             setCurrentEnvironment(previousEnv)
 

@@ -582,7 +582,7 @@ func gtkApplyToolbarConfiguration(
 
 // MARK: - GTK rendering extensions
 
-extension NavigationStack: GTKRenderable {
+extension NavigationStack: GTKRendersChildrenUntracked, GTKRenderable {
     public func gtkCreateWidget() -> OpaquePointer {
         // Inside a host's pass, the stack remembers across rebuilds how many
         // pages it showed (#184). Outside a pass there is nothing to compare.
@@ -654,15 +654,17 @@ extension NavigationStack: GTKRenderable {
         )
         let prevEnv = getCurrentEnvironment()
         setCurrentEnvironment(env)
-        let title = gtkExtractTitle(from: content)
+        // Reads what the title's own body reads: the header shows it.
+        let title = gtkTrackOwnReads { gtkExtractTitle(from: content) }
         // The root page is page 0; pages pushed for the path are 1, 2, …
         let rootWidget = widgetFromOpaque(withViewPathComponent(.child(0)) { gtkRenderView(content) })
         setCurrentEnvironment(prevEnv)
         setCurrentNavigationContext(nil)
 
         // Extract and install root toolbar items
-        let rawToolbarItems = gtkExtractToolbarItems(from: content)
-        let toolbarConfig = gtkExtractToolbarConfiguration(from: content)
+        let (rawToolbarItems, toolbarConfig) = gtkTrackOwnReads {
+            (gtkExtractToolbarItems(from: content), gtkExtractToolbarConfiguration(from: content))
+        }
         let (toolbarItems, toolbarHidden) = gtkApplyToolbarConfiguration(items: rawToolbarItems, configuration: toolbarConfig)
         var rootEntry = GTKNavigationEntry(title: title, name: "nav-root", widget: rootWidget)
         if !toolbarHidden {
@@ -689,7 +691,7 @@ extension NavigationStack: GTKRenderable {
 
         // Consume any initial path elements (suppress sync — these are already in the binding)
         if let pathBinding = pathBinding {
-            let path = pathBinding.wrappedValue
+            let path = gtkTrackOwnReads { pathBinding.wrappedValue }
             if !path.isEmpty {
                 context.beginSync()
                 setCurrentNavigationContext(context)
@@ -812,8 +814,10 @@ extension NavigationLink: GTKRenderable {
                 setCurrentEnvironment(prevEnv)
                 setCurrentNavigationContext(prevContext)
             }
-            let destView = dest()
-            let extracted = gtkExtractTitle(from: destView)
+            let (destView, extracted) = gtkTrackOwnReads {
+                let view = dest()
+                return (view, gtkExtractTitle(from: view))
+            }
             let finalTitle = extracted.isEmpty ? destTitle : extracted
             let rawItems = gtkExtractToolbarItems(from: destView)
             let destConfig = gtkExtractToolbarConfiguration(from: destView)
@@ -846,7 +850,7 @@ extension NavigationLink: GTKRenderable {
     }
 }
 
-extension NavigationDestinationModifier: GTKRenderable {
+extension NavigationDestinationModifier: GTKRendersChildrenUntracked, GTKRenderable {
     public func gtkCreateWidget() -> OpaquePointer {
         // Register the destination factory on the current context
         if let context = getCurrentNavigationContext() {
@@ -863,8 +867,10 @@ extension NavigationDestinationModifier: GTKRenderable {
                     popToRoot: { [weak context] in context?.popToRoot() }
                 )
                 setCurrentEnvironment(env)
-                let destView = destinationBuilder(value)
-                let title = gtkExtractTitle(from: destView)
+                let (destView, title) = gtkTrackOwnReads {
+                    let view = destinationBuilder(value)
+                    return (view, gtkExtractTitle(from: view))
+                }
                 let rawItems = gtkExtractToolbarItems(from: destView)
                 let destConfig = gtkExtractToolbarConfiguration(from: destView)
                 let (filteredItems, destHidden) = gtkApplyToolbarConfiguration(items: rawItems, configuration: destConfig)
@@ -880,7 +886,7 @@ extension NavigationDestinationModifier: GTKRenderable {
     }
 }
 
-extension TitledView: GTKRenderable {
+extension TitledView: GTKRendersChildrenUntracked, GTKRenderable {
     public func gtkCreateWidget() -> OpaquePointer {
         gtkRenderView(content)
     }
@@ -968,7 +974,7 @@ private func gtkApplyVisibility(
     }
 }
 
-extension NavigationSplitView: GTKRenderable {
+extension NavigationSplitView: GTKRendersChildrenUntracked, GTKRenderable {
     public func gtkCreateWidget() -> OpaquePointer {
         if hasContentColumn {
             return gtkCreateThreeColumnWidget()
@@ -1003,7 +1009,7 @@ extension NavigationSplitView: GTKRenderable {
         gtk_widget_set_vexpand(paned, 1)
 
         if let visibility = columnVisibility {
-            gtkApplyVisibility(visibility.wrappedValue,
+            gtkApplyVisibility(gtkTrackOwnReads { visibility.wrappedValue },
                                sidebar: sidebarWidget, content: nil, paned: paned)
         }
 
@@ -1055,7 +1061,7 @@ extension NavigationSplitView: GTKRenderable {
         gtk_widget_set_vexpand(innerPaned, 1)
 
         if let visibility = columnVisibility {
-            gtkApplyVisibility(visibility.wrappedValue,
+            gtkApplyVisibility(gtkTrackOwnReads { visibility.wrappedValue },
                                sidebar: sidebarWidget, content: contentWidget,
                                paned: outerPaned)
         }
@@ -1064,7 +1070,7 @@ extension NavigationSplitView: GTKRenderable {
     }
 }
 
-extension NavigationSplitViewColumnWidthView: GTKRenderable {
+extension NavigationSplitViewColumnWidthView: GTKRendersChildrenUntracked, GTKRenderable {
     public func gtkCreateWidget() -> OpaquePointer {
         let widget = widgetFromOpaque(gtkRenderView(content))
         if let minW = columnMinWidth {
