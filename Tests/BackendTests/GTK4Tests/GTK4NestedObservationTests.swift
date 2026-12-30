@@ -236,6 +236,28 @@ final class GTK4NestedObservationTests: XCTestCase {
         }
     }
 
+    // MARK: - A child host built inside its parent's scope
+
+    /// A primitive that isn't marked `GTKRendersChildrenUntracked` is
+    /// tracked as a whole, child hosts included. A child's own @State change
+    /// must still leave the parent alone, and the parent must keep its own
+    /// subscription.
+    func testNestedChildsOwnStateDoesNotRebuildTheParent() throws {
+        for grows in [false, true] {
+            try assertStateStaysInChild("VStack", grows) { $0 }
+            try assertStateStaysInChild("GeometryReader", grows) { child in GeometryReader { _ in child } }
+            try assertStateStaysInChild("Button label", grows) { child in Button(action: {}) { child } }
+            try assertStateStaysInChild("searchable", grows) { $0.searchable(text: .constant("")) }
+            try assertStateStaysInChild("contextMenu", grows) { $0.contextMenu { MenuItem("m") {} } }
+            try assertStateStaysInChild("Menu label", grows) { child in
+                Menu(content: { Button("m") {} }, label: { child })
+            }
+            try assertStateStaysInChild("nested twice", grows) { child in
+                Button(action: {}) { Nesting(content: child.contextMenu { MenuItem("m") {} }) }
+            }
+        }
+    }
+
     // MARK: - Drags
 
     /// The issue's second case: a knob in a child host, drawn from the
@@ -397,6 +419,43 @@ final class GTK4NestedObservationTests: XCTestCase {
         XCTAssertEqual(bodies["wrapper"], before, "\(name): parent rebuilt", line: line)
     }
 
+    /// `grows`: the change adds a view, so the child rebuilds; otherwise it
+    /// only changes a text, in place.
+    private func assertStateStaysInChild<V: View>(_ name: String, _ grows: Bool, line: UInt = #line,
+                                                  @ViewBuilder _ wrap: @escaping (Growing) -> V) throws {
+        let name = "\(name), \(grows ? "rebuilt" : "in place")"
+        bodies = [:]
+        Growing.lastState = nil
+        let model = Model()
+        let root = try render(GrowingParent(model: model, grows: grows, wrap: wrap))
+        let window = gtk_window_new()!
+        gtk_window_set_default_size(windowPointer(window), 300, 300)
+        gtk_window_set_child(windowPointer(window), root)
+        gtk_window_present(windowPointer(window))
+        defer {
+            gtk_window_destroy(windowPointer(window))
+            g_object_unref(gpointer(root))
+            settle()
+        }
+        settle { Growing.lastState != nil && labels(in: root).contains("count 0") }
+        let before = try XCTUnwrap(bodies["growingParent"])
+        for n in 1...3 {
+            try XCTUnwrap(Growing.lastState, name, line: line).wrappedValue = n
+            settle { labels(in: root).contains("count \(n)") }
+            XCTAssertTrue(labels(in: root).contains("count \(n)"), "\(name): child stale \(labels(in: root))", line: line)
+            if grows {
+                XCTAssertEqual(labels(in: root).filter { $0.hasPrefix("row") }.count, n, name, line: line)
+            }
+            XCTAssertEqual(bodies["growingParent"], before, "\(name): parent rebuilt at change \(n)", line: line)
+        }
+        for n in 1...2 {
+            model.value = n
+            settle { labels(in: root).contains("parent \(n)") }
+            XCTAssertTrue(labels(in: root).contains("parent \(n)"),
+                          "\(name): parent stale \(labels(in: root))", line: line)
+        }
+    }
+
     private func assertRebuilds<V: View>(_ name: String, line: UInt = #line, change: (Model) -> Void,
                                          @ViewBuilder _ content: @escaping (Model) -> V) throws {
         bodies = [:]
@@ -480,6 +539,36 @@ private struct Wrapper<V: View>: View {
     var body: some View {
         count("wrapper")
         return wrap(Meter(model: model))
+    }
+}
+
+private struct Growing: View {
+    let grows: Bool
+    nonisolated(unsafe) static var lastState: Binding<Int>?
+    @SwiftOpenUI.State private var count = 0
+    var body: some View {
+        // First evaluation is the render; later describe passes use copies.
+        if Growing.lastState == nil { Growing.lastState = $count }
+        return VStack {
+            Text("count \(count)")
+            ForEach(0..<(grows ? count : 0)) { Text("row \($0)") }
+        }
+    }
+}
+
+private struct Nesting<V: View>: View {
+    let content: V
+    @SwiftOpenUI.State private var unused = 0
+    var body: some View { VStack { content; Text("n") } }
+}
+
+private struct GrowingParent<V: View>: View {
+    let model: Model
+    let grows: Bool
+    let wrap: (Growing) -> V
+    var body: some View {
+        count("growingParent")
+        return VStack { Text("parent \(model.value)"); wrap(Growing(grows: grows)) }
     }
 }
 
@@ -652,6 +741,16 @@ private func render<V: View>(_ view: V) throws -> Widget {
 
 private func spin() {
     for _ in 0..<50 { _ = g_main_context_iteration(nil, 0) }
+}
+
+/// Like `spin`, for views in a window: waits up to 5 s for `condition`,
+/// then a little longer for rebuilds that shouldn't come.
+private func settle(until condition: () -> Bool = { true }) {
+    func iterate() { if g_main_context_iteration(nil, 0) == 0 { usleep(500) } }
+    let limit = Date().addingTimeInterval(5)
+    while !condition(), Date() < limit { iterate() }
+    let end = Date().addingTimeInterval(0.05)
+    while Date() < end { iterate() }
 }
 
 private func walk(_ widget: Widget, _ visit: (Widget) -> Void) {
