@@ -1,0 +1,557 @@
+import XCTest
+import Foundation
+import Observation
+import SwiftOpenUI
+@testable import BackendGTK4
+import CGTK
+import CGTKBridge
+
+/// #449: an @Observable read in a child host belongs to that host alone.
+/// Swift merges a nested tracking scope's reads into the enclosing one, so
+/// a child built inside its parent's scope subscribed every ancestor too:
+/// each change rebuilt the whole window and cancelled the child's drags.
+final class GTK4NestedObservationTests: XCTestCase {
+    override class func setUp() {
+        super.setUp()
+        if gtk_is_initialized() == 0 { _ = gtk_init_check() }
+    }
+
+    override func setUp() {
+        super.setUp()
+        bodies = [:]
+        Child.lastState = nil
+    }
+
+    // MARK: - A child's reads stay in the child
+
+    func testChildReadDoesNotRebuildTheParent() throws {
+        let model = Model()
+        let root = try render(Parent(model: model))
+        defer { g_object_unref(gpointer(root)) }
+        let button = try XCTUnwrap(find("GtkButton", in: root))
+        g_object_ref(gpointer(button))
+        defer { g_object_unref(gpointer(button)) }
+        let before = bodies["parent"]
+
+        for n in 1...3 {
+            model.value = n
+            spin()
+            XCTAssertTrue(labels(in: root).contains("value \(n)"), "child stale: \(labels(in: root))")
+            XCTAssertEqual(bodies["parent"], before, "parent rebuilt at change \(n)")
+            XCTAssertEqual(find("GtkButton", in: root), button, "parent's widget replaced at change \(n)")
+        }
+    }
+
+    func testChildReadDoesNotRebuildAnyAncestor() throws {
+        let model = Model()
+        let root = try render(Grandparent(model: model))
+        defer { g_object_unref(gpointer(root)) }
+        let before = bodies
+        model.value = 4
+        spin()
+        XCTAssertTrue(labels(in: root).contains("value 4"), "\(labels(in: root))")
+        XCTAssertEqual(bodies["grandparent"], before["grandparent"])
+        XCTAssertEqual(bodies["parent"], before["parent"])
+    }
+
+    /// Still so after the parent has rebuilt for a reason of its own, which
+    /// builds the child again and keeps the child's @State.
+    func testChildReadAfterAParentRebuild() throws {
+        let model = Model()
+        let root = try render(Parent(model: model))
+        defer { g_object_unref(gpointer(root)) }
+        Child.lastState?.wrappedValue = 9
+        spin()
+        click(try XCTUnwrap(find("GtkButton", in: root)))
+        spin()
+        XCTAssertEqual(buttonLabels(in: root), ["clicks 1"])
+        XCTAssertTrue(labels(in: root).contains("local 9"), "\(labels(in: root))")
+        let before = bodies["parent"]
+        model.value = 2
+        spin()
+        XCTAssertTrue(labels(in: root).contains("value 2"), "\(labels(in: root))")
+        XCTAssertTrue(labels(in: root).contains("local 9"), "\(labels(in: root))")
+        XCTAssertEqual(bodies["parent"], before)
+    }
+
+    /// Through every container that renders its children outside the
+    /// parent's scope.
+    func testContainersKeepTheChildsReadsOut() throws {
+        try assertIsolated("HStack") { child in HStack { child; Text("x") } }
+        try assertIsolated("ZStack") { child in ZStack { Text("x"); child } }
+        try assertIsolated("Group") { child in Group { Text("x"); child } }
+        try assertIsolated("ForEach") { child in VStack { ForEach(0..<2) { _ in child } } }
+        try assertIsolated("bare ForEach") { child in ForEach(0..<2) { _ in child } }
+        try assertIsolated("if") { child in VStack { if true { child } } }
+        try assertIsolated("AnyView") { AnyView($0) }
+        try assertIsolated("ScrollView") { child in ScrollView { child } }
+        try assertIsolated("Section") { child in Section("s") { child } }
+        try assertIsolated("Form") { child in Form { child } }
+        try assertIsolated("modifiers") {
+            $0.padding().frame(width: 200).background(Color.red).foregroundColor(.blue)
+                .font(.title).border(.green).opacity(0.5).disabled(false).cornerRadius(4)
+        }
+        try assertIsolated("overlay") { $0.overlay { Text("o") } }
+        try assertIsolated("in overlay") { child in Text("o").overlay { child } }
+        try assertIsolated("onAppear") { $0.onAppear {}.onDisappear {} }
+        try assertIsolated("gesture") { $0.onTapGesture {}.onDrag(onChanged: { _ in }) }
+        try assertIsolated("environment") { $0.environment(\.isEnabled, true) }
+        try assertIsolated("TabView") { child in TabView { Tab("a") { child } } }
+        try assertIsolated("NavigationStack") { child in
+            NavigationStack { child.navigationTitle("t") }
+        }
+        try assertIsolated("sheet and alert") {
+            $0.sheet(isPresented: .constant(false)) { Text("s") }
+                .alert("a", isPresented: .constant(false), actions: [], message: "")
+        }
+        try assertIsolated("Grid") { child in Grid { GridRow { Text("x"); child } } }
+        try assertIsolated("NavigationSplitView") { child in
+            NavigationSplitView { Text("x") } detail: { child }
+        }
+        try assertIsolated("ViewModifier") { $0.modifier(Plain()) }
+    }
+
+    // MARK: - The parent's own reads still rebuild it
+
+    func testParentReadingTheSamePropertyStillRebuilds() throws {
+        let model = Model()
+        let root = try render(ReadingParent(model: model))
+        defer { g_object_unref(gpointer(root)) }
+        for n in 1...3 {
+            model.value = n
+            spin()
+            XCTAssertTrue(labels(in: root).contains("parent \(n)"), "\(labels(in: root))")
+            XCTAssertTrue(labels(in: root).contains("value \(n)"), "\(labels(in: root))")
+        }
+    }
+
+    /// Reads made while the parent's views render, after its body returned.
+    func testReadsWhileRenderingStillRebuildTheParent() throws {
+        try assertFollows("ForEach content") { m in
+            VStack { ForEach(0..<1) { _ in Text("own \(m.value)") } }
+        }
+        try assertFollows("bare ForEach content") { m in ForEach(0..<1) { _ in Text("own \(m.value)") } }
+        try assertFollows("ForEach in a modifier") { m in
+            VStack { ForEach(0..<1) { _ in Text("own \(m.value)") }.padding() }
+        }
+        try assertFollows("List row") { m in List { ForEach(0..<1) { _ in Text("own \(m.value)") } } }
+        try assertFollows("Section content") { m in
+            Section("s") { ForEach(0..<1) { _ in Text("own \(m.value)") } }
+        }
+        try assertFollows("Grid cell") { m in Grid { GridRow { ForEach(0..<1) { _ in Text("own \(m.value)") } } } }
+        try assertFollows("nested stateless view") { m in VStack { Stateless { "own \(m.value)" } } }
+        try assertFollows("Button label") { m in Button(action: {}) { Text("own \(m.value)") } }
+        try assertFollows("modifier body") { m in Text("x").modifier(Showing { "own \(m.value)" }) }
+        try assertFollows("tab content") { m in
+            TabView { Tab("a") { ForEach(0..<1) { _ in Text("own \(m.value)") } } }
+        }
+        try assertFollows("navigation content") { m in
+            NavigationStack { ForEach(0..<1) { _ in Text("own \(m.value)") }.navigationTitle("t") }
+        }
+    }
+
+    /// A binding read by a modifier around a child host, on a property the
+    /// child reads too: the ambiguous case.
+    func testBindingReadAroundAChildStillRebuildsTheParent() throws {
+        let model = Model()
+        let root = try render(PresentingParent(model: model))
+        defer { g_object_unref(gpointer(root)) }
+        let before = try XCTUnwrap(bodies["presenting"])
+        model.flag = true
+        spin()
+        XCTAssertGreaterThan(try XCTUnwrap(bodies["presenting"]), before, "alert binding not tracked")
+        model.flag = false
+        spin()
+    }
+
+    /// A rebuild replaces the reads of the build before it, those a change
+    /// didn't end included. Otherwise they pile up with every rebuild, and
+    /// a property the view no longer reads still rebuilds it.
+    func testARebuildDropsTheReadsOfTheBuildBefore() throws {
+        let model = Model()
+        model.flag = true
+        let root = try render(ReadsWhileFlagged(model: model))
+        defer { g_object_unref(gpointer(root)) }
+        XCTAssertTrue(labels(in: root).contains("own 0"), "\(labels(in: root))")
+        model.flag = false
+        spin()
+        XCTAssertTrue(labels(in: root).contains("off"), "\(labels(in: root))")
+        let before = bodies["flagged"]
+        model.value = 1
+        spin()
+        XCTAssertEqual(bodies["flagged"], before, "rebuilt for a property it no longer reads")
+        model.flag = true
+        spin()
+        XCTAssertTrue(labels(in: root).contains("own 1"), "\(labels(in: root))")
+        model.value = 2
+        spin()
+        XCTAssertTrue(labels(in: root).contains("own 2"), "\(labels(in: root))")
+    }
+
+    /// An action that changes, during the build, what the build has read:
+    /// the view shows the new value, and the rebuilds settle.
+    func testChangeDuringTheBuildSettles() throws {
+        let model = Model()
+        let root = try render(ChangesWhileBuilding(model: model))
+        defer { g_object_unref(gpointer(root)) }
+        for n in 1...3 {
+            model.value = n
+            spin()
+            XCTAssertTrue(labels(in: root).contains("value \(n) copy \(n)"), "\(labels(in: root))")
+            let settled = bodies["changing"]
+            spin()
+            XCTAssertEqual(bodies["changing"], settled, "still rebuilding")
+        }
+    }
+
+    // MARK: - Drags
+
+    /// The issue's second case: a knob in a child host, drawn from the
+    /// model its drag changes.
+    func testDragInAChildHostSurvivesModelChanges() throws {
+        let model = Model()
+        let root = try render(KnobParent(model: model))
+        defer { g_object_unref(gpointer(root)) }
+        let gesture = try XCTUnwrap(dragGesture(in: root))
+        let area = try XCTUnwrap(find("GtkDrawingArea", in: root))
+        g_object_ref(gpointer(area))
+        defer { g_object_unref(gpointer(area)) }
+        let before = bodies["knobParent"]
+
+        emit("begin", on: gesture)
+        for n in 1...17 {
+            emit("drag-update", on: gesture, Double(n), 0)
+            spin()
+            XCTAssertEqual(model.value, n, "drag-update \(n) not delivered")
+            XCTAssertEqual(find("GtkDrawingArea", in: root), area, "widget replaced at update \(n)")
+            guard dragGesture(in: root) == gesture else { return XCTFail("drag cancelled at update \(n)") }
+        }
+        XCTAssertEqual(bodies["knobParent"], before, "parent rebuilt mid-drag")
+        emit("end", on: gesture)
+        spin()
+        XCTAssertTrue(labels(in: root).contains("knob 17"), "\(labels(in: root))")
+        XCTAssertEqual(bodies["knobParent"], before)
+    }
+
+    /// The other way round: a drag in the parent, whose updates describe a
+    /// child host's view. The child's own changes don't cancel the drag.
+    func testDragSurvivesAnUnrelatedChildsChanges() throws {
+        let model = Model(), ticker = Model()
+        let root = try render(DragWithMeter(model: model, ticker: ticker))
+        defer { g_object_unref(gpointer(root)) }
+        let gesture = try XCTUnwrap(dragGesture(in: root))
+        let area = try XCTUnwrap(find("GtkDrawingArea", in: root))
+        g_object_ref(gpointer(area))
+        defer { g_object_unref(gpointer(area)) }
+        emit("begin", on: gesture)
+        for n in 1...4 {
+            emit("drag-update", on: gesture, Double(n), 0)
+            spin()
+            ticker.value = n * 10
+            spin()
+            XCTAssertEqual(model.value, n)
+            XCTAssertEqual(find("GtkDrawingArea", in: root), area, "widget replaced at tick \(n)")
+            XCTAssertTrue(labels(in: root).contains("meter \(n * 10)"), "\(labels(in: root))")
+            guard dragGesture(in: root) == gesture else { return XCTFail("drag cancelled at tick \(n)") }
+        }
+        emit("end", on: gesture)
+        spin()
+    }
+
+    // MARK: - Assertions
+
+    private func assertIsolated<V: View>(_ name: String, line: UInt = #line,
+                                         @ViewBuilder _ wrap: @escaping (Meter) -> V) throws {
+        bodies = [:]
+        let model = Model()
+        let root = try render(Wrapper(model: model, wrap: wrap))
+        defer { g_object_unref(gpointer(root)) }
+        XCTAssertTrue(labels(in: root).contains("meter 0"), "\(name): \(labels(in: root))", line: line)
+        let before = bodies["wrapper"]
+        model.value = 5
+        spin()
+        XCTAssertTrue(labels(in: root).contains("meter 5"), "\(name): child stale \(labels(in: root))", line: line)
+        XCTAssertEqual(bodies["wrapper"], before, "\(name): parent rebuilt", line: line)
+    }
+
+    private func assertFollows<V: View>(_ name: String, line: UInt = #line,
+                                        @ViewBuilder _ content: @escaping (Model) -> V) throws {
+        let model = Model()
+        let root = try render(Following(model: model, build: content))
+        defer { g_object_unref(gpointer(root)) }
+        for n in 1...3 {
+            model.value = n
+            spin()
+            XCTAssertTrue(labels(in: root).contains("own \(n)"), "\(name): \(labels(in: root))", line: line)
+        }
+    }
+}
+
+// MARK: - Fixtures
+
+nonisolated(unsafe) private var bodies: [String: Int] = [:]
+private func count(_ name: String) { bodies[name, default: 0] += 1 }
+
+@Observable private final class Model: @unchecked Sendable {
+    var value = 0
+    var flag = false
+    var copy = 0
+}
+
+private struct Child: View {
+    let model: Model
+    nonisolated(unsafe) static var lastState: Binding<Int>?
+    @SwiftOpenUI.State private var local = 1
+    var body: some View {
+        // First evaluation is the render; later describe passes use copies.
+        if Child.lastState == nil { Child.lastState = $local }
+        return VStack { Text("value \(model.value)"); Text("local \(local)") }
+    }
+}
+
+private struct Parent: View {
+    let model: Model
+    @SwiftOpenUI.State private var clicks = 0
+    var body: some View {
+        count("parent")
+        return VStack { Child(model: model); Button("clicks \(clicks)") { clicks += 1 } }
+    }
+}
+
+private struct Grandparent: View {
+    let model: Model
+    @SwiftOpenUI.State private var unused = 0
+    var body: some View {
+        count("grandparent")
+        return VStack { Parent(model: model); Text("g") }.padding()
+    }
+}
+
+private struct ReadingParent: View {
+    let model: Model
+    var body: some View { VStack { Text("parent \(model.value)"); Child(model: model) } }
+}
+
+private struct Meter: View {
+    let model: Model
+    var body: some View { Text("meter \(model.value)") }
+}
+
+private struct Wrapper<V: View>: View {
+    let model: Model
+    let wrap: (Meter) -> V
+    var body: some View {
+        count("wrapper")
+        return wrap(Meter(model: model))
+    }
+}
+
+private struct Following<V: View>: View {
+    let model: Model
+    let build: (Model) -> V
+    var body: some View { build(model) }
+}
+
+private struct Stateless: View {
+    let text: () -> String
+    var body: some View { Text(text()) }
+}
+
+private struct Plain: ViewModifier {
+    func body(content: Content) -> some View { content.padding() }
+}
+
+private struct Showing: ViewModifier {
+    let text: () -> String
+    func body(content: Content) -> some View { VStack { content; Text(text()) } }
+}
+
+private struct PresentingParent: View {
+    let model: Model
+    var body: some View {
+        count("presenting")
+        let model = model
+        return FlagReader(model: model).alert(
+            "a", isPresented: Binding(get: { model.flag }, set: { model.flag = $0 }), actions: [], message: "")
+    }
+}
+
+private struct ChangesWhileBuilding: View {
+    let model: Model
+    var body: some View {
+        count("changing")
+        let model = model
+        return Text("value \(model.value) copy \(model.copy)")
+            .onChange(of: model.value) { model.copy = $0 }
+    }
+}
+
+private struct ReadsWhileFlagged: View {
+    let model: Model
+    var body: some View {
+        count("flagged")
+        let model = model
+        return VStack {
+            if model.flag {
+                ForEach(0..<1) { _ in Text("own \(model.value)") }
+            } else {
+                Text("off")
+            }
+        }
+    }
+}
+
+private struct FlagReader: View {
+    let model: Model
+    var body: some View { Text(model.flag ? "on" : "off") }
+}
+
+private struct Knob: View {
+    let model: Model
+    var body: some View {
+        let v = model.value
+        return VStack {
+            Canvas { ctx, size in
+                ctx.rectangle(x: 0, y: 0, width: Double(v), height: Double(size.height))
+                ctx.fill()
+            }
+            .frame(width: 200, height: 40)
+            .onDrag(minimumDistance: 0, onChanged: { model.value = Int($0.translation.width) })
+            Text("knob \(v)")
+        }
+    }
+}
+
+private struct KnobParent: View {
+    let model: Model
+    @SwiftOpenUI.State private var text = ""
+    var body: some View {
+        count("knobParent")
+        // A TextField has no description, so a parent rebuild can't take the
+        // in-place path: it replaces the knob and cancels the drag.
+        return VStack { Knob(model: model); TextField("t", text: $text) }.padding()
+    }
+}
+
+private struct DragWithMeter: View {
+    let model: Model
+    let ticker: Model
+    var body: some View {
+        let v = model.value
+        return VStack {
+            Canvas { ctx, size in
+                ctx.rectangle(x: 0, y: 0, width: Double(v), height: Double(size.height))
+                ctx.fill()
+            }
+            .frame(width: 200, height: 40)
+            .onDrag(minimumDistance: 0, onChanged: { model.value = Int($0.translation.width) })
+            Meter(model: ticker)
+        }
+    }
+}
+
+// MARK: - Helpers
+
+private typealias Widget = UnsafeMutablePointer<GtkWidget>
+
+/// Emit the button's "clicked" signal now.
+private func click(_ button: Widget) {
+    let type = gtk_button_get_type()
+    var value = GValue()
+    g_value_init(&value, type)
+    g_value_set_object(&value, gpointer(button))
+    g_signal_emitv(&value, g_signal_lookup("clicked", type), 0, nil)
+    g_value_unset(&value)
+}
+
+private func render<V: View>(_ view: V) throws -> Widget {
+    guard gtk_is_initialized() != 0 else {
+        throw XCTSkip("GTK could not initialize in this environment.")
+    }
+    let widget = widgetFromOpaque(gtkRenderView(view))
+    g_object_ref_sink(gpointer(widget))
+    return widget
+}
+
+private func spin() {
+    for _ in 0..<50 { _ = g_main_context_iteration(nil, 0) }
+}
+
+private func walk(_ widget: Widget, _ visit: (Widget) -> Void) {
+    visit(widget)
+    var child = gtk_widget_get_first_child(widget)
+    while let c = child {
+        walk(c, visit)
+        child = gtk_widget_get_next_sibling(c)
+    }
+}
+
+private func typeName(_ widget: Widget) -> String {
+    String(cString: g_type_name(gtk_swift_get_widget_type(widget)))
+}
+
+private func find(_ name: String, in root: Widget) -> Widget? {
+    var found: Widget?
+    walk(root) { if found == nil, typeName($0) == name { found = $0 } }
+    return found
+}
+
+private func labels(in root: Widget) -> [String] {
+    var result: [String] = []
+    walk(root) {
+        if gtk_swift_is_label($0) != 0, let text = gtk_label_get_text(OpaquePointer($0)) {
+            result.append(String(cString: text))
+        }
+    }
+    return result
+}
+
+private func buttonLabels(in root: Widget) -> [String] {
+    var result: [String] = []
+    walk(root) {
+        if typeName($0) == "GtkButton",
+           let text = gtk_button_get_label(UnsafeMutableRawPointer($0).assumingMemoryBound(to: GtkButton.self)) {
+            result.append(String(cString: text))
+        }
+    }
+    return result
+}
+
+private func dragGesture(in root: Widget) -> gpointer? { dragGestures(in: root).first }
+
+private func dragGestures(in root: Widget) -> [gpointer] {
+    var found: [gpointer] = []
+    walk(root) { widget in
+        guard let list = gtk_widget_observe_controllers(widget) else { return }
+        defer { g_object_unref(gpointer(list)) }
+        for i in 0..<g_list_model_get_n_items(list) {
+            guard let item = g_list_model_get_item(list, i) else { continue }
+            defer { g_object_unref(item) }
+            if g_object_get_data(item.assumingMemoryBound(to: GObject.self), "gtk-swift-drag-state") != nil {
+                found.append(item)
+            }
+        }
+    }
+    return found
+}
+
+/// Emit a GtkGesture signal ("begin"/"end"/"cancel") or a GtkGestureDrag one.
+private func emit(_ signal: String, on gesture: gpointer, _ args: Double...) {
+    let type = gtk_gesture_drag_get_type()
+    let id = g_signal_lookup(signal, type)
+    XCTAssertNotEqual(id, 0, "no signal \(signal)")
+    var query = GSignalQuery()
+    g_signal_query(id, &query)
+    var values = [GValue](repeating: GValue(), count: 1 + Int(query.n_params))
+    values.withUnsafeMutableBufferPointer { v in
+        g_value_init(&v[0], type)
+        g_value_set_object(&v[0], gesture)
+        for i in 0..<Int(query.n_params) {
+            // Drop G_SIGNAL_TYPE_STATIC_SCOPE, the flag in the lowest bit.
+            g_value_init(&v[i + 1], query.param_types[i] & ~GType(1))
+            if i < args.count { g_value_set_double(&v[i + 1], args[i]) }
+        }
+        g_signal_emitv(v.baseAddress, id, 0, nil)
+        for i in v.indices { g_value_unset(&v[i]) }
+    }
+}

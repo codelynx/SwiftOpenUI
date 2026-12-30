@@ -636,17 +636,19 @@ public func gtkDescribeView<V: View>(_ view: V) -> GTK4DescriptorNode {
     // A modifier over list content describes as its modified elements, as
     // it renders (#5): a plain list of them, before the modifier's own
     // description.
-    if isDistributedList(view) {
+    if view is any _DistributableModifierView, gtkTrackOwnReads({ isDistributedList(view) }) {
         var node = GTK4DescriptorNode(
             kind: .composite,
             typeName: String(describing: type(of: view)),
-            children: gtkDescribeElements(identifiedChildren(of: view))
+            children: gtkDescribeElements(gtkTrackOwnReads { identifiedChildren(of: view) })
         )
         node.isComplete = node.children.allSatisfy(\.isComplete)
         return node
     }
     if let describable = view as? GTKDescribable {
-        return describable.gtkDescribeNode()
+        return view is GTKRendersChildrenUntracked
+            ? describable.gtkDescribeNode()
+            : gtkTrackOwnReads { describable.gtkDescribeNode() }
     }
     if view is MultiChildView {
         var node = GTK4DescriptorNode(
@@ -661,8 +663,12 @@ public func gtkDescribeView<V: View>(_ view: V) -> GTK4DescriptorNode {
         return node
     }
     if V.Body.self != Never.self {
-        var node = gtkDescribeAnyView(view.body)
-        if hasReactiveProperties(view) {
+        // A view with a host of its own tracks its own reads (#449).
+        let hasHost = hasReactiveProperties(view)
+        var node = hasHost
+            ? GTKObservationScope.with(owner: nil) { gtkDescribeAnyView(view.body) }
+            : gtkDescribeAnyView(gtkTrackOwnReads { view.body })
+        if hasHost {
             node.isComplete = false
             // Not the name, which two types may share.
             node.hostType = ObjectIdentifier(V.self)
