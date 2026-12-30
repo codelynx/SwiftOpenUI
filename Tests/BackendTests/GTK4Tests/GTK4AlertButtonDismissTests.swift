@@ -43,6 +43,115 @@ final class GTK4AlertButtonDismissTests: XCTestCase {
         spin()
         XCTAssertEqual(presentations(in: root).count, 1, "\(kind) not presented again", line: line)
     }
+
+    // MARK: - Dismissed from code (#459)
+
+    func testAlertDismissedFromCodeCanBePresentedAgain() throws { try dismissFromCode(.alert) }
+    func testDialogDismissedFromCodeCanBePresentedAgain() throws { try dismissFromCode(.confirmationDialog) }
+
+    private func dismissFromCode(_ kind: DialogKind) throws {
+        let probe = Probe()
+        let (window, root) = try presented(Presenter(probe: probe, kind: kind))
+        defer { closeAll(root); close(window) }
+        for round in 1...2 {
+            XCTAssertEqual(presentations(in: root).count, 1, "\(kind) round \(round) not presented")
+            probe.shown.wrappedValue = false
+            spin()
+            XCTAssertEqual(presentations(in: root).count, 0, "\(kind) round \(round) still open")
+            probe.shown.wrappedValue = true
+            spin()
+        }
+        // Still dismissed by its own button afterwards.
+        let dialog = try XCTUnwrap(presentations(in: root).first)
+        gtk_widget_activate(try XCTUnwrap(button(in: dialog, labelled: "OK")))
+        spin()
+        XCTAssertFalse(probe.shown.wrappedValue)
+        XCTAssertTrue(presentations(in: root).isEmpty)
+        XCTAssertEqual(probe.tapped, ["OK"])
+    }
+
+    /// The window is made in an idle callback after the pass that presents
+    /// it. A dismissal before that cancels it.
+    func testAlertDismissedBeforeItsWindowExists() throws { try dismissEarly(.alert) }
+    func testDialogDismissedBeforeItsWindowExists() throws { try dismissEarly(.confirmationDialog) }
+
+    private func dismissEarly(_ kind: DialogKind) throws {
+        guard gtk_is_initialized() != 0 else { throw XCTSkip("GTK could not initialize in this environment.") }
+        let probe = Probe()
+        // Rendered presenting, then dismissed by a rebuild before any idle runs.
+        let root = widgetFromOpaque(gtkRenderView(Presenter(probe: probe, kind: kind)))
+        let window = gtk_window_new()!
+        gtk_window_set_child(windowPointer(window), root)
+        gtk_window_present(windowPointer(window))
+        defer { closeAll(root); close(window) }
+        let host = try XCTUnwrap(GTKViewHost.owner(ofContainer: root))
+        probe.shown.wrappedValue = false
+        host.rebuild()
+        spin()
+        XCTAssertEqual(presentations(in: root).count, 0, "\(kind) presented after its dismissal")
+        // Dismissed and presented again before the first window exists: once.
+        for shown in [true, false, true] {
+            probe.shown.wrappedValue = shown
+            host.rebuild()
+        }
+        spin()
+        XCTAssertEqual(presentations(in: root).count, 1, "\(kind)")
+    }
+
+    // MARK: - A sheet's dismissal confirmation (#460)
+
+    func testConfirmingDismissalClosesTheSheet() throws { try confirmDismissal(item: false) }
+    func testConfirmingDismissalClosesTheItemSheet() throws { try confirmDismissal(item: true) }
+
+    private func confirmDismissal(item: Bool) throws {
+        let probe = Probe()
+        let (window, root) = try presented(SheetPresenter(probe: probe, item: item))
+        defer {
+            for w in [toplevel("sheet body"), toplevel("really?")] { w.map { gtk_window_destroy(windowPointer($0)) } }
+            close(window)
+        }
+        for round in 1...2 {
+            // Cancel keeps the sheet, and closing it asks again.
+            for answer in ["Keep", "Discard"] {
+                let sheet = try XCTUnwrap(toplevel("sheet body"), "no sheet, round \(round) \(answer)")
+                gtk_window_close(windowPointer(sheet))
+                spin()
+                XCTAssertTrue(probe.confirmShown)
+                let confirmation = try XCTUnwrap(toplevel("really?"), "no confirmation, round \(round) \(answer)")
+                gtk_widget_activate(try XCTUnwrap(button(in: confirmation, labelled: answer)))
+                spin()
+                XCTAssertNil(toplevel("really?"))
+                XCTAssertFalse(probe.confirmShown)
+                XCTAssertEqual(toplevel("sheet body") == nil, answer == "Discard", "sheet after \(answer), round \(round)")
+                XCTAssertEqual(probe.shown.wrappedValue, answer == "Keep")
+            }
+            XCTAssertEqual(probe.dismissals, round, "onDismiss")
+            probe.shown.wrappedValue = true
+            spin()
+        }
+        XCTAssertEqual(probe.tapped, ["Keep", "Discard", "Keep", "Discard"])
+        XCTAssertNotNil(toplevel("sheet body"), "not presented again")
+    }
+
+    /// The sheet is dismissed from code while its confirmation is open:
+    /// confirming then has no sheet left to close.
+    func testConfirmingAfterTheSheetIsGone() throws {
+        let probe = Probe()
+        let (window, _) = try presented(SheetPresenter(probe: probe, item: false))
+        defer { close(window) }
+        gtk_window_close(windowPointer(try XCTUnwrap(toplevel("sheet body"))))
+        spin()
+        probe.shown.wrappedValue = false
+        spin()
+        XCTAssertNil(toplevel("sheet body"))
+        if let confirmation = toplevel("really?") {
+            gtk_widget_activate(try XCTUnwrap(button(in: confirmation, labelled: "Discard")))
+            spin()
+        }
+        XCTAssertNil(toplevel("really?"))
+        XCTAssertFalse(probe.shown.wrappedValue)
+        XCTAssertEqual(probe.dismissals, 1)
+    }
 }
 
 // MARK: - Fixtures
@@ -55,6 +164,8 @@ private enum DialogKind: CustomStringConvertible {
 private final class Probe {
     var shown: Binding<Bool>!
     var tapped: [String] = []
+    var confirmShown = false
+    var dismissals = 0
 }
 
 private struct Presenter: View {
@@ -83,7 +194,52 @@ private struct Presenter: View {
     }
 }
 
+private struct SheetItem: Identifiable { let id = 1 }
+
+private struct SheetPresenter: View {
+    let probe: Probe
+    let item: Bool
+    @SwiftOpenUI.State var shown = true
+    var body: some View {
+        probe.shown = $shown
+        return content(shown: $shown)
+    }
+
+    @SwiftOpenUI.ViewBuilder
+    private func content(shown: Binding<Bool>) -> some View {
+        if item {
+            Text("anchor").sheet(
+                item: Binding(get: { shown.wrappedValue ? SheetItem() : nil }, set: { shown.wrappedValue = $0 != nil }),
+                onDismiss: { probe.dismissals += 1 }) { _ in sheetBody }
+        } else {
+            Text("anchor").sheet(isPresented: shown, onDismiss: { probe.dismissals += 1 }) { sheetBody }
+        }
+    }
+
+    private var sheetBody: some View {
+        let probe = probe
+        return Text("sheet body").dismissalConfirmationDialog(
+            "really?",
+            shouldPresent: Binding(get: { probe.confirmShown }, set: { probe.confirmShown = $0 }),
+            actions: [AlertButton("Discard", role: .destructive) { probe.tapped.append("Discard") },
+                      AlertButton("Keep", role: .cancel) { probe.tapped.append("Keep") }])
+    }
+}
+
 // MARK: - Helpers
+
+/// The visible window showing `text`.
+private func toplevel(_ text: String) -> Widget? {
+    let list = gtk_window_get_toplevels()
+    var found: Widget?
+    for i in 0..<g_list_model_get_n_items(list) {
+        guard let item = g_list_model_get_item(list, i) else { continue }
+        let window = item.assumingMemoryBound(to: GtkWidget.self)
+        if found == nil, gtk_widget_get_visible(window) != 0, shows(window, text) { found = window }
+        g_object_unref(item)
+    }
+    return found
+}
 
 private typealias Widget = UnsafeMutablePointer<GtkWidget>
 
