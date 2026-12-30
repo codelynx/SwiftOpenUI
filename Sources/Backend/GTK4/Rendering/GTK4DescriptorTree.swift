@@ -1394,6 +1394,47 @@ public func gtkCaptureSupportedNativeSlots(
     descriptorRoot: GTK4IdentifiedDescriptorNode,
     executorRoot: GTK4RetainedExecutorNode
 ) -> GTK4RetainedExecutorNode {
+    let (slots, _) = gtkMatchNativeSlots(from: widgetRoot, descriptorRoot: descriptorRoot)
+    return slots.map { gtkAssignNativeSlots(executorRoot, slotsByIdentity: $0) } ?? executorRoot
+}
+
+/// Bring the slots up to date before an in-place update. A nested host
+/// replaces its widgets when it rebuilds, which its ancestors aren't told:
+/// their slots for them then point to freed widgets.
+///
+/// If the widgets no longer line up with `descriptorRoot` (a nested host
+/// changed shape), only slots for this host's own widgets are kept. Those
+/// live until its next full rebuild, which captures all slots again.
+func gtkRefreshNativeSlots(
+    from widgetRoot: UnsafeMutablePointer<GtkWidget>,
+    descriptorRoot: GTK4IdentifiedDescriptorNode,
+    executorRoot: GTK4RetainedExecutorNode
+) -> GTK4RetainedExecutorNode {
+    let (slots, widgets) = gtkMatchNativeSlots(from: widgetRoot, descriptorRoot: descriptorRoot)
+    if let slots { return gtkAssignNativeSlots(executorRoot, slotsByIdentity: slots) }
+    let own = Set(widgets.lazy.filter { !$0.isUnderHost }.map(\.slotID))
+    return gtkKeepNativeSlots(executorRoot, in: own)
+}
+
+/// Drop the slots not in `kept`. A button's isn't a pointer but an ID that is
+/// never reused, checked when it is used.
+private func gtkKeepNativeSlots(_ node: GTK4RetainedExecutorNode, in kept: Set<Int>) -> GTK4RetainedExecutorNode {
+    GTK4RetainedExecutorNode(
+        identity: node.identity,
+        kind: node.kind,
+        lastDescriptor: node.lastDescriptor,
+        nativeSlotID: node.nativeSlotID.flatMap { node.kind == .button || kept.contains($0) ? $0 : nil },
+        canvasPayload: node.canvasPayload,
+        children: node.children.map { gtkKeepNativeSlots($0, in: kept) }
+    )
+}
+
+/// The slot of each described leaf, or nil if the widgets don't line up with
+/// the description; and the hosted widgets found.
+private func gtkMatchNativeSlots(
+    from widgetRoot: UnsafeMutablePointer<GtkWidget>,
+    descriptorRoot: GTK4IdentifiedDescriptorNode
+) -> (slots: [GTK4DescriptorIdentity: Int]?, widgets: [GTK4HostedWidget]) {
     let descriptors = gtkCollectSupportedLeafDescriptors(from: descriptorRoot)
     // For each button, in order: the kinds its skipped label must have, or nil.
     var skippedLabels = descriptors.compactMap { $0.skippedLabel }[...]
@@ -1411,18 +1452,20 @@ public func gtkCaptureSupportedNativeSlots(
     guard labelsMatch, descriptors.count == widgets.count,
           zip(descriptors, widgets).allSatisfy({ $0.kind == $1.kind }),
           !widgets.contains(where: \.isNestedLabelPart) else {
-        return executorRoot
+        return (nil, widgets)
     }
     var slotsByIdentity: [GTK4DescriptorIdentity: Int] = [:]
     for (descriptor, widget) in zip(descriptors, widgets) {
         slotsByIdentity[descriptor.identity] = widget.slotID
     }
-    return gtkAssignNativeSlots(executorRoot, slotsByIdentity: slotsByIdentity)
+    return (slotsByIdentity, widgets)
 }
 
 private struct GTK4HostedWidget {
     let kind: GTK4HostedNodeKind
     let slotID: Int
+    /// Below a nested host, which replaces it when it rebuilds.
+    let isUnderHost: Bool
     /// Inside a button's label and below a nested host, which refreshes it.
     let isNestedLabelPart: Bool
 }
@@ -1467,7 +1510,7 @@ private func gtkCollectSupportedHostedWidgets(
         // must not replace the live button's; that host refreshes it itself.
         let slotID = underStatefulHost
             ? GTKButtonBox.foreignSlotID : GTKButtonBox.id(of: widget) ?? 0
-        result.append(GTK4HostedWidget(kind: kind, slotID: slotID,
+        result.append(GTK4HostedWidget(kind: kind, slotID: slotID, isUnderHost: underHost,
                                        isNestedLabelPart: insideLabel && underHost))
         // The matching descriptor says whether this label is left out. If
         // the buttons don't line up, the counts won't either.
@@ -1482,7 +1525,7 @@ private func gtkCollectSupportedHostedWidgets(
             return
         }
     default:
-        result.append(GTK4HostedWidget(kind: kind, slotID: gtkNativeSlotID(for: widget),
+        result.append(GTK4HostedWidget(kind: kind, slotID: gtkNativeSlotID(for: widget), isUnderHost: underHost,
                                        isNestedLabelPart: insideLabel && underHost))
     }
     var child = gtk_widget_get_first_child(widget)

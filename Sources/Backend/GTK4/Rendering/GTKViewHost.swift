@@ -1097,6 +1097,11 @@ public class GTKViewHost: AnyViewHost, DependencyTrackingHost {
     /// How many hosts are in `rebuild()`. Render thread only.
     static var fullRebuildDepth = 0
 
+    /// How many times any host has replaced its widgets. Render thread only.
+    private static var widgetRebuildCount = 0
+    /// That count when `retainedExecutor`'s slots were last known current.
+    private var slotsRebuildCount = 0
+
     func rebuild() {
         GTKViewHost.fullRebuildDepth += 1
         defer { GTKViewHost.fullRebuildDepth -= 1 }
@@ -1140,7 +1145,8 @@ public class GTKViewHost: AnyViewHost, DependencyTrackingHost {
         if !forceFull, !fromObservation || duringDrag,
            let describeBody = describeBody,
            let oldRetained = lastRetainedDescriptor,
-           let oldExecutor = retainedExecutor {
+           let retainedExecutor,
+           let currentChild = gtk_widget_get_first_child(container) {
 
             let previousEnv = getCurrentEnvironment()
             installRebuildEnvironment()
@@ -1155,6 +1161,12 @@ public class GTKViewHost: AnyViewHost, DependencyTrackingHost {
                 payloads: described.canvasPayloads
             )
             let plan = gtkPlanDescriptorTree(old: oldRetained, new: newIdentified)
+            // A child host that rebuilt since has replaced its widgets. Any
+            // host counts: finding out whether it's a child costs as much.
+            let oldExecutor = slotsRebuildCount == GTKViewHost.widgetRebuildCount
+                ? retainedExecutor
+                : gtkRefreshNativeSlots(
+                    from: currentChild, descriptorRoot: newIdentified, executorRoot: retainedExecutor)
 
             if gtkCanApplyTextColorHostMutation(plan: plan),
                !duringDrag || gtkPlanLeavesStatefulViewsAlone(plan) {
@@ -1171,7 +1183,8 @@ public class GTKViewHost: AnyViewHost, DependencyTrackingHost {
                     if gtkHookMutationSucceeded(result) {
                         // Success — update retained state, skip full rebuild
                         lastRetainedDescriptor = gtkRetainDescriptorTree(newIdentified)
-                        retainedExecutor = action.resultingNode
+                        self.retainedExecutor = action.resultingNode
+                        slotsRebuildCount = GTKViewHost.widgetRebuildCount
                         if duringDrag {
                             GTKViewHost.hostsToReconcile[ObjectIdentifier(self)] = self
                         }
@@ -1252,6 +1265,8 @@ public class GTKViewHost: AnyViewHost, DependencyTrackingHost {
             oldScaleY = getWidgetDouble(oldChild, key: "gtk-swift-scale-y")
             oldRotation = getWidgetDouble(oldChild, key: "gtk-swift-rotation")
         }
+
+        GTKViewHost.widgetRebuildCount += 1
 
         // Remove old children. A focus loss sent while the focused widget is
         // removed waits until the new body is built (#276).
@@ -1419,6 +1434,7 @@ public class GTKViewHost: AnyViewHost, DependencyTrackingHost {
                 executorRoot: executor
             )
             retainedExecutor = executor
+            slotsRebuildCount = GTKViewHost.widgetRebuildCount
         }
     }
 
