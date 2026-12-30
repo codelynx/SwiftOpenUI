@@ -1,4 +1,5 @@
 import XCTest
+import Foundation
 import SwiftOpenUI
 @testable import BackendGTK4
 import CGTK
@@ -60,6 +61,29 @@ final class GTK4NavigationValueTitleTests: XCTestCase {
         }
         return context
     }
+
+    /// The stack's context goes with the stack: its destinations, which it
+    /// keeps, don't keep it.
+    func testContextIsFreedWithItsStack() throws {
+        weak var context: GTKNavigationContext?
+        try scoped {
+            let live = try renderContext()
+            live.pushValue(AnyHashable("Detail"))
+            live.pushValue(AnyHashable(7))
+            XCTAssertEqual(live.entries.count, 3)
+            live.pop()
+            context = live
+        }
+        XCTAssertNotNil(context)
+        for widget in retained { g_object_unref(gpointer(widget)) }
+        retained = []
+        // Let the pop's pending page removal run.
+        let end = Date().addingTimeInterval(1)
+        while context != nil, Date() < end { _ = g_main_context_iteration(nil, 0) }
+        XCTAssertNil(context, "the navigation context leaked")
+    }
+
+    private func scoped(_ body: () throws -> Void) rethrows { try body() }
 
     private func findContext(_ widget: UnsafeMutablePointer<GtkWidget>) -> GTKNavigationContext? {
         let object = UnsafeMutableRawPointer(widget).assumingMemoryBound(to: GObject.self)

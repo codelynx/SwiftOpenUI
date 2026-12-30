@@ -857,7 +857,8 @@ extension NavigationDestinationModifier: GTKRendersChildrenUntracked, GTKRendera
             let destinationBuilder = destination
             // Capture render-time environment for the deferred factory callback.
             let capturedEnv = getCurrentEnvironment()
-            context.destinationRegistry.register(for: dataType) { value in
+            // Weak: the context keeps the registry, and so this closure.
+            context.destinationRegistry.register(for: dataType) { [weak context] value in
                 setCurrentNavigationContext(context)
                 let prevEnv = getCurrentEnvironment()
                 var env = capturedEnv
