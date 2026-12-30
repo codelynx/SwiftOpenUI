@@ -184,6 +184,14 @@ backends or real time, and every backend agrees on it.
   inside it (the existing `hasDragInFlight` / interaction deferral) and
   keeps applying in-place updates.
 
+**All backends: resuming after a hide.** `TimelineEntryCursor.advance(to:)`
+steps one entry at a time, so resuming a `.periodic(by: 0.01)` timeline
+after an hour hidden would walk about 360,000 entries in one call. On
+resume, the driver makes a new cursor at `now` instead. For `.periodic` and
+`.everyMinute` that lands on the same grid point. An `.explicit` timeline
+keeps its cursor, since its entries are finite and a new start would show
+the first entry again.
+
 ### Win32
 
 - **`.animation`:** a 16 ms `SetTimer` on the host window, as layered-window

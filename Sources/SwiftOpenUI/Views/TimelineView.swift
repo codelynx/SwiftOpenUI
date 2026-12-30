@@ -30,7 +30,7 @@ public protocol TimelineSchedule {
 /// A view that updates its content at the dates its schedule gives.
 ///
 ///     TimelineView(.periodic(from: .now, by: 1)) { context in
-///         Text(context.date, style: .time)
+///         Text("\(context.date)")
 ///     }
 public struct TimelineView<Schedule: TimelineSchedule, Content: View>: View {
     /// What the content is evaluated for: the entry's date and the update rate.
@@ -160,9 +160,9 @@ public struct PeriodicTimelineSchedule: TimelineSchedule, Sendable {
 
     public init(from startDate: Date, by interval: TimeInterval) {
         self.startDate = startDate
-        // A non-positive interval would never advance; treat it as one
-        // entry per second.
-        self.interval = interval > 0 ? interval : 1
+        // A non-positive interval would never advance, and an infinite or
+        // NaN one gives no valid dates; treat each as one entry per second.
+        self.interval = interval.isFinite && interval > 0 ? interval : 1
     }
 
     public struct Entries: Sequence, IteratorProtocol, Sendable {

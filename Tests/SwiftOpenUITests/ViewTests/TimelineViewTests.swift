@@ -141,6 +141,15 @@ final class TimelineViewTests: XCTestCase {
         XCTAssertEqual(entry(s, at: 0).next, t(1))
     }
 
+    func testPeriodicNonFiniteIntervalStillAdvances() {
+        for interval in [TimeInterval.infinity, .nan] {
+            let s = PeriodicTimelineSchedule(from: t0, by: interval)
+            XCTAssertEqual(s.interval, 1)
+            XCTAssertEqual(entry(s, at: 0).current, t0)
+            XCTAssertEqual(entry(s, at: 0).next, t(1))
+        }
+    }
+
     func testPeriodicStaticMember() {
         let s: PeriodicTimelineSchedule = .periodic(from: t0, by: 2)
         XCTAssertEqual(s.interval, 2)
