@@ -1033,7 +1033,7 @@ extension EnvironmentValues {
     }
 }
 
-extension TextSelectionView: WinRenderable, WinDescribable {
+extension TextSelectionView: WinRendersChildrenUntracked, WinRenderable, WinDescribable {
     /// Down in the environment, as in SwiftUI: each Text below is created
     /// as a read-only Edit, which the user can select in and copy from,
     /// also when a stateful child rebuilds it.
@@ -2723,7 +2723,7 @@ extension PaddedView: WinRendersChildrenUntracked, WinRenderable {
     }
 }
 
-extension SafeAreaPaddingView: WinRenderable {
+extension SafeAreaPaddingView: WinRendersChildrenUntracked, WinRenderable {
     public func winCreateWidget(in context: RenderContext) -> HWND? {
         // Batch A: lower to padding with synthetic default of 16 when length is nil.
         // Negative lengths are clamped to 0 (cross-platform Batch A rule).
@@ -4635,7 +4635,7 @@ extension Spacer: WinDescribable {
     }
 }
 
-extension ScrollView: WinRenderable {
+extension ScrollView: WinRendersChildrenUntracked, WinRenderable {
     public func winCreateWidget(in context: RenderContext) -> HWND? {
         registerScrollViewClassIfNeeded(hInstance: context.hInstance)
 
@@ -5257,14 +5257,15 @@ private let scrollViewWndProc: WNDPROC = { (hwnd, uMsg, wParam, lParam) in
     }
 }
 
-extension List: WinRenderable {
+extension List: WinRendersChildrenUntracked, WinRenderable {
     public func winCreateWidget(in context: RenderContext) -> HWND? {
         // Content that scrolls itself (e.g. OutlineGroup's native tree
         // control) is rendered directly — wrapping it in another
         // ScrollView would double-scroll it and collapse it to its
         // content width. Everything else gets the default scroll wrapper.
         if let selfScrolling = content as? WinSelfScrollingContent {
-            return selfScrolling.winSelfScrollingWidget(in: context)
+            // An OutlineGroup's tree reads its data and calls its closures.
+            return win32TrackOwnReads { selfScrolling.winSelfScrollingWidget(in: context) }
         }
         // A List is always lazy, as in SwiftUI: it renders as a LazyVStack
         // that is a ScrollView's whole content, so rows are built as they
@@ -6226,7 +6227,7 @@ extension AlertModifierView: WinRenderable {
     }
 }
 
-extension OverlayView: WinRenderable {
+extension OverlayView: WinRendersChildrenUntracked, WinRenderable {
     public func winCreateWidget(in context: RenderContext) -> HWND? {
         registerStackClassIfNeeded(hInstance: context.hInstance)
 
@@ -6381,7 +6382,7 @@ let overlayProc: SUBCLASSPROC = { (hwnd, uMsg, wParam, lParam, uIdSubclass, dwRe
     }
 }
 
-extension Section: WinRenderable {
+extension Section: WinRendersChildrenUntracked, WinRenderable {
     /// [Header (a view, or bold text)] [Divider] [Content] [Footer (a view,
     /// or small dimmed text)]. With neither header nor footer, the content
     /// alone.
@@ -6444,7 +6445,7 @@ extension ConfirmationDialogView: WinRenderable {
     }
 }
 
-extension Form: WinRenderable {
+extension Form: WinRendersChildrenUntracked, WinRenderable {
     public func winCreateWidget(in context: RenderContext) -> HWND? {
         // Form renders as a VStack with padding — visual grouping for controls
         let formView = VStack(alignment: .leading, spacing: 8) { content }.padding(8)
@@ -7753,7 +7754,7 @@ private let datePickerNotifyProc: SUBCLASSPROC = { (hwnd, uMsg, wParam, lParam, 
     }
 }
 
-extension LazyVStack: WinRenderable {
+extension LazyVStack: WinRendersChildrenUntracked, WinRenderable {
     public func winCreateWidget(in context: RenderContext) -> HWND? {
         // In a vertical ScrollView: virtualized, rows built as they scroll
         // into view (#287).
@@ -7770,7 +7771,7 @@ extension LazyVStack: WinRenderable {
     }
 }
 
-extension LazyHStack: WinRenderable {
+extension LazyHStack: WinRendersChildrenUntracked, WinRenderable {
     public func winCreateWidget(in context: RenderContext) -> HWND? {
         // In a horizontal ScrollView: virtualized, items built as they
         // scroll into view (#287).
@@ -7889,7 +7890,8 @@ private func extractGridCells(from view: any View, in context: RenderContext) ->
         }
         return [v]
     }
-    let cellViews = getCells(view)
+    // A ForEach's content closure is the host's code.
+    let cellViews = win32TrackOwnReads { getCells(view) }
 
     var cells: [GridCellInfo] = []
     for cellView in cellViews {
@@ -7927,7 +7929,7 @@ private func extractGridCells(from view: any View, in context: RenderContext) ->
     return cells
 }
 
-extension Grid: WinRenderable {
+extension Grid: WinRendersChildrenUntracked, WinRenderable {
     public func winCreateWidget(in context: RenderContext) -> HWND? {
         // Spacing is in logical points; convert once.
         let hSpacing = px(Double(self.hSpacing), for: context.parent)
@@ -7954,7 +7956,7 @@ extension Grid: WinRenderable {
             // splitting it would make each of its cells a row of its own
             // (GTK4's gtkCollectGridRows stops at GridRow the same way).
             contentChildren = [content]
-        } else if let elements = listElements(of: content) {
+        } else if let elements = win32TrackOwnReads({ listElements(of: content) }) {
             // List content (a modifier over it too, #5): one row or cell per
             // element. A real container is one row or cell (#311).
             contentChildren = elements.map(\.view)
@@ -8060,7 +8062,7 @@ extension Grid: WinRenderable {
     }
 }
 
-extension GridRow: WinRenderable {
+extension GridRow: WinRendersChildrenUntracked, WinRenderable {
     /// Outside a Grid, a GridRow acts like a Group, as in SwiftUI (#261):
     /// rendered on its own, its cells in a vertical box, as a bare Group's
     /// are. In a stack, winRenderChildren splices its cells instead. A Grid
@@ -8070,14 +8072,14 @@ extension GridRow: WinRenderable {
     }
 }
 
-extension GridCellSpanView: WinRenderable {
+extension GridCellSpanView: WinRendersChildrenUntracked, WinRenderable {
     public func winCreateWidget(in context: RenderContext) -> HWND? {
         // Render the wrapped content — span metadata is consumed by Grid
         return winRenderView(content, in: context)
     }
 }
 
-extension LazyVGrid: WinRenderable {
+extension LazyVGrid: WinRendersChildrenUntracked, WinRenderable {
     /// Columns from the GridItems across the grid's width (#296). In a
     /// vertical ScrollView, lines are built as they scroll into view (#287).
     public func winCreateWidget(in context: RenderContext) -> HWND? {
@@ -8092,7 +8094,7 @@ extension LazyVGrid: WinRenderable {
     }
 }
 
-extension LazyHGrid: WinRenderable {
+extension LazyHGrid: WinRendersChildrenUntracked, WinRenderable {
     /// Rows from the GridItems down the grid's height, filled a column at
     /// a time (#296). In a horizontal ScrollView, columns are built as they
     /// scroll into view (#287).
@@ -8900,7 +8902,7 @@ let searchableLayoutProc: SUBCLASSPROC = { (hwnd, uMsg, wParam, lParam, uIdSubcl
 
 // MARK: - Phase 4C: Shape modifiers
 
-extension LabelsHiddenView: WinRenderable {
+extension LabelsHiddenView: WinRendersChildrenUntracked, WinRenderable {
     public func winCreateWidget(in context: RenderContext) -> HWND? {
         // Push `labelsHidden = true` into the env for the content
         // subtree so label-bearing controls (currently `Picker`)
@@ -8920,7 +8922,7 @@ extension LabelsHiddenView: WinRenderable {
     }
 }
 
-extension HelpView: WinRenderable {
+extension HelpView: WinRendersChildrenUntracked, WinRenderable {
     public func winCreateWidget(in context: RenderContext) -> HWND? {
         // V1: pass-through. Win32 tooltips require attaching a
         // shared tooltip control (TTM_ADDTOOL) with lifecycle
@@ -8950,7 +8952,7 @@ extension CornerRadiusView: WinRendersChildrenUntracked, WinRenderable {
 
 // MARK: - Style modifier Win32 extensions
 
-extension ButtonStyleModifier: WinRenderable {
+extension ButtonStyleModifier: WinRendersChildrenUntracked, WinRenderable {
     public func winCreateWidget(in context: RenderContext) -> HWND? {
         let prev = getCurrentEnvironment()
         var env = prev
@@ -8979,7 +8981,7 @@ extension ButtonStyleModifier: WinDescribable {
     }
 }
 
-extension ToggleStyleModifier: WinRenderable {
+extension ToggleStyleModifier: WinRendersChildrenUntracked, WinRenderable {
     public func winCreateWidget(in context: RenderContext) -> HWND? {
         let prev = getCurrentEnvironment()
         var env = prev
@@ -8990,7 +8992,7 @@ extension ToggleStyleModifier: WinRenderable {
     }
 }
 
-extension TextFieldStyleModifier: WinRenderable {
+extension TextFieldStyleModifier: WinRendersChildrenUntracked, WinRenderable {
     public func winCreateWidget(in context: RenderContext) -> HWND? {
         let prev = getCurrentEnvironment()
         var env = prev
@@ -9058,7 +9060,7 @@ private let clipShapeProc: SUBCLASSPROC = { (hwnd, uMsg, wParam, lParam, uIdSubc
     return DefSubclassProc(hwnd, uMsg, wParam, lParam)
 }
 
-extension ClipShapeView: WinRenderable {
+extension ClipShapeView: WinRendersChildrenUntracked, WinRenderable {
     /// Clips the content's window to the shape with a window region, made
     /// again whenever the window is resized: a region made once, at the
     /// size the content was created with, cut off whatever layout later
@@ -9314,7 +9316,7 @@ func win32ShadowHaloPixels(width: Int, height: Int, reach: Int, color: (r: Float
     }
 }
 
-extension ShadowView: WinRenderable {
+extension ShadowView: WinRendersChildrenUntracked, WinRenderable {
     public func winCreateWidget(in context: RenderContext) -> HWND? {
         // With layered child windows, the content draws from a lifted
         // layer at its own size and the shadow from a see-through halo
@@ -9377,7 +9379,7 @@ extension ShadowView: WinRenderable {
     }
 }
 
-extension RotationView: WinRenderable {
+extension RotationView: WinRendersChildrenUntracked, WinRenderable {
     public func winCreateWidget(in context: RenderContext) -> HWND? {
         // Content drawn with Direct2D (Text, Color, Divider and the
         // modifiers over them) turns on a surface; native HWND controls
@@ -9641,7 +9643,7 @@ private func transformReach(natural: (width: Float, height: Float), drawn: (widt
     return Double((reach / dpiScale).rounded(.up))
 }
 
-extension AnimatedView: WinRenderable {
+extension AnimatedView: WinRendersChildrenUntracked, WinRenderable {
     public func winCreateWidget(in context: RenderContext) -> HWND? {
         // Scope the animation into currentAnimation TLS so that all
         // D2D surfaces created within this subtree pick it up.
@@ -9687,7 +9689,7 @@ private func className(of hwnd: HWND) -> String {
     return String(decodingCString: buffer, as: UTF16.self)
 }
 
-extension LineLimitView: WinRenderable {
+extension LineLimitView: WinRendersChildrenUntracked, WinRenderable {
     public func winCreateWidget(in context: RenderContext) -> HWND? {
         let hwnd = winRenderView(content, in: context)
         guard let hwnd else { return hwnd }
@@ -9784,7 +9786,7 @@ extension LineLimitView: WinRenderable {
     }
 }
 
-extension TruncationModeView: WinRenderable {
+extension TruncationModeView: WinRendersChildrenUntracked, WinRenderable {
     public func winCreateWidget(in context: RenderContext) -> HWND? {
         let hwnd = winRenderView(content, in: context)
         guard let hwnd else { return hwnd }
@@ -9816,7 +9818,7 @@ extension TruncationModeView: WinRenderable {
     }
 }
 
-extension LineSpacingView: WinRenderable {
+extension LineSpacingView: WinRendersChildrenUntracked, WinRenderable {
     public func winCreateWidget(in context: RenderContext) -> HWND? {
         // Down in the environment, as in SwiftUI: each Text below records
         // it, and spaces its lines when it wraps (#342 phase 3).
@@ -9829,7 +9831,7 @@ extension LineSpacingView: WinRenderable {
     }
 }
 
-extension MultilineTextAlignmentView: WinRenderable {
+extension MultilineTextAlignmentView: WinRendersChildrenUntracked, WinRenderable {
     public func winCreateWidget(in context: RenderContext) -> HWND? {
         let hwnd = winRenderView(content, in: context)
         guard let hwnd else { return hwnd }
@@ -10097,7 +10099,7 @@ extension FullScreenCoverView: WinRenderable {
 
 // MARK: - Aspect ratio Win32 extension
 
-extension AspectRatioView: WinRenderable {
+extension AspectRatioView: WinRendersChildrenUntracked, WinRenderable {
     public func winCreateWidget(in context: RenderContext) -> HWND? {
         guard let hwnd = winRenderView(content, in: context) else { return nil }
         guard let ratio else { return hwnd }
@@ -10323,7 +10325,7 @@ extension IdView: WinRendersChildrenUntracked, WinRenderable {
     }
 }
 
-extension ScrollViewReader: WinRenderable {
+extension ScrollViewReader: WinRendersChildrenUntracked, WinRenderable {
     public func winCreateWidget(in context: RenderContext) -> HWND? {
         var proxy = ScrollViewProxy()
         // The reader's content window, set once it is rendered.
@@ -10389,7 +10391,7 @@ extension ScrollViewReader: WinRenderable {
                 parent = GetParent(p)
             }
         }
-        root = winRenderView(content(proxy), in: context)
+        root = winRenderView(win32TrackOwnReads { content(proxy) }, in: context)
         return root
     }
 }
@@ -10541,7 +10543,7 @@ private let popoverDismissProc: SUBCLASSPROC = { (hwnd, uMsg, wParam, lParam, uI
 
 // MARK: - Layout modifier Win32 extensions
 
-extension PositionView: WinRenderable {
+extension PositionView: WinRendersChildrenUntracked, WinRenderable {
     public func winCreateWidget(in context: RenderContext) -> HWND? {
         guard let child = winRenderView(content, in: context) else { return nil }
         // .position(x:y:) places the center of the view at (x, y).
@@ -10715,7 +10717,7 @@ private struct BlurValue: Equatable {
     let radius: Double
 }
 
-extension BlurView: WinRenderable {
+extension BlurView: WinRendersChildrenUntracked, WinRenderable {
     public func winCreateWidget(in context: RenderContext) -> HWND? {
         // Content drawn with Direct2D (Text, Color, Divider and the
         // modifiers over them) is drawn on a surface that blurs its pixels.
@@ -12152,7 +12154,7 @@ extension TupleView: WinRendersChildrenUntracked, WinRenderable {
 
 // MARK: - Safe Area
 
-extension IgnoresSafeAreaView: WinRenderable {
+extension IgnoresSafeAreaView: WinRendersChildrenUntracked, WinRenderable {
     public func winCreateWidget(in context: RenderContext) -> HWND? {
         // Batch 1: passthrough — Win32 has no native safe-area reservation yet,
         // so ignoring it is a no-op. Just render the wrapped content.
@@ -12160,7 +12162,7 @@ extension IgnoresSafeAreaView: WinRenderable {
     }
 }
 
-extension SafeAreaInsetView: WinRenderable {
+extension SafeAreaInsetView: WinRendersChildrenUntracked, WinRenderable {
     public func winCreateWidget(in context: RenderContext) -> HWND? {
         // Spacing is in logical points; convert once.
         let spacing = px(Double(self.spacing), for: context.parent)

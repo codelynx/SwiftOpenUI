@@ -156,12 +156,17 @@ test hangs and is killed, nothing it printed survives, not even
 XCTest, Testing and runtime folders on `PATH`, so output arrives live:
 
 ```bash
-P=$LOCALAPPDATA/Programs/Swift/Platforms/6.2.4/Windows.platform/Developer/Library
-PATH="$P/XCTest-6.2.4/usr/bin64a:$P/Testing-6.2.4/usr/bin64a:$LOCALAPPDATA/Programs/Swift/Runtimes/6.2.4/usr/bin:.build/aarch64-unknown-windows-msvc/debug:$PATH"   .build/aarch64-unknown-windows-msvc/debug/SwiftOpenUIPackageTests.xctest   Win32RenderTests.Win32BlurTests/testSpreadsIntoASeeThroughHaloPastTheSlot
+V=6.4.4
+P=$LOCALAPPDATA/Programs/Swift/Platforms/$V/Windows.platform/Developer/Library
+PATH="$P/XCTest-$V/usr/bin64a:$P/Testing-$V/usr/bin64a:$LOCALAPPDATA/Programs/Swift/Runtimes/$V/usr/bin:.build/aarch64-unknown-windows-msvc/debug:$PATH"   .build/aarch64-unknown-windows-msvc/debug/SwiftOpenUIPackageTests.xctest   Win32RenderTests.Win32BlurTests/testSpreadsIntoASeeThroughHaloPastTheSlot
 ```
 
-(On x64 machines, use `bin64` and the `x86_64-unknown-windows-msvc`
-build folder.)
+`V` is the toolchain that built the tests (`.swift-version`). The path
+is for a build with `--build-system native`, which needs to be passed to
+both `swift build` and `swift test` while more than one toolchain is
+installed: 6.4's default engine then fails with "platform 'windows'
+already registered". On x64 machines, use `bin64` and the
+`x86_64-unknown-windows-msvc` build folder.
 
 - **Kill leftovers:** a hung test process can keep running after
   `swift test` is killed (the bash `timeout` doesn't reach it). Its

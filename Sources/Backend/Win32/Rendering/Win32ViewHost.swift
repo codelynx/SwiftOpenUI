@@ -153,6 +153,15 @@ struct Win32ObservationScope {
     /// build would change it and so rebuild every host around it too.
     fileprivate static var openScopes = 0
 
+    #if DEBUG
+    /// Scopes opened and not ended, for the tests: each is an observer on
+    /// every property it read. Swift calls `onChange` once, as a scope ends.
+    static var liveScopes: Int { liveLock.withLock { live } }
+    private static let liveLock = NSLock()
+    nonisolated(unsafe) private static var live = 0
+    fileprivate static func countLive(_ change: Int) { liveLock.withLock { live += change } }
+    #endif
+
     /// Run `work`, whose own reads are `owner`'s, starting with no scope
     /// open; with no owner, nobody's.
     static func with<T>(owner: Win32ViewHost?, _ work: () -> T) -> T {
@@ -291,6 +300,13 @@ public class Win32ViewHost: AnyViewHost, DependencyTrackingHost {
     /// Read in every scope this host opens and changed by each new build,
     /// which ends the scopes of the build before it.
     private let buildToken = Win32BuildToken()
+    /// Read instead of `buildToken` by the scope of a describe-only update
+    /// (`tryTextColorMutationRebuild`), which leaves the last build's
+    /// scopes alone, so each such update ends only the one before it (#472).
+    private let describeToken = Win32BuildToken()
+    /// The token the scopes opened now read.
+    private var currentToken: Win32BuildToken { describing ? describeToken : buildToken }
+    private var describing = false
     #endif
 
     /// Counts this host's builds. A scope remembers the build that opened
@@ -506,6 +522,7 @@ public class Win32ViewHost: AnyViewHost, DependencyTrackingHost {
         // last build too: they'd pile up on the model with every rebuild,
         // and rebuild this host for properties it no longer reads.
         buildToken.endScopes()
+        describeToken.endScopes()
         #endif
         let result = tracksOwnReads
             ? Win32ObservationScope.with(owner: self) { buildBody(context) }
@@ -522,9 +539,10 @@ public class Win32ViewHost: AnyViewHost, DependencyTrackingHost {
     /// host.
     func trackDeferredChildRender<R>(_ render: () -> R) -> R {
         beginDependencyTracking()
-        // A lazy row is tracked as a whole, as before #463: a child host
-        // inside a row still subscribes this host too.
-        let result: R? = Win32ObservationScope.with(owner: self) { win32TrackOwnReads(render) }
+        // As in a pass: this host's own code in the row (its content
+        // closure, unmarked primitives) opens this host's scopes, and a
+        // child host in the row tracks itself (#472).
+        let result: R? = Win32ObservationScope.with(owner: self) { render() }
         if let tracking = endDependencyTracking() {
             lastReadSet?.formUnion(tracking.readSet)
             if let snapshot = lastInputSnapshot, !snapshot.isEmpty {
@@ -552,7 +570,15 @@ public class Win32ViewHost: AnyViewHost, DependencyTrackingHost {
     /// Tracked as one piece: a child host describes as its inputs, without
     /// evaluating its body, so none of its reads land here.
     public func buildDescriptorWithTracking() -> Win32DescriptorNode {
-        Win32ObservationScope.with(owner: self) { win32TrackOwnReads(describeBody) }
+        #if canImport(Observation)
+        if #available(macOS 14.0, iOS 17.0, *) {
+            describeToken.endScopes()
+            describing = true
+            defer { describing = false }
+            return Win32ObservationScope.with(owner: self) { win32TrackOwnReads(describeBody) }
+        }
+        #endif
+        return Win32ObservationScope.with(owner: self) { win32TrackOwnReads(describeBody) }
     }
 
     /// Run `work` with its @Observable reads tracked; a change to any of them
@@ -560,10 +586,13 @@ public class Win32ViewHost: AnyViewHost, DependencyTrackingHost {
     fileprivate func withObservationRebuild<T>(_ work: () -> T) -> T {
         #if canImport(Observation)
         if #available(macOS 14.0, iOS 17.0, *) {
-            let token = buildToken
+            let token = currentToken
             lock.lock()
             let generation = buildGeneration
             lock.unlock()
+            #if DEBUG
+            Win32ObservationScope.countLive(1)
+            #endif
             return withObservationTracking {
                 let nested = Win32ObservationScope.openScopes > 0
                 Win32ObservationScope.openScopes += 1
@@ -571,6 +600,9 @@ public class Win32ViewHost: AnyViewHost, DependencyTrackingHost {
                 if !nested { token.track() }
                 return work()
             } onChange: { [weak self] in
+                #if DEBUG
+                Win32ObservationScope.countLive(-1)
+                #endif
                 guard let self, !token.isEndingScopes else { return }
                 self.lock.lock()
                 guard generation == self.buildGeneration else {
@@ -831,6 +863,14 @@ public class Win32ViewHost: AnyViewHost, DependencyTrackingHost {
         lastReadSet = nil
         lastInputSnapshot = nil
         lock.unlock()
+        #if canImport(Observation)
+        // Its scopes would otherwise stay on what they read until it
+        // changes: one more observer for each rebuild of its parent (#472).
+        if #available(macOS 14.0, iOS 17.0, *) {
+            buildToken.endScopes()
+            describeToken.endScopes()
+        }
+        #endif
     }
 
     private static let containerClassName: UnsafePointer<WCHAR> = {

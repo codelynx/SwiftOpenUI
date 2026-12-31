@@ -369,11 +369,13 @@ func winCreateLazyGrid<Data, Content: View>(
         px: { px($0, for: parent) })
 
     let cellContext = RenderContext(parent: hwnd, hInstance: context.hInstance)
-    let placements = win32LazyRowPlacements(items)
-    for (index, (item, path)) in zip(items, win32LazyRowPaths(items)).enumerated() {
+    let (placements, paths) = win32TrackOwnReads { (win32LazyRowPlacements(items), win32LazyRowPaths(items)) }
+    for (index, (item, path)) in zip(items, paths).enumerated() {
+        // The content closure is the host's code; the cell renders outside it.
+        let view = win32TrackOwnReads { contentBuilder(item) }
         let cell = path.components.count == 1
-            ? withViewPathComponent(path.components[0]) { winRenderView(contentBuilder(item), in: cellContext) }
-            : winRenderView(contentBuilder(item), in: cellContext)
+            ? withViewPathComponent(path.components[0]) { winRenderView(view, in: cellContext) }
+            : winRenderView(view, in: cellContext)
         if let cell { state.add(cell, placement: placements?[index]) }
     }
 

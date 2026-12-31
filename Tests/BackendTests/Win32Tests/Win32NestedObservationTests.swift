@@ -1,4 +1,4 @@
-import XCTest
+﻿import XCTest
 @testable import SwiftOpenUI
 @testable import BackendWin32
 import WinSDK
@@ -159,8 +159,20 @@ private struct SwitchingParent: View {
     }
 }
 
-/// The child inside a primitive that isn't marked (a ScrollView): still
-/// correct, though the parent then rebuilds with it.
+/// A primitive that isn't marked: it renders its content tracked whole, as
+/// any primitive not yet checked does. For the tests, so they don't depend
+/// on which of the real ones are marked.
+private struct UnmarkedBox<Content: View>: View, WinRenderable {
+    let content: Content
+    init(@ViewBuilder content: () -> Content) { self.content = content() }
+    var body: Never { fatalError("UnmarkedBox is a primitive view") }
+    func winCreateWidget(in context: RenderContext) -> HWND? {
+        winRenderView(content, in: context)
+    }
+}
+
+/// The child inside a primitive that isn't marked: still correct, though
+/// the parent then rebuilds with it.
 @available(macOS 14.0, iOS 17.0, *)
 private struct ScrollParent: View {
     let meter: Meter
@@ -168,7 +180,7 @@ private struct ScrollParent: View {
     @State private var unused = 0
     var body: some View {
         counts.parent += 1
-        return ScrollView {
+        return UnmarkedBox {
             MeterChild(meter: meter, counts: counts)
         }
     }
@@ -198,8 +210,79 @@ private struct ScrollStateParent: View {
         counts.parent += 1
         return VStack {
             Text("parent \(meter.value)")
-            ScrollView {
+            UnmarkedBox {
                 StatefulChild(probe: probe)
+            }
+        }
+    }
+}
+
+/// A child with a host of its own that reads `meter.value`.
+@available(macOS 14.0, iOS 17.0, *)
+private struct ProbeChild: View {
+    let meter: Meter
+    @State private var unused = 0
+    var body: some View {
+        Text("probe \(meter.value)")
+    }
+}
+
+/// A parent that rebuilds for its own @State, with a `ProbeChild` in `wrap`.
+@available(macOS 14.0, iOS 17.0, *)
+private struct ProbeParent<W: View>: View {
+    let meter: Meter
+    let probe: StateProbe
+    let wrap: (ProbeChild) -> W
+    /// Change the parent's structure with each rebuild, so it's a full one
+    /// that replaces the child's host, not a text update.
+    var restructures = false
+    @State private var count = 0
+    var body: some View {
+        let _ = { probe.count = $count }()
+        return VStack {
+            Text("parent \(count)")
+            if restructures && count % 2 == 1 { Text("odd") }
+            wrap(ProbeChild(meter: meter))
+        }
+    }
+}
+
+/// A parent that counts its bodies, with a `MeterChild` in `wrap`.
+@available(macOS 14.0, iOS 17.0, *)
+private struct WrapParent<W: View>: View {
+    let meter: Meter
+    let counts: Counts
+    let wrap: (MeterChild) -> W
+    @State private var unused = 0
+    var body: some View {
+        counts.parent += 1
+        return VStack {
+            Text("parent")
+            wrap(MeterChild(meter: meter, counts: counts))
+        }
+    }
+}
+
+/// A parent that reads the model only in a ForEach's content, in `wrap`.
+@available(macOS 14.0, iOS 17.0, *)
+private struct ForEachReadParent<W: View>: View {
+    let meter: Meter
+    let wrap: (ForEach<Int, Int, Text>) -> W
+    @State private var unused = 0
+    var body: some View {
+        wrap(ForEach([0], id: \.self) { _ in Text("read \(meter.value)") })
+    }
+}
+
+/// Lazy rows whose content closure reads the model.
+@available(macOS 14.0, iOS 17.0, *)
+private struct PlainLazyParent: View {
+    let meter: Meter
+    @State private var unused = 0
+    var body: some View {
+        ScrollView {
+            LazyVStack([0, 1, 2]) { id in
+                Text("plain \(id): \(meter.value)")
             }
         }
     }
@@ -311,5 +394,201 @@ final class Win32NestedObservationTests: XCTestCase {
         meter.value = 9
         pump()
         XCTAssertTrue(texts(in: root).contains("parent 9"), "the parent stopped observing its own read")
+    }
+
+    // MARK: - Observers (#472)
+
+    /// Rebuild the parent 6 times. A replaced child host must not leave its
+    /// scopes on `meter.value`, which doesn't change until the end.
+    private func assertObserversStayFlat<W: View>(_ name: String, restructures: Bool = false,
+                                                  line: UInt = #line,
+                                                  _ wrap: @escaping (ProbeChild) -> W) {
+        #if DEBUG
+        let meter = Meter()
+        let probe = StateProbe()
+        let root = render(ProbeParent(meter: meter, probe: probe, wrap: wrap, restructures: restructures))
+        defer { DestroyWindow(root) }
+        var counts: [Int] = []
+        for n in 1...7 {
+            probe.count.wrappedValue = n
+            pump()
+            XCTAssertTrue(texts(in: root).contains("parent \(n)"), name, line: line)
+            counts.append(Win32ObservationScope.liveScopes)
+        }
+        // Compared across two rebuilds, so a restructuring parent is in the
+        // same shape.
+        XCTAssertEqual(counts.last, counts[counts.count - 3], "\(name): live scopes after each rebuild \(counts)", line: line)
+        XCTAssertEqual(counts.last, counts[0], "\(name): live scopes after each rebuild \(counts)", line: line)
+        // Still subscribed.
+        meter.value = 1
+        pump()
+        XCTAssertTrue(texts(in: root).contains("probe 1"), "\(name): stale \(texts(in: root))", line: line)
+        #endif
+    }
+
+    func testParentRebuildsDoNotAddObservers() {
+        assertObserversStayFlat("VStack, text update") { $0 }
+        assertObserversStayFlat("VStack, full rebuild", restructures: true) { $0 }
+    }
+
+    // MARK: - Marked containers (#463)
+
+    /// A change only the child reads updates the child, and leaves the
+    /// parent's body alone.
+    private func assertChangeStaysInChild<W: View>(_ name: String, line: UInt = #line,
+                                                   _ wrap: @escaping (MeterChild) -> W) {
+        let meter = Meter()
+        let counts = Counts()
+        let root = render(WrapParent(meter: meter, counts: counts, wrap: wrap))
+        defer { DestroyWindow(root) }
+        XCTAssertTrue(texts(in: root).contains("child 0"), "\(name): \(texts(in: root))", line: line)
+        let parentBodies = counts.parent
+        for n in 1...3 {
+            meter.value = n
+            pump()
+        }
+        XCTAssertTrue(texts(in: root).contains("child 3"), "\(name): stale \(texts(in: root))", line: line)
+        XCTAssertEqual(counts.parent, parentBodies, "\(name): the parent rebuilt", line: line)
+    }
+
+    /// A read in a ForEach's content inside the container still updates
+    /// the parent.
+    private func assertForEachReadUpdates<W: View>(_ name: String, line: UInt = #line,
+                                                   _ wrap: @escaping (ForEach<Int, Int, Text>) -> W) {
+        let meter = Meter()
+        let root = render(ForEachReadParent(meter: meter, wrap: wrap))
+        defer { DestroyWindow(root) }
+        XCTAssertTrue(texts(in: root).contains("read 0"), "\(name): \(texts(in: root))", line: line)
+        meter.value = 5
+        pump()
+        XCTAssertTrue(texts(in: root).contains("read 5"), "\(name): stale \(texts(in: root))", line: line)
+    }
+
+    func testPassThroughContainersKeepAChildsChangeToTheChild() {
+        assertChangeStaysInChild("overlay content") { $0.overlay { Text("over") } }
+        assertChangeStaysInChild("overlay") { child in Text("base").overlay { child } }
+        assertChangeStaysInChild("Section") { child in Section { child } }
+        assertChangeStaysInChild("Form") { child in Form { child } }
+        assertChangeStaysInChild("safeAreaPadding") { $0.safeAreaPadding() }
+        assertChangeStaysInChild("safeAreaInset content") { $0.safeAreaInset(edge: .bottom) { Text("inset") } }
+        assertChangeStaysInChild("safeAreaInset") { child in Text("x").safeAreaInset(edge: .bottom) { child } }
+        assertChangeStaysInChild("ignoresSafeArea") { $0.ignoresSafeArea() }
+        assertChangeStaysInChild("aspectRatio") { $0.aspectRatio(2, contentMode: .fit) }
+        assertChangeStaysInChild("position") { $0.position(x: 40, y: 10) }
+        assertChangeStaysInChild("clipShape") { $0.clipShape(Circle()) }
+        assertChangeStaysInChild("shadow") { $0.shadow(radius: 3) }
+        assertChangeStaysInChild("rotationEffect") { $0.rotationEffect(.degrees(10)) }
+        assertChangeStaysInChild("blur") { $0.blur(radius: 2) }
+        assertChangeStaysInChild("animation") { $0.animation(.default, value: 0) }
+        assertChangeStaysInChild("help") { $0.help("tip") }
+        assertChangeStaysInChild("labelsHidden") { $0.labelsHidden() }
+        assertChangeStaysInChild("textSelection") { $0.textSelection(.enabled) }
+        assertChangeStaysInChild("lineLimit") { $0.lineLimit(1) }
+        assertChangeStaysInChild("truncationMode") { $0.truncationMode(.middle) }
+        assertChangeStaysInChild("lineSpacing") { $0.lineSpacing(2) }
+        assertChangeStaysInChild("multilineTextAlignment") { $0.multilineTextAlignment(.center) }
+        assertChangeStaysInChild("buttonStyle") { $0.buttonStyle(.bordered) }
+        assertChangeStaysInChild("toggleStyle") { $0.toggleStyle(.switch) }
+        assertChangeStaysInChild("textFieldStyle") { $0.textFieldStyle(.roundedBorder) }
+        assertChangeStaysInChild("Grid, GridRow") { child in Grid { GridRow { child; Text("cell") } } }
+        assertChangeStaysInChild("Grid, gridCellColumns") { child in Grid { GridRow { child.gridCellColumns(2) } } }
+        assertChangeStaysInChild("Grid, auto rows") { child in Grid { child } }
+    }
+
+    func testForEachContentInAPassThroughContainerIsTheParentsRead() {
+        assertForEachReadUpdates("Grid") { content in Grid { content } }
+        assertForEachReadUpdates("Grid, GridRow") { content in Grid { GridRow { content } } }
+        assertForEachReadUpdates("Section") { content in Section { content } }
+        assertForEachReadUpdates("overlay") { content in Text("base").overlay { VStack { content } } }
+    }
+
+    // MARK: - Scroll views and lazy containers (#463, #472)
+
+    func testScrollAndLazyContainersKeepAChildsChangeToTheChild() {
+        let grid = [GridItem(), GridItem()]
+        assertChangeStaysInChild("ScrollView") { child in ScrollView { child } }
+        assertChangeStaysInChild("ScrollView, horizontal") { child in ScrollView(.horizontal) { child } }
+        assertChangeStaysInChild("ScrollViewReader") { child in ScrollViewReader { _ in child } }
+        assertChangeStaysInChild("LazyVStack, scrolling") { child in
+            ScrollView { LazyVStack { ForEach(0..<3) { _ in child } } }
+        }
+        assertChangeStaysInChild("LazyVStack items, scrolling") { child in
+            ScrollView { LazyVStack([0, 1, 2]) { _ in child } }
+        }
+        assertChangeStaysInChild("LazyVStack, not scrolling") { child in LazyVStack { ForEach(0..<3) { _ in child } } }
+        assertChangeStaysInChild("LazyHStack, scrolling") { child in
+            ScrollView(.horizontal) { LazyHStack { ForEach(0..<3) { _ in child } } }
+        }
+        assertChangeStaysInChild("LazyVGrid, scrolling") { child in
+            ScrollView { LazyVGrid(columns: grid) { ForEach(0..<4) { _ in child } } }
+        }
+        assertChangeStaysInChild("LazyVGrid, not scrolling") { child in
+            LazyVGrid(columns: grid) { ForEach(0..<4) { _ in child } }
+        }
+        assertChangeStaysInChild("LazyHGrid, scrolling") { child in
+            ScrollView(.horizontal) { LazyHGrid(rows: grid) { ForEach(0..<4) { _ in child } } }
+        }
+        assertChangeStaysInChild("List") { child in List { ForEach(0..<3) { _ in child } } }
+    }
+
+    func testContentClosuresInScrollAndLazyContainersAreTheParentsReads() {
+        let grid = [GridItem(), GridItem()]
+        assertForEachReadUpdates("ScrollView") { content in ScrollView { content } }
+        assertForEachReadUpdates("ScrollViewReader") { content in ScrollViewReader { _ in VStack { content } } }
+        assertForEachReadUpdates("LazyVStack, scrolling") { content in ScrollView { LazyVStack { content } } }
+        assertForEachReadUpdates("LazyVStack, not scrolling") { content in LazyVStack { content } }
+        assertForEachReadUpdates("LazyVGrid, scrolling") { content in ScrollView { LazyVGrid(columns: grid) { content } } }
+        assertForEachReadUpdates("LazyVGrid, not scrolling") { content in LazyVGrid(columns: grid) { content } }
+        assertForEachReadUpdates("List") { content in List { content } }
+    }
+
+    /// A lazy row's content closure (the items initializer's) is the
+    /// parent's read.
+    func testLazyItemsContentIsTheParentsRead() {
+        let meter = Meter()
+        let root = render(PlainLazyParent(meter: meter))
+        defer { DestroyWindow(root) }
+        XCTAssertTrue(texts(in: root).contains("plain 1: 0"))
+        meter.value = 6
+        pump()
+        XCTAssertTrue(texts(in: root).contains("plain 1: 6"), "\(texts(in: root))")
+    }
+
+    /// A lazy row with @State of its own follows the model after its parent
+    /// rebuilt: the stack keeps the row, so the row must track itself.
+    private func assertKeptFollows<W: View>(_ name: String, line: UInt = #line,
+                                            _ wrap: @escaping (ProbeChild) -> W) {
+        let meter = Meter()
+        let probe = StateProbe()
+        let root = render(ProbeParent(meter: meter, probe: probe, wrap: wrap))
+        defer { DestroyWindow(root) }
+        XCTAssertTrue(texts(in: root).contains("probe 0"), "\(name): \(texts(in: root))", line: line)
+        for n in 1...2 {
+            probe.count.wrappedValue = n
+            pump()
+        }
+        XCTAssertTrue(texts(in: root).contains("parent 2"), name, line: line)
+        meter.value = 7
+        pump()
+        XCTAssertTrue(texts(in: root).contains("probe 7"), "\(name): stale \(texts(in: root))", line: line)
+        XCTAssertFalse(texts(in: root).contains("probe 0"), "\(name): a row stale \(texts(in: root))", line: line)
+    }
+
+    func testStatefulLazyRowFollowsTheModelAfterAParentRebuild() {
+        let grid = [GridItem(), GridItem()]
+        assertKeptFollows("LazyVStack") { row in ScrollView { LazyVStack { ForEach(0..<3) { _ in row } } } }
+        assertKeptFollows("LazyVStack items") { row in ScrollView { LazyVStack([0, 1]) { _ in row } } }
+        assertKeptFollows("LazyHStack") { row in ScrollView(.horizontal) { LazyHStack { ForEach(0..<3) { _ in row } } } }
+        assertKeptFollows("LazyVGrid") { row in ScrollView { LazyVGrid(columns: grid) { ForEach(0..<4) { _ in row } } } }
+        assertKeptFollows("List") { row in List { ForEach(0..<3) { _ in row } } }
+        assertKeptFollows("List, unmarked around it") { row in UnmarkedBox { List { ForEach(0..<3) { _ in row } } } }
+    }
+
+    func testParentRebuildsDoNotAddObserversInScrollViews() {
+        assertObserversStayFlat("ScrollView") { child in ScrollView { child } }
+        assertObserversStayFlat("ScrollView, full rebuild", restructures: true) { child in ScrollView { child } }
+        assertObserversStayFlat("LazyVStack row", restructures: true) { child in
+            ScrollView { LazyVStack { ForEach(0..<2) { _ in child } } }
+        }
     }
 }
