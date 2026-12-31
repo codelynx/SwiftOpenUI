@@ -258,6 +258,21 @@ final class GTK4NestedObservationTests: XCTestCase {
         }
     }
 
+    /// #472: rebuilding the parent must not leave one more observer on a
+    /// property that a child inside reads and that never changes, whether the
+    /// child was built inside another scope or its old host was replaced.
+    func testParentRebuildsDoNotAddObservers() throws {
+        try assertObserversStayFlat("VStack") { $0 }
+        try assertObserversStayFlat("GeometryReader") { child in GeometryReader { _ in child } }
+        try assertObserversStayFlat("Button label") { child in Button(action: {}) { child } }
+        try assertObserversStayFlat("searchable") { $0.searchable(text: .constant("")) }
+        try assertObserversStayFlat("contextMenu") { $0.contextMenu { MenuItem("m") {} } }
+        try assertObserversStayFlat("Menu label") { child in Menu(content: { Button("m") {} }, label: { child }) }
+        try assertObserversStayFlat("nested twice") { child in
+            Button(action: {}) { Nesting(content: child.contextMenu { MenuItem("m") {} }) }
+        }
+    }
+
     // MARK: - Drags
 
     /// The issue's second case: a knob in a child host, drawn from the
@@ -319,6 +334,15 @@ final class GTK4NestedObservationTests: XCTestCase {
         }
         emit("end", on: gesture)
         spin()
+    }
+
+    /// A child inside a container that is tracked whole keeps updating while
+    /// something else in the parent is dragged.
+    func testNestedChildUpdatesDuringADragInTheParent() throws {
+        try assertUpdatesDuringDrag("Button label") { meter in Button(action: {}) { meter } }
+        try assertUpdatesDuringDrag("contextMenu") { $0.contextMenu { MenuItem("m") {} } }
+        try assertUpdatesDuringDrag("searchable") { $0.searchable(text: .constant("")) }
+        try assertUpdatesDuringDrag("Menu label") { meter in Menu(content: { Button("m") {} }, label: { meter }) }
     }
 
     // MARK: - A child's widgets replaced since the parent last looked
@@ -387,6 +411,55 @@ final class GTK4NestedObservationTests: XCTestCase {
         emit("end", on: gesture)
         spin()
         check(root, 4)
+    }
+
+    private func assertUpdatesDuringDrag<V: View>(_ name: String, line: UInt = #line,
+                                                  @ViewBuilder _ wrap: @escaping (Meter) -> V) throws {
+        let model = Model(), ticker = Model()
+        let root = try render(DragBeside(model: model, ticker: ticker, wrap: wrap))
+        defer { g_object_unref(gpointer(root)) }
+        let gesture = try XCTUnwrap(dragGesture(in: root))
+        emit("begin", on: gesture)
+        emit("drag-update", on: gesture, 1, 0)
+        spin()
+        XCTAssertEqual(model.value, 1, "\(name): drag", line: line)
+        ticker.value = 10
+        spin()
+        XCTAssertTrue(labels(in: root).contains("meter 10"), "\(name): stale \(labels(in: root))", line: line)
+        // The parent rebuilds for the child's read, which cancels the drag
+        // in all but searchable.
+        if dragGesture(in: root) == gesture { emit("end", on: gesture) }
+        spin()
+    }
+
+    private func assertObserversStayFlat<V: View>(_ name: String, line: UInt = #line,
+                                                  @ViewBuilder _ wrap: @escaping (ProbeReader) -> V) throws {
+        ProbeParent<V>.setRows = nil
+        let probe = Model()
+        let root = try render(ProbeParent(probe: probe, wrap: wrap))
+        let window = gtk_window_new()!
+        gtk_window_set_default_size(windowPointer(window), 300, 300)
+        gtk_window_set_child(windowPointer(window), root)
+        gtk_window_present(windowPointer(window))
+        defer {
+            gtk_window_destroy(windowPointer(window))
+            g_object_unref(gpointer(root))
+            settle()
+        }
+        settle { labels(in: root).contains("probe 0") }
+        var counts: [Int] = []
+        for n in 1...6 {
+            try XCTUnwrap(ProbeParent<V>.setRows, name, line: line)(n)
+            settle { labels(in: root).filter { $0.hasPrefix("row") }.count == n && labels(in: root).contains("probe 0") }
+            XCTAssertEqual(labels(in: root).filter { $0.hasPrefix("row") }.count, n, name, line: line)
+            counts.append(GTKObservationScope.liveScopes)
+        }
+        XCTAssertGreaterThan(counts[0], 0, "\(name): not observed", line: line)
+        XCTAssertEqual(counts.last, counts.first, "\(name): observers after each rebuild \(counts)", line: line)
+        // Still subscribed.
+        probe.value = 1
+        settle { labels(in: root).contains("probe 1") }
+        XCTAssertTrue(labels(in: root).contains("probe 1"), "\(name): stale \(labels(in: root))", line: line)
     }
 
     /// Run `change`, which rebuilds a child, and free the child's old label
@@ -571,6 +644,46 @@ private struct GrowingParent<V: View>: View {
         return VStack { Text("parent \(model.value)"); wrap(Growing(grows: grows)) }
     }
 }
+
+private struct DragBeside<V: View>: View {
+    let model: Model
+    let ticker: Model
+    let wrap: (Meter) -> V
+    var body: some View {
+        let v = model.value
+        return VStack {
+            Canvas { ctx, size in
+                ctx.rectangle(x: 0, y: 0, width: Double(v), height: Double(size.height))
+                ctx.fill()
+            }
+            .frame(width: 200, height: 40)
+            .onDrag(minimumDistance: 0, onChanged: { model.value = Int($0.translation.width) })
+            wrap(Meter(model: ticker))
+        }
+    }
+}
+
+private struct ProbeReader: View {
+    let probe: Model
+    @SwiftOpenUI.State private var unused = 0
+    var body: some View { Text("probe \(probe.value)") }
+}
+
+private struct ProbeParent<V: View>: View {
+    let probe: Model
+    let wrap: (ProbeReader) -> V
+    static var setRows: ((Int) -> Void)? {
+        get { probeSetRows }
+        set { probeSetRows = newValue }
+    }
+    @SwiftOpenUI.State private var rows = 0
+    var body: some View {
+        let binding = $rows
+        if probeSetRows == nil { probeSetRows = { binding.wrappedValue = $0 } }
+        return VStack { wrap(ProbeReader(probe: probe)); ForEach(0..<rows) { Text("row \($0)") } }
+    }
+}
+nonisolated(unsafe) private var probeSetRows: ((Int) -> Void)?
 
 private struct Following<V: View>: View {
     let model: Model
