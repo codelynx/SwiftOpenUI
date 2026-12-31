@@ -161,10 +161,14 @@ public struct LazyStackRow: Identifiable {
 
     /// The id `ScrollViewProxy.scrollTo` finds the row by: a section
     /// item's own id, else `id`. The rows one view was split into share its
-    /// id: the first of them is found.
+    /// id: the first of them is found. A `ForEach` element with other views
+    /// beside the `ForEach` has a path for an id; it's found by the element's
+    /// own id, as in SwiftUI.
     public var scrollID: AnyHashable {
         let whole = (id.base as? LazyRowPartID)?.row ?? id
-        return (whole.base as? LazySectionItemID)?.element ?? whole
+        let element = (whole.base as? LazySectionItemID)?.element ?? whole
+        if let path = element.base as? ViewPath, case .element(let last)? = path.components.last { return last }
+        return element
     }
 
     /// The row's view, built now.
