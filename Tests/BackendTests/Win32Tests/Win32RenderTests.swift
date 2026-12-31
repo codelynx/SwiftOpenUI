@@ -447,7 +447,9 @@ final class Win32RenderTests: XCTestCase {
         XCTAssertTrue(isPresented)
     }
 
-    func testWin32ItemSheetReplacesPopupWhenIdentityChanges() {
+    /// Another item keeps the open sheet and shows the new item, as SwiftUI on
+    /// macOS does.
+    func testWin32ItemSheetShowsANewItemInTheSameSheet() {
         let ctx = testContext()
         var selectedItem: TestSheetItem? = TestSheetItem(id: 1, title: "First")
         let binding = Binding<TestSheetItem?>(
@@ -473,7 +475,11 @@ final class Win32RenderTests: XCTestCase {
 
         let secondSheet = win32ActiveSheetWindow(for: testWindow)
         XCTAssertNotNil(secondSheet)
-        XCTAssertNotEqual(firstSheet, secondSheet)
+        XCTAssertEqual(firstSheet, secondSheet)
+        // The content's host rebuilds with the new item, from the queue.
+        SetWindowSubclass(testWindow, conditionalRebuildDispatchProc, 91, 0)
+        defer { RemoveWindowSubclass(testWindow, conditionalRebuildDispatchProc, 91) }
+        pumpWindowMessages(for: testWindow)
         XCTAssertEqual(windowText(of: GetWindow(GetWindow(secondSheet, UINT(GW_CHILD)), UINT(GW_CHILD))), "Second")
         XCTAssertEqual(selectedItem?.id, 2)
     }

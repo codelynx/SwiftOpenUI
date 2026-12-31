@@ -6174,9 +6174,7 @@ private class SheetDismissInfo {
     weak var content: Win32PresentedContent?
     var onDismiss: (() -> Void)?
     let root: HWND
-    var presentedItemID: AnyHashable?
     var dismissed = false
-    var isReplacing = false
     /// The content's dismissal confirmation, looked up when the sheet is
     /// asked to close: the content of now, which follows its presenting
     /// view. Not on each update, which would evaluate its bodies again.
@@ -6191,11 +6189,6 @@ private class SheetDismissInfo {
         self.root = root
         self.dismiss = dismiss
         self.onDismiss = onDismiss
-    }
-
-    func prepareForReplacement() {
-        isReplacing = true
-        dismissed = true
     }
 
     func dismissOnce() {
@@ -6235,9 +6228,7 @@ private let sheetDismissProc: SUBCLASSPROC = { (hwnd, uMsg, wParam, lParam, uIdS
             }
             RemovePropW(hwnd, sheetInfoPropName)
             if let slot = val.slot, slot.window == hwnd { slot.window = nil }
-            if !val.isReplacing {
-                val.dismissOnce()
-            }
+            val.dismissOnce()
             info.release()
         }
         RemoveWindowSubclass(hwnd, sheetDismissProc, uIdSubclass)
@@ -6260,19 +6251,15 @@ extension ItemSheetModifierView: WinRenderable {
         win32RefreshSheetOnDismiss(for: existingSheet, onDismiss: onDismiss)
 
         if let item = item.wrappedValue {
-            let currentItemID = AnyHashable(item.id)
+            // Open already, for this item or another: the same sheet shows it,
+            // its content keeping its state, as SwiftUI on macOS does. Nothing
+            // is dismissed, and the content's views don't appear again.
             if let existingSheet,
-               let dismissInfo = win32SheetDismissInfo(for: existingSheet) {
-                if dismissInfo.presentedItemID == currentItemID {
-                    if slot != nil {
-                        let binding = self.item
-                        win32UpdateOpenSheet(existingSheet, with: sheetContent(item),
-                                             dismiss: { binding.wrappedValue = nil })
-                    }
-                    return hwnd
-                }
-                dismissInfo.prepareForReplacement()
-                DestroyWindow(existingSheet)
+               win32SheetDismissInfo(for: existingSheet) != nil {
+                let binding = self.item
+                win32UpdateOpenSheet(existingSheet, with: sheetContent(item),
+                                     dismiss: { binding.wrappedValue = nil })
+                return hwnd
             }
             let binding = self.item
             let dismissInfo = SheetDismissInfo(
@@ -6280,7 +6267,6 @@ extension ItemSheetModifierView: WinRenderable {
                 dismiss: { binding.wrappedValue = nil },
                 onDismiss: onDismiss
             )
-            dismissInfo.presentedItemID = currentItemID
             let sheet = sheetContent(item)
             do {
                 win32PresentSheet(
