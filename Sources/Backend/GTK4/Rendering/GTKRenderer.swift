@@ -5659,8 +5659,11 @@ private final class GTKTabSelectionKeeper {
 
 extension Grid: GTKRendersChildrenUntracked, GTKRenderable {
     public func gtkCreateWidget() -> OpaquePointer {
+        // Rendered once, whichever layout they get: a second rendering would
+        // claim the same identities, and the cells would lose their state.
+        let rows = useExplicitRows ? gtkCollectGridRows(content) : []
+        let children = useExplicitRows ? [] : gtkRenderChildren(content).map(widgetFromOpaque)
         if useExplicitRows {
-            let rows = gtkCollectGridRows(content)
             if gtkCanUseSharedExplicitGridLayout(rows) {
                 return gtkRenderSharedExplicitGrid(
                     rows,
@@ -5669,7 +5672,6 @@ extension Grid: GTKRendersChildrenUntracked, GTKRenderable {
                 )
             }
         } else {
-            let children = gtkRenderChildren(content).map(widgetFromOpaque)
             if gtkCanUseSharedGridLayout(children) {
                 return gtkRenderSharedAutoGrid(
                     children,
@@ -5688,24 +5690,22 @@ extension Grid: GTKRendersChildrenUntracked, GTKRenderable {
         // since #250; computeGridLayout for auto-wrap).
 
         if useExplicitRows {
-            gtkLayoutExplicitRows(grid: grid)
+            gtkLayoutExplicitRows(rows, grid: grid)
             gtk_widget_set_hexpand(grid, 1)
         } else {
-            let children = gtkRenderChildren(content)
             for (index, child) in children.enumerated() {
                 let row = index / columns
                 let col = index % columns
-                gtk_swift_grid_attach(grid, widgetFromOpaque(child), gint(col), gint(row), 1, 1)
+                gtk_swift_grid_attach(grid, child, gint(col), gint(row), 1, 1)
             }
         }
 
         return opaqueFromWidget(grid)
     }
 
-    private func gtkLayoutExplicitRows(grid: UnsafeMutablePointer<GtkWidget>) {
-        let rowViews = gtkCollectGridRows(content)
+    private func gtkLayoutExplicitRows(_ rows: [[GTKGridCell]], grid: UnsafeMutablePointer<GtkWidget>) {
         var row = 0
-        for rowContent in rowViews {
+        for rowContent in rows {
             var col = 0
             for cell in rowContent {
                 let widget = widgetFromOpaque(cell.widget)
@@ -5838,38 +5838,32 @@ private struct GTKGridCell {
     let columnSpan: Int
 }
 
-/// Flatten a Grid's content into its rows: splits only transparent
-/// containers (TupleView, Group, ForEach, conditionals) and modified lists.
-/// A GridRow stays whole, its children are its cells; any other view,
-/// even a stack with children of its own, is one row (#261).
-private func gtkFlattenChildren(_ view: any View) -> [any View] {
-    if isGridRow(view) {
-        return [view]
+/// A Grid's rows, each with its path: list content's elements, lists among
+/// them split too (a `ForEach` with two rows per element), else the content
+/// itself. A GridRow stays whole, its children are its cells; any other
+/// view, even a stack with children of its own, is one row (#261).
+private func gtkGridRows(of content: any View) -> [(path: ViewPath, view: any View)] {
+    func split(_ row: (path: ViewPath, view: any View)) -> [(path: ViewPath, view: any View)] {
+        guard let elements = listElements(of: row.view) else { return [row] }
+        return elements.flatMap { split((row.path + $0.path, $0.view)) }
     }
-    if let multi = view as? any TransparentMultiChildView {
-        return multi.children.flatMap { gtkFlattenChildren($0) }
-    }
-    // A modifier over list content: its modified elements (#5).
-    if isDistributedList(view), let elements = listElements(of: view) {
-        return elements.flatMap { gtkFlattenChildren($0.view) }
-    }
-    return [view]
+    return listElements(of: content)?.flatMap(split) ?? [(ViewPath([.child(0)]), content)]
 }
 
 /// Walk the content view tree and extract GridRow children with their cell spans.
 private func gtkCollectGridRows<V: View>(_ view: V) -> [[GTKGridCell]] {
-    let topLevel = gtkTrackOwnReads { gtkFlattenChildren(view) }
+    let topLevel = gtkTrackOwnReads { gtkGridRows(of: view) }
     var rows: [[GTKGridCell]] = []
 
-    // Each row and cell at its own path, so same-type cells don't share an
-    // identity (RFC #37). The rows are flattened, so the path is positional.
+    // Each row and cell at its element's path, so its state follows it when
+    // others are inserted, removed or reordered (RFC #37).
     // A child that isn't a GridRow (a Divider between rows, say) is one
     // cell spanning every column, as in SwiftUI. The column count comes
     // from the GridRows alone, so a full-width row doesn't change it.
     var fullWidthRows: [Int] = []
     var columnCount = 0
-    for (rowIndex, child) in topLevel.enumerated() {
-        withViewPathComponent(.child(rowIndex)) {
+    for (rowPath, child) in topLevel {
+        withViewPath(rowPath) {
             if let rowCells = gtkExtractRowCells(child) {
                 columnCount = max(columnCount, rowCells.reduce(0) { $0 + $1.columnSpan })
                 rows.append(rowCells)
@@ -5896,17 +5890,9 @@ private func gtkCollectGridRows<V: View>(_ view: V) -> [[GTKGridCell]] {
 /// Try to extract cells from a GridRow view.
 private func gtkExtractRowCells(_ view: any View) -> [GTKGridCell]? {
     guard isGridRow(view) else { return nil }
-
-    // GridRow conforms to MultiChildView — use its children for cell extraction
-    if let multi = view as? MultiChildView {
-        return gtkTrackOwnReads { multi.children }.enumerated().map { index, child in
-            withViewPathComponent(.child(index)) { gtkMakeCell(from: child) }
-        }
+    return gtkTrackOwnReads { identifiedChildren(of: view) }.map { path, child in
+        withViewPath(path) { gtkMakeCell(from: child) }
     }
-
-    // Fallback: render as single cell
-    func render<V: View>(_ v: V) -> OpaquePointer { gtkRenderView(v) }
-    return [GTKGridCell(widget: render(view), columnSpan: 1)]
 }
 
 /// Create a GTKGridCell from a view, checking for GridCellSpanProvider.
