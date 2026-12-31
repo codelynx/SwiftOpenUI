@@ -91,7 +91,7 @@ Last updated: 2026-12-30
 | .onTapGesture() | Y | Y | Y | Y | Y | Y | count parameter. Android: a single tap waits for a second one only if a double tap is asked for |
 | .onLongPressGesture() | Y | Y | Y | Y | Y | Y | minimumDuration |
 | .onDrag() | Y | Y | Y | Y | Y | Y | minimumDistance filtering |
-| .disabled() | Y | Y | Y | Y | ~ | Y | Batch A on GTK/Win32/Web: inherited `isEnabled` environment; main interactive controls disabled. Web fallback: priority controls covered, but non-priority controls like Link/Menu remain enabled. Android: buttons, links, fields, toggles and sliders |
+| .disabled() | Y | Y | Y | Y | ~ | Y | Batch A on GTK/Win32/Web: inherited `isEnabled` environment; main interactive controls disabled. Web fallback: priority controls covered, but non-priority controls like Link/Menu remain enabled. Android: buttons, links, fields, toggles and sliders. Taps, long presses and drags inside it stop too on Win32, Web and Android; not yet on GTK |
 | .environmentObject() | Y | Y | Y | Y | Y | Y | |
 | .environment() | Y | Y | Y | Y | Y | Y | |
 | .navigationTitle() | Y | Y | Y | Y | Y | Y | |
