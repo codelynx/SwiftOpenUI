@@ -5,6 +5,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.text.BasicTextField
@@ -526,14 +527,36 @@ object ComposeRenderHost {
 
     @Composable
     private fun RenderButton(nodeId: Long, props: JSONObject, children: JSONArray, onNewJson: (String) -> Unit) {
-        Button(enabled = isEnabled(props), onClick = {
+        val enabled = isEnabled(props)
+        val onClick = {
             if (nodeId != 0L) {
                 val newJson = onButtonClick?.invoke(nodeId)
                 if (newJson != null) onNewJson(newJson)
             }
-        }) {
-            // One line, ending in "…" when the button is squeezed (#248).
-            RenderButtonLabel(props, children, maxLines = 1, onNewJson)
+        }
+        // One line, ending in "…" when the button is squeezed (#248).
+        val label: @Composable RowScope.() -> Unit = { RenderButtonLabel(props, children, maxLines = 1, onNewJson) }
+        when (props.optString("buttonStyle", "")) {
+            "plain", "borderless" -> RenderBareButton(props, children, enabled, onClick, onNewJson)
+            "bordered" -> OutlinedButton(enabled = enabled, onClick = onClick, content = label)
+            else -> Button(enabled = enabled, onClick = onClick, content = label)
+        }
+    }
+
+    /** A button that is just its label. A borderless one is half as strong as
+     *  text, unless `.foregroundColor` set a color; that color stays when the
+     *  button is disabled, as in SwiftUI on macOS. */
+    @Composable
+    private fun RenderBareButton(props: JSONObject, children: JSONArray, enabled: Boolean, onClick: () -> Unit, onNewJson: (String) -> Unit) {
+        val borderless = props.optString("buttonStyle", "") == "borderless"
+        val color = LocalContentColor.current
+        val shown = if (borderless && !LocalHasForegroundColor.current) color.copy(alpha = color.alpha * if (enabled) 0.5f else 0.25f) else color
+        // Stacks fill the width they're offered; a label keeps its own.
+        val fills = (0 until children.length()).any { fillsWidth(children.getJSONObject(it)) }
+        Box((if (fills) Modifier else Modifier.width(IntrinsicSize.Max))
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+            .alpha(if (enabled || borderless) 1f else 0.4f)) {
+            CompositionLocalProvider(LocalContentColor provides shown) { RenderChildren(children, onNewJson) }
         }
     }
 
@@ -855,7 +878,7 @@ object ComposeRenderHost {
                 val childProps = child.optJSONObject("props") ?: JSONObject()
                 RowChildSpec(
                     ideal = if (fits) swiftWidths[i] else ownWidths[i],
-                    min = if (type == "button") 58.dp.roundToPx() else measurable.minIntrinsicWidth(maxHeight),
+                    min = if (type == "button" && childProps.optString("buttonStyle", "") !in setOf("plain", "borderless")) 58.dp.roundToPx() else measurable.minIntrinsicWidth(maxHeight),
                     priority = childProps.optString("layoutPriority", "0").toDoubleOrNull() ?: 0.0,
                     fixed = type == "divider" || childProps.optString("fixedSize", "").contains("h")
                 )
@@ -1048,7 +1071,7 @@ object ComposeRenderHost {
     @Composable
     private fun RenderForegroundColor(props: JSONObject, children: JSONArray, onNewJson: (String) -> Unit) {
         val color = propsToColor(props)
-        CompositionLocalProvider(LocalContentColor provides color) {
+        CompositionLocalProvider(LocalContentColor provides color, LocalHasForegroundColor provides true) {
             if (children.length() > 0) {
                 RenderNode(children.getJSONObject(0), onNewJson)
             }
@@ -1370,6 +1393,9 @@ object ComposeRenderHost {
 
 /// CompositionLocal for propagating foreground color through the tree.
 private val LocalContentColor = compositionLocalOf { Color.Black }
+
+/** Whether a `.foregroundColor` set [LocalContentColor]. */
+private val LocalHasForegroundColor = compositionLocalOf { false }
 
 /// CompositionLocal for propagating text style through the tree.
 private val LocalTextStyle = compositionLocalOf { TextStyle.Default }

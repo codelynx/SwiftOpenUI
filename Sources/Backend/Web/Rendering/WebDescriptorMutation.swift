@@ -180,6 +180,7 @@ func webSetForegroundColorDOM(slotID: Int, color: WebColorDescriptor) -> Bool {
     let rgba = "rgba(\(Int(color.red * 255)), \(Int(color.green * 255)), \(Int(color.blue * 255)), \(color.opacity))"
     guard let style = obj.style.object else { return false }
     style.color = .string(rgba)
+    _ = style.setProperty!(webTextColorProperty, rgba)
     return true
 }
 

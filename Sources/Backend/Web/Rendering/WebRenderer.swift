@@ -799,31 +799,31 @@ private func webCreateShapeSVG<S: Shape>(_ shape: S, fill: String, stroke: Strin
 
 extension Circle: WebRenderable {
     public func webCreateElement() -> JSValue {
-        webCreateShapeSVG(self, fill: "black")
+        webCreateShapeSVG(self, fill: "currentColor")
     }
 }
 
 extension SwiftOpenUI.Rectangle: WebRenderable {
     public func webCreateElement() -> JSValue {
-        webCreateShapeSVG(self, fill: "black")
+        webCreateShapeSVG(self, fill: "currentColor")
     }
 }
 
 extension RoundedRectangle: WebRenderable {
     public func webCreateElement() -> JSValue {
-        webCreateShapeSVG(self, fill: "black")
+        webCreateShapeSVG(self, fill: "currentColor")
     }
 }
 
 extension Capsule: WebRenderable {
     public func webCreateElement() -> JSValue {
-        webCreateShapeSVG(self, fill: "black")
+        webCreateShapeSVG(self, fill: "currentColor")
     }
 }
 
 extension Ellipse: WebRenderable {
     public func webCreateElement() -> JSValue {
-        webCreateShapeSVG(self, fill: "black")
+        webCreateShapeSVG(self, fill: "currentColor")
     }
 }
 
@@ -2305,6 +2305,11 @@ extension DragGestureView: WebRendersChildrenUntracked, WebRenderable {
     }
 }
 
+/// The CSS property with the color that `.foregroundColor` set, for views that
+/// have another default than the text's color. An element that sets `color`
+/// itself, with views inside, sets this back to `initial`.
+let webTextColorProperty = "--text-color"
+
 extension SwiftOpenUI.Button: WebRendersChildrenUntracked, WebRenderable {
     public func webCreateElement() -> JSValue {
         let button = document.createElement("button")
@@ -2315,10 +2320,15 @@ extension SwiftOpenUI.Button: WebRendersChildrenUntracked, WebRenderable {
         switch env.buttonStyle {
         case .plain:
             styleCSS = "padding: 0; cursor: \(cursorStyle); border: none; background: none; color: inherit; font: inherit; display: flex; align-items: center; justify-content: center; opacity: \(disabled ? 0.4 : 1.0);"
+        case .borderless:
+            // Half the text's color, unless `.foregroundColor` set one, also
+            // outside the button. A label with its own color doesn't fade when
+            // it's disabled, as in SwiftUI on macOS.
+            styleCSS = "padding: 0; cursor: \(cursorStyle); border: none; background: none; color: var(\(webTextColorProperty), color-mix(in srgb, currentColor \(disabled ? 25 : 50)%, transparent)); font: inherit; display: flex; align-items: center; justify-content: center;"
         case .bordered:
             styleCSS = "padding: 6px 12px; cursor: \(cursorStyle); border: 1px solid currentColor; background: none; color: inherit; font: inherit; border-radius: 4px; display: flex; align-items: center; justify-content: center; opacity: \(disabled ? 0.4 : 1.0);"
         case .borderedProminent:
-            styleCSS = "padding: 8px 16px; cursor: \(cursorStyle); border: none; background: #007AFF; color: white; font: inherit; border-radius: 6px; display: flex; align-items: center; justify-content: center; opacity: \(disabled ? 0.4 : 1.0);"
+            styleCSS = "padding: 8px 16px; cursor: \(cursorStyle); border: none; background: #007AFF; color: white; \(webTextColorProperty): initial; font: inherit; border-radius: 6px; display: flex; align-items: center; justify-content: center; opacity: \(disabled ? 0.4 : 1.0);"
         case .automatic:
             styleCSS = "padding: 6px 12px; cursor: \(cursorStyle); border: none; background: none; color: inherit; font: inherit; display: flex; align-items: center; justify-content: center; opacity: \(disabled ? 0.4 : 1.0);"
         }
@@ -2989,7 +2999,7 @@ extension FrameView: WebRendersChildrenUntracked, WebRenderable, WebDescribable 
 extension ForegroundColorView: WebRendersChildrenUntracked, WebRenderable, WebDescribable {
     public func webCreateElement() -> JSValue {
         let child = webRenderView(content)
-        let css = "color: \(color.cssColor);"
+        let css = "color: \(color.cssColor); \(webTextColorProperty): \(color.cssColor);"
         let wrapper = document.createElement("div")
         wrapper.style = .string(css)
         webMarkHostedNodeKind(wrapper, kind: .foregroundColor)
@@ -3488,13 +3498,13 @@ extension Section: WebRendersChildrenUntracked, WebRenderable {
             _ = div.appendChild(part)
         }
 
-        append("h3", "font-size: 14px; font-weight: 600; color: #888;", headerView, header, at: .child(0))
+        append("h3", "font-size: 14px; font-weight: 600; color: #888; \(webTextColorProperty): initial;", headerView, header, at: .child(0))
         withViewPathComponent(.child(1)) {
             webRenderChildren(content) { child in
                 _ = div.appendChild(child)
             }
         }
-        append("p", "font-size: 12px; color: #666;", footerView, footer, at: .child(2))
+        append("p", "font-size: 12px; color: #666; \(webTextColorProperty): initial;", footerView, footer, at: .child(2))
         return div
     }
 }
@@ -4670,7 +4680,7 @@ private func webCreateModalOverlay(
     }
 
     let dialog = document.createElement("div")
-    dialog.style = "background: #2a2a2a; border-radius: 8px; padding: 20px; min-width: 280px; max-width: 480px; color: white;"
+    dialog.style = .string("background: #2a2a2a; border-radius: 8px; padding: 20px; min-width: 280px; max-width: 480px; color: white; \(webTextColorProperty): initial;")
 
     if !title.isEmpty {
         let titleEl = document.createElement("h3")

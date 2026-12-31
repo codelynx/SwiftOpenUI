@@ -1780,7 +1780,7 @@ class FlatButtonState {
         let enabled = IsWindowEnabled(hwnd)
 
         switch buttonStyle {
-        case .plain:
+        case .plain, .borderless:
             // No background or border — just the label
             break
 
