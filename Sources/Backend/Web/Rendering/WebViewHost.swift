@@ -153,7 +153,13 @@ func webRebuildPending(around element: JSValue) -> Bool {
 /// On state change, rebuilds the body and swaps children.
 /// Supports narrow mutation path for text/color in-place updates.
 public class WebViewHost: AnyViewHost, DependencyTrackingHost {
-    public var lastReadSet: Set<ObjectIdentifier>?
+    public var lastReadSet: Set<ObjectIdentifier>? {
+        // With what the hosts inside this one read: a child may read an
+        // object only this view observes, through a @Binding.
+        get { ownReadSet.map { own in ownedChildren.reduce(into: own) { $0.formUnion($1.lastReadSet ?? []) } } }
+        set { ownReadSet = newValue }
+    }
+    private var ownReadSet: Set<ObjectIdentifier>?
     public var lastInputSnapshot: [StorageSnapshot]?
     let container: JSValue
     /// This host's view identities and lifecycle actions (#173).
@@ -356,11 +362,16 @@ public class WebViewHost: AnyViewHost, DependencyTrackingHost {
     /// content) as this host's. An empty snapshot already means "rebuild on
     /// every change", so it stays empty.
     private func addReads(_ readSet: Set<ObjectIdentifier>, _ snapshots: [StorageSnapshot]) {
-        lastReadSet?.formUnion(readSet)
+        ownReadSet?.formUnion(readSet)
         if let snapshot = lastInputSnapshot, !snapshot.isEmpty {
             lastInputSnapshot = webMergedSnapshots(snapshot, adding: snapshots)
         }
         readsOwner?.addReads(readSet, snapshots)
+    }
+
+    /// What the hosts inside this one read in their last builds.
+    private var snapshotsInside: [[StorageSnapshot]] {
+        ownedChildren.flatMap { [$0.lastInputSnapshot ?? []] + $0.snapshotsInside }
     }
 
     public func beginInteractiveUpdate() {
@@ -497,11 +508,11 @@ public class WebViewHost: AnyViewHost, DependencyTrackingHost {
         fullRebuildRequested = false
         observationDidFire = false
 
-        // Phase 7: skip body evaluation if no storage was mutated since last
-        // render, unless a full rebuild was asked for or an @Observable
-        // property changed (the snapshot covers only @State and the like).
-        if !forceFull, let snapshot = lastInputSnapshot,
-           inputsUnchanged(snapshot: snapshot) {
+        // Phase 7: skip body evaluation if no storage read by this host or
+        // the hosts inside it was mutated since, unless a full rebuild was
+        // asked for or an @Observable property changed (the snapshots cover
+        // only @State and the like).
+        if !forceFull, webCanSkipRebuild(own: lastInputSnapshot, inside: snapshotsInside) {
             return
         }
 
@@ -678,6 +689,15 @@ public class WebViewHost: AnyViewHost, DependencyTrackingHost {
         defer { hostStack.removeLast() }
         return body()
     }
+}
+
+/// Whether a host's rebuild would change nothing: neither what it read
+/// (`own`; nil or empty can't prove that) nor what the hosts `inside` it read
+/// has changed. A child reading this host's @State through a @Binding has no
+/// other way to update, as only the declaring host is told of a change.
+func webCanSkipRebuild(own: [StorageSnapshot]?, inside: [[StorageSnapshot]]) -> Bool {
+    guard let own, inputsUnchanged(snapshot: own) else { return false }
+    return inside.allSatisfy { $0.isEmpty || inputsUnchanged(snapshot: $0) }
 }
 
 /// `snapshots` with those of `added` for storages it doesn't have. For one it

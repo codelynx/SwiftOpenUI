@@ -107,4 +107,32 @@ final class WebChildStateTests: XCTestCase {
         XCTAssertTrue(second.model === object)
         XCTAssertEqual(Model.made, 1)
     }
+
+    // MARK: - Skipping a rebuild
+
+    private func snapshot(_ storages: StateStorage<Int>...) -> [StorageSnapshot] {
+        storages.map { StorageSnapshot(storage: $0, generation: $0.generation) }
+    }
+
+    /// A child reads its parent's @State through a @Binding; the parent's
+    /// own body reads only `other`.
+    func testParentRebuildsForStateOnlyAChildReads() {
+        let other = StateStorage(0), bound = StateStorage(0)
+        let own = snapshot(other), child = snapshot(bound)
+        XCTAssertTrue(webCanSkipRebuild(own: own, inside: [child]))
+        bound.setValue(1)
+        XCTAssertFalse(webCanSkipRebuild(own: own, inside: [child]))
+        XCTAssertFalse(webCanSkipRebuild(own: own, inside: [[], child]), "at any depth")
+    }
+
+    func testParentSkipsWhenNothingReadChanged() {
+        let other = StateStorage(0), unread = StateStorage(0)
+        let own = snapshot(other)
+        unread.setValue(1)
+        XCTAssertTrue(webCanSkipRebuild(own: own, inside: [[]]), "a child that read nothing changes nothing")
+        XCTAssertFalse(webCanSkipRebuild(own: [], inside: []))
+        XCTAssertFalse(webCanSkipRebuild(own: nil, inside: []))
+        other.setValue(1)
+        XCTAssertFalse(webCanSkipRebuild(own: own, inside: []))
+    }
 }
