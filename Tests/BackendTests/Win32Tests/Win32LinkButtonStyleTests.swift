@@ -212,6 +212,8 @@ final class Win32LinkButtonStyleTests: XCTestCase {
             .navigationDestination(for: Int.self) { Text("Value \($0)") }
         }, width: 200, height: 400)
         XCTAssertEqual(flatButtons(in: list).map(isOneLine), [false, false, false], "a List row's title is on one line")
+        // Laid out on its lines, not only drawn so.
+        let rowHeights = flatButtons(in: list).map(height)
         DestroyWindow(list)
         pump()
 
@@ -222,6 +224,10 @@ final class Win32LinkButtonStyleTests: XCTestCase {
             }
         }, width: 200, height: 400)
         XCTAssertEqual(flatButtons(in: form).map(isOneLine), [true, true], "a Form's title wraps")
+        let formHeight = try XCTUnwrap(flatButtons(in: form).first.map(height))
+        for h in rowHeights {
+            XCTAssertGreaterThan(h, formHeight + 10, "a List row isn't as tall as its lines")
+        }
     }
 
     /// What a List row opens isn't in the row: a link on the pushed page
