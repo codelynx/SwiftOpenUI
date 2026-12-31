@@ -71,7 +71,7 @@ extension WindowGroup: WebWindowRenderable {
         container.style = .string(containerStyles)
 
         // Render content into DOM
-        let element = webRenderView(content)
+        let element = webRenderRoot(content)
         _ = container.appendChild(element)
         webAdoptFlexRoot(container, child: element)
         _ = document.body.appendChild(container)

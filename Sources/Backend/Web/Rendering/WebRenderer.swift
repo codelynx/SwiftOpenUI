@@ -129,8 +129,12 @@ let document = JSObject.global.document
 public func webRenderView<V: View>(_ view: V) -> JSValue {
     // A modifier over list content (`ForEach { … }.border()`) is its
     // modified elements, laid out as a bare ForEach is (#5).
-    if view is any _DistributableModifierView, webTrackOwnReads({ isDistributedList(view) }) {
-        return webRenderDistributedList(view)
+    // A custom modifier isn't: its body runs once, with the list in it.
+    if view is any _DistributableModifierView, V.Body.self == Never.self,
+       let elements = webLayoutElements(of: view) {
+        let div = document.createElement("div")
+        webRenderElements(elements) { _ = div.appendChild($0) }
+        return div
     }
 
     // Primitive views with known DOM rendering
@@ -161,25 +165,51 @@ public func webRenderChildren<V: View>(_ view: V, _ body: (JSValue) -> Void) {
     }
     // List content contributes its views, however its lists are nested, a
     // modifier or a style over it its modified ones (#5), a loose GridRow its
-    // cells (#261). A real stack is one child, not its children (#311).
-    if let elements = webTrackOwnReads({ layoutElements(of: view) }) {
-        // Each child inside its path, so its identity survives an `if`
-        // above it showing or hiding (#173).
-        for child in elements {
-            body(withViewPath(child.path) { webRenderAnyView(child.view) })
-        }
-        return
+    // cells (#261), a custom view those of its body. A real stack is one
+    // child, not its children (#311).
+    if let elements = webLayoutElements(of: view) {
+        webRenderElements(elements, body)
+    } else {
+        body(webRenderView(view))
     }
-    body(webRenderView(view))
 }
 
-/// A modifier over list content rendered on its own, not as a container's
-/// child: its modified elements in a plain div, as a bare `ForEach`
-/// renders (#5).
-private func webRenderDistributedList<V: View>(_ view: V) -> JSValue {
-    let div = document.createElement("div")
-    webRenderChildren(view) { _ = div.appendChild($0) }
-    return div
+/// Render each view inside its path, so its identity survives an `if` above
+/// it showing or hiding (#173).
+private func webRenderElements(_ elements: [(path: ViewPath, view: any View)], _ body: (JSValue) -> Void) {
+    for child in elements {
+        body(withViewPath(child.path) { webRenderAnyView(child.view) })
+    }
+}
+
+/// The views a container lays out for `view`; nil for a single view. Those in
+/// a custom view's body are among them, stateful or not: such a view has no
+/// host, and what it reads is the current host's. This evaluates its body, so
+/// call it once per render (docs/proposals/multi-view-bodies.md).
+func webLayoutElements(of view: any View, keepingRows: Bool = false) -> [(path: ViewPath, view: any View)]? {
+    webTrackOwnReads { layoutElements(of: view, keepingRows: keepingRows, bodies: webBody) }
+}
+
+/// A custom view's body, evaluated as part of the current host. Nil for a view
+/// with a renderer, and for a stateful one outside a pass: it needs its own
+/// host to update.
+private func webBody(of view: any View) -> (any View)? {
+    webBody(of: view, lifecycle: WebViewHost.currentBuilding?.lifecycle, host: WebViewHost.currentBuilding)
+}
+
+/// Needs no DOM.
+func webBody(of view: any View, lifecycle: WebLifecycle?, host: AnyViewHost?) -> (any View)? {
+    func body<V: View>(_ view: V) -> (any View)? {
+        guard !(view is WebRenderable), !(view is WebMultiChildRenderable) else { return nil }
+        if hasReactiveProperties(view) {
+            guard let lifecycle, let host else { return nil }
+            // As webRenderStatefulView: restore the state, then wire it.
+            _ = lifecycle.adoptChild(view)
+            installState(view, host: host)
+        }
+        return view.body
+    }
+    return body(view)
 }
 
 /// Render an existential (any View).
@@ -202,9 +232,13 @@ public func flattenChildren<V: View>(_ view: V) -> [any View] {
 
 /// The descriptors of a container's children, matching the elements
 /// webRenderChildren makes: each view of list content, else the one view, a
-/// real stack included (#311).
+/// real stack included (#311). Like all of a description, the body of a
+/// stateful view here has its initial state.
 func webDescribeChildren<V: View>(_ content: V) -> [WebDescriptorNode] {
-    if let elements = layoutElements(of: content) {
+    func body<C: View>(_ view: C) -> (any View)? {
+        view is WebRenderable || view is WebMultiChildRenderable ? nil : view.body
+    }
+    if let elements = layoutElements(of: content, bodies: { body($0) }) {
         return elements.map { webDescribeAnyView($0.view) }
     }
     return [webDescribeView(content)]
@@ -3239,11 +3273,12 @@ extension ScrollView: WebRendersChildrenUntracked, WebRenderable {
         // sit in an implicit stack, as in SwiftUI: a VStack, or an HStack in
         // a horizontal-only ScrollView. A VStack or HStack is kept as is.
         let child: JSValue
-        if content is any TransparentMultiChildView || webTrackOwnReads({ isDistributedList(content) }) {
+        let elements = webLayoutElements(of: content)
+        if let elements {
             let stack = document.createElement("div")
             let direction = axes == .horizontal ? "row" : "column"
             stack.style = .string("display: flex; flex-direction: \(direction); gap: \(resolveStackSpacing(-1))px; align-items: center;")
-            webRenderChildren(content) { _ = stack.appendChild($0) }
+            webRenderElements(elements) { _ = stack.appendChild($0) }
             child = stack
         } else {
             child = webRenderView(content)
@@ -4725,8 +4760,8 @@ extension Grid: WebRendersChildrenUntracked, WebRenderable {
     /// The grid container's style. Both modes size each column by its widest
     /// cell: an explicit-row grid has as many columns as its widest row, an
     /// auto-wrap grid the `columns` it was given.
-    var webStyle: String {
-        let count = useExplicitRows ? webGridColumnCount(rows: webGridRows(of: content).map(\.view)) : columns
+    func webStyle(rows: [WebGridChild]) -> String {
+        let count = useExplicitRows ? webGridColumnCount(cells: rows.map(\.cells)) : columns
         return webGridStyle(columns: count, hSpacing: hSpacing, vSpacing: vSpacing)
     }
 
@@ -4734,15 +4769,16 @@ extension Grid: WebRendersChildrenUntracked, WebRenderable {
         let div = document.createElement("div")
 
         if useExplicitRows {
-            let children = webTrackOwnReads { webGridRows(of: content) }
-            div.style = .string(webTrackOwnReads { webStyle })
+            // Once: this evaluates the bodies of the custom views in it.
+            let children = webGridRows(of: content)
+            div.style = .string(webStyle(rows: children))
 
             // Render each row's children as grid cells. Each row and cell
             // at its element's path, so its state follows it when others
             // are inserted, removed or reordered (RFC #37).
-            for (rowPath, child) in children {
+            for (rowPath, child, cells) in children {
                 withViewPath(rowPath) {
-                    guard let cells = webTrackOwnReads({ gridRowCells(of: child) }) else {
+                    guard let cells else {
                         // Not a GridRow (a Divider, an HStack): one cell
                         // spanning every column, as in SwiftUI (#261).
                         let cell = webRenderAnyView(child)
@@ -4766,8 +4802,8 @@ extension Grid: WebRendersChildrenUntracked, WebRenderable {
         } else {
             // Auto-wrap mode (SwiftOpenUI's `Grid(columns:)`): each column as
             // wide as its widest cell, as core's computeGridLayout sizes it.
-            div.style = .string(webTrackOwnReads { webStyle })
-            for (path, cell) in webTrackOwnReads({ webGridCells(of: content) }) {
+            div.style = .string(webStyle(rows: []))
+            for (path, cell) in webGridCells(of: content) {
                 _ = div.appendChild(withViewPath(path) { webRenderAnyView(cell) })
             }
         }
@@ -4776,15 +4812,24 @@ extension Grid: WebRendersChildrenUntracked, WebRenderable {
     }
 }
 
+/// A child of an explicit-row Grid. `cells`: a GridRow's; nil for another view.
+typealias WebGridChild = (path: ViewPath, view: any View, cells: [(path: ViewPath, view: any View)]?)
+
 /// An explicit-row Grid's rows, each with its path: list content's views,
 /// else the content itself (a single GridRow is one row).
-func webGridRows(of content: any View) -> [(path: ViewPath, view: any View)] {
-    layoutElements(of: content, keepingRows: true) ?? [(ViewPath([.child(0)]), content)]
+func webGridRows(of content: any View) -> [WebGridChild] {
+    let rows = webLayoutElements(of: content, keepingRows: true) ?? [(ViewPath([.child(0)]), content)]
+    return rows.map { row in
+        let cells = withViewPath(row.path) {
+            webTrackOwnReads { gridRowCells(of: row.view, bodies: webBody) }
+        }
+        return (row.path, row.view, cells)
+    }
 }
 
 /// An auto-wrap Grid's cells, each with its path.
 func webGridCells(of content: any View) -> [(path: ViewPath, view: any View)] {
-    layoutElements(of: content) ?? [(ViewPath([.child(0)]), content)]
+    webLayoutElements(of: content) ?? [(ViewPath([.child(0)]), content)]
 }
 
 /// The `grid-column` of a Grid child that isn't a GridRow: every column.
@@ -4793,10 +4838,10 @@ let webGridFullWidthColumn = "1 / -1"
 /// The number of columns of an explicit-row Grid: its widest GridRow,
 /// counting a spanning cell's span. A child that isn't a GridRow spans the
 /// columns there are and doesn't add any. At least 1.
-func webGridColumnCount(rows: [any View]) -> Int {
+func webGridColumnCount(cells rows: [[(path: ViewPath, view: any View)]?]) -> Int {
     var maxCols = 1
-    for row in rows {
-        guard let cells = gridRowCells(of: row) else { continue }
+    for cells in rows {
+        guard let cells else { continue }
         let cols = cells.reduce(0) { count, cell in
             count + ((cell.view as? GridCellSpanProvider)?.gridColumnSpan ?? 1)
         }
