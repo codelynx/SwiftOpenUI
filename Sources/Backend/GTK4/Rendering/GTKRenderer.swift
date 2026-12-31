@@ -3107,7 +3107,24 @@ extension BlurView: GTKRendersChildrenUntracked, GTKRenderable {
 
 // MARK: - Style modifier GTK extensions
 
-extension ButtonStyleModifier: GTKRendersChildrenUntracked, GTKRenderable {
+extension ButtonStyleModifier: GTKRendersChildrenUntracked, GTKRenderable, GTKDescribable {
+    /// Described like `.accessibilityIdentifier`, so a button inside is kept
+    /// and refreshed in place while the style is unchanged: an opaque leaf
+    /// rebuilt it on every update, which lost a press or activation in
+    /// progress. A changed style plans an update, and the full rebuild
+    /// applies it. The content is described in the style's environment.
+    public func gtkDescribeNode() -> GTK4DescriptorNode {
+        let previous = getCurrentEnvironment()
+        var env = previous
+        env.buttonStyle = style
+        setCurrentEnvironment(env)
+        defer { setCurrentEnvironment(previous) }
+        return GTK4DescriptorNode(
+            kind: .widgetProperty, typeName: "ButtonStyleModifier",
+            props: .widgetProperty(GTK4WidgetPropertyDescriptor(value: .buttonStyle(style))),
+            children: [gtkDescribeView(content)])
+    }
+
     public func gtkCreateWidget() -> OpaquePointer {
         var env = getCurrentEnvironment()
         env.buttonStyle = style
