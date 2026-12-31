@@ -138,33 +138,38 @@ final class Win32TaskDialogTests: XCTestCase {
 
     // MARK: The buttons, Escape and Return
 
-    /// As SwiftUI on macOS builds a dialog (measured): a Cancel button is
-    /// added when there is none and it's a confirmation dialog or has a
-    /// destructive button; Escape closes it only with a Cancel button;
-    /// Return presses the first plain button, none with a destructive one
-    /// (the Cancel, since a task dialog always has a default).
+    /// As SwiftUI on macOS builds a dialog (measured): only OK without
+    /// buttons; a Cancel added when there is none and it's a confirmation
+    /// dialog or has a destructive button; Escape presses the cancel button,
+    /// and without one the dialog stays; Return presses the first button
+    /// that isn't the cancel one, unless it's destructive (then the Cancel,
+    /// since a task dialog always has a default).
     func testTheButtonsEscapeAndReturn() {
         func build(_ labels: [String], alert: Bool) -> (labels: [String], escape: Bool, returnPresses: String?) {
             let buttons = labels.map { label -> AlertButton in
                 switch label {
                 case "Delete": return AlertButton(label, role: .destructive)
-                case "Cancel": return AlertButton(label, role: .cancel)
+                case "Cancel", "No": return AlertButton(label, role: .cancel)
                 default: return AlertButton(label)
                 }
             }
             let request = Win32DialogRequest(title: "t", message: "", buttons: buttons, isAlert: alert)
             return (request.buttons.map(\.label), request.allowsCancel, request.defaultIndex.map { request.buttons[$0].label })
         }
+        // The coordinator's measured table (* Return, ^ Escape); "No" and
+        // "Cancel" are cancel buttons here.
         let cases: [([String], Bool, [String], Bool, String?)] = [
-            (["A", "B"], true, ["A", "B"], false, "A"),
-            (["Delete"], true, ["Delete", "Cancel"], true, "Cancel"),
-            (["Delete", "Go"], true, ["Delete", "Go", "Cancel"], true, "Cancel"),
-            (["Go"], false, ["Go", "Cancel"], true, "Go"),
+            ([], true, ["OK"], false, "OK"),                                  // OK*
+            (["A", "B"], true, ["A", "B"], false, "A"),                       // A* B
+            (["Go", "No"], true, ["Go", "No"], true, "Go"),                   // Go* No^
+            (["Delete"], true, ["Delete", "Cancel"], true, "Cancel"),         // Del Cancel^
+            (["Delete", "Go"], true, ["Delete", "Go", "Cancel"], true, "Cancel"), // Del Go Cancel^
+            (["Go", "Delete"], true, ["Go", "Delete", "Cancel"], true, "Go"), // Go* Del Cancel^
+            ([], false, ["OK"], false, "OK"),                                 // OK*
+            (["Go"], false, ["Go", "Cancel"], true, "Go"),                    // Go* Cancel^
+            (["Delete"], false, ["Delete", "Cancel"], true, "Cancel"),        // Del Cancel^
             (["Delete", "Cancel"], true, ["Delete", "Cancel"], true, "Cancel"),
             (["Go", "Cancel"], true, ["Go", "Cancel"], true, "Go"),
-            (["OK"], true, ["OK"], false, "OK"),
-            ([], true, ["OK"], false, "OK"),
-            (["Cancel"], true, ["Cancel"], true, "Cancel"),
         ]
         for (given, alert, labels, escape, returnPresses) in cases {
             let built = build(given, alert: alert)

@@ -6106,25 +6106,28 @@ struct Win32DialogRequest {
     let defaultIndex: Int?
 
     /// A dialog's buttons as SwiftUI on macOS builds them (measured):
+    /// - without any button there is only OK, also in a confirmation dialog;
     /// - a Cancel button with no action is added when there is no cancel
     ///   button and it's a confirmation dialog or has a destructive button;
-    /// - Escape closes it only when it has a Cancel button, its own or the
-    ///   added one;
-    /// - Return presses the first plain button, but none when any button
-    ///   is destructive: a task dialog always has one, so then the Cancel.
-    /// An alert without buttons has OK.
+    /// - the cancel button is last (`win32RunDialog` puts it there);
+    /// - Escape presses the cancel button; without one the dialog stays;
+    /// - Return presses the first button that isn't the cancel one, unless
+    ///   that one is destructive: then nothing, and since a task dialog
+    ///   always has a default, the Cancel.
+    /// (Core's DialogButtons will hold these rules.)
     init(title: String, message: String, buttons given: [AlertButton], isAlert: Bool) {
-        var buttons = isAlert && given.isEmpty ? [AlertButton("OK")] : given
-        let hasDestructive = buttons.contains { $0.role == .destructive }
-        if !buttons.contains(where: { $0.role == .cancel }), !isAlert || hasDestructive {
+        var buttons = given.isEmpty ? [AlertButton("OK")] : given
+        if !given.isEmpty, !buttons.contains(where: { $0.role == .cancel }),
+           !isAlert || buttons.contains(where: { $0.role == .destructive }) {
             buttons.append(AlertButton("Cancel", role: .cancel))
         }
         let cancel = buttons.firstIndex { $0.role == .cancel }
+        let first = buttons.firstIndex { $0.role != .cancel }
         self.title = title
         self.message = message
         self.buttons = buttons
         allowsCancel = cancel != nil
-        defaultIndex = hasDestructive ? cancel : (buttons.firstIndex { $0.role == .default } ?? cancel)
+        defaultIndex = first.flatMap { buttons[$0].role == .destructive ? nil : $0 } ?? cancel
     }
 }
 
