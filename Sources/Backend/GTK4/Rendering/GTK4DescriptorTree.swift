@@ -646,11 +646,14 @@ public func gtkDescribeView<V: View>(_ view: V) -> GTK4DescriptorNode {
     // A modifier over list content describes as its modified elements, as
     // it renders (#5): a plain list of them, before the modifier's own
     // description.
-    if view is any _DistributableModifierView, gtkTrackOwnReads({ isDistributedList(view) }) {
+    // Not a custom modifier: its body runs once, with the list as its
+    // content.
+    if view is any _DistributableModifierView, V.Body.self == Never.self,
+       let elements = gtkDescribedElements(of: view) {
         var node = GTK4DescriptorNode(
             kind: .composite,
             typeName: String(describing: type(of: view)),
-            children: gtkDescribeChildren(of: view)
+            children: gtkDescribeElements(elements)
         )
         node.isComplete = node.children.allSatisfy(\.isComplete)
         return node
@@ -676,7 +679,7 @@ public func gtkDescribeView<V: View>(_ view: V) -> GTK4DescriptorNode {
         // A view with a host of its own tracks its own reads (#449).
         let hasHost = hasReactiveProperties(view)
         var node = hasHost
-            ? GTKObservationScope.with(owner: nil) { gtkDescribeAnyView(view.body) }
+            ? GTKObservationScope.with(owner: nil) { GTKDescribing.insideOtherHost { gtkDescribeAnyView(view.body) } }
             : gtkDescribeAnyView(gtkTrackOwnReads { view.body })
         if hasHost {
             node.isComplete = false
@@ -742,7 +745,7 @@ public func gtkIdentifyDescriptorTree(_ descriptor: GTK4DescriptorNode) -> GTK4I
 /// The descriptors of `elements`, each with its element path (#330).
 func gtkDescribeElements(_ elements: [(path: ViewPath, view: any View)]) -> [GTK4DescriptorNode] {
     elements.map { element in
-        var node = gtkDescribeAnyView(element.view)
+        var node = withViewPath(element.path) { gtkDescribeAnyView(element.view) }
         node.elementPath = element.path
         return node
     }

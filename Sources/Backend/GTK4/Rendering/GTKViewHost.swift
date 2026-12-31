@@ -36,6 +36,9 @@ final class GTKLifecycle {
     var geometrySize: GeometrySize?
     /// Lifecycles of the stateful children rendered in this host's passes.
     var children: [ViewIdentity: GTKLifecycle] = [:]
+    /// For a view split into its container's content (`gtkBody(of:)`): the
+    /// view rendered in the last pass, for describing it.
+    private(set) var splitView: (any View)?
     /// For a lazy row (#198): how many of its widgets are mapped, and
     /// whether its views' appearance ended when it scrolled out of view.
     var mappedRowWidgets = 0
@@ -79,6 +82,14 @@ final class GTKLifecycle {
             child.childState.adopt(view)
         }
         return child
+    }
+
+    /// `adoptChild`, for a view split into its container's content.
+    func adoptSplitChild<V: View>(_ view: V) {
+        guard let child = adoptChild(view) else { return }
+        // Two views claim the identity: which one is described isn't known.
+        let isOnlyOne = recorder.timesRecorded(ViewIdentity(path: currentViewPath, type: V.self)) == 1
+        child.splitView = isOnlyOne ? view : nil
     }
 
     /// Run a pass's actions: from the main loop once the pass's widgets
@@ -817,7 +828,11 @@ public class GTKViewHost: AnyViewHost, DependencyTrackingHost {
     private let lifecycleOwnedByParent: Bool
     let buildBody: () -> OpaquePointer
     /// Describes the body as a descriptor tree without creating widgets.
-    var describeBody: (() -> GTK4DescriptorNode)?
+    var describeBody: (() -> GTK4DescriptorNode)? {
+        get { describe.map { describe in { [lifecycle] in GTKDescribing.content(of: lifecycle, describe) } } }
+        set { describe = newValue }
+    }
+    private var describe: (() -> GTK4DescriptorNode)?
     /// Retained descriptor state for narrow mutation path.
     var lastRetainedDescriptor: GTK4RetainedDescriptorNode?
     var retainedExecutor: GTK4RetainedExecutorNode?
