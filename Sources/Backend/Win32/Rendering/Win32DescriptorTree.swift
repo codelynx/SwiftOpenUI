@@ -594,10 +594,10 @@ func winDescribeElements(_ elements: [(path: ViewPath, view: any View)]) -> [Win
     }
 }
 
-/// The descriptors of a container's `content`, as `containerChildren`
-/// lists them, each with its element path (#330).
+/// The descriptors of a container's `content`, as `winRenderChildren`
+/// renders it (`layoutElements(of:)`), each with its element path (#330).
 func winDescribeContainerContent(_ content: any View) -> [Win32DescriptorNode] {
-    winDescribeElements(stackElements(of: content) ?? [(ViewPath([.child(0)]), content)])
+    winDescribeElements(layoutElements(of: content) ?? [(ViewPath([.child(0)]), content)])
 }
 
 public func winRetainDescriptorTree(_ node: Win32IdentifiedDescriptorNode) -> Win32RetainedDescriptorNode {
