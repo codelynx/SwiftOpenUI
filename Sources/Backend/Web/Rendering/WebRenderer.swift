@@ -1189,6 +1189,7 @@ extension PopoverView: WebRendersChildrenUntracked, WebRenderable {
 
         if webTrackOwnReads({ isPresented.wrappedValue }) {
             let overlay = document.createElement("div")
+            _ = overlay.setAttribute(webPopoverAttribute, "")
             overlay.style = .string("""
                 position: absolute; top: 100%; left: 0; margin-top: 4px; \
                 background: white; border: 1px solid #ccc; border-radius: 8px; \
@@ -1225,6 +1226,7 @@ extension PopoverView: WebRendersChildrenUntracked, WebRenderable {
                 case .ignore:
                     break
                 case .dismiss:
+                    if webInteractiveDismissDisabled(in: overlay) { break }
                     binding.wrappedValue = false
                     stopListening()
                 case .detach:
@@ -4594,6 +4596,7 @@ private func webCreateModalOverlay(
         _ = dialog.appendChild(content)
         let closeBtn = document.createElement("button")
         closeBtn.textContent = "Close"
+        _ = closeBtn.setAttribute(webModalCloseAttribute, "")
         closeBtn.style = "display: block; width: 100%; padding: 8px; margin-top: 12px; cursor: pointer; border: none; border-radius: 4px; font-size: 14px; background: #555; color: white;"
         let handler = webMakeClosure { _ in
             if let intercept = onCloseIntercepted {

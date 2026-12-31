@@ -115,8 +115,10 @@ private func wrappedView(_ view: any View) -> (any View)? {
 }
 
 /// Whether `view` is made of its body: a custom view, or one with a custom
-/// modifier, whose body runs once however many views it modifies.
+/// modifier, whose body runs once however many views it modifies. Not a style
+/// that has a body for backends that don't draw it.
 private func isCustomView(_ view: any View) -> Bool {
+    if view is any _DistributableStyleView { return false }
     func hasBody<V: View>(_: V) -> Bool { V.Body.self != Never.self }
     return hasBody(view)
 }
