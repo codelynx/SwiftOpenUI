@@ -15,6 +15,7 @@
 /// either way), lifecycle modifiers (not yet), or presentations, `.id`
 /// and `.tag`, which keep applying to the list as one unit.
 public protocol _DistributableModifierView {
+    associatedtype Content: View
     /// The modified content.
     var _distributableContent: any View { get }
     /// This modifier, with the same parameters, around `child`.

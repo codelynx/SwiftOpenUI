@@ -1,7 +1,9 @@
 # Proposal: A View Contributes Every View in Its Body
 
-> **Status: Proposed (2026-12-31).** Nothing is implemented yet. Affects core
-> and every backend. Builds on
+> **Status: Accepted (2026-12-31)** by the project owner, all three decisions
+> as recommended. **Done:** core and Android. **To do:** Web, GTK4 and Win32,
+> then the modifiers that keep a list as one unit. See "For the other backends"
+> below. Affects core and every backend. Builds on
 > [modifier-distribution.md](modifier-distribution.md) (#5) and
 > [child-state-reconciliation.md](child-state-reconciliation.md) (#37).
 
@@ -44,7 +46,10 @@ not change a view's layout.
 | a `Spacer` or `.layoutPriority` in the body | acts in the outer stack |
 | `.gridCellColumns(2)` on a view in the body | spans in the outer grid |
 | `Two()` with `.padding`, `.frame`, `.background`, `.overlay` or a custom modifier | applied to each view |
-| a custom modifier whose body adds a view beside `content` | that view joins the stack too |
+| a custom modifier whose body adds a view beside `content` | that view joins the stack too, once |
+| a custom modifier whose body is `VStack { content }` | one stack with both views in it |
+| a body that is one `GridRow` | a row in a `Grid`; its cells join any other container |
+| `EmptyView()`, also with `.padding` or `.frame` | takes no place, adds no spacing |
 | `.id("x")`, `.onAppear`, `.onChange` on `Two()` | still laid out as two views |
 | `Two().onAppear { }` | runs once, not once per view; never for an empty body |
 | root of a window, `ScrollView`, `NavigationStack`, `DisclosureGroup` | stacked vertically |
@@ -74,6 +79,9 @@ it wraps.
 A view whose body is one view, such as `VStack { … }`, stays one view. Most
 views are like this, and nothing changes for them. An `if`/`else` with one view
 in each branch is always one view too, so it also stays as it is.
+
+**A custom modifier runs its body once**, with all the views as its `content`.
+(modifier-distribution.md says once per view, which is not what SwiftUI does.)
 
 ### 2. State
 
@@ -106,7 +114,8 @@ above, none of these need a new mechanism.
 
 1. Whether a view is a list is decided from its type, without evaluating its
    body. A long `List` must not evaluate every row to count them, when each row
-   is one view.
+   is one view. One exception: an `AnyView` in a body can hold anything, so that
+   body is evaluated.
 2. A body is evaluated at most once per update. The result is shared by
    everything that needs it (describing, laying out, rendering). A second
    evaluation would claim the view's identity twice, and reset its state.
@@ -126,6 +135,9 @@ above, none of these need a new mechanism.
   under these too, but SwiftOpenUI doesn't yet, for a plain `ForEach` either.
   Until that's done, `Two().onAppear { }` stays in one box. This is the natural
   next step: the same modifiers for both.
+- **A custom modifier on a `ForEach` or `Group` beside other views** in a
+  builder block still runs once per view, since the block splits it first. It
+  only matters for a modifier that adds views or wraps `content` in a stack.
 - Animating views as they come and go.
 - A smaller update than the enclosing view's. Worth adding only if a real app
   needs it.
@@ -144,6 +156,24 @@ Tried on core and the Android renderer, then removed:
 It didn't cover GTK4, Win32 or Web, where a stateful view has its own host today.
 Those are where the work is.
 
+## For the other backends
+
+Core splits custom views only for a caller that passes `bodies`; without it,
+nothing changes. The Android renderer (`androidLayoutElements`, `androidBody`)
+is the example. A backend:
+
+1. Calls `layoutElements(of:keepingRows:bodies:)` and `gridRowCells(of:bodies:)`
+   wherever it splits a container's content, and where it renders a modified list
+   outside a container. **Once per render:** each call evaluates bodies.
+2. Passes an evaluator that returns nil for a view it draws itself. For any other
+   it restores the view's state by identity, wires it to the host being built,
+   tracks what the body reads for that host, and returns the body.
+3. Renders a view that comes back unsplit as before. A stateful one gets its own
+   host, as now.
+4. Describes and renders from the same result, if it describes views first.
+5. Uses the elements when they aren't nil, and doesn't ask again: a list's
+   custom views have been evaluated by then.
+
 ## Order of work
 
 Each step can be merged on its own. A backend that hasn't done its step keeps
@@ -151,11 +181,11 @@ today's layout, and both kinds of view, with and without state, change together
 in each backend.
 
 1. **Core** (coordinator): the rule and the points in section 4, with tests.
-   No visible change until a backend uses it.
+   No visible change until a backend uses it. **Done.**
 2. **Android** (coordinator): the smallest step, and the first real check.
+   **Done.**
 3. **Web** (coordinator), **GTK4** (Linux agent) and **Win32** (Windows agent),
-   in parallel. Win32 needs nested lists in stacks first, which is its current
-   task.
+   in parallel. Win32 needs nested lists in stacks first (#516).
 4. **Modifiers that keep a list as one unit**, in core and every backend.
 
 Each backend tests the table above, the changing number of views, a stateful
@@ -163,11 +193,10 @@ view beside another of its type, a model read in the body, and a long `List`
 whose rows are single views. Each also runs the examples, since a layout that
 relied on the box will change.
 
-## Decisions needed
+## Decisions
 
-1. **State changes update the enclosing view** (section 3). Recommended: yes.
-2. **Views with and without state change together.** Recommended: yes.
-   Otherwise adding `@State` to a view would change its layout.
-3. **Existing layouts change** without a switch to turn it off. Recommended:
-   yes, since the current layout is a bug, and wrapping the body in a `VStack`
-   gives it back.
+1. **State changes update the enclosing view** (section 3).
+2. **Views with and without state change together.** Otherwise adding `@State`
+   to a view would change its layout.
+3. **Existing layouts change** without a switch to turn it off: the old layout is
+   a bug, and wrapping the body in a `VStack` gives it back.
