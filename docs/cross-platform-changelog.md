@@ -21,6 +21,23 @@ backend.
 
 ---
 
+## 2026-12-31 — GTK4 (contributor) — semantic toolbar placements, `ToolbarItemGroup`
+
+- **Shared surface (core, `Modifiers/ToolbarModifier.swift`):**
+  - `ToolbarItemPlacement` gains `.automatic`, `.navigation`,
+    `.confirmationAction`, `.cancellationAction` and `.destructiveAction`.
+  - New `ToolbarItemPlacement.barEdge` (`HorizontalEdge`): `.leading`,
+    `.navigation` and `.cancellationAction` lead; every other placement
+    trails.
+  - New `ToolbarItemGroup(placement:content:)`, one `AnyToolbarItem` whose
+    `wrapped` view is an `HStack` of the group's content.
+- **Impact:** a backend that switches on `item.placement` no longer compiles
+  until it handles the new cases; switch on `item.placement.barEdge`
+  instead. GTK4 and Win32 now do. GTK4 is covered by
+  `GTK4ToolbarPlacementTests`. The Win32 change wasn't compiled (no Windows
+  host). Web filters by placement only; Android doesn't read it.
+- **Ping:** GTK4 contributor; the Win32 owner for its switch.
+
 ## 2026-12-04 — Coordinator — view identity, appearance, widget state and child state (RFC #37)
 
 - **Shared surface (core, `Sources/SwiftOpenUI/State/`):**
