@@ -89,8 +89,8 @@ final class Win32NegativeMouseTests: XCTestCase {
         XCTAssertEqual(state.sidebarWidth, state.sidebarMinWidth, "a negative x read as a huge width")
     }
 
-    /// Saving the input state of an Edit whose caret is past 65,535: EM_GETSEL
-    /// returns -1 there, which trapped.
+    /// Saving the input state of an Edit whose caret is past 65,535: EM_GETSEL's
+    /// packed return value wrapped it (70,000 was saved as 4,464).
     func testSavingTheSelectionOfALongText() throws {
         // Created empty: the long text is set once the limit allows it.
         var text = ""
