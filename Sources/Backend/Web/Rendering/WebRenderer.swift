@@ -1003,8 +1003,8 @@ extension FullScreenCoverView: WebRendersChildrenUntracked, WebRenderable {
         let sheetKey = host?.sheetKey(for: Self.self)
         if webTrackOwnReads({ isPresented.wrappedValue }) {
             if let sheetKey { host?.currentSheetState[sheetKey] = onDismiss }
-            let overlay = document.createElement("div")
-            overlay.style = .string("position: fixed; top: 0; left: 0; width: 100%; height: 100%; background: white; z-index: 10001; overflow: auto;")
+            // Escape doesn't close a cover, as in SwiftUI: only its content does.
+            let overlay = webMakeModal(css: "background: white; overflow: auto;", onEscape: nil)
 
             let binding = isPresented
             var env = getCurrentEnvironment()
@@ -4613,8 +4613,20 @@ private func webCreateModalOverlay(
     sheetContent: JSValue? = nil,
     onCloseIntercepted: (() -> Void)? = nil
 ) -> JSValue {
-    let overlay = document.createElement("div")
-    overlay.style = "position: fixed; top: 0; left: 0; width: 100%; height: 100%; background: rgba(0,0,0,0.4); display: flex; align-items: center; justify-content: center; z-index: 9999;"
+    // Escape does what the Close button or the cancel button does. An alert
+    // with no cancel button waits for one of its buttons.
+    let cancel = buttons.first { $0.role == .cancel }
+    let onEscape: (() -> Void)?
+    if sheetContent != nil {
+        onEscape = onCloseIntercepted ?? { presented.wrappedValue = false }
+    } else if cancel != nil || buttons.isEmpty {
+        onEscape = { cancel?.action(); presented.wrappedValue = false }
+    } else {
+        onEscape = nil
+    }
+    let overlay = webMakeModal(
+        css: "background: rgba(0,0,0,0.4); display: flex; align-items: center; justify-content: center;",
+        onEscape: onEscape)
 
     let dialog = document.createElement("div")
     dialog.style = "background: #2a2a2a; border-radius: 8px; padding: 20px; min-width: 280px; max-width: 480px; color: white;"
@@ -4746,6 +4758,7 @@ extension TabView: WebRendersChildrenUntracked, WebRenderable {
                         tabBtn.style = .string("padding: 8px 16px; cursor: pointer; border: none; border-bottom: 2px solid \(j == i ? "#0a84ff" : "transparent"); background: \(j == i ? "#2a2a2a" : "#1a1a1a"); color: \(j == i ? "white" : "#888"); font-size: 14px;")
                     }
                 }
+                webShowModals()
                 // Show the tab at its own offset (the top if it has none).
                 visibleTab = i
                 store?.set(i, for: identity)
