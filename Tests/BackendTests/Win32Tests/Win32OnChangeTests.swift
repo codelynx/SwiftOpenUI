@@ -162,6 +162,11 @@ final class Win32OnChangeTests: XCTestCase {
         try assertApart("split view") { a, b in NavigationSplitView { a } detail: { b } }
         try assertApart("TabView") { a, b in TabView { Tab("a") { VStack { a; b } } } }
         try assertApart("NavigationStack") { a, b in NavigationStack { VStack { a; b } } }
+        try assertApart("toolbar") { a, b in a.toolbar { ToolbarItem { b } } }
+        try assertApart("toolbar items") { a, b in
+            Text("content").toolbar { ToolbarItem(placement: .leading) { a }; ToolbarItem { b } }
+        }
+        try assertApart("toolbar in a NavigationStack") { a, b in NavigationStack { a.toolbar { ToolbarItem { b } } } }
     }
 
     private func assertApart<V: View>(_ name: String, line: UInt = #line,
@@ -203,6 +208,12 @@ final class Win32OnChangeTests: XCTestCase {
         try assertStateApart("popover") { a, b in a.popover(isPresented: alwaysOpen) { b } }
         try assertStateApart("fullScreenCover") { a, b in a.fullScreenCover(isPresented: alwaysOpen) { b } }
         try assertStateApart("sheet") { a, b in a.sheet(isPresented: alwaysOpen) { b } }
+        try assertStateApart("toolbar") { a, b in a.toolbar { ToolbarItem { b } } }
+        try assertStateApart("toolbar items") { a, b in
+            Text("content").toolbar { ToolbarItem(placement: .leading) { a }; ToolbarItem { b } }
+        }
+        try assertStateApart("toolbar in a NavigationStack") { a, b in NavigationStack { a.toolbar { ToolbarItem { b } } } }
+        try assertStateApart("background view") { a, b in a.background { b } }
     }
 
     private func assertStateApart<V: View>(_ name: String, line: UInt = #line,
