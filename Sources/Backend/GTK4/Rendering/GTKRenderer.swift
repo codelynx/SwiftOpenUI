@@ -88,9 +88,11 @@ public func gtkRenderView<V: View>(_ view: V) -> OpaquePointer {
     // A modifier over list content (`ForEach { … }.border()`) is its
     // modified elements, laid out as a bare list is, not one modifier
     // around the list (#5). Before the GTKRenderable check: the modifier
-    // views render themselves.
-    if view is any _DistributableModifierView, gtkTrackOwnReads({ isDistributedList(view) }) {
-        return gtkRenderChildrenInVerticalBox(view)
+    // views render themselves. Not a custom modifier: its body runs once,
+    // with the list as its content.
+    if view is any _DistributableModifierView, V.Body.self == Never.self,
+       let elements = gtkLayoutElements(of: view) {
+        return gtkVerticalBox(gtkRenderElements(elements))
     }
 
     // Primitive views with known GTK rendering
@@ -125,12 +127,16 @@ public func gtkRenderView<V: View>(_ view: V) -> OpaquePointer {
 /// List content on its own (not as a container's child): its children in
 /// a vertical box.
 private func gtkRenderChildrenInVerticalBox<V: View>(_ view: V) -> OpaquePointer {
+    gtkVerticalBox(gtkRenderChildren(view))
+}
+
+private func gtkVerticalBox(_ children: [OpaquePointer]) -> OpaquePointer {
     let box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0)!
     // Its elements one above another, touching: a VStack's edges.
     gtkMarkSpacingEdge(box, .vStack)
     gtkAppendChildrenPropagatingExpand(
         to: box,
-        widgets: gtkRenderChildren(view).map(widgetFromOpaque)
+        widgets: children.map(widgetFromOpaque)
     )
     return opaqueFromWidget(box)
 }
@@ -142,15 +148,11 @@ public func gtkRenderChildren<V: View>(_ view: V) -> [OpaquePointer] {
     }
     // List content contributes its views, however its lists are nested, a
     // modifier over it its modified ones (#5), a GridRow outside a Grid its
-    // cells (#261).
+    // cells (#261), a custom view the views in its body, if several.
     // A real container (a stack, a Form) is one child, laid out by itself:
     // `VStack { HStack { a; b } }` puts a and b side by side (#311).
-    if let elements = gtkTrackOwnReads({ layoutElements(of: view) }) {
-        // Each child inside its path, so its identity survives an `if`
-        // above it showing or hiding (#173).
-        return elements.map { child in
-            withViewPath(child.path) { gtkRenderAnyView(child.view) }
-        }
+    if let elements = gtkLayoutElements(of: view) {
+        return gtkRenderElements(elements)
     }
     return [gtkRenderView(view)]
 }
@@ -158,10 +160,11 @@ public func gtkRenderChildren<V: View>(_ view: V) -> [OpaquePointer] {
 /// `elements`, with each one that is a list replaced by its views, as
 /// `layoutElements(of:)` splits it.
 private func gtkSplittingLists(
-    _ elements: [(path: ViewPath, view: any View)]
+    _ elements: [(path: ViewPath, view: any View)], bodies: @escaping ViewBodyEvaluator
 ) -> [(path: ViewPath, view: any View)] {
     elements.flatMap { element in
-        layoutElements(of: element.view)?.map { (element.path + $0.path, $0.view) } ?? [element]
+        withViewPath(element.path) { layoutElements(of: element.view, bodies: bodies) }?
+            .map { (element.path + $0.path, $0.view) } ?? [element]
     }
 }
 
@@ -170,7 +173,7 @@ private func gtkSplittingLists(
 /// as its modified ones (#5), a loose GridRow as its cells (#261), anything
 /// else, a real container included, as one child (#311).
 private func gtkDescribeStackChildren(_ content: any View) -> [GTK4DescriptorNode] {
-    guard let elements = gtkTrackOwnReads({ layoutElements(of: content) }) else {
+    guard let elements = gtkDescribedElements(of: content) else {
         return [gtkDescribeAnyView(content)]
     }
     return gtkDescribeElements(elements)
@@ -180,7 +183,7 @@ private func gtkDescribeStackChildren(_ content: any View) -> [GTK4DescriptorNod
 /// a loose GridRow as its cells, as gtkRenderChildren renders them (#261),
 /// each with the path it renders at (#330).
 func gtkDescribeChildren(of view: any View) -> [GTK4DescriptorNode] {
-    gtkDescribeElements(gtkTrackOwnReads { gtkSplittingLists(identifiedChildren(of: view)) })
+    gtkDescribeElements(gtkTrackOwnReads { gtkSplittingLists(identifiedChildren(of: view), bodies: GTKDescribing.body) })
 }
 
 /// Render an existential (any View).
@@ -4988,15 +4991,12 @@ extension ForEach: GTKListRowSource {
         let id = self.id
         func path(_ item: Data) -> ViewPath { ViewPath([.element(AnyHashable(item[keyPath: id]))]) }
         // Every element has the same type, so the first tells whether they
-        // are lists (two views, an `if`). Then how many rows each makes
+        // are lists (two views, an `if`, a custom view with several views in
+        // its body), without evaluating a body. Then how many rows each makes
         // depends on its value: build the views now, though no widget yet.
-        if let first = data.first, layoutElements(of: content(first)) != nil {
-            return gtkTrackOwnReads {
-                data.flatMap { item in
-                    let element = path(item)
-                    return gtkListRows(of: content(item)).map { GTKListRow(path: element + $0.path, view: $0.view) }
-                }
-            }
+        // An `AnyView` may be a list in any element.
+        if let first = gtkTrackOwnReads({ data.first.map(content) }), gtkIsList(first) || gtkIsErased(first) {
+            return data.flatMap { item in gtkListRows(of: gtkTrackOwnReads { content(item) }, at: path(item)) }
         }
         return data.map { item in GTKListRow(path: path(item)) { content(item) } }
     }
@@ -5007,31 +5007,31 @@ extension ForEach: GTKListRowSource {
 /// branch; `identifiedChildren` would build every row's view.
 extension Optional: GTKListRowSource where Wrapped: View {
     func gtkListRowBuilders() -> [GTKListRow] {
-        map { gtkListRows(of: $0, inBranch: 0) } ?? []
+        map { gtkListRows(of: $0, at: ViewPath([.branch(0)])) } ?? []
     }
 }
 
 extension _ConditionalView: GTKListRowSource {
     func gtkListRowBuilders() -> [GTKListRow] {
         switch self {
-        case .trueContent(let view): return gtkListRows(of: view, inBranch: 0)
-        case .falseContent(let view): return gtkListRows(of: view, inBranch: 1)
+        case .trueContent(let view): return gtkListRows(of: view, at: ViewPath([.branch(0)]))
+        case .falseContent(let view): return gtkListRows(of: view, at: ViewPath([.branch(1)]))
         }
     }
 }
 
-private func gtkListRows<V: View>(of view: V, inBranch branch: Int) -> [GTKListRow] {
-    gtkListRowBuilders(view).map { GTKListRow(path: ViewPath([.branch(branch)]) + $0.path, view: $0.view) }
+/// The rows of the view at `path` below the current one.
+private func gtkListRows<V: View>(of view: V, at path: ViewPath) -> [GTKListRow] {
+    withViewPath(path) { gtkListRowBuilders(view) }.map { GTKListRow(path: path + $0.path, view: $0.view) }
 }
-
-/// `gtkListRowBuilders`, callable where a method has that name.
-private func gtkListRows<V: View>(of view: V) -> [GTKListRow] { gtkListRowBuilders(view) }
 
 /// One builder per `List` row, without building any widget, or any row view
 /// except where the number of rows depends on it. Transparent containers
 /// (tuples, `Group`, conditionals, `ForEach`) are flattened into their rows,
-/// as in SwiftUI; anything else is one row.
-/// Each row's path is the one the eager list gives it.
+/// as in SwiftUI, and so is a custom view with several views in its body;
+/// anything else is one row.
+/// This evaluates the bodies of the views it splits, so call it once per
+/// render, at the content's path, and build the rows it returns.
 func gtkListRowBuilders<V: View>(_ view: V) -> [GTKListRow] {
     if let source = view as? GTKListRowSource {
         return source.gtkListRowBuilders()
@@ -5039,12 +5039,21 @@ func gtkListRowBuilders<V: View>(_ view: V) -> [GTKListRow] {
     // A GridRow outside a Grid acts like a Group (#261).
     if isGridRow(view) || (view is any TransparentMultiChildView && view is any MultiChildView) {
         return identifiedChildren(of: view).flatMap { child in
-            func builders<C: View>(_ c: C) -> [GTKListRow] { gtkListRowBuilders(c) }
-            return builders(child.view).map { GTKListRow(path: child.path + $0.path, view: $0.view) }
+            func rows<C: View>(_ c: C) -> [GTKListRow] { gtkListRows(of: c, at: child.path) }
+            return rows(child.view)
         }
     }
+    func builders<C: View>(_ c: C) -> [GTKListRow] { gtkListRowBuilders(c) }
+    if view is EmptyView { return [] }
+    if let wrapper = view as? GTKWrapperView { return builders(wrapper.gtkWrappedView) }
+    // Before modifiers: a custom one is a custom view, whose body runs once.
+    if V.Body.self != Never.self {
+        guard gtkIsList(view), let body = gtkTrackOwnReads({ gtkBody(of: view) }) else {
+            return [GTKListRow(path: .root) { view }]
+        }
+        return builders(body)
+    }
     if let style = view as? any _DistributableStyleView {
-        func builders<C: View>(_ c: C) -> [GTKListRow] { gtkListRowBuilders(c) }
         return builders(style._styledContent).map { row in
             let element = row.view
             return GTKListRow(path: row.path) { style._styled(element()) }
@@ -5054,7 +5063,6 @@ func gtkListRowBuilders<V: View>(_ view: V) -> [GTKListRow] {
     // element's path, each still built only when shown (#5). Over a single
     // view this gives the view itself, as one row.
     if let modifier = view as? any _DistributableModifierView {
-        func builders<C: View>(_ c: C) -> [GTKListRow] { gtkListRowBuilders(c) }
         return builders(modifier._distributableContent).map { row in
             let element = row.view
             return GTKListRow(path: row.path) { modifier._applied(to: element()) }
@@ -5109,7 +5117,11 @@ extension List: GTKRendersChildrenUntracked, GTKRenderable {
         ensureListCSS(listBox)
         gtk_widget_add_css_class(listBox, "swiftopenui-list")
 
-        for child in gtkRenderChildren(content) {
+        // Content that makes its own widgets has a row for each.
+        let children = content is GTKMultiChildRenderable
+            ? gtkRenderChildren(content)
+            : rows.map { row in withViewPath(row.path) { row.build() } }
+        for child in children {
             let widget = widgetFromOpaque(child)
             gtk_widget_set_hexpand(widget, 1)
             gtk_widget_set_halign(widget, GTK_ALIGN_FILL)
@@ -5225,7 +5237,7 @@ extension TupleView: GTKRendersChildrenUntracked, GTKRenderable {
     public func gtkCreateWidget() -> OpaquePointer {
         let box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0)!
         gtkMarkSpacingEdge(box, .vStack)
-        for (path, child) in gtkTrackOwnReads({ gtkSplittingLists(identifiedChildren(of: self)) }) {
+        for (path, child) in gtkTrackOwnReads({ gtkSplittingLists(identifiedChildren(of: self), bodies: gtkBody) }) {
             let widget = withViewPath(path) { gtkRenderAnyView(child) }
             gtk_box_append(boxPointer(box), widgetFromOpaque(widget))
         }
@@ -5529,12 +5541,12 @@ private struct GTKGridCell {
 /// itself. A GridRow stays whole, its children are its cells; any other
 /// view, even a stack with children of its own, is one row (#261).
 private func gtkGridRows(of content: any View) -> [(path: ViewPath, view: any View)] {
-    layoutElements(of: content, keepingRows: true) ?? [(ViewPath([.child(0)]), content)]
+    gtkLayoutElements(of: content, keepingRows: true) ?? [(ViewPath([.child(0)]), content)]
 }
 
 /// Walk the content view tree and extract GridRow children with their cell spans.
 private func gtkCollectGridRows<V: View>(_ view: V) -> [[GTKGridCell]] {
-    let topLevel = gtkTrackOwnReads { gtkGridRows(of: view) }
+    let topLevel = gtkGridRows(of: view)
     var rows: [[GTKGridCell]] = []
 
     // Each row and cell at its element's path, so its state follows it when
@@ -5562,7 +5574,7 @@ private func gtkCollectGridRows<V: View>(_ view: V) -> [[GTKGridCell]] {
     }
 
     if rows.isEmpty {
-        rows.append([GTKGridCell(widget: gtkRenderView(view), columnSpan: 1)])
+        rows.append([GTKGridCell(widget: gtkRenderView(EmptyView()), columnSpan: 1)])
     }
 
     return rows
@@ -5571,7 +5583,7 @@ private func gtkCollectGridRows<V: View>(_ view: V) -> [[GTKGridCell]] {
 
 /// The cells of a GridRow; nil for any other view.
 private func gtkExtractRowCells(_ view: any View) -> [GTKGridCell]? {
-    gtkTrackOwnReads { gridRowCells(of: view) }?.map { path, child in
+    gtkTrackOwnReads { gridRowCells(of: view, bodies: gtkBody) }?.map { path, child in
         withViewPath(path) { gtkMakeCell(from: child) }
     }
 }
@@ -7337,7 +7349,8 @@ extension Menu: GTKRendersChildrenUntracked, GTKRenderable, GTKDescribable {
     public func gtkDescribeNode() -> GTK4DescriptorNode {
         // In the order of the widgets: the button's label, then its popover.
         var node = GTK4DescriptorNode(kind: .composite, typeName: "Menu",
-                                      children: [gtkDescribeView(label), gtkDescribeView(content)])
+                                      children: [withViewPathComponent(.child(0)) { gtkDescribeView(label) },
+                                                 withViewPathComponent(.child(1)) { gtkDescribeView(content) }])
         node.isEnoughOnlyDuringDrag = true
         return node
     }
@@ -8115,9 +8128,10 @@ extension IgnoresSafeAreaView: GTKRendersChildrenUntracked, GTKRenderable, GTKDe
 extension SafeAreaInsetView: GTKRendersChildrenUntracked, GTKRenderable, GTKDescribable {
     public func gtkDescribeNode() -> GTK4DescriptorNode {
         let insetFirst = edge == .top || edge == .leading
-        let children = insetFirst
-            ? [gtkDescribeView(inset), gtkDescribeView(content)]
-            : [gtkDescribeView(content), gtkDescribeView(inset)]
+        // In the order of the children: canvases are matched by it.
+        func describedContent() -> GTK4DescriptorNode { withViewPathComponent(.child(0)) { gtkDescribeView(content) } }
+        func describedInset() -> GTK4DescriptorNode { withViewPathComponent(.child(1)) { gtkDescribeView(inset) } }
+        let children = insetFirst ? [describedInset(), describedContent()] : [describedContent(), describedInset()]
         return GTK4DescriptorNode(
             kind: .safeAreaInset, typeName: "SafeAreaInsetView",
             props: .safeAreaInset(GTK4SafeAreaInsetDescriptor(

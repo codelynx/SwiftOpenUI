@@ -824,7 +824,7 @@ extension NavigationLink: GTKRendersChildrenUntracked, GTKRenderable {
             let destConfig = gtkExtractToolbarConfiguration(from: destView)
             let (toolbarItems, destHidden) = gtkApplyToolbarConfiguration(items: rawItems, configuration: destConfig)
             return GTKResolvedDestination(
-                widget: gtkRenderView(destView),
+                widget: gtkRenderRoot(destView),
                 title: finalTitle,
                 toolbarItems: destHidden ? [] : toolbarItems)
         }
@@ -876,7 +876,7 @@ extension NavigationDestinationModifier: GTKRendersChildrenUntracked, GTKRendera
                 let rawItems = gtkExtractToolbarItems(from: destView)
                 let destConfig = gtkExtractToolbarConfiguration(from: destView)
                 let (filteredItems, destHidden) = gtkApplyToolbarConfiguration(items: rawItems, configuration: destConfig)
-                let widget = gtkRenderView(destView)
+                let widget = gtkRenderRoot(destView)
                 setCurrentEnvironment(prevEnv)
                 setCurrentNavigationContext(nil)
                 return GTKResolvedDestination(widget: widget, title: title, toolbarItems: destHidden ? [] : filteredItems)

@@ -172,7 +172,7 @@ extension WindowGroup: GTKWindowRenderable {
         wgEnv.windowID = Int(bitPattern: winPtr)
         setCurrentEnvironment(wgEnv)
 
-        let contentWidget = widgetFromOpaque(gtkRenderView(content))
+        let contentWidget = widgetFromOpaque(gtkRenderRoot(content))
         if let titlebarWidget = findTitlebar(in: contentWidget) {
             gtk_window_set_titlebar(winPtr, titlebarWidget)
         }
@@ -798,7 +798,7 @@ extension Window: GTKWindowRenderable {
         wsEnv.windowID = Int(bitPattern: winPtr)
         setCurrentEnvironment(wsEnv)
 
-        let contentWidget = widgetFromOpaque(gtkRenderView(content))
+        let contentWidget = widgetFromOpaque(gtkRenderRoot(content))
 
         if let w = defaultWindowWidth, let h = defaultWindowHeight {
             gtk_window_set_default_size(winPtr, gint(w), gint(h))

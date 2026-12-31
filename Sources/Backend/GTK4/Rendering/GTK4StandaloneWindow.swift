@@ -93,7 +93,7 @@ extension GTK4Backend {
         windowEnv.windowID = Int(bitPattern: winPtr)
         setCurrentEnvironment(windowEnv)
 
-        let contentWidget: UnsafeMutablePointer<GtkWidget> = widgetFromOpaque(gtkRenderView(content()))
+        let contentWidget: UnsafeMutablePointer<GtkWidget> = widgetFromOpaque(gtkRenderRoot(content()))
 
         // A hosted NavigationStack stashes its header bar on the content widget
         // under "gtk-swift-window-titlebar"; promote it to the window titlebar
