@@ -116,6 +116,13 @@ final class GTKLifecycle {
         return actions
     }
 
+    /// Close what the views of this host and of those inside it have open.
+    func closePresentations() {
+        for child in children.values { child.closePresentations() }
+        for container in lazyContainers.values { container.closePresentations() }
+        for presentation in presentations.values { presentation.closeWindows() }
+    }
+
     /// Everything in this host and its stateful children disappears, but
     /// keeps its state: a lazy row scrolled out of view (#198). The next
     /// pass sees every view as new, so they appear again. State, restorable
@@ -196,6 +203,8 @@ final class GTKLazyRows {
         rows[path] = created
         return created
     }
+
+    func closePresentations() { rows.values.forEach { $0.closePresentations() } }
 
     func teardown() -> ViewAppearanceActions {
         var actions = gtkNoAppearanceActions()
