@@ -183,8 +183,8 @@ final class Win32BorderlessButtonTests: XCTestCase {
         // On yellow, the label's background is the yellow behind it.
         XCTAssertNotEqual(enabled.brush, LRESULT(Int(bitPattern: GetSysColorBrush(COLOR_BTNFACE))),
                           "a borderless label has a button-face background")
-        XCTAssertEqual(plain.brush, LRESULT(Int(bitPattern: GetSysColorBrush(COLOR_BTNFACE))),
-                       "a plain label's background changed")
+        // Neither has a background since #611: both get the yellow's brush.
+        XCTAssertEqual(plain.brush, enabled.brush, "a plain label's background differs")
         XCTAssertLessThan(Int((enabled.text >> 16) & 0xFF), 30, "dimmed over yellow, blue stays low")
         XCTAssertTrue(IsWindowEnabled(try label("Disabled", in: root)), "a disabled Static would be drawn gray")
         XCTAssertFalse(IsWindowEnabled(try XCTUnwrap(labelButtons(in: root).dropFirst().first)), "the button isn't disabled")
