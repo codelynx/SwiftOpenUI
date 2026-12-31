@@ -135,6 +135,7 @@ private struct Inner: View {
 private struct ComingAndGoing: View {
     enum Place { case plain, tab, navigation }
     let place: Place
+    var cover = false
     @SwiftOpenUI.State private var show = true
     @SwiftOpenUI.State private var open = false
     @SwiftOpenUI.State private var path = NavigationPath()
@@ -148,15 +149,15 @@ private struct ComingAndGoing: View {
             Text("other \(other)")
             switch place {
             case .plain:
-                if show { Presenter(isPresented: $open) }
+                if show { Presenter(isPresented: $open, cover: cover) }
             case .tab:
                 TabView {
-                    Tab("One") { Presenter(isPresented: $open) }
+                    Tab("One") { Presenter(isPresented: $open, cover: cover) }
                     Tab("Two") { Text("page two") }
                 }
             case .navigation:
                 NavigationStack(path: $path) {
-                    Presenter(isPresented: $open).navigationDestination(for: Int.self) { Text("page \($0)") }
+                    Presenter(isPresented: $open, cover: cover).navigationDestination(for: Int.self) { Text("page \($0)") }
                 }
             }
         }
@@ -165,8 +166,52 @@ private struct ComingAndGoing: View {
 
 private struct Presenter: View {
     @SwiftOpenUI.Binding var isPresented: Bool
+    let cover: Bool
     var body: some View {
-        Text("anchor").sheet(isPresented: $isPresented, onDismiss: { dismissed.append("p") }) { Text("sheet P") }
+        if cover {
+            Text("anchor").fullScreenCover(isPresented: $isPresented, onDismiss: { dismissed.append("p") }) {
+                Text("sheet P")
+            }
+        } else {
+            Text("anchor").sheet(isPresented: $isPresented, onDismiss: { dismissed.append("p") }) { Text("sheet P") }
+        }
+    }
+}
+
+/// A cover whose content has a cover and a sheet of its own.
+private struct NestedInACover: View {
+    @SwiftOpenUI.State private var a = false
+    var body: some View {
+        expose("a", $a)
+        return Text("anchor")
+            .fullScreenCover(isPresented: $a, onDismiss: { dismissed.append("a") }) { InnerOfACover() }
+    }
+}
+
+private struct InnerOfACover: View {
+    @SwiftOpenUI.State private var b = false
+    @SwiftOpenUI.State private var c = false
+    var body: some View {
+        expose("b", $b)
+        expose("c", $c)
+        return Text("sheet A")
+            .fullScreenCover(isPresented: $b, onDismiss: { dismissed.append("b") }) { Text("sheet B") }
+            .sheet(isPresented: $c, onDismiss: { dismissed.append("c") }) { Text("sheet C") }
+    }
+}
+
+/// Two covers on one view. Their content is named "sheet …" for `openSheets`.
+private struct TwoCovers: View {
+    @SwiftOpenUI.State private var a = false
+    @SwiftOpenUI.State private var b = false
+    @SwiftOpenUI.State private var other = 0
+    var body: some View {
+        expose("a", $a)
+        expose("b", $b)
+        if win32CurrentPassLifecycle()?.recorder.isInPass == true { counter = $other }
+        return VStack { Text("anchor \(other)"); ForEach(0..<other) { Text("row \($0)") } }
+            .fullScreenCover(isPresented: $a, onDismiss: { dismissed.append("a") }) { Text("sheet A") }
+            .fullScreenCover(isPresented: $b, onDismiss: { dismissed.append("b") }) { Text("sheet B") }
     }
 }
 
@@ -284,6 +329,76 @@ final class Win32SheetPresenterTests: XCTestCase {
         XCTAssertEqual(openSheets(), [], "the inner sheet stayed open")
         XCTAssertEqual(Set(dismissed), ["a", "b"])
         XCTAssertEqual(dismissed.count, 2)
+    }
+
+    func testTwoCoverModifiersEachShowTheirOwn() throws {
+        try show(TwoCovers())
+        set("a", true)
+        XCTAssertEqual(openSheets(), ["sheet A"])
+        counter?.wrappedValue = 1
+        pump()
+        XCTAssertEqual(openSheets(), ["sheet A"], "a rebuild closed the cover")
+        set("b", true)
+        XCTAssertEqual(openSheets(), ["sheet A", "sheet B"])
+        set("a", false)
+        XCTAssertEqual(openSheets(), ["sheet B"])
+        XCTAssertEqual(dismissed, ["a"], "the wrong onDismiss ran")
+    }
+
+    /// As for a sheet: the cover closes when its presenting view or host
+    /// goes, and stays for a parent rebuild, a hidden tab or a covered page.
+    func testACoverClosesWhenItsPresenterGoes() throws {
+        try show(ComingAndGoing(place: .plain, cover: true))
+        set("open", true)
+        XCTAssertEqual(openSheets(), ["sheet P"])
+        counter?.wrappedValue = 1
+        pump()
+        XCTAssertEqual(openSheets(), ["sheet P"], "a parent rebuild closed it")
+        set("show", false)
+        XCTAssertEqual(openSheets(), [], "it stayed open with no presenter")
+        XCTAssertEqual(dismissed, ["p"])
+        XCTAssertEqual(states["open"]?.wrappedValue, true, "isPresented changed")
+        set("show", true)
+        XCTAssertEqual(openSheets(), ["sheet P"], "the returning presenter didn't open exactly one")
+        tearDown()
+        setUp()
+
+        let root = try show(ComingAndGoing(place: .plain, cover: true))
+        set("open", true)
+        DestroyWindow(root)
+        pump()
+        XCTAssertEqual(openSheets(), [], "it stayed open when its host went")
+        XCTAssertEqual(dismissed, ["p"])
+        tearDown()
+        setUp()
+
+        let tabs = try show(ComingAndGoing(place: .tab, cover: true))
+        set("open", true)
+        try pick("Two", in: tabs)
+        counter?.wrappedValue = 1
+        pump()
+        XCTAssertEqual(openSheets(), ["sheet P"], "an unselected tab closed it")
+        tearDown()
+        setUp()
+
+        try show(ComingAndGoing(place: .navigation, cover: true))
+        set("open", true)
+        set("pushed", true)
+        XCTAssertEqual(openSheets(), ["sheet P"], "a covered page closed it")
+        XCTAssertEqual(dismissed, [])
+    }
+
+    /// Closing a cover closes the cover and the sheet opened from inside it.
+    func testWhatACoverOpenedClosesWithIt() throws {
+        try show(NestedInACover())
+        set("a", true)
+        set("b", true)
+        set("c", true)
+        XCTAssertEqual(openSheets(), ["sheet A", "sheet B", "sheet C"])
+        set("a", false)
+        XCTAssertEqual(openSheets(), [], "what the cover opened stayed open")
+        XCTAssertEqual(Set(dismissed), ["a", "b", "c"])
+        XCTAssertEqual(dismissed.count, 3)
     }
 
     @discardableResult
