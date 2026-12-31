@@ -185,7 +185,7 @@ Last updated: 2026-12-30
 | .navigationTitle() | Y | Y | Y | Y | Y | ~ | Header bar / title bar. A page pushed by value shows its destination's title, including one set inside a custom view's `body`; without one, the root page's title, as SwiftUI on macOS (#155). Never the value. Android falls back to path value |
 | .navigationDestination() | Y | Y | Y | Y | Y | Y | Type-based |
 | NavigateAction (env) | Y | Y | Y | Y | Y | Y | push/pop/popToRoot |
-| NavigationSplitView | Y | Y | Y | Y | Y | - | GTK: GtkPaned; Win32: draggable divider; Web: flexbox columns |
+| NavigationSplitView | Y | Y | Y | Y | Y | - | GTK: GtkPaned; Win32: draggable divider; Web: flexbox columns. `preferredCompactColumn:` is accepted but has no effect: no backend collapses to one column |
 | .navigationBarItems() | Y | - | - | - | - | - | |
 
 ## App Structure

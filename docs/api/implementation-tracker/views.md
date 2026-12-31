@@ -112,7 +112,7 @@ Summary: 89 total, 55 implemented, 0 partial, 34 missing.
 | Feature | Seen In | SwiftUI Availability | SwiftUI Status | SwiftOpenUI | Evidence | Notes |
 |---|---|---|---|---|---|---|
 | `NavigationLink` | Both | iOS, macOS 10.15, watchOS 6, tvOS 13, visionOS 1 | Current | Implemented | `Sources/SwiftOpenUI/Navigation/NavigationLink.swift` | String and custom ViewBuilder labels |
-| `NavigationSplitView` | Both | iOS, macOS 13, watchOS 9, tvOS 16, visionOS 1 | Current | Implemented | `Sources/SwiftOpenUI/Views/NavigationSplitView.swift` | GTK: GtkPaned; Win32: draggable divider; Web: flexbox columns |
+| `NavigationSplitView` | Both | iOS, macOS 13, watchOS 9, tvOS 16, visionOS 1 | Current | Implemented | `Sources/SwiftOpenUI/Views/NavigationSplitView.swift` | GTK: GtkPaned; Win32: draggable divider; Web: flexbox columns. preferredCompactColumn: is accepted but has no effect: no backend collapses to one column |
 | `NavigationStack` | Both | iOS, macOS 13, watchOS 9, tvOS 16, visionOS 1 | Current | Implemented | `Sources/SwiftOpenUI/Navigation/NavigationStack.swift` | GtkStack / Win32 HWND stack / DOM stack |
 | `NavigationView` | Both | iOS, macOS 10.15, watchOS 7, tvOS 13, visionOS 1 | Deprecated | Missing | `-` | Yes (iOS 16) — use NavigationStack/NavigationSplitView |
 | `Tab` | Curated only | iOS, macOS 15, watchOS 11, tvOS 18, visionOS 2 | Current | Implemented | `Sources/SwiftOpenUI/Views/TabView.swift` | - |
