@@ -6129,6 +6129,10 @@ extension SheetModifierView: WinRenderable {
         let existingSheet = slot.map(\.open) ?? win32ActiveSheetWindow(for: root)
         win32RefreshSheetOnDismiss(for: existingSheet, onDismiss: onDismiss)
 
+        if isPresented.wrappedValue, win32HoldSheetWhileHidden(slot, in: context) {
+            return hwnd
+        }
+        defer { win32NoteOpenSheet(slot, presentedBy: hwnd) }
         if isPresented.wrappedValue, let existingSheet {
             // Only this modifier's own: outside a pass it may be another's.
             if slot != nil {
@@ -6159,6 +6163,51 @@ extension SheetModifierView: WinRenderable {
 
         return hwnd
     }
+}
+
+/// The presenting view is hidden (an unselected tab, a covered navigation
+/// page): its open sheet closes, running onDismiss but keeping isPresented,
+/// and none opens. It opens, with new state, when the view is shown.
+private func win32HoldSheetWhileHidden(_ slot: Win32SheetSlot?, in context: RenderContext) -> Bool {
+    guard win32PresenterIsHidden(context.parent) else { return false }
+    if let open = slot?.open { win32CloseSheetKeepingBinding(open) }
+    return true
+}
+
+private func win32CloseSheetKeepingBinding(_ sheet: HWND) {
+    guard IsWindow(sheet), let info = win32SheetDismissInfo(for: sheet) else { return }
+    info.keepsBinding = true
+    DestroyWindow(sheet)
+}
+
+/// The slot's sheet, if open, is presented by the view whose window is
+/// `anchor`: hiding that view closes it.
+private func win32NoteOpenSheet(_ slot: Win32SheetSlot?, presentedBy anchor: HWND) {
+    guard let sheet = slot?.open, let info = win32SheetDismissInfo(for: sheet) else { return }
+    win32NotePresentation(info, anchor: anchor) { win32CloseSheetKeepingBinding(sheet) }
+}
+
+/// Escape pressed in `hwnd`, and no shortcut took it: the innermost popover
+/// or sheet it's in closes, a sheet as its close button closes it (asking
+/// first when its content has a dismissal confirmation). As SwiftUI on
+/// macOS. An open picker list takes the key itself.
+func win32CloseSheetOnEscape(from hwnd: HWND) -> Bool {
+    if win32DropdownListIsOpen(hwnd) { return false }
+    // Up through parents and owners: a popover opened from a sheet is
+    // owned by a window above it, so the popover is met first.
+    var current: HWND? = hwnd
+    while let window = current {
+        if let popover = win32PopoverState(of: window) {
+            win32ClosePopover(popover)
+            return true
+        }
+        if GetPropW(window, sheetInfoPropName) != nil {
+            PostMessageW(window, UINT(WM_CLOSE), 0, 0)
+            return true
+        }
+        current = GetParent(window)
+    }
+    return false
 }
 
 private class SheetDismissInfo {
@@ -6210,12 +6259,22 @@ private let sheetDismissProc: SUBCLASSPROC = { (hwnd, uMsg, wParam, lParam, uIdS
         DestroyWindow(hwnd)
         return 0
 
+    case UINT(WM_DESTROY):
+        // Before the content's windows go: as in SwiftUI, onDismiss runs
+        // before the content's onDisappear.
+        if dwRefData != 0 {
+            Unmanaged<SheetDismissInfo>.fromOpaque(UnsafeMutableRawPointer(bitPattern: UInt(dwRefData))!)
+                .takeUnretainedValue().dismissOnce()
+        }
+        return DefSubclassProc(hwnd, uMsg, wParam, lParam)
+
     case UINT(WM_NCDESTROY):
         if dwRefData != 0 {
             let info = Unmanaged<SheetDismissInfo>.fromOpaque(
                 UnsafeMutableRawPointer(bitPattern: UInt(dwRefData))!
             )
             let val = info.takeUnretainedValue()
+            win32PresentationClosed(val)
             if let last = GetPropW(val.root, sheetPropName),
                HWND(bitPattern: Int(bitPattern: last)) == hwnd {
                 RemovePropW(val.root, sheetPropName)
@@ -6244,6 +6303,10 @@ extension ItemSheetModifierView: WinRenderable {
         let existingSheet = slot.map(\.open) ?? win32ActiveSheetWindow(for: root)
         win32RefreshSheetOnDismiss(for: existingSheet, onDismiss: onDismiss)
 
+        if item.wrappedValue != nil, win32HoldSheetWhileHidden(slot, in: context) {
+            return hwnd
+        }
+        defer { win32NoteOpenSheet(slot, presentedBy: hwnd) }
         if let item = item.wrappedValue {
             // Open already, for this item or another: the same sheet shows it,
             // its content keeping its state, as SwiftUI on macOS does. Nothing
@@ -6283,7 +6346,8 @@ extension ItemSheetModifierView: WinRenderable {
 extension AlertModifierView: WinRenderable {
     public func winCreateWidget(in context: RenderContext) -> HWND? {
         guard let hwnd = winRenderView(content, in: context) else { return nil }
-        if isPresented.wrappedValue {
+        // A hidden view's alert waits until it's shown.
+        if isPresented.wrappedValue, !win32PresenterIsHidden(context.parent) {
             let binding = isPresented
             let alertTitle = title
             let alertMsg = message.isEmpty ? title : message
@@ -6490,7 +6554,8 @@ extension Section: WinRendersChildrenUntracked, WinRenderable {
 extension ConfirmationDialogView: WinRenderable {
     public func winCreateWidget(in context: RenderContext) -> HWND? {
         guard let hwnd = winRenderView(content, in: context) else { return nil }
-        if isPresented.wrappedValue {
+        // A hidden view's dialog waits until it's shown.
+        if isPresented.wrappedValue, !win32PresenterIsHidden(context.parent) {
             let binding = isPresented
             let dlgTitle = titleVisibility == .hidden ? "" : title
             let dlgMessage = message.isEmpty ? dlgTitle : message
@@ -6694,6 +6759,8 @@ extension TabView: WinRenderable {
                 if let (store, identity) = kept { store.set(selectedIndex, for: identity) }
                 guard selectedIndex != pages.selected, IsWindow(container) else { return }
                 let old = pages.selected
+                // Leaving the tab closes what its views present.
+                win32ClosePresentations(in: pages.hwnd)
                 DestroyWindow(pages.hwnd)
                 pages.lifecycles[old].lazyRowAlive = false
                 win32PostAppearanceActions(pages.lifecycles[old].endAppearance(), from: container)
@@ -10591,6 +10658,16 @@ extension PopoverView: WinRenderable {
             shown = state
         }
 
+        // A hidden view (an unselected tab, a covered navigation page)
+        // presents nothing: its open popover closes, setting isPresented to
+        // false, and a new one waits until the view is shown.
+        if isPresented.wrappedValue, win32PresenterIsHidden(context.parent) {
+            if let shown {
+                shown.binding = isPresented
+                win32ClosePopover(shown)
+            }
+            return anchor
+        }
         if isPresented.wrappedValue {
             if let shown, let popup = shown.popoverWindow {
                 // Already shown: hand it to this view.
@@ -10598,6 +10675,9 @@ extension PopoverView: WinRenderable {
                 shown.anchor = anchor
                 SetPropW(anchor, popoverPropName, popup)
                 shown.content?.update(popoverContent)
+                win32NotePresentation(shown, anchor: anchor) { [weak shown] in
+                    if let shown { win32ClosePopover(shown) }
+                }
                 return anchor
             }
             // Guard against duplicate popups on rebuild
@@ -10640,6 +10720,9 @@ extension PopoverView: WinRenderable {
                 let state = PopoverState(isPresented, anchor: anchor)
                 state.popoverWindow = popup
                 state.content = content
+                win32NotePresentation(state, anchor: anchor) { [weak state] in
+                    if let state { win32ClosePopover(state) }
+                }
                 if let (store, identity) = kept { store.set(state, for: identity) }
                 let statePtr = Unmanaged.passRetained(state).toOpaque()
                 SetWindowSubclass(popup, popoverDismissProc, popoverSubclassID,
@@ -10664,6 +10747,21 @@ extension PopoverView: WinRenderable {
     }
 }
 
+/// The state of the popover whose window is `hwnd`.
+private func win32PopoverState(of hwnd: HWND) -> PopoverState? {
+    var ref: DWORD_PTR = 0
+    guard GetWindowSubclass(hwnd, popoverDismissProc, popoverSubclassID, &ref), ref != 0 else { return nil }
+    return Unmanaged<PopoverState>.fromOpaque(UnsafeMutableRawPointer(bitPattern: UInt(ref))!).takeUnretainedValue()
+}
+
+/// Close `state`'s popover and set its isPresented to false: its view was
+/// hidden, or Escape was pressed in it.
+private func win32ClosePopover(_ state: PopoverState) {
+    if let anchor = state.anchor, IsWindow(anchor) { RemovePropW(anchor, popoverPropName) }
+    if let popup = state.popoverWindow, IsWindow(popup) { DestroyWindow(popup) }
+    state.binding.wrappedValue = false
+}
+
 private let popoverDismissProc: SUBCLASSPROC = { (hwnd, uMsg, wParam, lParam, uIdSubclass, dwRefData) in
     switch uMsg {
     case UINT(WM_ACTIVATE):
@@ -10686,6 +10784,7 @@ private let popoverDismissProc: SUBCLASSPROC = { (hwnd, uMsg, wParam, lParam, uI
         if let hwnd { winStopFittingToContent(hwnd) }
         let statePtr = UnsafeMutableRawPointer(bitPattern: UInt(dwRefData))!
         let state = Unmanaged<PopoverState>.fromOpaque(statePtr)
+        win32PresentationClosed(state.takeUnretainedValue())
         // A kept state outlives its popup: mark it closed.
         state.takeUnretainedValue().popoverWindow = nil
         state.release()

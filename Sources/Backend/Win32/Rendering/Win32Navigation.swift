@@ -134,10 +134,16 @@ class Win32NavigationContext {
         if backControlID != 0 { unregisterCommandHandler(controlID: backControlID) }
     }
 
+    /// The number of pages still to be pushed, while the stack is replayed,
+    /// that another page goes over at once.
+    var coverReplayedPages = 0
+
     /// Push a new view onto the navigation stack.
     func push(title: String, content: @escaping () -> HWND?) {
-        // Hide current top
+        // Hide current top. What its views present closes, and what they
+        // ask for waits until it's shown again, as in SwiftUI.
         if let top = entries.last {
+            win32SetPageCovered(top.hwnd, true)
             ShowWindow(top.hwnd, SW_HIDE)
         }
 
@@ -151,7 +157,11 @@ class Win32NavigationContext {
         )
         setCurrentEnvironment(env)
 
-        guard let childHwnd = content() else {
+        // A replayed page another goes over at once is covered from the
+        // start, so what it presents waits (#524 review).
+        let covered = coverReplayedPages > 0
+        if covered { coverReplayedPages -= 1 }
+        guard let childHwnd = win32RenderingCovered(covered, content) else {
             setCurrentEnvironment(prevEnv)
             setCurrentNavigationContext(nil)
             return
@@ -242,11 +252,13 @@ class Win32NavigationContext {
     /// Remove the top page here, without touching the path.
     private func removeTop() {
         let removed = entries.removeLast()
+        win32ForgetPage(removed.hwnd)
         DestroyWindow(removed.hwnd)
 
         // Show previous
         if let top = entries.last {
             ShowWindow(top.hwnd, SW_SHOW)
+            win32SetPageCovered(top.hwnd, false)
         }
 
         updateHeader()
@@ -651,7 +663,16 @@ extension NavigationStack: WinRenderable {
         let title = win32ExtractTitle(from: content)
         let rootContext = RenderContext(parent: contentArea, hInstance: context.hInstance)
         // The root page is page 0; pages pushed for the path are 1, 2, …
-        let rootHwnd = withViewPathComponent(.child(0)) { winRenderView(content, in: rootContext) }
+        // Covered at once when pages will be pushed over it: what its views
+        // present waits for them to be popped.
+        let pathPages = pathBinding?.wrappedValue.count ?? 0
+        let replayed = pathPages + (navCtx.memory?.pages.filter { $0.pathDepth == pathPages }.count ?? 0)
+        // Each replayed page but the last is covered too.
+        navCtx.coverReplayedPages = max(0, replayed - 1)
+        let pagesAbove = replayed > 0
+        let rootHwnd = win32RenderingCovered(pagesAbove) {
+            withViewPathComponent(.child(0)) { winRenderView(content, in: rootContext) }
+        }
 
         setCurrentEnvironment(prevEnv)
         setCurrentNavigationContext(nil)
@@ -720,6 +741,8 @@ extension NavigationStack: WinRenderable {
             setCurrentEnvironment(prevEnv)
             setCurrentNavigationContext(nil)
         }
+        // Pushes from now on are the user's.
+        navCtx.coverReplayedPages = 0
 
         return container
     }
