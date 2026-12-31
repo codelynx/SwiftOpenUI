@@ -153,6 +153,14 @@ final class GTKPopoverDismissal {
         if focus?.with({ gtk_widget_grab_focus($0) != 0 }) != true { focusContent() }
     }
 
+    /// Its window is going. The app's `isPresented` isn't changed, as when
+    /// any presenting view goes.
+    func closeWithWindow() {
+        state?.movingPopover = true
+        gtk_swift_popover_popdown(popover)
+        state?.movingPopover = false
+    }
+
     /// GTK gives the focus to a popover it shows only if its autohide is on.
     /// Keys go to this one too, not to what is behind it.
     func focusContent() {
