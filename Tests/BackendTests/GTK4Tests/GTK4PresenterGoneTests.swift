@@ -174,9 +174,11 @@ final class GTK4PresenterGoneTests: XCTestCase {
         }
     }
 
-    /// A presenter that isn't shown but isn't gone keeps what it has open.
+    /// A presenter that isn't shown but isn't gone keeps a cover open. The
+    /// others follow its tab or page: GTK4SheetInTabTests,
+    /// GTK4PresentationFollowsPageTests.
     func testKeptWhileItsTabOrPageIsHidden() {
-        for kind in Kind.allCases {
+        for kind in [Kind.cover] {
             for inTab in [true, false] {
                 let name = "\(kind), \(inTab ? "tab" : "page")"
                 flags = [:]

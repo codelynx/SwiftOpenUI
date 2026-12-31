@@ -152,6 +152,10 @@ final class GTKPresentationState {
     var resetBinding: (() -> Void)?
     /// What the open sheet, cover or popover shows; its widget holds it.
     weak var content: GTKPresentedContent?
+    /// The widget of the presenting view, and what opens the sheet, alert or
+    /// dialog while it waits for that view's tab or page to be shown.
+    let presenterWidget = GTKPresenterWidget()
+    var waiting: (() -> Void)?
     /// The open alert or confirmation dialog; its window holds it.
     weak var dialog: GTKDialog?
 
@@ -194,6 +198,7 @@ final class GTKPresentationState {
     func closeWindows() {
         content?.closePresentations()
         // Not open any more: a window not made yet isn't made.
+        waiting = nil
         for key in ["swift-sheet-active", "swift-alert-active", "swift-dialog-active"] {
             g_object_set_data(object, key, nil)
         }
