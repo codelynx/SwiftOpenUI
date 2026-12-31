@@ -190,6 +190,9 @@ whose content isn't primitive, the backend builds the content's body in
 its normal stateful path, and if that body yields list content, renders
 it as distributed elements. Out of scope for phase 1.
 
+Done since, for every container and with one rule for all of them:
+[multi-view-bodies.md](multi-view-bodies.md).
+
 ### Every view of a container's content
 
 `listElements` splits one level and leaves style modifiers on the list. A
