@@ -94,8 +94,15 @@ final class GTKPresentedContent {
     }
 }
 
-/// Marks the window in which a sheet asks whether to close.
+/// Marks the window in which a sheet asks whether to close; its data is the
+/// window's `GTKDialog`.
 let gtkDismissalConfirmationKey = "swift-dismissal-confirmation"
+
+/// The dialog in `window`, a sheet's question.
+func gtkDialog(ofQuestion window: UnsafeMutablePointer<GtkWindow>) -> GTKDialog? {
+    g_object_get_data(UnsafeMutableRawPointer(window).assumingMemoryBound(to: GObject.self), gtkDismissalConfirmationKey)
+        .map { Unmanaged<GTKDialog>.fromOpaque($0).takeUnretainedValue() }
+}
 
 /// Destroy a sheet's window, first closing the question it may be asking
 /// (`dismissalConfirmationDialog`), which has nothing left to confirm.
@@ -138,6 +145,8 @@ final class GTKPresentationState {
     var resetBinding: (() -> Void)?
     /// What the open sheet, cover or popover shows; its widget holds it.
     weak var content: GTKPresentedContent?
+    /// The open alert or confirmation dialog; its window holds it.
+    weak var dialog: GTKDialog?
 
     /// Keep `window`, now open, under `key`, until it is dismissed or
     /// destroyed: one destroyed by something else mustn't be used again, as

@@ -3719,102 +3719,22 @@ private func gtkPresentConfirmationDialog(
     transientFor sheetWin: UnsafeMutablePointer<GtkWindow>,
     onActualDismiss: @escaping () -> Void
 ) {
-    let dialog = gtk_window_new()!
-    let dialogWin = windowPointer(dialog)
-    gtk_window_set_modal(dialogWin, 1)
-    gtk_window_set_title(dialogWin, config.titleVisibility == .hidden ? "" : config.title)
-    gtk_window_set_default_size(dialogWin, 300, -1)
-    gtk_window_set_resizable(dialogWin, 0)
-    gtk_window_set_transient_for(dialogWin, sheetWin)
-    // The sheet can close without an answer: see gtkDestroySheetWindow.
-    g_object_set_data(UnsafeMutableRawPointer(dialogWin).assumingMemoryBound(to: GObject.self),
-                      gtkDismissalConfirmationKey, gpointer(bitPattern: 1))
-
-    let vbox = gtk_box_new(GTK_ORIENTATION_VERTICAL, 8)!
-    gtk_widget_set_margin_top(vbox, 20)
-    gtk_widget_set_margin_bottom(vbox, 20)
-    gtk_widget_set_margin_start(vbox, 20)
-    gtk_widget_set_margin_end(vbox, 20)
-
-    if config.titleVisibility != .hidden {
-        let titleLabel = gtk_label_new(nil)!
-        let escaped = config.title
-            .replacingOccurrences(of: "&", with: "&amp;")
-            .replacingOccurrences(of: "<", with: "&lt;")
-            .replacingOccurrences(of: ">", with: "&gt;")
-        gtk_swift_label_set_markup(titleLabel, "<b>\(escaped)</b>")
-        gtk_box_append(boxPointer(vbox), titleLabel)
-    }
-
-    if !config.message.isEmpty {
-        let msgLabel = gtk_label_new(config.message)!
-        gtk_label_set_wrap(OpaquePointer(msgLabel), 1)
-        gtk_box_append(boxPointer(vbox), msgLabel)
-    }
-
-    let sep = gtk_separator_new(GTK_ORIENTATION_HORIZONTAL)!
-    gtk_box_append(boxPointer(vbox), sep)
-
     let sheet = GTKWindowReference(sheetWin)
-    for alertButton in config.buttons {
-        let btn = gtk_button_new_with_label(alertButton.label)!
-        gtk_widget_set_hexpand(btn, 1)
-        if alertButton.role == .destructive {
-            gtk_widget_add_css_class(btn, "destructive-action")
-        }
-        // Non-cancel buttons confirm dismissal: run action, close confirmation, then close sheet
-        let shouldDismissSheet = alertButton.role != .cancel
-        let wrappedAction: () -> Void = {
-            alertButton.action()
-            if shouldDismissSheet {
-                // Destroyed, not closed: closing asks for confirmation
-                // again. `onActualDismiss` only resets the state (#460).
-                // Does nothing if the app has dismissed the sheet already.
-                gtk_window_destroy(sheet.window)
-                onActualDismiss()
-            }
-        }
-        let actionBox = Unmanaged.passRetained(AlertActionBox(
-            action: wrappedAction, dialog: dialog
-        )).toOpaque()
-        g_signal_connect_data(
-            gpointer(btn),
-            "clicked",
-            unsafeBitCast({ (_: gpointer?, userData: gpointer?) in
-                let box = Unmanaged<AlertActionBox>.fromOpaque(userData!).takeUnretainedValue()
-                alertButtonClicked(box)
-            } as @convention(c) (gpointer?, gpointer?) -> Void, to: GCallback.self),
-            actionBox,
-            { (userData: gpointer?, _: UnsafeMutablePointer<GClosure>?) in
-                Unmanaged<AlertActionBox>.fromOpaque(userData!).release()
-            },
-            GConnectFlags(rawValue: 0)
-        )
-        gtk_box_append(boxPointer(vbox), btn)
-    }
-
-    gtk_window_set_child(dialogWin, vbox)
-
-    // Close confirmation dialog resets shouldPresent
-    let binding = config.isPresented
-    let closeBox = Unmanaged.passRetained(ClosureBox {
-        binding.wrappedValue = false
-    }).toOpaque()
-    g_signal_connect_data(
-        gpointer(dialog),
-        "close-request",
-        unsafeBitCast({ (_: gpointer?, userData: gpointer?) -> gboolean in
-            Unmanaged<ClosureBox>.fromOpaque(userData!).takeUnretainedValue().closure()
-            return 0
-        } as @convention(c) (gpointer?, gpointer?) -> gboolean, to: GCallback.self),
-        closeBox,
-        { (userData: gpointer?, _: UnsafeMutablePointer<GClosure>?) in
-            Unmanaged<ClosureBox>.fromOpaque(userData!).release()
-        },
-        GConnectFlags(rawValue: 0)
-    )
-
-    gtk_window_present(dialogWin)
+    let dialog = GTKDialog(.confirmation, .init(config), answered: { button in
+        // Any button but cancel confirms: the sheet closes too.
+        guard button.role != .cancel else { return }
+        // Destroyed, not closed: closing asks for confirmation again.
+        // `onActualDismiss` only resets the state (#460). Does nothing if
+        // the app has dismissed the sheet already.
+        gtk_window_destroy(sheet.window)
+        onActualDismiss()
+    })
+    let window = dialog.makeWindow(transientFor: sheetWin)
+    // Its window holds the dialog. The sheet can close without an answer:
+    // see gtkDestroySheetWindow.
+    g_object_set_data(UnsafeMutableRawPointer(window).assumingMemoryBound(to: GObject.self),
+                      gtkDismissalConfirmationKey, Unmanaged.passUnretained(dialog).toOpaque())
+    gtk_window_present(window)
 }
 
 /// One presentation of a sheet, from the view that asks for it to the end of
@@ -4038,30 +3958,6 @@ extension ItemSheetModifierView: GTKRendersChildrenUntracked, GTKRenderable {
 
 // MARK: - Alert GTK extension
 
-/// Holds alert button action + dialog reference for cleanup.
-/// Runs a dialog button's action, then closes the dialog with
-/// `gtk_window_close`, not `gtk_window_destroy`: the dialog's
-/// `close-request` handler resets `isPresented`, as a button dismisses an
-/// alert in SwiftUI. Destroying it skipped that, so `isPresented` stayed
-/// true and the alert couldn't be presented again. If the action already
-/// closed the dialog, closing it again does nothing.
-private func alertButtonClicked(_ box: AlertActionBox) {
-    let dialog = windowPointer(box.dialog)
-    g_object_ref(gpointer(dialog))
-    defer { g_object_unref(gpointer(dialog)) }
-    box.action()
-    gtk_window_close(dialog)
-}
-
-private class AlertActionBox {
-    let action: () -> Void
-    let dialog: UnsafeMutablePointer<GtkWidget>
-    init(action: @escaping () -> Void, dialog: UnsafeMutablePointer<GtkWidget>) {
-        self.action = action
-        self.dialog = dialog
-    }
-}
-
 extension AlertModifierView: GTKRendersChildrenUntracked, GTKRenderable {
     public func gtkCreateWidget() -> OpaquePointer {
         let widget = widgetFromOpaque(gtkRenderView(content))
@@ -4075,131 +3971,12 @@ extension AlertModifierView: GTKRendersChildrenUntracked, GTKRenderable {
         // Whether it is open is kept by this view's identity, not on the
         // anchor, which a rebuild can recreate (#230).
         let presentation = gtkPresentationState(Self.self, anchor: anchor)
-        let gobject = presentation.object
-
-        if !gtkTrackOwnReads({ isPresented.wrappedValue }) {
-            // Also when the window doesn't exist yet: its idle callback
-            // then makes none (#459).
-            g_object_set_data(gobject, "swift-alert-active", nil)
-            if let dialogPtr = g_object_get_data(gobject, "swift-alert-window") {
-                let dialog = dialogPtr.assumingMemoryBound(to: GtkWindow.self)
-                g_object_set_data(gobject, "swift-alert-window", nil)
-                gtk_window_destroy(dialog)
-            }
+        guard gtkTrackOwnReads({ isPresented.wrappedValue }) else {
+            gtkDismissDialog(key: "swift-alert", presentation: presentation)
             return opaqueFromWidget(widget)
         }
-
-        guard g_object_get_data(gobject, "swift-alert-active") == nil else {
-            return opaqueFromWidget(widget)
-        }
-        g_object_set_data(gobject, "swift-alert-active", gpointer(bitPattern: 1))
-        g_object_ref(gpointer(anchor))
-
-        let alertTitle = title
-        let alertMessage = message
-        let alertButtons = buttons
-        let binding = isPresented
-
-        let onDismiss: () -> Void = {
-            let obj = presentation.object
-            g_object_set_data(obj, "swift-alert-active", nil)
-            g_object_set_data(obj, "swift-alert-window", nil)
-            binding.wrappedValue = false
-        }
-
-        g_idle_add({ userData -> gboolean in
-            let box = Unmanaged<ClosureBox>.fromOpaque(userData!).takeRetainedValue()
-            // Re-read captured values from the enclosing scope via the closure
-            box.closure()
-            return 0
-        }, Unmanaged.passRetained(ClosureBox { [anchor, presentation, alertTitle, alertMessage, alertButtons, onDismiss] in
-            // Dismissed before this ran, or presented again since, and an
-            // earlier callback has made the window.
-            guard g_object_get_data(presentation.object, "swift-alert-active") != nil,
-                  g_object_get_data(presentation.object, "swift-alert-window") == nil else {
-                g_object_unref(gpointer(anchor))
-                return
-            }
-            guard let root = gtk_widget_get_root(anchor) else {
-                onDismiss()
-                g_object_unref(gpointer(anchor))
-                return
-            }
-
-            let dialog = gtk_window_new()!
-            let dialogWin = windowPointer(dialog)
-            gtk_window_set_modal(dialogWin, 1)
-            gtk_window_set_title(dialogWin, alertTitle)
-            gtk_window_set_default_size(dialogWin, 350, -1)
-            gtk_window_set_resizable(dialogWin, 0)
-            gtk_window_set_transient_for(
-                dialogWin,
-                UnsafeMutableRawPointer(root).assumingMemoryBound(to: GtkWindow.self)
-            )
-
-            let vbox = gtk_box_new(GTK_ORIENTATION_VERTICAL, 12)!
-            gtk_widget_set_margin_top(vbox, 20)
-            gtk_widget_set_margin_bottom(vbox, 20)
-            gtk_widget_set_margin_start(vbox, 20)
-            gtk_widget_set_margin_end(vbox, 20)
-
-            if !alertMessage.isEmpty {
-                let msgLabel = gtk_label_new(alertMessage)!
-                gtk_label_set_wrap(OpaquePointer(msgLabel), 1)
-                gtk_box_append(boxPointer(vbox), msgLabel)
-            }
-
-            let buttonBox = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8)!
-            gtk_widget_set_halign(buttonBox, GTK_ALIGN_END)
-
-            for alertButton in alertButtons {
-                let btn = gtk_button_new_with_label(alertButton.label)!
-                if alertButton.role == .destructive {
-                    gtk_widget_add_css_class(btn, "destructive-action")
-                }
-                let actionBox = Unmanaged.passRetained(AlertActionBox(
-                    action: alertButton.action, dialog: dialog
-                )).toOpaque()
-                g_signal_connect_data(
-                    gpointer(btn),
-                    "clicked",
-                    unsafeBitCast({ (_: gpointer?, userData: gpointer?) in
-                        let box = Unmanaged<AlertActionBox>.fromOpaque(userData!).takeUnretainedValue()
-                        alertButtonClicked(box)
-                    } as @convention(c) (gpointer?, gpointer?) -> Void, to: GCallback.self),
-                    actionBox,
-                    { (userData: gpointer?, _: UnsafeMutablePointer<GClosure>?) in
-                        Unmanaged<AlertActionBox>.fromOpaque(userData!).release()
-                    },
-                    GConnectFlags(rawValue: 0)
-                )
-                gtk_box_append(boxPointer(buttonBox), btn)
-            }
-
-            gtk_box_append(boxPointer(vbox), buttonBox)
-            gtk_window_set_child(dialogWin, vbox)
-
-            presentation.setWindow(dialogWin, key: "swift-alert-window")
-
-            let closeDismiss = Unmanaged.passRetained(ClosureBox(onDismiss)).toOpaque()
-            g_signal_connect_data(
-                gpointer(dialog),
-                "close-request",
-                unsafeBitCast({ (_: gpointer?, userData: gpointer?) -> gboolean in
-                    Unmanaged<ClosureBox>.fromOpaque(userData!).takeUnretainedValue().closure()
-                    return 0
-                } as @convention(c) (gpointer?, gpointer?) -> gboolean, to: GCallback.self),
-                closeDismiss,
-                { (userData: gpointer?, _: UnsafeMutablePointer<GClosure>?) in
-                    Unmanaged<ClosureBox>.fromOpaque(userData!).release()
-                },
-                GConnectFlags(rawValue: 0)
-            )
-
-            gtk_window_present(dialogWin)
-            g_object_unref(gpointer(anchor))
-        }).toOpaque())
-
+        gtkPresentDialog(.alert, .init(title: title, message: message, buttons: buttons, isPresented: isPresented),
+                         key: "swift-alert", anchor: anchor, presentation: presentation)
         return opaqueFromWidget(widget)
     }
 }
@@ -7790,151 +7567,22 @@ extension ConfirmationDialogView: GTKRendersChildrenUntracked, GTKRenderable {
         // Whether it is open is kept by this view's identity, not on the
         // anchor, which a rebuild can recreate (#230).
         let presentation = gtkPresentationState(Self.self, anchor: anchor)
-        let gobject = presentation.object
-
-        if !gtkTrackOwnReads({ isPresented.wrappedValue }) {
-            // Also when the window doesn't exist yet: its idle callback
-            // then makes none (#459).
-            g_object_set_data(gobject, "swift-dialog-active", nil)
-            if let dialogPtr = g_object_get_data(gobject, "swift-dialog-window") {
-                let dialog = dialogPtr.assumingMemoryBound(to: GtkWindow.self)
-                g_object_set_data(gobject, "swift-dialog-window", nil)
-                gtk_window_destroy(dialog)
-            }
-            return opaqueFromWidget(widget)
-        }
-
-        guard g_object_get_data(gobject, "swift-dialog-active") == nil else {
-            return opaqueFromWidget(widget)
-        }
         // The sheet this is in asks the question itself, as it was closed.
-        if participatesInDismissalInterception, let root = gtk_widget_get_root(anchor),
-           !gtkDismissalQuestions(of: UnsafeMutableRawPointer(root).assumingMemoryBound(to: GtkWindow.self)).isEmpty {
+        let questions = !participatesInDismissalInterception ? [] : gtk_widget_get_root(anchor).map {
+            gtkDismissalQuestions(of: UnsafeMutableRawPointer($0).assumingMemoryBound(to: GtkWindow.self))
+        } ?? []
+        guard gtkTrackOwnReads({ isPresented.wrappedValue }) else {
+            gtkDismissDialog(key: "swift-dialog", presentation: presentation)
+            questions.forEach { gtk_window_destroy($0) }
             return opaqueFromWidget(widget)
         }
-        g_object_set_data(gobject, "swift-dialog-active", gpointer(bitPattern: 1))
-        g_object_ref(gpointer(anchor))
-
-        let dialogTitle = title
-        let dialogTitleVisibility = titleVisibility
-        let dialogMessage = message
-        let dialogButtons = buttons
-        let binding = isPresented
-
-        let onDismiss: () -> Void = {
-            let obj = presentation.object
-            g_object_set_data(obj, "swift-dialog-active", nil)
-            g_object_set_data(obj, "swift-dialog-window", nil)
-            binding.wrappedValue = false
+        let content = GTKDialog.Content(title: title, showsTitle: titleVisibility != .hidden,
+                                        message: message, buttons: buttons, isPresented: isPresented)
+        guard questions.isEmpty else {
+            for question in questions { gtkDialog(ofQuestion: question)?.update(content) }
+            return opaqueFromWidget(widget)
         }
-
-        g_idle_add({ userData -> gboolean in
-            let box = Unmanaged<ClosureBox>.fromOpaque(userData!).takeRetainedValue()
-            box.closure()
-            return 0
-        }, Unmanaged.passRetained(ClosureBox { [anchor, presentation, dialogTitle, dialogTitleVisibility, dialogMessage, dialogButtons, onDismiss] in
-            // Dismissed before this ran, or presented again since, and an
-            // earlier callback has made the window.
-            guard g_object_get_data(presentation.object, "swift-dialog-active") != nil,
-                  g_object_get_data(presentation.object, "swift-dialog-window") == nil else {
-                g_object_unref(gpointer(anchor))
-                return
-            }
-            guard let root = gtk_widget_get_root(anchor) else {
-                onDismiss()
-                g_object_unref(gpointer(anchor))
-                return
-            }
-
-            let dialog = gtk_window_new()!
-            let dialogWin = windowPointer(dialog)
-            gtk_window_set_modal(dialogWin, 1)
-            gtk_window_set_title(dialogWin, dialogTitleVisibility == .hidden ? "" : dialogTitle)
-            gtk_window_set_default_size(dialogWin, 300, -1)
-            gtk_window_set_resizable(dialogWin, 0)
-            gtk_window_set_transient_for(
-                dialogWin,
-                UnsafeMutableRawPointer(root).assumingMemoryBound(to: GtkWindow.self)
-            )
-
-            let vbox = gtk_box_new(GTK_ORIENTATION_VERTICAL, 8)!
-            gtk_widget_set_margin_top(vbox, 20)
-            gtk_widget_set_margin_bottom(vbox, 20)
-            gtk_widget_set_margin_start(vbox, 20)
-            gtk_widget_set_margin_end(vbox, 20)
-
-            // Title — honor titleVisibility
-            if dialogTitleVisibility != .hidden {
-                let titleLabel = gtk_label_new(nil)!
-                let escaped = dialogTitle
-                    .replacingOccurrences(of: "&", with: "&amp;")
-                    .replacingOccurrences(of: "<", with: "&lt;")
-                    .replacingOccurrences(of: ">", with: "&gt;")
-                gtk_swift_label_set_markup(titleLabel, "<b>\(escaped)</b>")
-                gtk_box_append(boxPointer(vbox), titleLabel)
-            }
-
-            // Message
-            if !dialogMessage.isEmpty {
-                let msgLabel = gtk_label_new(dialogMessage)!
-                gtk_label_set_wrap(OpaquePointer(msgLabel), 1)
-                gtk_box_append(boxPointer(vbox), msgLabel)
-            }
-
-            let sep = gtk_separator_new(GTK_ORIENTATION_HORIZONTAL)!
-            gtk_box_append(boxPointer(vbox), sep)
-
-            // Vertical buttons
-            for alertButton in dialogButtons {
-                let btn = gtk_button_new_with_label(alertButton.label)!
-                gtk_widget_set_hexpand(btn, 1)
-
-                if alertButton.role == .destructive {
-                    gtk_widget_add_css_class(btn, "destructive-action")
-                }
-
-                let actionBox = Unmanaged.passRetained(AlertActionBox(
-                    action: alertButton.action, dialog: dialog
-                )).toOpaque()
-                g_signal_connect_data(
-                    gpointer(btn),
-                    "clicked",
-                    unsafeBitCast({ (_: gpointer?, userData: gpointer?) in
-                        let box = Unmanaged<AlertActionBox>.fromOpaque(userData!).takeUnretainedValue()
-                        alertButtonClicked(box)
-                    } as @convention(c) (gpointer?, gpointer?) -> Void, to: GCallback.self),
-                    actionBox,
-                    { (userData: gpointer?, _: UnsafeMutablePointer<GClosure>?) in
-                        Unmanaged<AlertActionBox>.fromOpaque(userData!).release()
-                    },
-                    GConnectFlags(rawValue: 0)
-                )
-
-                gtk_box_append(boxPointer(vbox), btn)
-            }
-
-            presentation.setWindow(dialogWin, key: "swift-dialog-window")
-
-            let closeDismiss = Unmanaged.passRetained(ClosureBox(onDismiss)).toOpaque()
-            g_signal_connect_data(
-                gpointer(dialog),
-                "close-request",
-                unsafeBitCast({ (_: gpointer?, userData: gpointer?) -> gboolean in
-                    Unmanaged<ClosureBox>.fromOpaque(userData!).takeUnretainedValue().closure()
-                    return 0
-                } as @convention(c) (gpointer?, gpointer?) -> gboolean, to: GCallback.self),
-                closeDismiss,
-                { (userData: gpointer?, _: UnsafeMutablePointer<GClosure>?) in
-                    Unmanaged<ClosureBox>.fromOpaque(userData!).release()
-                },
-                GConnectFlags(rawValue: 0)
-            )
-
-            gtk_window_set_child(dialogWin, vbox)
-            gtk_window_present(dialogWin)
-            g_object_unref(gpointer(anchor))
-        }).toOpaque())
-
+        gtkPresentDialog(.confirmation, content, key: "swift-dialog", anchor: anchor, presentation: presentation)
         return opaqueFromWidget(widget)
     }
 }
