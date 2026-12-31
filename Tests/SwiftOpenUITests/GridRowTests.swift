@@ -36,4 +36,20 @@ final class GridRowTests: XCTestCase {
         XCTAssertEqual(row.children.count, 1)
         XCTAssertTrue(row.children.first is Cell)
     }
+
+    /// A row's cells are identified as a stack's children are: by their
+    /// `ForEach` element, and by statement, so an `if` doesn't shift them.
+    func testCellsHaveTheirElementsPaths() {
+        func paths(_ ids: [Int], banner: Bool) -> [ViewPath] {
+            identifiedChildren(of: GridRow {
+                if banner { Text("new") }
+                Text("a")
+                ForEach(ids, id: \.self) { Text("\($0)") }
+            }).map(\.path)
+        }
+        let before = paths([1, 2], banner: false), after = paths([0, 1, 2], banner: true)
+        XCTAssertEqual([before.count, after.count], [3, 5])
+        XCTAssertEqual([after[1], after[3], after[4]], before)
+        XCTAssertEqual(identifiedChildren(of: GridRow { Text("only") }).map(\.path), [ViewPath([.child(0)])])
+    }
 }

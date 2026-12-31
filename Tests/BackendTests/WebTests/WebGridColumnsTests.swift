@@ -135,4 +135,40 @@ final class WebGridColumnsTests: XCTestCase {
         }
         XCTAssertEqual(webGridColumnCount(rows: rows(of: grid)), 1)
     }
+
+    // MARK: - Identity
+
+    /// Rows and cells take their elements' paths, so inserting one first, or
+    /// an `if` before them, doesn't shift the others' state.
+    func testRowsAndCellsAreIdentifiedByTheirElements() {
+        func grid(_ ids: [Int], banner: Bool) -> Grid<some View> {
+            Grid {
+                if banner { Divider() }
+                ForEach(ids, id: \.self) { i in
+                    GridRow {
+                        if banner { Text("new") }
+                        Text("a\(i)").gridCellColumns(2)
+                        ForEach(ids, id: \.self) { Text("\($0)") }
+                    }
+                }
+            }
+        }
+        func paths(_ grid: Grid<some View>) -> (rows: [ViewPath], cells: [ViewPath]) {
+            let rows = webGridRows(of: grid.content)
+            return (rows.map(\.path), webGridRowCells(rows.last!.view)!.map(\.path))
+        }
+        let before = paths(grid([1, 2], banner: false)), after = paths(grid([0, 1, 2], banner: true))
+        XCTAssertEqual([before.rows.count, after.rows.count], [2, 4])
+        XCTAssertEqual(Array(after.rows.suffix(2)), before.rows)
+        XCTAssertEqual([before.cells.count, after.cells.count], [3, 5])
+        XCTAssertEqual([after.cells[1], after.cells[3], after.cells[4]], before.cells)
+        XCTAssertEqual(webGridColumnCount(rows: webGridRows(of: grid([1, 2], banner: false).content).map(\.view)), 4)
+    }
+
+    func testASingleGridRowIsOneRow() {
+        let grid = Grid { GridRow { Text("a"); Text("b") } }
+        let rows = webGridRows(of: grid.content)
+        XCTAssertEqual(rows.count, 1)
+        XCTAssertEqual(webGridRowCells(rows[0].view)?.count, 2)
+    }
 }

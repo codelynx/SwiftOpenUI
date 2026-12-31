@@ -76,3 +76,12 @@ extension Group: _IdentifiedChildrenProvider {
         stackElements(of: content) ?? [(ViewPath([.child(0)]), content)]
     }
 }
+
+extension GridRow: _IdentifiedChildrenProvider {
+    /// As `children`, the row's cells: list content's elements, each at its
+    /// own path, so a cell's state follows its `ForEach` element and isn't
+    /// shifted by an `if` before it; else the content itself.
+    public var _identifiedChildren: [(path: ViewPath, view: any View)] {
+        listElements(of: content) ?? [(ViewPath([.child(0)]), content)]
+    }
+}

@@ -76,6 +76,25 @@ private struct Parent: View {
     }
 }
 
+private struct GridParent: View {
+    let probe: Probe
+    let auto: Bool
+    @State var ids = ["x", "y"]
+    var body: some View {
+        if auto {
+            Grid(columns: 2) { ForEach(ids, id: \.self) { Counter(label: $0, probe: probe) } }
+        } else {
+            Grid {
+                GridRow {
+                    if ids.count > 2 { Counter(label: "if", probe: probe) }
+                    ForEach(ids, id: \.self) { Counter(label: $0, probe: probe) }
+                }
+                ForEach(ids, id: \.self) { id in GridRow { Counter(label: "row \(id)", probe: probe) } }
+            }
+        }
+    }
+}
+
 final class AndroidChildStateTests: XCTestCase {
     private var probe: Probe!
     private var taskRuns: TaskRuns!
@@ -129,6 +148,23 @@ final class AndroidChildStateTests: XCTestCase {
         pump()
         XCTAssertEqual(count("banner"), 0)
         XCTAssertEqual(count("c"), 2)
+    }
+
+    /// A Grid's cells and rows keep their state when one is inserted first.
+    func testGridCellsKeepTheirStateWhenOneIsInserted() {
+        for auto in [true, false] {
+            let grid = GridParent(probe: probe, auto: auto)
+            host = AndroidViewHost { renderNodeToJSON(androidRenderView(grid)) }
+            installState(grid, host: host)
+            _ = host.render()
+            let labels = auto ? ["x", "y"] : ["x", "y", "row x", "row y"]
+            for (i, label) in labels.enumerated() { probe.counters[label]!.wrappedValue = i + 1 }
+            pump()
+            grid.ids = ["new", "x", "y"]
+            pump()
+            XCTAssertEqual(labels.map(count), Array(1...labels.count), "auto \(auto)")
+            XCTAssertEqual(count("new"), 0, "auto \(auto)")
+        }
     }
 
     func testForEachReorderKeepsEachRowsState() {
