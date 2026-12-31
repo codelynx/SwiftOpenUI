@@ -750,6 +750,37 @@ gtk_swift_allocate_child(GtkWidget *child, int x, int y,
     gtk_widget_allocate(child, width, height, baseline, t);
 }
 
+// Measure a GtkListView or GtkGridView for a size. They claim to be of
+// constant size, so gtk_widget_measure() measures them for -1, whatever the
+// size: as high as with every text wrapped to its least width, for one.
+static inline void
+gtk_swift_list_measure(GtkWidget *list, GtkOrientation orientation, int for_size,
+                       int *minimum, int *natural) {
+    GtkWidgetClass *klass = GTK_WIDGET_GET_CLASS(list);
+    int css_min = 0, css_nat = 0, bare_min = 0, bare_nat = 0;
+    int baseline = -1, natural_baseline = -1;
+    // This also has GTK take note that the list has been measured.
+    gtk_widget_measure(list, orientation, -1, &css_min, &css_nat, NULL, NULL);
+    klass->measure(list, orientation, -1, &bare_min, &bare_nat, &baseline, &natural_baseline);
+    klass->measure(list, orientation, for_size, minimum, natural, &baseline, &natural_baseline);
+    // Its padding and margins.
+    *minimum += css_min - bare_min;
+    *natural += css_nat - bare_nat;
+}
+
+// Tell an adjustment's listeners its value again.
+static inline void
+gtk_swift_adjustment_value_changed(GtkAdjustment *adjustment) {
+    g_signal_emit_by_name(adjustment, "value-changed");
+}
+
+// Whether a handler of `instance` with this data is connected and not blocked.
+static inline gboolean
+gtk_swift_signal_is_heard(gpointer instance, gpointer data) {
+    return g_signal_handler_find(instance, G_SIGNAL_MATCH_DATA | G_SIGNAL_MATCH_UNBLOCKED,
+                                 0, 0, NULL, NULL, data) != 0;
+}
+
 // Allocate a child at a fractional (x, y), as GtkFixed does.
 static inline void
 gtk_swift_allocate_child_at(GtkWidget *child, double x, double y,
