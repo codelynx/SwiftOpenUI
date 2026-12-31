@@ -109,11 +109,6 @@ public protocol AndroidRenderable {
     func androidCreateNode() -> RenderNode
 }
 
-/// Protocol for views that provide multiple child RenderNodes.
-public protocol AndroidMultiChildRenderable {
-    func androidRenderChildren() -> [RenderNode]
-}
-
 // MARK: - Rendering dispatch
 
 /// Render any SwiftOpenUI View into a RenderNode tree.
@@ -140,7 +135,7 @@ public func androidRenderView<V: View>(_ view: V) -> RenderNode {
 
     // Primitive multi-child views like TupleView have Body = Never.
     // Render them as an explicit group node instead of recursing into body.
-    if view is AndroidMultiChildRenderable || view is MultiChildView {
+    if view is MultiChildView {
         let node = RenderNode(type: "group")
         node.id = nodeId
         node.children = androidRenderOwnChildren(view)
@@ -176,30 +171,26 @@ private func androidAdoptState<V: View>(_ view: V) {
 }
 
 /// Render a container's content as its children, each at its path (so its
-/// identity survives an `if` above it showing or hiding, #173). List
-/// content contributes its elements, a modifier over it its modified
-/// elements (#5), a loose GridRow its cells (#261). A real stack is one
-/// child, laid out by itself (#311, #399).
+/// identity survives an `if` above it showing or hiding, #173). List content
+/// contributes its views, however its lists are nested, a modifier or a style
+/// over it its modified ones (#5), a loose GridRow its cells (#261). A real
+/// stack is one child, laid out by itself (#311, #399).
 public func androidRenderChildren<V: View>(_ view: V) -> [RenderNode] {
-    if let multi = view as? AndroidMultiChildRenderable {
-        return multi.androidRenderChildren()
-    }
-    if let elements = stackElements(of: view) {
-        return elements.map { child in
-            withViewPath(child.path) { androidRenderAnyView(child.view) }
-        }
-    }
-    return [androidRenderView(view)]
+    guard let elements = layoutElements(of: view) else { return [androidRenderView(view)] }
+    return androidRenderElements(elements)
 }
 
 /// The children of a multi-child view rendered on its own as a group node
-/// (a bare builder block, `ForEach`, a `Form` without a renderer): its own
-/// children, each at its path.
+/// (a bare builder block, a `Form` without a renderer): its own children,
+/// lists among them split, each at its path.
 private func androidRenderOwnChildren<V: View>(_ view: V) -> [RenderNode] {
-    if let multi = view as? AndroidMultiChildRenderable {
-        return multi.androidRenderChildren()
-    }
-    return identifiedChildren(of: view).map { child in
+    androidRenderElements(layoutElements(of: view) ?? identifiedChildren(of: view).flatMap { child in
+        layoutElements(of: child.view)?.map { (child.path + $0.path, $0.view) } ?? [child]
+    })
+}
+
+private func androidRenderElements(_ elements: [(path: ViewPath, view: any View)]) -> [RenderNode] {
+    elements.map { child in
         withViewPath(child.path) { androidRenderAnyView(child.view) }
     }
 }
@@ -451,30 +442,19 @@ extension ZStack: AndroidRenderable {
     }
 }
 
-extension Group: AndroidRenderable, AndroidMultiChildRenderable {
+extension Group: AndroidRenderable {
     public func androidCreateNode() -> RenderNode {
         let node = RenderNode(type: "group")
-        node.children = androidRenderChildren()
+        node.children = androidRenderChildren(content)
         return node
-    }
-
-    public func androidRenderChildren() -> [RenderNode] {
-        BackendAndroid.androidRenderChildren(content)
     }
 }
 
-extension ForEach: AndroidRenderable, AndroidMultiChildRenderable {
+extension ForEach: AndroidRenderable {
     public func androidCreateNode() -> RenderNode {
         let node = RenderNode(type: "group")
-        node.children = androidRenderChildren()
+        node.children = androidRenderChildren(self)
         return node
-    }
-
-    public func androidRenderChildren() -> [RenderNode] {
-        data.map { item in
-            let view = content(item)
-            return withViewPathComponent(.element(AnyHashable(item[keyPath: id]))) { androidRenderView(view) }
-        }
     }
 }
 
@@ -515,18 +495,6 @@ extension PaddedView: AndroidRenderable {
 
 // MARK: - Grid (#256)
 
-/// A GridRow, whatever its content, so a Grid can tell a single GridRow (one
-/// row) from its other content: GridRow is a MultiChildView, and rendering
-/// its children would split it into one row per cell.
-protocol AndroidGridRowMarker {}
-extension GridRow: AndroidGridRowMarker {}
-
-/// Nodes with their "group" nodes (a ForEach, a modified list) replaced by
-/// their children, so each element is one row or cell.
-func androidFlattenGroups(_ nodes: [RenderNode]) -> [RenderNode] {
-    nodes.flatMap { $0.type == "group" ? androidFlattenGroups($0.children) : [$0] }
-}
-
 /// A Grid is a "grid" node of "gridrow" nodes, each a row of cells. Compose
 /// sizes and places the cells (it knows the width; Swift doesn't): each
 /// column as wide as its widest single-column cell, each row as tall as its
@@ -543,11 +511,12 @@ extension Grid: AndroidRenderable {
         node.props["hSpacing"] = "\(hSpacing)"
         node.props["vSpacing"] = "\(vSpacing)"
         if useExplicitRows {
-            node.children = content is AndroidGridRowMarker
-                ? [androidRenderView(content)]
-                : androidFlattenGroups(androidRenderChildren(content))
+            let rows = layoutElements(of: content, keepingRows: true) ?? [(ViewPath(), content)]
+            node.children = rows.map { row in
+                withViewPath(row.path) { androidRenderGridChild(row.view) }
+            }
         } else {
-            let cells = androidFlattenGroups(androidRenderChildren(content))
+            let cells = androidRenderChildren(content)
             let perRow = max(1, min(columns, cells.count))
             node.children = stride(from: 0, to: cells.count, by: perRow).map { start in
                 let row = RenderNode(type: "gridrow")
@@ -559,12 +528,23 @@ extension Grid: AndroidRenderable {
     }
 }
 
-/// A row of cells, each at its own path. Outside a Grid, Compose draws it as
-/// a Group, as SwiftUI does.
+/// A Grid's child: a GridRow, a modified one too, as a row of cells, each at
+/// its own path; any other view as itself.
+private func androidRenderGridChild(_ view: any View) -> RenderNode {
+    guard let cells = gridRowCells(of: view) else { return androidRenderAnyView(view) }
+    let node = RenderNode(type: "gridrow")
+    node.id = androidPushChild(typeTag: "GridRow")
+    defer { androidPopChild() }
+    node.children = androidRenderElements(cells)
+    return node
+}
+
+/// A row on its own: Compose draws it as a Group, as SwiftUI does. In a
+/// container its cells are the container's, and a Grid renders its own rows.
 extension GridRow: AndroidRenderable {
     public func androidCreateNode() -> RenderNode {
         let node = RenderNode(type: "gridrow")
-        node.children = androidFlattenGroups(androidRenderChildren(content))
+        node.children = androidRenderElements(gridRowCells(of: self) ?? [])
         return node
     }
 }
@@ -1171,16 +1151,6 @@ extension Optional: AndroidRenderable where Wrapped: View {
         switch self {
         case .some(let view): return withViewPathComponent(.branch(0)) { androidRenderView(view) }
         case .none: return RenderNode(type: "empty")
-        }
-    }
-}
-
-// MARK: - TupleView rendering
-
-extension TupleView: AndroidMultiChildRenderable {
-    public func androidRenderChildren() -> [RenderNode] {
-        children.enumerated().map { index, child in
-            withViewPathComponent(.child(index)) { androidRenderAnyView(child) }
         }
     }
 }

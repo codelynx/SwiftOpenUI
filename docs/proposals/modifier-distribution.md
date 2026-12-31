@@ -190,6 +190,19 @@ whose content isn't primitive, the backend builds the content's body in
 its normal stateful path, and if that body yields list content, renders
 it as distributed elements. Out of scope for phase 1.
 
+### Every view of a container's content
+
+`listElements` splits one level and leaves style modifiers on the list. A
+container needs every view, so core's `layoutElements(of:)`
+(`Sources/SwiftOpenUI/Views/LayoutElements.swift`) also splits lists inside
+lists and applies styles (`.foregroundColor`, `.font`, `.bold`, `.italic`,
+`.fontWeight`) to each view. `gridRowCells(of:)` gives a Grid the cells of a
+row, with the modifiers on the whole row applied to each cell. Web and Android
+use both; GTK4 keeps its own version in its renderer.
+
+Not covered here: a custom view whose `body` has several top-level
+views is still one child.
+
 ## Rollout
 
 1. **Core PR (coordinator):** the protocol, `listElements(of:)`, the core

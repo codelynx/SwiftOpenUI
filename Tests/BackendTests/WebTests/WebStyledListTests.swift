@@ -18,7 +18,7 @@ final class WebStyledListTests: XCTestCase {
 
     func testForEachUnderNestedStylesStylesEachElement() {
         let stack = HStack { ForEach(0..<3, id: \.self) { Text("\($0)") }.bold().foregroundColor(.red) }
-        let elements = webStackElements(of: stack.content) ?? []
+        let elements = layoutElements(of: stack.content) ?? []
         XCTAssertEqual(elements.count, 3)
         // Outer modifier outside, inner inside: foregroundColor(bold(Text)).
         let first = elements[0].view
@@ -37,7 +37,7 @@ final class WebStyledListTests: XCTestCase {
 
     func testElementPathsAreTheListElementsPaths() {
         let group = Group { Text("1"); Text("2") }
-        let styled = webStackElements(of: group.foregroundColor(.cyan))?.map(\.path)
+        let styled = layoutElements(of: group.foregroundColor(.cyan))?.map(\.path)
         XCTAssertEqual(styled, listElements(of: group)?.map(\.path))
     }
 }
