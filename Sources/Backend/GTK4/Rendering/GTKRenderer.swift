@@ -2884,16 +2884,37 @@ extension ContextMenuView: GTKRenderable {
 
 // MARK: - onChange GTK extension
 
+/// The value an `.onChange` view had in the last build. Boxed, so a missing
+/// one isn't taken for a nil value.
+private struct GTKOnChangePrevious<V> { let value: V }
+
+/// Run `action` with the old value if `value` changed since this view's last
+/// build. The old value is kept by the view's identity in its host's pass,
+/// so other hosts' rebuilds and views coming or going don't mix it up.
+/// Outside a pass, core's order-keyed values are used.
+private func gtkFireOnChange<V: Equatable>(_ type: Any.Type, _ value: V, _ action: (V, V) -> Void) {
+    guard let lifecycle = gtkCurrentPassLifecycle(), let identity = lifecycle.recorder.record(type) else {
+        return gtkTrackOwnReads { _ = onChangeCheckAndFireTwoArg(value: value, action: action) }
+    }
+    // Two views claiming one identity can't be told apart: compare neither.
+    let previous = lifecycle.recorder.timesRecorded(identity) == 1
+        ? lifecycle.restorable.value(GTKOnChangePrevious<V>.self, for: identity) : nil
+    lifecycle.restorable.set(GTKOnChangePrevious(value: value), for: identity)
+    gtkTrackOwnReads {
+        if let previous, previous.value != value { action(previous.value, value) }
+    }
+}
+
 extension OnChangeView: GTKRendersChildrenUntracked, GTKRenderable {
     public func gtkCreateWidget() -> OpaquePointer {
-        gtkTrackOwnReads { onChangeCheckAndFire(value: value, action: action) }
+        gtkFireOnChange(Self.self, value) { _, new in action(new) }
         return gtkRenderView(content)
     }
 }
 
 extension OnChangeTwoArgView: GTKRendersChildrenUntracked, GTKRenderable {
     public func gtkCreateWidget() -> OpaquePointer {
-        gtkTrackOwnReads { onChangeCheckAndFireTwoArg(value: value, action: action) }
+        gtkFireOnChange(Self.self, value, action)
         return gtkRenderView(content)
     }
 }
@@ -4629,7 +4650,7 @@ extension OverlayView: GTKRendersChildrenUntracked, GTKRenderable {
     public func gtkCreateWidget() -> OpaquePointer {
         let container = gtk_overlay_new()!
 
-        let baseWidget = widgetFromOpaque(gtkRenderView(content))
+        let baseWidget = widgetFromOpaque(withViewPathComponent(.child(0)) { gtkRenderView(content) })
         gtk_overlay_set_child(OpaquePointer(container), baseWidget)
 
         if gtk_widget_get_hexpand(baseWidget) != 0 {
@@ -4639,7 +4660,7 @@ extension OverlayView: GTKRendersChildrenUntracked, GTKRenderable {
             gtk_widget_set_vexpand(container, 1)
         }
 
-        let overlayWidget = widgetFromOpaque(gtkRenderView(overlay))
+        let overlayWidget = widgetFromOpaque(withViewPathComponent(.child(1)) { gtkRenderView(overlay) })
         let (hAlign, vAlign) = gtkAlignFromAlignment(alignment)
         // Respect the overlay widget's own expansion intent. A Shape (or any
         // view with hexpand/vexpand set via .frame(maxWidth: .infinity)) wants
@@ -8509,8 +8530,8 @@ extension SafeAreaInsetView: GTKRendersChildrenUntracked, GTKRenderable, GTKDesc
         let orientation = isVertical ? GTK_ORIENTATION_VERTICAL : GTK_ORIENTATION_HORIZONTAL
         let box = gtk_box_new(orientation, gint(spacing))!
 
-        let contentWidget = widgetFromOpaque(gtkRenderView(content))
-        let insetWidget = widgetFromOpaque(gtkRenderView(inset))
+        let contentWidget = widgetFromOpaque(withViewPathComponent(.child(0)) { gtkRenderView(content) })
+        let insetWidget = widgetFromOpaque(withViewPathComponent(.child(1)) { gtkRenderView(inset) })
 
         // Cross-axis alignment for the inset content
         let crossAlign: GtkAlign
