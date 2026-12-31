@@ -257,14 +257,16 @@ final class GTK4PresentedContentTests: XCTestCase {
         }
     }
 
-    /// The content fills the window as it did, so it isn't moved.
-    func testContentIsLaidOutInTheWholeWindow() {
+    /// The content fills the window as it did, so it isn't moved. The window
+    /// without its title bar, which GTK draws inside it on Wayland.
+    func testContentIsLaidOutInTheWholeWindow() throws {
         for kind in [Kind.sheet, .cover] {
             open = nil
             let window = show(Parent(kind: kind, content: .text))
             set(open, true)
             let label = roots().first.flatMap { find($0) { (text(of: $0) ?? "").hasPrefix("value") } }
-            XCTAssertEqual(label.map { gtk_widget_get_height($0) }, roots().first.map { gtk_widget_get_height($0) }, "\(kind)")
+            let area = try XCTUnwrap(roots().first.flatMap { gtk_window_get_child(windowPointer($0)) }, "\(kind)")
+            XCTAssertEqual(label.map { gtk_widget_get_height($0) }, gtk_widget_get_height(area), "\(kind)")
             close(window)
         }
     }
