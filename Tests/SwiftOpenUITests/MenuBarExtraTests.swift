@@ -37,7 +37,7 @@ final class MenuBarExtraTests: XCTestCase {
         let window = MenuBarExtra("App", image: "tray") { Text("Hello") }
             .menuBarExtraStyle(.window)
             .defaultWindowSize(width: 320, height: 480)
-            .window
+            .window(scenePath: "0")
         XCTAssertEqual(window.title, "App")
         XCTAssertEqual(window.defaultWindowWidth, 320)
         XCTAssertEqual(window.defaultWindowHeight, 480)

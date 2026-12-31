@@ -193,12 +193,13 @@ final class GTK4StatusItem {
         windowID: String,
         entries: @escaping () -> [MenuEntry]
     ) {
-        guard items[title] == nil else { return }
+        // Keyed by the scene's window ID: two extras may share a title.
+        guard items[windowID] == nil else { return }
         let item = GTK4StatusItem(
             app: app, title: title, imagePath: imagePath, index: items.count,
             isWindowStyle: isWindowStyle, windowID: windowID, entries: entries
         )
-        items[title] = item
+        items[windowID] = item
         item.start()
     }
 
@@ -270,7 +271,7 @@ final class GTK4StatusItem {
                 nil, GDBusCallFlags(rawValue: 0), -1, nil, nil, nil
             )
         }
-        guard isWindowStyle else { return }
+        // With no watcher there is no icon, so every style falls back to a window.
         if !available {
             openWindow()
         }
@@ -414,13 +415,13 @@ final class GTK4StatusItem {
 
 extension MenuBarExtra: GTKWindowRenderable {
     func gtkRender(app: OpaquePointer) {
-        if isWindowStyle {
-            window.gtkRender(app: app)
-        }
+        // Registered for the menu style too, for the fallback window.
+        let scene = window(scenePath: gtkScenePath)
+        scene.gtkRender(app: app)
         let environment = getCurrentEnvironment()
         GTK4StatusItem.install(
             app: app, title: title, imagePath: imagePath, isWindowStyle: isWindowStyle,
-            windowID: window.id
+            windowID: scene.id
         ) {
             let previous = getCurrentEnvironment()
             setCurrentEnvironment(environment)

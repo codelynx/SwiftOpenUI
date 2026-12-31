@@ -16,11 +16,11 @@ final class Win32StatusItemTests: XCTestCase {
             .menuBarExtraStyle(.window)
         extra.win32Render(hInstance: GetModuleHandleW(nil)!)
         let registry = Win32WindowRegistry.shared
-        XCTAssertNil(registry.liveWindow(id: extra.window.id))
+        XCTAssertNil(registry.liveWindow(id: extra.window(scenePath: "0").id))
         XCTAssertFalse(registry.hasNoLiveWindows)
 
         click(extra.title)
-        let window = try XCTUnwrap(registry.liveWindow(id: extra.window.id))
+        let window = try XCTUnwrap(registry.liveWindow(id: extra.window(scenePath: "0").id))
         defer { DestroyWindow(window) }
         XCTAssertTrue(IsWindowVisible(window))
 

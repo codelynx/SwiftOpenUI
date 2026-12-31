@@ -18,13 +18,14 @@ final class Win32StatusItem {
     private let onContextMenu: (HWND) -> Void
 
     static func install(
+        id: String,
         title: String,
         imagePath: String,
         hInstance: HINSTANCE,
         onClick: @escaping (HWND) -> Void,
         onContextMenu: @escaping (HWND) -> Void
     ) {
-        guard items[title] == nil else { return }
+        guard items[id] == nil else { return }
         let className: [WCHAR] = Array("SwiftOpenUIStatusItem".utf16) + [0]
         var windowClass = WNDCLASSEXW()
         windowClass.cbSize = UINT(MemoryLayout<WNDCLASSEXW>.size)
@@ -47,7 +48,7 @@ final class Win32StatusItem {
         if items.isEmpty {
             atexit { Win32StatusItem.removeAll() }
         }
-        items[title] = item
+        items[id] = item
         Win32WindowRegistry.shared.hasStatusItem = true
     }
 
@@ -152,12 +153,12 @@ private func win32ShowStatusMenu(_ entries: [WinMenuEntry], owner: HWND) {
 
 extension MenuBarExtra: Win32WindowRenderable {
     func win32Render(hInstance: HINSTANCE) {
+        let scene = window(scenePath: win32ScenePath)
         if isWindowStyle {
-            let scene = window
             scene.win32Render(hInstance: hInstance)
             let toggle = { (_: HWND) in win32ToggleStatusWindow(id: scene.id, hInstance: hInstance) }
             Win32StatusItem.install(
-                title: title, imagePath: imagePath, hInstance: hInstance,
+                id: scene.id, title: title, imagePath: imagePath, hInstance: hInstance,
                 onClick: toggle, onContextMenu: { _ in }
             )
             return
@@ -170,7 +171,7 @@ extension MenuBarExtra: Win32WindowRenderable {
             win32ShowStatusMenu(winMenuEntries(from: content), owner: owner)
         }
         Win32StatusItem.install(
-            title: title, imagePath: imagePath, hInstance: hInstance,
+            id: scene.id, title: title, imagePath: imagePath, hInstance: hInstance,
             onClick: showMenu, onContextMenu: showMenu
         )
     }

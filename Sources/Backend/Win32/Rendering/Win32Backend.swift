@@ -1083,9 +1083,16 @@ private let windowSceneWndProc: WNDPROC = { (hwnd, uMsg, wParam, lParam) in
 
 // MARK: - TupleScene support
 
+/// Where the scene being rendered sits in the app's scene tree.
+private(set) var win32ScenePath = "0"
+
 extension TupleScene: Win32WindowRenderable {
     func win32Render(hInstance: HINSTANCE) {
+        let path = win32ScenePath
+        defer { win32ScenePath = path }
+        win32ScenePath = path + ".0"
         win32RenderScene(scene0, hInstance: hInstance)
+        win32ScenePath = path + ".1"
         win32RenderScene(scene1, hInstance: hInstance)
     }
 }

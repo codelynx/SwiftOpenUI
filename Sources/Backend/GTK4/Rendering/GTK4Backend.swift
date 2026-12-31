@@ -858,10 +858,17 @@ extension Window: GTKWindowRenderable {
     }
 }
 
+/// Where the scene being rendered sits in the app's scene tree.
+private(set) var gtkScenePath = "0"
+
 /// GTK4 rendering for TupleScene — renders both child scenes.
 extension TupleScene: GTKWindowRenderable {
     func gtkRender(app: OpaquePointer) {
+        let path = gtkScenePath
+        defer { gtkScenePath = path }
+        gtkScenePath = path + ".0"
         gtkRenderScene(scene0, app: app)
+        gtkScenePath = path + ".1"
         gtkRenderScene(scene1, app: app)
     }
 }

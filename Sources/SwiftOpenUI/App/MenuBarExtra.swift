@@ -77,9 +77,11 @@ public struct MenuBarExtra<Content: View>: Scene {
             ?? image
     }
 
-    public var window: Window<Content> {
+    /// The window that shows `content`. `scenePath` is the extra's place in the
+    /// app's scene tree, which tells apart extras that share a title.
+    public func window(scenePath: String) -> Window<Content> {
         Window(
-            title: title, id: "MenuBarExtra.\(title)", content: content,
+            title: title, id: "MenuBarExtra.\(scenePath)", content: content,
             defaultWindowWidth: defaultWindowWidth, defaultWindowHeight: defaultWindowHeight,
             minWindowWidth: nil, minWindowHeight: nil,
             launchBehavior: .suppressed
