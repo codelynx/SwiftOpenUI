@@ -159,6 +159,22 @@ class GTKNavigationContext {
         memory.setPopSnapshot(gtkFreezeWidget(top.widget))
     }
 
+    /// The environment of each page this stack shows, its root included, from
+    /// the one around the stack, the link or the `.navigationDestination`.
+    func pageEnvironment(_ surrounding: EnvironmentValues) -> EnvironmentValues {
+        var result = surrounding
+        result[NavigateKey.self] = NavigateAction(
+            push: { [weak self] value in self?.pushValue(value) },
+            pop: { [weak self] in self?.pop() },
+            popToRoot: { [weak self] in self?.popToRoot() }
+        )
+        // Not scrolled by the List or ScrollView the link is in (#558), nor
+        // kept on one line because the link is in a toolbar.
+        (result.gtkScrollAxes, result.gtkListIsScrollViewsContent) = ([], false)
+        result.gtkTextStaysOnOneLine = false
+        return result
+    }
+
     init(stack: OpaquePointer, headerBar: OpaquePointer, backButton: UnsafeMutablePointer<GtkWidget>) {
         self.stack = stack
         self.headerBar = headerBar
@@ -647,13 +663,8 @@ extension NavigationStack: GTKRendersChildrenUntracked, GTKRenderable {
 
         // Set context for render pass
         setCurrentNavigationContext(context)
-        var env = getCurrentEnvironment()
-        env[NavigateKey.self] = NavigateAction(
-            push: { [weak context] value in context?.pushValue(value) },
-            pop: { [weak context] in context?.pop() },
-            popToRoot: { [weak context] in context?.popToRoot() }
-        )
         let prevEnv = getCurrentEnvironment()
+        let env = context.pageEnvironment(prevEnv)
         setCurrentEnvironment(env)
         // Reads what the title's own body reads: the header shows it.
         let title = gtkTrackOwnReads { gtkExtractTitle(from: content) }
@@ -804,13 +815,7 @@ extension NavigationLink: GTKRendersChildrenUntracked, GTKRenderable {
             let prevContext = getCurrentNavigationContext()
             let prevEnv = getCurrentEnvironment()
             setCurrentNavigationContext(stack)
-            var env = capturedEnv
-            env[NavigateKey.self] = NavigateAction(
-                push: { [weak stack] value in stack?.pushValue(value) },
-                pop: { [weak stack] in stack?.pop() },
-                popToRoot: { [weak stack] in stack?.popToRoot() }
-            )
-            setCurrentEnvironment(env)
+            setCurrentEnvironment(stack.pageEnvironment(capturedEnv))
             defer {
                 setCurrentEnvironment(prevEnv)
                 setCurrentNavigationContext(prevContext)
@@ -862,13 +867,7 @@ extension NavigationDestinationModifier: GTKRendersChildrenUntracked, GTKRendera
             context.destinationRegistry.register(for: dataType) { [weak context] value in
                 setCurrentNavigationContext(context)
                 let prevEnv = getCurrentEnvironment()
-                var env = capturedEnv
-                env[NavigateKey.self] = NavigateAction(
-                    push: { [weak context] value in context?.pushValue(value) },
-                    pop: { [weak context] in context?.pop() },
-                    popToRoot: { [weak context] in context?.popToRoot() }
-                )
-                setCurrentEnvironment(env)
+                setCurrentEnvironment(context?.pageEnvironment(capturedEnv) ?? capturedEnv)
                 let (destView, title) = gtkTrackOwnReads {
                     let view = destinationBuilder(value)
                     return (view, gtkExtractTitle(from: view))

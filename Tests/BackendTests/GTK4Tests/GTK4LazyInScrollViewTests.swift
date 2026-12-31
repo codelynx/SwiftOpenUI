@@ -196,7 +196,135 @@ final class GTK4LazyInScrollViewTests: XCTestCase {
         }
     }
 
+    // MARK: - Pages of a NavigationStack, and rows
+
+    /// A page isn't scrolled by the List or ScrollView its link is in.
+    func testInAPagePushedFromScrolledContent() {
+        let link = NavigationLink("open") { rows(500) }
+        let below = NavigationLink("open") { VStack { Text("header"); rows(500) } }
+        let value = NavigationLink("open", value: 1)
+        let forms: [(String, AnyView, String)] = [
+            ("link in a list", AnyView(NavigationStack { List { link } }), "row 0"),
+            ("link in a long list", AnyView(NavigationStack {
+                List { ForEach(0..<1000, id: \.self) { _ in link } }
+            }), "row 0"),
+            ("link in a scroll view", AnyView(NavigationStack { ScrollView { link } }), "row 0"),
+            ("link in a lazy stack", AnyView(NavigationStack { ScrollView { LazyVStack { link } } }), "row 0"),
+            ("page with a header", AnyView(NavigationStack { List { below } }), "header"),
+            ("destination in a list", AnyView(NavigationStack {
+                List { value.navigationDestination(for: Int.self) { _ in rows(500) } }
+            }), "row 0"),
+            ("destination in a scroll view", AnyView(NavigationStack {
+                ScrollView { value.navigationDestination(for: Int.self) { _ in VStack { Text("header"); rows(500) } } }
+            }), "header"),
+            ("stack in a scroll view", AnyView(ScrollView {
+                NavigationStack { link }.frame(height: 390)
+            }), "row 0"),
+        ]
+        for (name, view, first) in forms {
+            built = []
+            let window = show(view)
+            click("open", in: window)
+            settleWindows(atLeast: 0.4)
+            assertFilled(window, first: first, name)
+            XCTAssertLessThan(built.count, 400, "\(name): lazy")
+            tearDown()
+        }
+    }
+
+    /// The root page has its own scrolling too.
+    func testInTheRootPageOfAStackInAScrollView() {
+        let window = show(ScrollView { NavigationStack { rows(500) }.frame(height: 390) })
+        assertFilled(window, first: "row 0", "root")
+        XCTAssertLessThan(built.count, 400)
+    }
+
+    /// What only the place of the stack or link asks for ends at the page.
+    func testAPageStartsAnew() {
+        var seen: EnvironmentValues?
+        _ = gtkScrolled(along: [.vertical, .horizontal], listIsContent: true) {
+            gtkWithTextOnOneLine {
+                gtkRenderView(NavigationStack { SeesEnvironment { seen = $0 } })
+            }
+        }
+        XCTAssertEqual(seen?.gtkScrollAxes, [])
+        XCTAssertEqual(seen?.gtkListIsScrollViewsContent, false)
+        XCTAssertEqual(seen?.gtkTextStaysOnOneLine, false)
+    }
+
+    /// A rebuild of the host pushes the pages again.
+    func testInAPagePushedAgainOnARebuild() {
+        for path in [false, true] {
+            let model = Model()
+            let window = show(Pushed(model: model, byPath: path))
+            click("open", in: window)
+            settleWindows(atLeast: 0.4)
+            assertFilled(window, first: "count 0", "path \(path)")
+            model.count += 1
+            settleWindows(atLeast: 0.4)
+            assertFilled(window, first: "count 1", "path \(path), again")
+            tearDown()
+        }
+    }
+
+    /// A box that finds no ScrollView shows its list.
+    func testShowsTheListWithoutAScrolledWindow() {
+        let shown = visible(in: show(gtkScrolled(along: .vertical) { gtkRenderView(rows(5)) }))
+        XCTAssertEqual(shown.map(\.text), (0..<5).map { "row \($0)" })
+    }
+
+    /// In a List that builds all its rows, one that doesn't, and a lazy stack.
+    func testInARow() {
+        let forms: [(String, (Int) -> AnyView)] = [
+            ("list", { count in AnyView(List { rows(8); ForEach(0..<count, id: \.self) { Text("after \($0)") } }) }),
+            ("lazy stack", { count in
+                AnyView(LazyVStack { rows(8); ForEach(0..<count, id: \.self) { Text("after \($0)") } })
+            }),
+        ]
+        for (name, view) in forms {
+            for count in [20, 1000] {
+                let window = show(view(count))
+                XCTAssertEqual(visible(in: window).prefix(9).map(\.text), (0..<8).map { "row \($0)" } + ["after 0"],
+                               "\(name), \(count)")
+                scroll(window, to: 100)
+                assertEvenlySpaced(visible(in: window).filter { $0.text.hasPrefix("row") }, "\(name), \(count)")
+                scroll(window, to: 0)
+                XCTAssertEqual(visible(in: window).first?.text, "row 0", "\(name), \(count)")
+                tearDown()
+            }
+        }
+    }
+
     // MARK: - Helpers
+
+    private func assertFilled(_ window: UnsafeMutablePointer<GtkWindow>, first: String, _ name: String,
+                              line: UInt = #line) {
+        let shown = visible(in: window)
+        XCTAssertEqual(shown.first?.text, first, name, line: line)
+        let height = Double(gtk_widget_get_height(gtk_window_get_child(window)))
+        XCTAssertGreaterThan((shown.last?.y ?? 0) + (shown.last?.height ?? 0), height - 45, "\(name): fills \(height)",
+                             line: line)
+    }
+
+    private func click(_ title: String, in window: UnsafeMutablePointer<GtkWindow>) {
+        func find(_ widget: UnsafeMutablePointer<GtkWidget>) -> UnsafeMutablePointer<GtkWidget>? {
+            if String(cString: g_type_name(gtk_swift_get_widget_type(widget))) == "GtkButton",
+               let label = gtk_button_get_label(UnsafeMutableRawPointer(widget).assumingMemoryBound(to: GtkButton.self)),
+               String(cString: label) == title { return widget }
+            var child = gtk_widget_get_first_child(widget)
+            while let current = child {
+                if let found = find(current) { return found }
+                child = gtk_widget_get_next_sibling(current)
+            }
+            return nil
+        }
+        guard let button = find(gtk_window_get_child(window)!) else { return XCTFail("no button \(title)") }
+        var value = GValue()
+        g_value_init(&value, gtk_button_get_type())
+        g_value_set_object(&value, gpointer(button))
+        g_signal_emitv(&value, g_signal_lookup("clicked", gtk_button_get_type()), 0, nil)
+        g_value_unset(&value)
+    }
 
     /// Scroll the window's outermost ScrollView.
     private func scroll(_ window: UnsafeMutablePointer<GtkWindow>, to offset: Double) {
@@ -225,9 +353,16 @@ final class GTK4LazyInScrollViewTests: XCTestCase {
 
     @discardableResult
     private func show(_ view: some View, width: Int = 300, height: Int = 400) -> UnsafeMutablePointer<GtkWindow> {
+        show(gtkRenderView(view), width: width, height: height)
+    }
+
+    @discardableResult
+    private func show(_ content: OpaquePointer, width: Int = 300, height: Int = 400) -> UnsafeMutablePointer<GtkWindow> {
         let window = UnsafeMutableRawPointer(gtk_window_new()!).assumingMemoryBound(to: GtkWindow.self)
         windows.append(window)
-        gtk_window_set_child(window, gtkRootContentContainer(widgetFromOpaque(gtkRenderView(view))))
+        // As an app's window has it, before it is on screen.
+        if let bar = findTitlebar(in: widgetFromOpaque(content)) { gtk_window_set_titlebar(window, bar) }
+        gtk_window_set_child(window, gtkRootContentContainer(widgetFromOpaque(content)))
         gtk_window_set_default_size(window, gint(width), gint(height))
         gtk_window_present(window)
         settleWindows(atLeast: 0.1)
@@ -335,5 +470,36 @@ private struct Rebuilt: View {
                 ScrollView { LazyVStack { ForEach(0..<5000, id: \.self) { Row(index: $0) } } }
             }
         }
+    }
+}
+
+/// A List with a link to a page with a lazy stack, in a stack with or without a path.
+private struct Pushed: View {
+    @ObservedObject var model: Model
+    let byPath: Bool
+    @State private var path = NavigationPath()
+
+    var body: some View {
+        let count = model.count
+        if byPath {
+            NavigationStack(path: $path) {
+                List {
+                    NavigationLink("open", value: 1)
+                        .navigationDestination(for: Int.self) { _ in VStack { Text("count \(count)"); rows(500) } }
+                }
+            }
+        } else {
+            NavigationStack {
+                List { NavigationLink("open") { VStack { Text("count \(model.count)"); rows(500) } } }
+            }
+        }
+    }
+}
+
+private struct SeesEnvironment: View {
+    let see: (EnvironmentValues) -> Void
+    var body: some View {
+        let _ = see(getCurrentEnvironment())
+        Text("page")
     }
 }

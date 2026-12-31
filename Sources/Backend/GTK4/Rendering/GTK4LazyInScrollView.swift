@@ -112,6 +112,8 @@ final class GTKLazySlice {
     private var viewport: Widget?
     private var outer: UnsafeMutablePointer<GtkAdjustment>?
     private var outerHandler: gulong = 0
+    /// On screen, with no ScrollView around: it shows the whole list.
+    private var isAlone = false
     /// The box is setting the list's offset: it isn't the list's own wish.
     private var placing = false
     /// How far the list has moved itself since it was placed: the ScrollView
@@ -194,6 +196,11 @@ final class GTKLazySlice {
     /// Follow the ScrollView around the box that scrolls along its axis.
     private func attach() {
         guard outer == nil else { return }
+        isAlone = false
+        defer {
+            isAlone = outer == nil
+            if isAlone { gtk_widget_queue_allocate(box) }
+        }
         var parent = gtk_widget_get_parent(box)
         while let widget = parent {
             parent = gtk_widget_get_parent(widget)
@@ -218,6 +225,7 @@ final class GTKLazySlice {
     }
 
     private func detach() {
+        isAlone = false
         guard let outer else { return }
         g_signal_handler_disconnect(gpointer(outer), outerHandler)
         g_object_unref(gpointer(outer))
@@ -278,7 +286,8 @@ final class GTKLazySlice {
 
     private func allocate(_ width: Int, _ height: Int) {
         let length = horizontal ? width : height
-        var shown = (start: 0, size: min(length, 1))
+        // Before it is on screen, a pixel: the list builds next to nothing.
+        var shown = (start: 0, size: isAlone ? length : min(length, 1))
         last = nil
         if let viewport, let outer, let position = position(in: viewport) {
             let page = Int(horizontal ? gtk_widget_get_width(viewport) : gtk_widget_get_height(viewport))

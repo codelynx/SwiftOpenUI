@@ -6139,9 +6139,11 @@ final class GTKDeferredRenderContext {
     /// when the container isn't rendered in a pass.
     private let rows: GTKLazyRows?
 
-    /// `rowPaths` is every row's path below the container, by row index.
-    init(rowPaths: [ViewPath]) {
+    /// `rowPaths` is every row's path below the container, by row index. The
+    /// container's rows scroll along `axis`.
+    init(rowPaths: [ViewPath], scrolledAlong axis: Axis) {
         var environment = getCurrentEnvironment()
+        environment.gtkScrollAxes.formUnion(axis)
         // That is the container, not a lazy list in one of its rows (#558).
         environment.gtkListIsScrollViewsContent = false
         self.environment = environment
@@ -6260,7 +6262,8 @@ private class LazyListContext {
     let scrollIDs: [AnyHashable?]
 
     init(items: GTKLazyItems, layout: GTKLazyStackLayout) {
-        let renderContext = GTKDeferredRenderContext(rowPaths: items.paths)
+        let renderContext = GTKDeferredRenderContext(
+            rowPaths: items.paths, scrolledAlong: layout.horizontal ? .horizontal : .vertical)
         self.itemCount = items.paths.count
         self.scrollIDs = items.scrollIDs
         self.layout = layout
@@ -6274,7 +6277,7 @@ private class LazyListContext {
 
     init(rows: [GTKListRow]) {
         let paths = rows.map(\.path)
-        let renderContext = GTKDeferredRenderContext(rowPaths: paths)
+        let renderContext = GTKDeferredRenderContext(rowPaths: paths, scrolledAlong: .vertical)
         self.itemCount = rows.count
         self.scrollIDs = []
         self.layout = .none
@@ -6521,7 +6524,7 @@ private final class LazyTreeContext {
         // A node is identified by its ids from the root, so its row state
         // follows the node (#192).
         func rowPath(_ ids: [AnyHashable]) -> ViewPath { ViewPath(ids.map { .element($0) }) }
-        let renderContext = GTKDeferredRenderContext(rowPaths: idPaths.values.map(rowPath))
+        let renderContext = GTKDeferredRenderContext(rowPaths: idPaths.values.map(rowPath), scrolledAlong: .vertical)
         self.renderRow = { key in
             guard let element = nodesByKey[key], let ids = idPaths[key], let index = Int(key) else {
                 return widgetFromOpaque(
@@ -6827,7 +6830,8 @@ private class LazyGridContext {
     let layout: GTKLazyGridLayout
 
     init(items: GTKLazyItems, layout: GTKLazyGridLayout) {
-        let renderContext = GTKDeferredRenderContext(rowPaths: items.paths)
+        let renderContext = GTKDeferredRenderContext(
+            rowPaths: items.paths, scrolledAlong: layout.horizontal ? .horizontal : .vertical)
         self.itemCount = items.paths.count
         self.layout = layout
         self.renderItem = { index in
