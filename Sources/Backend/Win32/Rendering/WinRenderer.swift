@@ -2054,8 +2054,11 @@ func createCustomLabelButton<Label: View>(label: Label, action: @escaping () -> 
     // Render the label view inside the container. A borderless button's
     // label with no color set outside it is dimmed: its texts here (in
     // WM_CTLCOLORSTATIC), its bare shapes through the environment.
+    // Not again in a label that is dimmed already (a button in a
+    // borderless button's label).
     let borderless = style == .borderless
-    let dimmed = borderless && !getCurrentEnvironment().win32HasForegroundColor
+    let env = getCurrentEnvironment()
+    let dimmed = borderless && !env.win32HasForegroundColor && !env.win32LabelDimmed
     let childContext = RenderContext(parent: container, hInstance: context.hInstance)
     let childHwnd: HWND?
     if dimmed {
@@ -7811,15 +7814,18 @@ extension DisabledView: WinDescribable {
 }
 
 /// Recursively disable a window and all its children via EnableWindow.
-private func win32DisableTree(_ hwnd: HWND) {
-    EnableWindow(hwnd, false)
+private func win32DisableTree(_ hwnd: HWND, inBorderlessLabel: Bool = false) {
     // A borderless button's label keeps its own colors, as in SwiftUI: a
-    // disabled Static would be drawn gray. The button itself takes no
-    // input, and dims a label with no color (Win32BorderlessButton.swift).
-    if win32IsBorderlessLabelButton(hwnd) { return }
+    // disabled Static would be drawn gray, so its Statics stay enabled. The
+    // button dims a label with no color (Win32BorderlessButton.swift), and
+    // any control in the label is still disabled.
+    if !(inBorderlessLabel && className(of: hwnd) == "Static") {
+        EnableWindow(hwnd, false)
+    }
+    let inLabel = inBorderlessLabel || win32IsBorderlessLabelButton(hwnd)
     var child = GetWindow(hwnd, UINT(GW_CHILD))
     while let c = child {
-        win32DisableTree(c)
+        win32DisableTree(c, inBorderlessLabel: inLabel)
         child = GetWindow(c, UINT(GW_HWNDNEXT))
     }
 }

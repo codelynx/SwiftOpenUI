@@ -190,6 +190,26 @@ final class Win32BorderlessButtonTests: XCTestCase {
         XCTAssertFalse(IsWindowEnabled(try XCTUnwrap(labelButtons(in: root).dropFirst().first)), "the button isn't disabled")
     }
 
+    /// Disabled, a control in the label is disabled too; only its texts
+    /// stay enabled, so they keep their colors. A borderless button in a
+    /// borderless label isn't dimmed twice.
+    func testADisabledLabelsControlsAndANestedButton() throws {
+        let root = try show(VStack {
+            Button {} label: { HStack { Text("Label"); Toggle("Inner", isOn: .constant(true)) } }
+                .buttonStyle(.borderless).disabled(true)
+            Button {} label: { HStack { Button {} label: { HStack { Text("Nested") } } } }
+                .buttonStyle(.borderless)
+        })
+        XCTAssertTrue(IsWindowEnabled(try label("Label", in: root)))
+        let controls = all(root).filter { className(of: $0) == "Button" }
+        XCTAssertFalse(controls.isEmpty, "no native toggle")
+        for control in controls {
+            XCTAssertFalse(IsWindowEnabled(control), "a control in a disabled label stays enabled")
+        }
+        let nested = colors(of: try label("Nested", in: root)).text
+        XCTAssertTrue((100...160).contains(red(nested)), "dimmed twice or not at all: \(red(nested))")
+    }
+
     // MARK: 2. A color replaces the dimmed one
 
     /// On the label or outside the button, a color is kept at full strength,
