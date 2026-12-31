@@ -49,6 +49,34 @@ final class GTK4NestedListStackTests: XCTestCase {
         }
     }
 
+    /// A modified or styled view in an `if`: `as?` sees the modifier through
+    /// the `if`'s Optional, which made rendering it recurse without end.
+    func testModifiedViewInAnIf() throws {
+        try assertLaidOutAs(["0", "2"], "a style") {
+            ForEach(0..<3) { i in if i != 1 { Text("\(i)").foregroundColor(.red) } }
+        }
+        try assertLaidOutAs(["0", "2"], "a modifier") {
+            ForEach(0..<3) { i in if i != 1 { Text("\(i)").opacity(0.5) } }
+        }
+        try assertLaidOutAs(["a", "b"], "a modified list") {
+            ForEach(0..<2) { i in if i == 1 { Group { Text("a"); Text("b") }.foregroundColor(.red).opacity(0.5) } }
+        }
+        let window = try show(Grid {
+            ForEach(0..<3) { i in if i != 1 { GridRow { Text("a\(i)"); Text("b\(i)") }.padding(2) } }
+        })
+        defer { gtk_window_destroy(windowPointer(window)) }
+        let found = labels(in: window)
+        XCTAssertEqual(found.keys.sorted(), ["a0", "a2", "b0", "b2"])
+        XCTAssertEqual(try XCTUnwrap(found["a0"]).y, try XCTUnwrap(found["b0"]).y, accuracy: 1)
+    }
+
+    /// The same on its own, not in a container.
+    func testModifiedViewInAnIfOnItsOwn() throws {
+        let window = try show(ForEach(0..<3) { i in if i != 1 { Text("\(i)").padding(2) } })
+        defer { gtk_window_destroy(windowPointer(window)) }
+        XCTAssertEqual(labels(in: window).keys.sorted(), ["0", "2"])
+    }
+
     /// Each view gets the style and the modifier of the lists around it.
     func testStyleReachesEachView() {
         let color = gtkDescribeView(Text("a").foregroundColor(.red))
