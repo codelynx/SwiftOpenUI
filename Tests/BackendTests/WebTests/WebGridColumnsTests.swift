@@ -171,4 +171,42 @@ final class WebGridColumnsTests: XCTestCase {
         XCTAssertEqual(rows.count, 1)
         XCTAssertEqual(webGridRowCells(rows[0].view)?.count, 2)
     }
+
+    // MARK: - Lists inside lists
+
+    private func layout<V: View>(_ grid: Grid<V>) -> [Int?] {
+        webGridRows(of: grid.content).map { webGridRowCells($0.view)?.count }
+    }
+
+    /// A `ForEach` with two rows per element, or a row in an `if`, still
+    /// makes a row of cells for each GridRow.
+    func testNestedListsAreSplitIntoRows() {
+        XCTAssertEqual(layout(Grid {
+            ForEach([1, 2], id: \.self) { _ in GridRow { Text("a"); Text("b") }; Divider() }
+        }), [2, nil, 2, nil])
+        XCTAssertEqual(layout(Grid {
+            ForEach([1, 2, 3], id: \.self) { i in if i != 2 { GridRow { Text("a"); Text("b") } } }
+        }), [2, 2])
+        XCTAssertEqual(layout(Grid {
+            ForEach([1, 2], id: \.self) { i in if i == 1 { GridRow { Text("a"); Text("b") } } else { Text("c") } }
+        }), [2, nil])
+        let nested = Grid {
+            ForEach([1, 2], id: \.self) { _ in ForEach([3, 4], id: \.self) { _ in GridRow { Text("a"); Text("b") } } }
+        }
+        XCTAssertEqual(layout(nested), [2, 2, 2, 2])
+        XCTAssertTrue(nested.webStyle.contains("repeat(2, auto)"))
+        XCTAssertEqual(Set(webGridRows(of: nested.content).map(\.path)).count, 4)
+    }
+
+    func testNestedListsAreSplitIntoCells() {
+        XCTAssertEqual(layout(Grid {
+            GridRow { Text("a"); ForEach([1, 2], id: \.self) { i in Text("b"); if i == 1 { Text("c") } } }
+        }), [4])
+        let grid = Grid(columns: 2) {
+            ForEach([1, 2], id: \.self) { i in Text("a"); if i == 1 { Text("b") } }
+        }
+        let wrapped = webGridCells(of: grid.content)
+        XCTAssertEqual(wrapped.count, 3)
+        XCTAssertEqual(Set(wrapped.map(\.path)).count, 3)
+    }
 }
