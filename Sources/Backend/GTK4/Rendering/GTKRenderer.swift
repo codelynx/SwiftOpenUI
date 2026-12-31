@@ -2320,7 +2320,7 @@ extension MultilineTextAlignmentView: GTKRendersChildrenUntracked, GTKRenderable
 
 extension FullScreenCoverView: GTKRendersChildrenUntracked, GTKRenderable {
     public func gtkCreateWidget() -> OpaquePointer {
-        let widget = widgetFromOpaque(gtkRenderView(content))
+        let widget = widgetFromOpaque(withViewPathComponent(.child(0)) { gtkRenderView(content) })
 
         // Use the host container as a stable anchor that survives rebuilds,
         // same pattern as SheetView. Falls back to the rendered widget if
@@ -2339,6 +2339,7 @@ extension FullScreenCoverView: GTKRendersChildrenUntracked, GTKRenderable {
         if gtkTrackOwnReads({ isPresented.wrappedValue }) {
             // Prevent duplicate fullscreen window
             guard g_object_get_data(gobject, "swift-fullscreen-window") == nil else {
+                gtkPinKeptChild(1)
                 return opaqueFromWidget(widget)
             }
 
@@ -2361,7 +2362,7 @@ extension FullScreenCoverView: GTKRendersChildrenUntracked, GTKRenderable {
             }
             let prevEnv = getCurrentEnvironment()
             setCurrentEnvironment(env)
-            let coverWidget = widgetFromOpaque(gtkRenderView(coverContent))
+            let coverWidget = widgetFromOpaque(withViewPathComponent(.child(1)) { gtkRenderView(coverContent) })
             setCurrentEnvironment(prevEnv)
 
             gtk_swift_window_set_child(window, coverWidget)
@@ -2665,9 +2666,18 @@ extension ScrollViewReader: GTKRendersChildrenUntracked, GTKRenderable {
 
 // MARK: - Popover GTK extension
 
+/// Keep the identities of the view at `.child(index)` here, though this pass
+/// doesn't render it: an open popover's or cover's content, which stays while
+/// its presenter rebuilds. Its views haven't disappeared.
+private func gtkPinKeptChild(_ index: Int) {
+    withViewPathComponent(.child(index)) {
+        gtkCurrentPassLifecycle()?.recorder.pinSubtree(currentViewPath)
+    }
+}
+
 extension PopoverView: GTKRendersChildrenUntracked, GTKRenderable {
     public func gtkCreateWidget() -> OpaquePointer {
-        let anchor = widgetFromOpaque(gtkRenderView(content))
+        let anchor = widgetFromOpaque(withViewPathComponent(.child(0)) { gtkRenderView(content) })
         // The open popover is kept by this view's identity, not on the
         // anchor: every rebuild recreates the anchor, and the popover goes
         // with it (#230).
@@ -2676,6 +2686,7 @@ extension PopoverView: GTKRendersChildrenUntracked, GTKRenderable {
 
         if gtkTrackOwnReads({ isPresented.wrappedValue }) {
             if let raw = g_object_get_data(gobject, "swift-popover-widget") {
+                gtkPinKeptChild(1)
                 // Already open: move it to this view's widget.
                 let popover = raw.assumingMemoryBound(to: GtkWidget.self)
                 if gtk_widget_get_parent(popover) != anchor {
@@ -2685,7 +2696,7 @@ extension PopoverView: GTKRendersChildrenUntracked, GTKRenderable {
             }
 
             let popover = gtk_popover_new()!
-            let popChild = widgetFromOpaque(gtkRenderView(popoverContent))
+            let popChild = widgetFromOpaque(withViewPathComponent(.child(1)) { gtkRenderView(popoverContent) })
             gtk_swift_popover_set_child(popover, popChild)
             gtkAttachPopover(popover, to: anchor, state: presentation)
 
@@ -5931,7 +5942,7 @@ extension DisclosureGroup: GTKRendersChildrenUntracked, GTKRenderable {
             // Custom label view — create expander without title and set
             // a custom label widget instead.
             expander = gtk_swift_expander_new("")!
-            let labelWidget = widgetFromOpaque(gtkRenderView(labelView))
+            let labelWidget = widgetFromOpaque(withViewPathComponent(.child(0)) { gtkRenderView(labelView) })
             gtk_swift_expander_set_label_widget(expander, labelWidget)
         } else {
             expander = gtk_swift_expander_new(title)!
@@ -5953,7 +5964,7 @@ extension DisclosureGroup: GTKRendersChildrenUntracked, GTKRenderable {
         }
         gtk_swift_expander_set_expanded(expander, expanded ? 1 : 0)
 
-        let childWidget = widgetFromOpaque(gtkRenderView(content))
+        let childWidget = widgetFromOpaque(withViewPathComponent(.child(1)) { gtkRenderView(content) })
         gtk_widget_set_margin_start(childWidget, 16)
         gtk_swift_expander_set_child(expander, childWidget)
 
@@ -7253,33 +7264,57 @@ extension DatePicker: GTKRenderable {
 
 // MARK: - GeometryReader GTK extension
 
-/// Context holding the content builder for deferred rendering.
+/// A GeometryReader's box and its content, which has a host of its own: it
+/// is built once the size is known, and again for each new one.
 private class GeometryReaderContext {
-    let renderContent: (GeometryProxy) -> OpaquePointer
-    let box: UnsafeMutablePointer<GtkWidget>
+    /// Retained by its container, which is in the box.
+    weak var host: GTKViewHost?
     var renderScheduled = false
     var idleRetryCount = 0
-    var lastWidth: Double = 0
-    var lastHeight: Double = 0
+    /// The size the content is built for; nil before the first build.
+    private(set) var size: GeometrySize?
 
-    init<Content: View>(content: @escaping (GeometryProxy) -> Content,
-                        box: UnsafeMutablePointer<GtkWidget>) {
-        self.box = box
-        self.renderContent = { proxy in
-            gtkRenderView(content(proxy))
-        }
+    /// `size`: the one a rebuilt GeometryReader's content had.
+    init(size: GeometrySize?) { self.size = size }
+
+    /// Build the content for a size, unless it's built for it already.
+    func render(width: Double, height: Double) {
+        guard let host, size.map({ $0.width != width || $0.height != height }) ?? true else { return }
+        size = GeometrySize(width: width, height: height)
+        host.lifecycle.geometrySize = size
+        host.rebuildNow()
     }
 }
 
-private func geometryRenderContent(_ context: GeometryReaderContext,
-                                    widget: UnsafeMutablePointer<GtkWidget>,
-                                    width: Double, height: Double) {
-    let proxy = GeometryProxy(size: GeometrySize(width: width, height: height))
-    while let child = gtk_widget_get_first_child(widget) {
-        gtk_box_remove(boxPointer(widget), child)
+/// A context and host for the content of `view`, at the current path. Its views
+/// keep their state and appearance across new sizes and the parent's
+/// rebuilds, and its own reads are the parent's too (`readsOwner`).
+private func gtkMakeGeometryHost<Content: View>(
+    for view: GeometryReader<Content>
+) -> (GeometryReaderContext, GTKViewHost) {
+    let lifecycle = gtkCurrentPassLifecycle()?.adoptChild(view) ?? GTKLifecycle()
+    let foreground = _gtkCurrentForegroundColor
+    let context = GeometryReaderContext(size: lifecycle.geometrySize)
+    let content = {
+        gtkTrackOwnReads { view.content(GeometryProxy(size: context.size ?? GeometrySize(width: 0, height: 0))) }
     }
-    let rendered = context.renderContent(proxy)
-    gtk_box_append(boxPointer(widget), widgetFromOpaque(rendered))
+    let host = GTKViewHost(buildBody: { [weak navigation = getCurrentNavigationContext()] in
+        // What the views around the GeometryReader set, as for a lazy row.
+        let previousForeground = _gtkCurrentForegroundColor
+        let previousNavigation = getCurrentNavigationContext()
+        gtkSetCurrentForegroundColor(foreground)
+        setCurrentNavigationContext(navigation)
+        defer {
+            gtkSetCurrentForegroundColor(previousForeground)
+            setCurrentNavigationContext(previousNavigation)
+        }
+        return gtkRenderView(content())
+    }, lifecycle: lifecycle)
+    host.tracksOwnReads = true
+    host.describeBody = { gtkDescribeView(content()) }
+    host.readsOwner = GTKViewHost.getCurrentRebuilding()
+    context.host = host
+    return (context, host)
 }
 
 private let geometryMapCallback: @convention(c) (
@@ -7290,7 +7325,8 @@ private let geometryMapCallback: @convention(c) (
     let gobject = UnsafeMutableRawPointer(widgetPtr).assumingMemoryBound(to: GObject.self)
     guard let contextPtr = g_object_get_data(gobject, "gtk-swift-geometry-context") else { return }
     let context = Unmanaged<GeometryReaderContext>.fromOpaque(contextPtr).takeUnretainedValue()
-    guard !context.renderScheduled else { return }
+    // Shown again: the tick callback follows the size from here.
+    guard !context.renderScheduled, context.size == nil else { return }
 
     // Walk ancestors to find one with valid dimensions
     var ancestor = gtk_widget_get_parent(widget)
@@ -7298,7 +7334,7 @@ private let geometryMapCallback: @convention(c) (
         let aw = Double(gtk_widget_get_width(a))
         let ah = Double(gtk_widget_get_height(a))
         if aw > 1, ah > 1 {
-            geometryRenderContent(context, widget: widget, width: aw, height: ah)
+            context.render(width: aw, height: ah)
             return
         }
         ancestor = gtk_widget_get_parent(a)
@@ -7337,7 +7373,7 @@ private let geometryMapCallback: @convention(c) (
         }
 
         context.renderScheduled = false
-        geometryRenderContent(context, widget: widget, width: width, height: height)
+        context.render(width: width, height: height)
         g_object_unref(userData)
         return 0
     }, widgetPtr)
@@ -7357,25 +7393,25 @@ private let geometryTickCallback: GtkTickCallback = { widget, _, userData in
 
     let w = Double(gtk_widget_get_width(widget))
     let h = Double(gtk_widget_get_height(widget))
-    if w > 1, h > 1, (w != context.lastWidth || h != context.lastHeight) {
-        context.lastWidth = w
-        context.lastHeight = h
-        geometryRenderContent(context, widget: widget, width: w, height: h)
-    }
+    if w > 1, h > 1 { context.render(width: w, height: h) }
     return 1 // G_SOURCE_CONTINUE
 }
 
-extension GeometryReader: GTKRenderable {
+extension GeometryReader: GTKRendersChildrenUntracked, GTKRenderable {
     public func gtkCreateWidget() -> OpaquePointer {
         let box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0)!
         gtk_widget_set_hexpand(box, 1)
         gtk_widget_set_vexpand(box, 1)
 
-        let context = GeometryReaderContext(content: content, box: box)
+        let (context, host) = gtkMakeGeometryHost(for: self)
+        gtk_box_append(boxPointer(box), host.container)
         let contextPtr = Unmanaged.passRetained(context).toOpaque()
         let gobject = UnsafeMutableRawPointer(box).assumingMemoryBound(to: GObject.self)
         g_object_set_data_full(gobject, "gtk-swift-geometry-context", contextPtr,
             { userData in Unmanaged<GeometryReaderContext>.fromOpaque(userData!).release() })
+
+        // Rebuilt with its parent: the size is known.
+        if context.size != nil { _ = gtkBuildNewHost(host) }
 
         // Initial render on first display
         g_signal_connect_data(
@@ -7614,7 +7650,7 @@ extension Menu: GTKRenderable {
 
         // View-shaped trigger: the rendered `label` becomes the button's
         // child (SwiftUI's `Menu { } label: { <view> }`).
-        let labelWidget = widgetFromOpaque(gtkRenderView(label))
+        let labelWidget = widgetFromOpaque(withViewPathComponent(.child(0)) { gtkRenderView(label) })
         gtk_swift_menu_button_set_child(button, labelWidget)
 
         // .menuStyle(.borderlessButton) → drop the frame/chrome.
@@ -7626,7 +7662,7 @@ extension Menu: GTKRenderable {
         // (Buttons), so their actions + env capture already work via the
         // normal Button render path.
         let popover = gtk_popover_new()!
-        let contentWidget = widgetFromOpaque(gtkRenderView(content))
+        let contentWidget = widgetFromOpaque(withViewPathComponent(.child(1)) { gtkRenderView(content) })
         gtk_swift_popover_set_child(popover, contentWidget)
         gtk_swift_menu_button_set_popover(button, popover)
 
@@ -8421,14 +8457,23 @@ private func gtkRenderStatefulView<V: View>(_ view: V) -> OpaquePointer {
     host.holdsState = gtkViewHoldsState(view)
 
     installState(view, host: host)
+    return gtkBuildNewHost(host)
+}
 
+/// Build a new host's content for the first time and return its container.
+private func gtkBuildNewHost(_ host: GTKViewHost) -> OpaquePointer {
     let previousHost = GTKViewHost.getCurrentRebuilding()
     GTKViewHost.setCurrentRebuilding(host)
     beginDependencyTracking()
     let widget = host.buildBodyWithTracking()
     if let tracking = endDependencyTracking() {
-        host.lastReadSet = tracking.readSet
-        host.lastInputSnapshot = tracking.snapshots
+        host.setReads(tracking.readSet, tracking.snapshots)
+        if host.readsOwner != nil {
+            // Built in its owner's pass, which is still recording its reads.
+            for snapshot in tracking.snapshots {
+                if let storage = snapshot.storage { recordDependencyRead(storage) }
+            }
+        }
     }
     GTKViewHost.setCurrentRebuilding(previousHost)
 

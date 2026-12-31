@@ -29,6 +29,8 @@ final class GTKLifecycle {
     /// rebuilds (RFC #37). Used when this lifecycle belongs to a stateful
     /// child.
     let childState = ChildStateSlot()
+    /// For a GeometryReader's content: the size it was last built for.
+    var geometrySize: GeometrySize?
     /// Lifecycles of the stateful children rendered in this host's passes.
     var children: [ViewIdentity: GTKLifecycle] = [:]
     /// For a lazy row (#198): how many of its widgets are mapped, and
@@ -807,6 +809,10 @@ public class GTKViewHost: AnyViewHost, DependencyTrackingHost {
     /// The next rebuild must rebuild the body: no narrow update, no
     /// unchanged-inputs skip (#193).
     private var fullRebuildRequested = false
+    /// The host whose code this one's content is part of (a GeometryReader's
+    /// content): the state it reads counts as that host's reads too, or a
+    /// change to it would be skipped there as "inputs unchanged".
+    weak var readsOwner: GTKViewHost?
     /// True when this host's view owns `@State`-like storage.
     var holdsState = false
     var capturedEnvironment: EnvironmentValues
@@ -921,6 +927,35 @@ public class GTKViewHost: AnyViewHost, DependencyTrackingHost {
         fullRebuildRequested = true
         lock.unlock()
         scheduleRebuild()
+    }
+
+    /// Rebuild the whole body at once: for a GeometryReader's new size.
+    func rebuildNow() {
+        lock.lock()
+        fullRebuildRequested = true
+        lock.unlock()
+        rebuild()
+    }
+
+    /// Record a pass's state reads as this host's, and its `readsOwner`'s.
+    func setReads(_ readSet: Set<ObjectIdentifier>, _ snapshots: [StorageSnapshot]) {
+        lastReadSet = readSet
+        lastInputSnapshot = snapshots
+        readsOwner?.addReads(readSet, snapshots)
+    }
+
+    /// Count reads made outside this host's pass as its own. Added only to a
+    /// non-empty snapshot: an empty one means "rebuild on every change". A
+    /// storage it has already isn't added again, so new sizes don't grow it.
+    private func addReads(_ readSet: Set<ObjectIdentifier>, _ snapshots: [StorageSnapshot]) {
+        if let snapshot = lastInputSnapshot, !snapshot.isEmpty {
+            let known = Set(snapshot.compactMap { $0.storage.map(ObjectIdentifier.init) })
+            lastInputSnapshot = snapshot + snapshots.filter {
+                $0.storage.map { !known.contains(ObjectIdentifier($0)) } ?? true
+            }
+        }
+        lastReadSet?.formUnion(readSet)
+        readsOwner?.addReads(readSet, snapshots)
     }
 
     /// True between `scheduleRebuild()` and the rebuild running.
@@ -1349,8 +1384,7 @@ public class GTKViewHost: AnyViewHost, DependencyTrackingHost {
         beginDependencyTracking()
         let widget = buildBodyWithTracking()
         if let tracking = endDependencyTracking() {
-            lastReadSet = tracking.readSet
-            lastInputSnapshot = tracking.snapshots
+            setReads(tracking.readSet, tracking.snapshots)
         }
         setCurrentEnvironment(previousEnv)
 
