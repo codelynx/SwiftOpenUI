@@ -14,6 +14,86 @@ import Foundation
 // presentation. The object is now kept by the presenting view's identity in
 // the innermost pass, so the rebuilt view finds its presentation open.
 
+/// What an open sheet, cover or popover shows. It has a host of its own, and
+/// follows its presenting view: each rebuild of that view hands over the new
+/// content, which updates the widgets as any host's rebuild does, keeping
+/// the state of the views in it.
+final class GTKPresentedContent {
+    private(set) var view: any View
+    /// `dismiss()` in the content; nil leaves the presenting view's.
+    var dismiss: DismissAction?
+    enum Place { case sheet, cover, popover }
+    private let place: Place
+    private var environment = EnvironmentValues()
+    private var foreground: Color?
+    private weak var navigation: GTKNavigationContext?
+    /// The host the presenting view is in.
+    private weak var presenter: GTKViewHost?
+    /// Held by its container.
+    private weak var host: GTKViewHost?
+
+    /// In the presenting view's render.
+    init(_ view: any View, in place: Place) {
+        self.view = view
+        self.place = place
+        takeSurroundings()
+    }
+
+    /// The presenting view was rebuilt, with this content.
+    func update(_ view: any View) {
+        self.view = view
+        takeSurroundings()
+        guard let host else { return }
+        host.join(presenter)
+        host.contentReplaced(environment: contentEnvironment)
+    }
+
+    private func takeSurroundings() {
+        environment = getCurrentEnvironment()
+        presenter = GTKViewHost.hostAround
+        if place == .sheet {
+            // Not disabled or colored, nor a page of a navigation stack,
+            // because the presenting view is.
+            environment.isEnabled = true
+        } else {
+            foreground = _gtkCurrentForegroundColor
+            navigation = getCurrentNavigationContext()
+        }
+    }
+
+    private var contentEnvironment: EnvironmentValues {
+        var result = environment
+        if let dismiss { result.dismiss = dismiss }
+        return result
+    }
+
+    /// Build the content, once.
+    func makeWidget() -> UnsafeMutablePointer<GtkWidget> {
+        let previous = getCurrentEnvironment()
+        setCurrentEnvironment(contentEnvironment)
+        defer { setCurrentEnvironment(previous) }
+        let host = GTKViewHost(buildBody: { [self] in
+            let previousForeground = _gtkCurrentForegroundColor
+            let previousNavigation = getCurrentNavigationContext()
+            gtkSetCurrentForegroundColor(foreground)
+            setCurrentNavigationContext(navigation)
+            defer {
+                gtkSetCurrentForegroundColor(previousForeground)
+                setCurrentNavigationContext(previousNavigation)
+            }
+            return gtkRenderAnyView(view)
+        })
+        host.tracksOwnReads = true
+        host.describeBody = { [self] in gtkDescribeAnyView(view) }
+        // The content fills the window or popover, as if it were its child.
+        gtk_widget_set_layout_manager(
+            host.container, place == .popover ? gtk_swift_popover_content_layout_new() : gtk_bin_layout_new())
+        host.join(presenter)
+        self.host = host
+        return widgetFromOpaque(gtkBuildNewHost(host))
+    }
+}
+
 /// Marks the window in which a sheet asks whether to close.
 let gtkDismissalConfirmationKey = "swift-dismissal-confirmation"
 
@@ -21,6 +101,12 @@ let gtkDismissalConfirmationKey = "swift-dismissal-confirmation"
 /// (`dismissalConfirmationDialog`), which has nothing left to confirm.
 /// Closing it, not destroying it, resets its `shouldPresent`.
 func gtkDestroySheetWindow(_ sheet: UnsafeMutablePointer<GtkWindow>) {
+    gtkDismissalQuestions(of: sheet).forEach { gtk_window_close($0) }
+    gtk_window_destroy(sheet)
+}
+
+/// The windows in which `sheet` is asking whether to close.
+func gtkDismissalQuestions(of sheet: UnsafeMutablePointer<GtkWindow>) -> [UnsafeMutablePointer<GtkWindow>] {
     var questions: [UnsafeMutablePointer<GtkWindow>] = []
     let toplevels = gtk_window_get_toplevels()
     for i in 0..<g_list_model_get_n_items(toplevels) {
@@ -32,8 +118,7 @@ func gtkDestroySheetWindow(_ sheet: UnsafeMutablePointer<GtkWindow>) {
         }
         g_object_unref(item)
     }
-    questions.forEach { gtk_window_close($0) }
-    gtk_window_destroy(sheet)
+    return questions
 }
 
 /// The object a presentation keeps its open state on. Closures that clear
@@ -46,9 +131,13 @@ final class GTKPresentationState {
     /// The open popover, held while it has no widget: the one it was on
     /// went, and the rebuilt view's hasn't been rendered yet.
     fileprivate(set) var parkedPopover: UnsafeMutablePointer<GtkWidget>?
-    /// The app's `onDismiss` for the open sheet or cover, for when its
-    /// presenting view goes.
+    /// The app's `onDismiss` for the open sheet or cover, and what sets the
+    /// presenting view's binding when the presentation is closed: the ones
+    /// of its last rebuild.
     var onDismiss: (() -> Void)?
+    var resetBinding: (() -> Void)?
+    /// What the open sheet, cover or popover shows; its widget holds it.
+    weak var content: GTKPresentedContent?
 
     /// Keep `window`, now open, under `key`, until it is dismissed or
     /// destroyed: one destroyed by something else mustn't be used again, as
@@ -103,7 +192,7 @@ final class GTKPresentationState {
     fileprivate func park(_ popover: UnsafeMutablePointer<GtkWidget>) {
         movingPopover = true
         g_object_ref(gpointer(popover))
-        gtk_widget_unparent(popover)
+        if gtk_widget_get_parent(popover) != nil { gtk_widget_unparent(popover) }
         movingPopover = false
         parkedPopover = popover
     }
@@ -188,11 +277,14 @@ private final class GTKPopoverOnAnchor {
     deinit { g_object_unref(gpointer(popover)) }
 
     func anchorDestroyed() {
-        // Moved to another widget since: not this one's to let go.
-        guard gtk_widget_get_parent(popover) == anchor else { return }
+        // Moved to another widget since: not this one's to let go. With no
+        // parent it wasn't: a box lets go of its children, the popover too,
+        // before this runs.
+        let parent = gtk_widget_get_parent(popover)
+        guard parent == anchor || parent == nil, state.parkedPopover != popover else { return }
         if g_object_get_data(state.object, "swift-popover-widget") == UnsafeMutableRawPointer(popover) {
             state.park(popover)
-        } else {
+        } else if parent != nil {
             gtk_widget_unparent(popover)
         }
     }
@@ -269,5 +361,8 @@ private final class GTKPopupOnMap {
         guard g_object_get_data(state.object, "swift-popover-widget") == UnsafeMutableRawPointer(popover),
               let parent = gtk_widget_get_parent(popover), gtk_widget_get_mapped(parent) != 0 else { return }
         gtk_swift_popover_popup(popover)
+        // At the size of its content now, if that changed while it was hidden.
+        gtk_widget_queue_resize(popover)
+        gtk_popover_present(UnsafeMutableRawPointer(popover).assumingMemoryBound(to: GtkPopover.self))
     }
 }

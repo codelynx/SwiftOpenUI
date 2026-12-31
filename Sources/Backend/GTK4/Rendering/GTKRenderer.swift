@@ -2349,9 +2349,11 @@ extension FullScreenCoverView: GTKRendersChildrenUntracked, GTKRenderable {
         let gobject = presentation.object
 
         if gtkTrackOwnReads({ isPresented.wrappedValue }) {
-            // Prevent duplicate fullscreen window
+            presentation.resetBinding = { [isPresented] in isPresented.wrappedValue = false }
+            presentation.onDismiss = onDismiss
+            // Open already: it shows this view's content from now on.
             guard g_object_get_data(gobject, "swift-fullscreen-window") == nil else {
-                gtkPinKeptChild(1)
+                presentation.content?.update(coverContent)
                 return opaqueFromWidget(widget)
             }
 
@@ -2365,18 +2367,10 @@ extension FullScreenCoverView: GTKRendersChildrenUntracked, GTKRenderable {
                 gtk_swift_window_set_transient_for(window, rootAsWidget)
             }
 
-            // Inject dismiss action
-            let binding = isPresented
-            let dismiss = onDismiss
-            presentation.onDismiss = dismiss
-            var env = getCurrentEnvironment()
-            env.dismiss = DismissAction {
-                binding.wrappedValue = false
-            }
-            let prevEnv = getCurrentEnvironment()
-            setCurrentEnvironment(env)
-            let coverWidget = widgetFromOpaque(withViewPathComponent(.child(1)) { gtkRenderView(coverContent) })
-            setCurrentEnvironment(prevEnv)
+            let shown = GTKPresentedContent(coverContent, in: .cover)
+            shown.dismiss = DismissAction { [weak presentation] in presentation?.resetBinding?() }
+            presentation.content = shown
+            let coverWidget = shown.makeWidget()
 
             gtk_swift_window_set_child(window, coverWidget)
             gtk_swift_window_fullscreen(window)
@@ -2386,9 +2380,9 @@ extension FullScreenCoverView: GTKRendersChildrenUntracked, GTKRenderable {
 
             // Handle close-request (Escape, window close button)
             let closeBox = Unmanaged.passRetained(ClosureBox {
-                binding.wrappedValue = false
+                presentation.resetBinding?()
                 g_object_set_data(presentation.object, "swift-fullscreen-window", nil)
-                dismiss?()
+                presentation.onDismiss?()
             }).toOpaque()
             g_signal_connect_data(
                 gpointer(window), "close-request",
@@ -2678,15 +2672,6 @@ extension ScrollViewReader: GTKRendersChildrenUntracked, GTKRenderable {
 
 // MARK: - Popover GTK extension
 
-/// Keep the identities of the view at `.child(index)` here, though this pass
-/// doesn't render it: an open popover's or cover's content, which stays while
-/// its presenter rebuilds. Its views haven't disappeared.
-private func gtkPinKeptChild(_ index: Int) {
-    withViewPathComponent(.child(index)) {
-        gtkCurrentPassLifecycle()?.recorder.pinSubtree(currentViewPath)
-    }
-}
-
 extension PopoverView: GTKRendersChildrenUntracked, GTKRenderable {
     public func gtkCreateWidget() -> OpaquePointer {
         let anchor = widgetFromOpaque(withViewPathComponent(.child(0)) { gtkRenderView(content) })
@@ -2697,9 +2682,11 @@ extension PopoverView: GTKRendersChildrenUntracked, GTKRenderable {
         let gobject = presentation.object
 
         if gtkTrackOwnReads({ isPresented.wrappedValue }) {
+            presentation.resetBinding = { [isPresented] in isPresented.wrappedValue = false }
             if let raw = g_object_get_data(gobject, "swift-popover-widget") {
-                gtkPinKeptChild(1)
-                // Already open: move it to this view's widget.
+                // Already open: move it to this view's widget, and show this
+                // view's content from now on.
+                presentation.content?.update(popoverContent)
                 let popover = raw.assumingMemoryBound(to: GtkWidget.self)
                 if gtk_widget_get_parent(popover) != anchor {
                     gtkMovePopover(popover, to: anchor, state: presentation)
@@ -2708,8 +2695,9 @@ extension PopoverView: GTKRendersChildrenUntracked, GTKRenderable {
             }
 
             let popover = gtk_popover_new()!
-            let popChild = widgetFromOpaque(withViewPathComponent(.child(1)) { gtkRenderView(popoverContent) })
-            gtk_swift_popover_set_child(popover, popChild)
+            let shown = GTKPresentedContent(popoverContent, in: .popover)
+            presentation.content = shown
+            gtk_swift_popover_set_child(popover, shown.makeWidget())
             gtkAttachPopover(popover, to: anchor, state: presentation)
 
             // Store the popover widget so a rebuild with isPresented=false
@@ -2717,7 +2705,6 @@ extension PopoverView: GTKRendersChildrenUntracked, GTKRenderable {
             g_object_set_data(gobject, "swift-popover-widget",
                               UnsafeMutableRawPointer(popover))
 
-            let binding = isPresented
             // Dismiss on close: update binding and clear stored popover. Not
             // while it is moved to a rebuilt view's widget. The popover's
             // handlers hold the state weakly: the state holds the popover
@@ -2727,7 +2714,7 @@ extension PopoverView: GTKRendersChildrenUntracked, GTKRenderable {
             let dismissBox = Unmanaged.passRetained(ClosureBox { [weak presentation] in
                 guard let presentation, !presentation.movingPopover else { return }
                 g_object_set_data(presentation.object, "swift-popover-widget", nil)
-                binding.wrappedValue = false
+                presentation.resetBinding?()
             }).toOpaque()
             g_signal_connect_data(
                 gpointer(popover), "closed",
@@ -3772,25 +3759,18 @@ private func gtkPresentConfirmationDialog(
     gtk_window_present(dialogWin)
 }
 
-private class SheetInfo {
+/// One presentation of a sheet, from the view that asks for it to the end of
+/// its window.
+private final class SheetInfo {
     let anchor: UnsafeMutablePointer<GtkWidget>
     /// Where the sheet's open state is kept (#230).
     let presentation: GTKPresentationState
-    let render: () -> OpaquePointer
-    let onDismiss: () -> Void
-    /// Dismissal config from sheet content, used to present confirmation dialog on intercept.
-    let dismissalConfig: DismissalConfirmationConfiguration?
+    let content: GTKPresentedContent
 
-    init(anchor: UnsafeMutablePointer<GtkWidget>,
-         presentation: GTKPresentationState,
-         render: @escaping () -> OpaquePointer,
-         onDismiss: @escaping () -> Void,
-         dismissalConfig: DismissalConfirmationConfiguration? = nil) {
+    init(anchor: UnsafeMutablePointer<GtkWidget>, presentation: GTKPresentationState, content: GTKPresentedContent) {
         self.anchor = anchor
         self.presentation = presentation
-        self.render = render
-        self.onDismiss = onDismiss
-        self.dismissalConfig = dismissalConfig
+        self.content = content
     }
 
     /// Whether this is still the presentation to make a window for. The
@@ -3801,16 +3781,102 @@ private class SheetInfo {
         g_object_get_data(presentation.object, "swift-sheet-active") == Unmanaged.passUnretained(self).toOpaque()
     }
 
+    /// The sheet's window is closing: reset the binding and tell the app.
+    /// Once: also called for a sheet dismissed already.
+    func dismissed() {
+        guard isCurrent else { return }
+        for key in ["swift-sheet-active", "swift-sheet-window", "swift-sheet-item-id"] {
+            g_object_set_data(presentation.object, key, nil)
+        }
+        presentation.resetBinding?()
+        presentation.onDismiss?()
+    }
+
     /// `dismiss()` in the sheet: closes its window as its close button does,
-    /// resetting the binding and calling the app's `onDismiss`. The app can
-    /// keep the action and call it after the sheet went, or while another
-    /// is open: it then does nothing.
+    /// asking first if the content wants that. The app can keep the action
+    /// and call it after the sheet went, or while another is open: it then
+    /// does nothing.
     func dismiss() {
         guard isCurrent else { return }
         let window = g_object_get_data(presentation.object, "swift-sheet-window")
-        onDismiss()
+        if let window, askBeforeClosing(window.assumingMemoryBound(to: GtkWindow.self)) { return }
+        dismissed()
         if let window { gtk_window_destroy(window.assumingMemoryBound(to: GtkWindow.self)) }
     }
+
+    /// Show the content's `dismissalConfirmationDialog`, as it is now;
+    /// false if it has none.
+    func askBeforeClosing(_ window: UnsafeMutablePointer<GtkWindow>) -> Bool {
+        guard let config = gtkExtractDismissalConfig(from: content.view) else { return false }
+        config.isPresented.wrappedValue = true
+        gtkPresentConfirmationDialog(config: config, transientFor: window, onActualDismiss: { [weak self] in
+            self?.dismissed()
+        })
+        return true
+    }
+}
+
+/// Open a sheet showing `view`. Its window is made in an idle callback, once
+/// the anchor is in one.
+private func gtkPresentSheet(
+    _ view: any View, anchor: UnsafeMutablePointer<GtkWidget>, presentation: GTKPresentationState
+) {
+    g_object_ref(gpointer(anchor))
+    let content = GTKPresentedContent(view, in: .sheet)
+    let sheet = SheetInfo(anchor: anchor, presentation: presentation, content: content)
+    // The window's close handler holds the sheet.
+    content.dismiss = DismissAction { [weak sheet] in sheet?.dismiss() }
+    presentation.content = content
+    let info = Unmanaged.passRetained(sheet).toOpaque()
+    // Open, and by which presentation: see SheetInfo.isCurrent.
+    g_object_set_data(presentation.object, "swift-sheet-active", info)
+
+    g_idle_add({ userData -> gboolean in
+        let info = Unmanaged<SheetInfo>.fromOpaque(userData!).takeRetainedValue()
+        defer { g_object_unref(gpointer(info.anchor)) }
+        guard info.isCurrent else { return 0 }
+        guard let root = gtk_widget_get_root(info.anchor) else {
+            info.dismissed()
+            return 0
+        }
+
+        let dialog = gtk_window_new()!
+        let dialogWin = windowPointer(dialog)
+        gtk_window_set_modal(dialogWin, 1)
+        gtk_window_set_title(dialogWin, "")
+        gtk_window_set_default_size(dialogWin, 400, 300)
+        gtk_window_set_transient_for(
+            dialogWin,
+            UnsafeMutableRawPointer(root).assumingMemoryBound(to: GtkWindow.self)
+        )
+        gtk_window_set_child(dialogWin, info.content.makeWidget())
+        // Dismissed by its own content while that was rendered.
+        guard info.isCurrent else {
+            gtk_window_destroy(dialogWin)
+            return 0
+        }
+        info.presentation.setWindow(dialogWin, key: "swift-sheet-window")
+
+        g_signal_connect_data(
+            gpointer(dialog),
+            "close-request",
+            unsafeBitCast({ (window: gpointer?, userData: gpointer?) -> gboolean in
+                let info = Unmanaged<SheetInfo>.fromOpaque(userData!).takeUnretainedValue()
+                // Asked: the window stays open until there is an answer.
+                if info.askBeforeClosing(window!.assumingMemoryBound(to: GtkWindow.self)) { return 1 }
+                info.dismissed()
+                return 0
+            } as @convention(c) (gpointer?, gpointer?) -> gboolean, to: GCallback.self),
+            Unmanaged.passRetained(info).toOpaque(),
+            { (userData: gpointer?, _: UnsafeMutablePointer<GClosure>?) in
+                Unmanaged<SheetInfo>.fromOpaque(userData!).release()
+            },
+            GConnectFlags(rawValue: 0)
+        )
+
+        gtk_window_present(dialogWin)
+        return 0
+    }, info)
 }
 
 extension SheetModifierView: GTKRendersChildrenUntracked, GTKRenderable {
@@ -3841,125 +3907,14 @@ extension SheetModifierView: GTKRendersChildrenUntracked, GTKRenderable {
             return opaqueFromWidget(widget)
         }
 
-        // Guard against duplicate presentation on rebuild
+        presentation.resetBinding = { [isPresented] in isPresented.wrappedValue = false }
+        presentation.onDismiss = onDismiss
+        // Open already: it shows this view's content from now on.
         guard g_object_get_data(gobject, "swift-sheet-active") == nil else {
+            presentation.content?.update(sheetContent)
             return opaqueFromWidget(widget)
         }
-        g_object_ref(gpointer(anchor))
-
-        let sheetView = sheetContent
-        let binding = isPresented
-        let userOnDismiss = onDismiss
-        presentation.onDismiss = userOnDismiss
-        let dismissalConfig = gtkExtractDismissalConfig(from: sheetView)
-        let info = Unmanaged.passRetained(SheetInfo(
-            anchor: anchor,
-            presentation: presentation,
-            render: { gtkRenderView(sheetView) },
-            onDismiss: {
-                let obj = presentation.object
-                // Idempotent: guard against double-dismiss from both programmatic and signal paths
-                guard g_object_get_data(obj, "swift-sheet-active") != nil else { return }
-                g_object_set_data(obj, "swift-sheet-active", nil)
-                g_object_set_data(obj, "swift-sheet-window", nil)
-                binding.wrappedValue = false
-                userOnDismiss?()
-            },
-            dismissalConfig: dismissalConfig
-        )).toOpaque()
-        // Open, and by which presentation: see SheetInfo.isCurrent.
-        g_object_set_data(gobject, "swift-sheet-active", info)
-
-        g_idle_add({ userData -> gboolean in
-            let info = Unmanaged<SheetInfo>.fromOpaque(userData!).takeRetainedValue()
-            guard info.isCurrent else {
-                g_object_unref(gpointer(info.anchor))
-                return 0
-            }
-            guard let root = gtk_widget_get_root(info.anchor) else {
-                info.onDismiss()
-                g_object_unref(gpointer(info.anchor))
-                return 0
-            }
-
-            let dialog = gtk_window_new()!
-            let dialogWin = windowPointer(dialog)
-            gtk_window_set_modal(dialogWin, 1)
-            gtk_window_set_title(dialogWin, "")
-            gtk_window_set_default_size(dialogWin, 400, 300)
-            gtk_window_set_transient_for(
-                dialogWin,
-                UnsafeMutableRawPointer(root).assumingMemoryBound(to: GtkWindow.self)
-            )
-
-            // Inject dismiss action into environment
-            let previous = getCurrentEnvironment()
-            var env = previous
-            if let config = info.dismissalConfig {
-                // Dismiss action shows confirmation instead of destroying
-                env.dismiss = DismissAction {
-                    guard info.isCurrent else { return }
-                    config.isPresented.wrappedValue = true
-                    gtkPresentConfirmationDialog(config: config, transientFor: dialogWin, onActualDismiss: info.onDismiss)
-                }
-            } else {
-                env.dismiss = DismissAction { info.dismiss() }
-            }
-            setCurrentEnvironment(env)
-            let sheetWidget = widgetFromOpaque(info.render())
-            setCurrentEnvironment(previous)
-            gtk_window_set_child(dialogWin, sheetWidget)
-            // Dismissed by its own content while that was rendered.
-            guard info.isCurrent else {
-                gtk_window_destroy(dialogWin)
-                g_object_unref(gpointer(info.anchor))
-                return 0
-            }
-
-            info.presentation.setWindow(dialogWin, key: "swift-sheet-window")
-
-            if let config = info.dismissalConfig {
-                // User-triggered close: show confirmation dialog on top of the sheet
-                let closeHandler: () -> Void = {
-                    config.isPresented.wrappedValue = true
-                    gtkPresentConfirmationDialog(config: config, transientFor: dialogWin, onActualDismiss: info.onDismiss)
-                }
-                let interceptBox = Unmanaged.passRetained(ClosureBox(closeHandler)).toOpaque()
-                g_signal_connect_data(
-                    gpointer(dialog),
-                    "close-request",
-                    unsafeBitCast({ (_: gpointer?, userData: gpointer?) -> gboolean in
-                        Unmanaged<ClosureBox>.fromOpaque(userData!).takeUnretainedValue().closure()
-                        return 1 // suppress default close
-                    } as @convention(c) (gpointer?, gpointer?) -> gboolean, to: GCallback.self),
-                    interceptBox,
-                    { (userData: gpointer?, _: UnsafeMutablePointer<GClosure>?) in
-                        Unmanaged<ClosureBox>.fromOpaque(userData!).release()
-                    },
-                    GConnectFlags(rawValue: 0)
-                )
-            } else {
-                let dismissBox = Unmanaged.passRetained(ClosureBox(info.onDismiss)).toOpaque()
-                g_signal_connect_data(
-                    gpointer(dialog),
-                    "close-request",
-                    unsafeBitCast({ (_: gpointer?, userData: gpointer?) -> gboolean in
-                        Unmanaged<ClosureBox>.fromOpaque(userData!).takeUnretainedValue().closure()
-                        return 0
-                    } as @convention(c) (gpointer?, gpointer?) -> gboolean, to: GCallback.self),
-                    dismissBox,
-                    { (userData: gpointer?, _: UnsafeMutablePointer<GClosure>?) in
-                        Unmanaged<ClosureBox>.fromOpaque(userData!).release()
-                    },
-                    GConnectFlags(rawValue: 0)
-                )
-            }
-
-            gtk_window_present(dialogWin)
-            g_object_unref(gpointer(info.anchor))
-            return 0
-        }, info)
-
+        gtkPresentSheet(sheetContent, anchor: anchor, presentation: presentation)
         return opaqueFromWidget(widget)
     }
 }
@@ -3993,12 +3948,16 @@ extension ItemSheetModifierView: GTKRendersChildrenUntracked, GTKRenderable {
             return opaqueFromWidget(widget)
         }
 
+        let itemContent = gtkTrackOwnReads { sheetContent(currentItem) }
         // Check if the item identity changed while a sheet is already active
         let currentIdHash = gtkTrackOwnReads { currentItem.id.hashValue }
         if g_object_get_data(gobject, "swift-sheet-active") != nil {
             let storedHash = Int(bitPattern: g_object_get_data(gobject, "swift-sheet-item-id"))
             if storedHash == currentIdHash {
-                // Same item — no change needed
+                // Same item — it may have new values
+                presentation.resetBinding = { [item] in item.wrappedValue = nil }
+                presentation.onDismiss = onDismiss
+                presentation.content?.update(itemContent)
                 return opaqueFromWidget(widget)
             }
             // Different item — dismiss old sheet, then fall through to present new one
@@ -4012,121 +3971,9 @@ extension ItemSheetModifierView: GTKRendersChildrenUntracked, GTKRenderable {
             }
         }
         g_object_set_data(gobject, "swift-sheet-item-id", gpointer(bitPattern: currentIdHash))
-        g_object_ref(gpointer(anchor))
-
-        let sheetBuilder = sheetContent
-        let itemBinding = item
-        let userOnDismiss = onDismiss
-        presentation.onDismiss = userOnDismiss
-        let itemDismissalConfig = gtkTrackOwnReads {
-            gtkExtractDismissalConfig(from: sheetBuilder(currentItem))
-        }
-        let info = Unmanaged.passRetained(SheetInfo(
-            anchor: anchor,
-            presentation: presentation,
-            render: { gtkRenderView(sheetBuilder(currentItem)) },
-            onDismiss: {
-                let obj = presentation.object
-                // Idempotent: guard against double-dismiss from both programmatic and signal paths
-                guard g_object_get_data(obj, "swift-sheet-active") != nil else { return }
-                g_object_set_data(obj, "swift-sheet-active", nil)
-                g_object_set_data(obj, "swift-sheet-window", nil)
-                g_object_set_data(obj, "swift-sheet-item-id", nil)
-                itemBinding.wrappedValue = nil
-                userOnDismiss?()
-            },
-            dismissalConfig: itemDismissalConfig
-        )).toOpaque()
-        // Open, and by which presentation: see SheetInfo.isCurrent.
-        g_object_set_data(gobject, "swift-sheet-active", info)
-
-        g_idle_add({ userData -> gboolean in
-            let info = Unmanaged<SheetInfo>.fromOpaque(userData!).takeRetainedValue()
-            guard info.isCurrent else {
-                g_object_unref(gpointer(info.anchor))
-                return 0
-            }
-            guard let root = gtk_widget_get_root(info.anchor) else {
-                info.onDismiss()
-                g_object_unref(gpointer(info.anchor))
-                return 0
-            }
-
-            let dialog = gtk_window_new()!
-            let dialogWin = windowPointer(dialog)
-            gtk_window_set_modal(dialogWin, 1)
-            gtk_window_set_title(dialogWin, "")
-            gtk_window_set_default_size(dialogWin, 400, 300)
-            gtk_window_set_transient_for(
-                dialogWin,
-                UnsafeMutableRawPointer(root).assumingMemoryBound(to: GtkWindow.self)
-            )
-
-            let previous = getCurrentEnvironment()
-            var env = previous
-            if let config = info.dismissalConfig {
-                env.dismiss = DismissAction {
-                    guard info.isCurrent else { return }
-                    config.isPresented.wrappedValue = true
-                    gtkPresentConfirmationDialog(config: config, transientFor: dialogWin, onActualDismiss: info.onDismiss)
-                }
-            } else {
-                env.dismiss = DismissAction { info.dismiss() }
-            }
-            setCurrentEnvironment(env)
-            let sheetWidget = widgetFromOpaque(info.render())
-            setCurrentEnvironment(previous)
-            gtk_window_set_child(dialogWin, sheetWidget)
-            // Dismissed by its own content while that was rendered.
-            guard info.isCurrent else {
-                gtk_window_destroy(dialogWin)
-                g_object_unref(gpointer(info.anchor))
-                return 0
-            }
-
-            info.presentation.setWindow(dialogWin, key: "swift-sheet-window")
-
-            if let config = info.dismissalConfig {
-                let closeHandler: () -> Void = {
-                    config.isPresented.wrappedValue = true
-                    gtkPresentConfirmationDialog(config: config, transientFor: dialogWin, onActualDismiss: info.onDismiss)
-                }
-                let interceptBox = Unmanaged.passRetained(ClosureBox(closeHandler)).toOpaque()
-                g_signal_connect_data(
-                    gpointer(dialog),
-                    "close-request",
-                    unsafeBitCast({ (_: gpointer?, userData: gpointer?) -> gboolean in
-                        Unmanaged<ClosureBox>.fromOpaque(userData!).takeUnretainedValue().closure()
-                        return 1
-                    } as @convention(c) (gpointer?, gpointer?) -> gboolean, to: GCallback.self),
-                    interceptBox,
-                    { (userData: gpointer?, _: UnsafeMutablePointer<GClosure>?) in
-                        Unmanaged<ClosureBox>.fromOpaque(userData!).release()
-                    },
-                    GConnectFlags(rawValue: 0)
-                )
-            } else {
-                let dismissBox = Unmanaged.passRetained(ClosureBox(info.onDismiss)).toOpaque()
-                g_signal_connect_data(
-                    gpointer(dialog),
-                    "close-request",
-                    unsafeBitCast({ (_: gpointer?, userData: gpointer?) -> gboolean in
-                        Unmanaged<ClosureBox>.fromOpaque(userData!).takeUnretainedValue().closure()
-                        return 0
-                    } as @convention(c) (gpointer?, gpointer?) -> gboolean, to: GCallback.self),
-                    dismissBox,
-                    { (userData: gpointer?, _: UnsafeMutablePointer<GClosure>?) in
-                        Unmanaged<ClosureBox>.fromOpaque(userData!).release()
-                    },
-                    GConnectFlags(rawValue: 0)
-                )
-            }
-
-            gtk_window_present(dialogWin)
-            g_object_unref(gpointer(info.anchor))
-            return 0
-        }, info)
-
+        presentation.resetBinding = { [item] in item.wrappedValue = nil }
+        presentation.onDismiss = onDismiss
+        gtkPresentSheet(itemContent, anchor: anchor, presentation: presentation)
         return opaqueFromWidget(widget)
     }
 }
@@ -7869,6 +7716,11 @@ extension ConfirmationDialogView: GTKRendersChildrenUntracked, GTKRenderable {
         guard g_object_get_data(gobject, "swift-dialog-active") == nil else {
             return opaqueFromWidget(widget)
         }
+        // The sheet this is in asks the question itself, as it was closed.
+        if participatesInDismissalInterception, let root = gtk_widget_get_root(anchor),
+           !gtkDismissalQuestions(of: UnsafeMutableRawPointer(root).assumingMemoryBound(to: GtkWindow.self)).isEmpty {
+            return opaqueFromWidget(widget)
+        }
         g_object_set_data(gobject, "swift-dialog-active", gpointer(bitPattern: 1))
         g_object_ref(gpointer(anchor))
 
@@ -8238,7 +8090,7 @@ extension Canvas: GTKRenderable, GTKDescribable {
 // Cairo callbacks can't read CSS properties. Track the current foreground
 // color in a render-time thread-local so bare shapes can read it.
 
-private var _gtkCurrentForegroundColor: Color?
+var _gtkCurrentForegroundColor: Color?
 
 func gtkGetCurrentForegroundColor() -> Color {
     _gtkCurrentForegroundColor ?? Color(red: 0.0, green: 0.0, blue: 0.0, opacity: 1.0)
@@ -8479,7 +8331,7 @@ private func gtkRenderStatefulView<V: View>(_ view: V) -> OpaquePointer {
 }
 
 /// Build a new host's content for the first time and return its container.
-private func gtkBuildNewHost(_ host: GTKViewHost) -> OpaquePointer {
+func gtkBuildNewHost(_ host: GTKViewHost) -> OpaquePointer {
     let previousHost = GTKViewHost.getCurrentRebuilding()
     GTKViewHost.setCurrentRebuilding(host)
     beginDependencyTracking()

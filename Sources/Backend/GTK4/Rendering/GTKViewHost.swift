@@ -831,6 +831,8 @@ public class GTKViewHost: AnyViewHost, DependencyTrackingHost {
     /// The next rebuild must rebuild the body: no narrow update, no
     /// unchanged-inputs skip (#193).
     private var fullRebuildRequested = false
+    /// See `contentReplaced(environment:)`.
+    private var isContentReplaced = false
     /// True when this host's view owns `@State`-like storage.
     var holdsState = false
     var capturedEnvironment: EnvironmentValues
@@ -947,6 +949,20 @@ public class GTKViewHost: AnyViewHost, DependencyTrackingHost {
         scheduleRebuild()
     }
 
+    /// What the body shows was replaced from outside (an open sheet's
+    /// content, by its presenting view's rebuild): rebuild, though no state
+    /// the body read changed. In place if that's enough.
+    func contentReplaced(environment: EnvironmentValues) {
+        capturedEnvironment = environment
+        // The objects the last body read may have been replaced too; those
+        // from outside the body are in `environment`.
+        capturedInjectedObjects = [:]
+        lock.lock()
+        isContentReplaced = true
+        lock.unlock()
+        scheduleRebuild()
+    }
+
     /// Rebuild the whole body at once: for a GeometryReader's new size.
     func rebuildNow() {
         lock.lock()
@@ -956,9 +972,14 @@ public class GTKViewHost: AnyViewHost, DependencyTrackingHost {
     }
 
     /// Note that this host is built inside the one whose code runs now.
-    func joinHostAround() {
-        guard let around = GTKObservationScope.current.owner, around !== self else { return }
-        around.childHosts.removeAll { $0.host?.isAlive != true }
+    func joinHostAround() { join(GTKViewHost.hostAround) }
+
+    /// The host whose code runs now.
+    static var hostAround: GTKViewHost? { GTKObservationScope.current.owner }
+
+    func join(_ around: GTKViewHost?) {
+        guard let around, around !== self else { return }
+        around.childHosts.removeAll { $0.host?.isAlive != true || $0.host === self }
         around.childHosts.append(Weak(host: self))
     }
 
@@ -1230,6 +1251,8 @@ public class GTKViewHost: AnyViewHost, DependencyTrackingHost {
         observationDidFire = false
         let forceFull = fullRebuildRequested
         fullRebuildRequested = false
+        let hasNewContent = isContentReplaced
+        isContentReplaced = false
         lock.unlock()
 
         // --- Narrow mutation path: try text/color in-place update ---
@@ -1315,9 +1338,16 @@ public class GTKViewHost: AnyViewHost, DependencyTrackingHost {
         // buildBodyWithTracking again. inputsUnchanged only tracks @State /
         // @Published generations, so it can't detect @Observable mutations and
         // would wrongly report "unchanged" here, leaving observation dead.
-        if !fromObservation, !forceFull,
+        if !fromObservation, !forceFull, !hasNewContent,
            let snapshot = lastInputSnapshot,
            inputsUnchanged(snapshot: snapshot), !readsInsideChanged {
+            return
+        }
+
+        // New content only: it can wait for a drag inside to end, which a
+        // full rebuild would cancel.
+        if hasNewContent, !fromObservation, !forceFull, hasDragInFlight() {
+            GTKViewHost.hostsToReconcile[ObjectIdentifier(self)] = self
             return
         }
 
@@ -1331,6 +1361,7 @@ public class GTKViewHost: AnyViewHost, DependencyTrackingHost {
             rebuildDeferredDuringInteraction = true
             if fromObservation { observationDidFire = true }
             if forceFull { fullRebuildRequested = true }
+            if hasNewContent { isContentReplaced = true }
             if pendingAnimation == nil { pendingAnimation = animation }
             if !shouldRestoreFocus { suppressFocusRestoreOnce = true }
             lock.unlock()
