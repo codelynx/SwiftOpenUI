@@ -1417,7 +1417,14 @@ private func winCreateVirtualizedLines<Data, Content: View>(
             let view = contentBuilder(items[index])
             return (view, win32RowSignature(view))
         }
-        return (winRenderView(view, in: rowContext), signature)
+        // A row that split a custom view into its body's views
+        // (multi-view-bodies.md) wires that view's state to the owner, and
+        // the owner's rebuild must build the row again to show it: no
+        // signature, so the stack doesn't keep it. Its state stays in the
+        // row's lifecycle.
+        let splits = win32SplitViewCount
+        let rowHwnd = winRenderView(view, in: rowContext)
+        return (rowHwnd, win32SplitViewCount == splits ? signature : nil)
     }
     let describeRow: (Int) -> [String]? = { index in
         win32TrackOwnReads { win32RowSignature(contentBuilder(items[index])) }

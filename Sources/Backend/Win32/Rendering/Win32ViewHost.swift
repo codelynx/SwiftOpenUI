@@ -354,6 +354,12 @@ public class Win32ViewHost: AnyViewHost, DependencyTrackingHost {
     /// Current child HWND inside the container.
     private var currentChild: HWND?
 
+    /// Whether the last build split a custom view into the views of its body
+    /// (docs/proposals/multi-view-bodies.md). Such a view has no host or
+    /// window of its own, and descriptors describe it whole, so this host
+    /// skips the narrow path: a change rebuilds it fully.
+    var containsSplitViews = false
+
     /// The current child's natural size, as built (before the container's
     /// size is applied to it). A full rebuild that changes it tells the
     /// layouts above the host (#71).
@@ -565,6 +571,7 @@ public class Win32ViewHost: AnyViewHost, DependencyTrackingHost {
     /// actions, which run once the new tree is in place. Every full build
     /// (initial and rebuild) comes through here; the narrow update doesn't.
     public func buildBodyWithTracking(_ context: RenderContext) -> HWND? {
+        containsSplitViews = false
         Win32ViewHost.rendering.append(self)
         lifecycle.recorder.beginPass()
         let result = buildBodyObserved(context)
@@ -782,7 +789,7 @@ public class Win32ViewHost: AnyViewHost, DependencyTrackingHost {
         // withObservationTracking, which would leave @Observable
         // subscriptions dead after the first change. Fall through to
         // the full rebuild so observation re-registers.
-        if !fromObservation, !forceFull, tryTextColorMutationRebuild() {
+        if !fromObservation, !forceFull, !containsSplitViews, tryTextColorMutationRebuild() {
             return
         }
 

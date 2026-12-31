@@ -33,10 +33,14 @@ public protocol WinMultiChildRenderable {
 
 /// Render any SwiftOpenUI View into a Win32 HWND.
 public func winRenderView<V: View>(_ view: V, in context: RenderContext) -> HWND? {
-    // A modifier over list content (`ForEach { … }.border()`) is its
-    // modified elements, laid out as a bare list is (#5).
-    if win32TrackOwnReads({ isDistributedList(view) }) {
-        return winRenderDistributedList(view, in: context)
+    // A modifier over list content (`ForEach { … }.border()`), or over a
+    // custom view whose body is a list (`Two().padding()`), is its modified
+    // views, laid out as a bare list is (#5, multi-view-bodies.md). Asked
+    // once: it evaluates bodies. A custom modifier isn't: its body runs
+    // once, with the list as its content.
+    if V.Body.self == Never.self, view is any _DistributableModifierView,
+       let elements = win32LayoutElements(of: view) {
+        return winRenderDistributedList(elements, in: context)
     }
     if let renderable = view as? WinRenderable {
         // A marked primitive tracks its own reads piece by piece, so child
@@ -65,7 +69,7 @@ public func winRenderChildren<V: View>(_ view: V, in context: RenderContext) -> 
     // outside a Grid its cells (#261): `HStack { ForEach(items) { a; b } }`
     // puts every a and b side by side, with the stack's spacing. A real
     // container (a stack, a Form) is one child, laid out by itself (#311).
-    if let elements = win32TrackOwnReads({ layoutElements(of: view) }) {
+    if let elements = win32LayoutElements(of: view) {
         // Each child inside its path, so its identity survives an `if`
         // above it showing or hiding (#173).
         return elements.compactMap { child in
@@ -81,7 +85,8 @@ public func winRenderChildren<V: View>(_ view: V, in context: RenderContext) -> 
 /// A modifier over list content rendered on its own (not as a container's
 /// child): its modified elements in a vertical box, as a bare `ForEach` or
 /// `Group` renders (#5). A GridRow on its own renders this way too (#261).
-private func winRenderDistributedList<V: View>(_ view: V, in context: RenderContext) -> HWND? {
+private func winRenderDistributedList(_ elements: [(path: ViewPath, view: any View)],
+                                      in context: RenderContext) -> HWND? {
     registerStackClassIfNeeded(hInstance: context.hInstance)
     let container = CreateWindowExW(
         0, stackContainerClassName, nil,
@@ -90,7 +95,9 @@ private func winRenderDistributedList<V: View>(_ view: V, in context: RenderCont
         context.parent, nil, context.hInstance, nil
     )!
     let childContext = RenderContext(parent: container, hInstance: context.hInstance)
-    let childHwnds = winRenderChildren(view, in: childContext)
+    let childHwnds = elements.compactMap { child in
+        withViewPath(child.path) { winRenderAnyView(child.view, in: childContext) }
+    }
     let info = StackLayoutInfo(direction: .vertical, spacing: 0, children: childHwnds, flexibleIndices: [])
     let infoPtr = Unmanaged.passRetained(info).toOpaque()
     SetWindowSubclass(container, stackLayoutProc, 1, DWORD_PTR(UInt(bitPattern: infoPtr)))
@@ -101,6 +108,46 @@ private func winRenderDistributedList<V: View>(_ view: V, in context: RenderCont
     return container
 }
 
+/// The views a container lays out for `view`: also each view in the body
+/// of a custom view, stateful or not (docs/proposals/multi-view-bodies.md):
+/// `HStack { Two(); c }` lays out three. The bodies are evaluated here, for
+/// the host being built, so call this once per render and use the result.
+func win32LayoutElements(of view: any View, keepingRows: Bool = false) -> [(path: ViewPath, view: any View)]? {
+    win32TrackOwnReads { layoutElements(of: view, keepingRows: keepingRows, bodies: win32Body) }
+}
+
+/// A Grid child's cells when it's a GridRow, custom views in it split as in
+/// `win32LayoutElements(of:)`. Once per render.
+func win32GridRowCells(of view: any View) -> [(path: ViewPath, view: any View)]? {
+    win32TrackOwnReads { gridRowCells(of: view, bodies: win32Body) }
+}
+
+/// How many custom views have been split so far, for a caller to see
+/// whether a build split one (a lazy row: `winCreateVirtualizedLines`).
+var win32SplitViewCount = 0
+
+/// A custom view's body, for a container that lays out its views: its state
+/// restored by identity and wired to the host being built, which a change
+/// rebuilds, and its reads that host's. Nil for a view Win32 draws itself,
+/// and outside a host's build, where the view keeps a host of its own.
+private func win32Body(of view: any View) -> (any View)? {
+    func body<V: View>(_ view: V) -> (any View)? {
+        // The host whose full rebuild renders this again: the one being
+        // built, or a lazy row's or tab page's owner when the row is built
+        // later (it scrolled in, the tab was picked).
+        guard !(view is WinRenderable), !(view is WinMultiChildRenderable),
+              let host = win32CurrentPassHost() else { return nil }
+        if hasReactiveProperties(view) {
+            _ = win32CurrentPassLifecycle()?.adoptChild(view)
+            installState(view, host: host)
+        }
+        host.containsSplitViews = true
+        win32SplitViewCount += 1
+        return view.body
+    }
+    return body(view)
+}
+
 /// Render an existential (any View).
 public func winRenderAnyView(_ view: any View, in context: RenderContext) -> HWND? {
     func render<V: View>(_ v: V) -> HWND? { winRenderView(v, in: context) }
@@ -108,6 +155,19 @@ public func winRenderAnyView(_ view: any View, in context: RenderContext) -> HWN
 }
 
 // MARK: - Stateful view rendering
+
+/// A window's root, in a host of its own even when it has no state: a
+/// custom view split into its body's views (multi-view-bodies.md) has no
+/// host, and its state changes rebuild the host around it.
+func winRenderRootView<V: View>(_ view: V, in context: RenderContext) -> HWND? {
+    winRenderStatefulView(Win32RootView(content: view), in: context)
+}
+
+/// What a window shows, as a view with a body, for its host.
+private struct Win32RootView<Content: View>: View {
+    let content: Content
+    var body: Content { content }
+}
 
 private func winRenderStatefulView<V: View>(_ view: V, in context: RenderContext) -> HWND? {
     // Inside a parent's pass, take over this view's lifecycle from the
@@ -8036,9 +8096,13 @@ private struct GridCellInfo {
 /// else the content itself. A GridRow stays whole, modified too: its cells
 /// are `gridRowCells(of:)`. Any other view, even a stack with children of
 /// its own, is one row (#261).
-private func win32GridRows(of content: any View) -> [(path: ViewPath, view: any View)] {
-    if gridRowCells(of: content) != nil { return [(ViewPath([.child(0)]), content)] }
-    return layoutElements(of: content, keepingRows: true) ?? [(ViewPath([.child(0)]), content)]
+private func win32GridRows(of content: any View) -> [(path: ViewPath, view: any View, cells: [(path: ViewPath, view: any View)]?)] {
+    // Each row's cells once: they evaluate the bodies of custom views.
+    if let cells = withViewPath(ViewPath([.child(0)]), { win32GridRowCells(of: content) }) {
+        return [(ViewPath([.child(0)]), content, cells)]
+    }
+    let rows = win32LayoutElements(of: content, keepingRows: true) ?? [(ViewPath([.child(0)]), content)]
+    return rows.map { row in (row.path, row.view, withViewPath(row.path) { win32GridRowCells(of: row.view) }) }
 }
 
 /// Render a row's cells, each at its path, with its column span.
@@ -8114,14 +8178,14 @@ extension Grid: WinRendersChildrenUntracked, WinRenderable {
                         // its modifiers (#503). A child that isn't a GridRow
                         // (a Divider, say) is one cell spanning every
                         // column, as in SwiftUI.
-                        guard let cells = gridRowCells(of: row.view) else {
+                        guard let cells = row.cells else {
                             return (row.path, [(ViewPath([]), row.view)], true)
                         }
                         return (row.path, cells, false)
                     }
                 }
                 return stride(from: 0, to: elements.count, by: columns).map { start in
-                    (ViewPath([]), Array(elements[start..<min(start + columns, elements.count)]), false)
+                    (ViewPath([]), elements[start..<min(start + columns, elements.count)].map { ($0.path, $0.view) }, false)
                 }
             }
         do {
@@ -8217,7 +8281,7 @@ extension GridRow: WinRendersChildrenUntracked, WinRenderable {
     /// are. In a stack, winRenderChildren splices its cells instead. A Grid
     /// reads its rows' cells itself and never renders a GridRow.
     public func winCreateWidget(in context: RenderContext) -> HWND? {
-        winRenderDistributedList(self, in: context)
+        winRenderDistributedList(win32LayoutElements(of: self) ?? [], in: context)
     }
 }
 
