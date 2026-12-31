@@ -167,6 +167,39 @@ final class GTK4LazyInScrollViewTests: XCTestCase {
         }
     }
 
+    /// Asked for a row right after being scrolled, it shows that row, and
+    /// no other place on the way.
+    func testScrollToBeforeTheLayoutOfAScroll() {
+        let stack = LazyVStack { ForEach(0..<1000, id: \.self) { Text("row \($0)").frame(height: 30) } }
+        let grid = LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())]) {
+            ForEach(0..<1000, id: \.self) { Text("row \($0)").frame(height: 30) }
+        }
+        for (name, rows) in [("stack", AnyView(stack)), ("grid", AnyView(grid))] {
+            for (place, view) in [("alone", rows), ("below a header", AnyView(VStack { Text("header"); rows }))] {
+                for (offsets, row) in [([400.0, 3000], 900), ([9000, 6000], 20), ([.infinity, 0], 500), ([40, 80], 900)] {
+                    let name = "\(name) \(place), \(offsets) then \(row)"
+                    let window = show(AnyView(ScrollViewReader { p in let _ = proxy = p; ScrollView { view } }))
+                    for offset in offsets { setOffset(window, offset) }
+                    proxy?.scrollTo(row)
+                    painted = []
+                    let clock = gpointer(gtk_widget_get_frame_clock(gtk_window_get_child(window)))!
+                    let handler = g_signal_connect_data(clock, "paint", unsafeBitCast({ _, data in
+                        painted.append(gtk_adjustment_get_value(data!.assumingMemoryBound(to: GtkAdjustment.self)))
+                    } as @convention(c) (gpointer?, gpointer?) -> Void, to: GCallback.self),
+                        gpointer(outermost(window)), nil, GConnectFlags(rawValue: 0))
+                    settleWindows(atLeast: 0.15)
+                    g_signal_handler_disconnect(clock, handler)
+                    XCTAssertTrue(visible(in: window).contains { $0.text == "row \(row)" }, name)
+                    let end = offsetOfOutermost(window)
+                    XCTAssertGreaterThan(painted.count, 1, name)
+                    // `scrollTo` shows from the second frame on, also without a scroll before it.
+                    XCTAssertFalse(painted.dropFirst().contains { abs($0 - end) > 400 }, "\(name): \(painted), \(end)")
+                    tearDown()
+                }
+            }
+        }
+    }
+
     /// The box of a list is as long as its rows really are.
     func testNoSpaceIsLeftAfterRowsThatWrap() throws {
         for (name, view) in [("stack", AnyView(ScrollView { VStack { wrapping(6); Text("footer") } })),
@@ -442,6 +475,7 @@ nonisolated(unsafe) private var built: Set<Int> = []
 nonisolated(unsafe) private var appeared: [Int] = []
 nonisolated(unsafe) private var disappeared: [Int] = []
 nonisolated(unsafe) private var proxy: ScrollViewProxy?
+nonisolated(unsafe) private var painted: [Double] = []
 
 private func rows(_ count: Int) -> some View { LazyVStack { ForEach(0..<count, id: \.self) { Row(index: $0) } } }
 

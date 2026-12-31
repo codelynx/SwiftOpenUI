@@ -54,8 +54,12 @@ final class GTKLazyScrollTarget {
     /// GTK goes by an estimate of where a row is until the rows there are laid
     /// out, and can stop a little short: ask again after that.
     private func scrollExactly(_ view: Widget, _ index: Int) {
-        scroll(view, index)
-        let again = Again { [scroll] in scroll($0, index) }
+        let scroll = { [scroll] (view: Widget) in
+            gtkForgetOffsetGiven(to: view)
+            scroll(view, index)
+        }
+        scroll(view)
+        let again = Again(scroll: scroll)
         gtk_widget_add_tick_callback(view, { widget, _, data in
             let again = Unmanaged<Again>.fromOpaque(data!).takeUnretainedValue()
             again.frames += 1

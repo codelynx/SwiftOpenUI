@@ -94,10 +94,22 @@ func gtkKeepListAtItsOffset(
         Unmanaged<GTKListOffset>.fromOpaque(data!).takeUnretainedValue().changed()
     } as @convention(c) (gpointer?, gpointer?) -> Void, to: GCallback.self), Unmanaged.passRetained(offset).toOpaque(),
     { data, _ in Unmanaged<GTKListOffset>.fromOpaque(data!).release() }, GConnectFlags(rawValue: 0))
+    g_object_set_data_full(
+        UnsafeMutableRawPointer(list).assumingMemoryBound(to: GObject.self), GTKListOffset.key,
+        Unmanaged.passRetained(offset).toOpaque(), { Unmanaged<GTKListOffset>.fromOpaque($0!).release() })
 }
 
-/// Owned by its handler on the adjustment.
+/// `list` is about to be scrolled to one of its rows: the offset it was given
+/// before that no longer counts.
+func gtkForgetOffsetGiven(to list: UnsafeMutablePointer<GtkWidget>) {
+    guard let data = g_object_get_data(
+        UnsafeMutableRawPointer(list).assumingMemoryBound(to: GObject.self), GTKListOffset.key) else { return }
+    Unmanaged<GTKListOffset>.fromOpaque(data).takeUnretainedValue().forget()
+}
+
+/// Owned by its handler on the adjustment, and by the list.
 private final class GTKListOffset {
+    static let key = "gtk-swift-list-offset"
     private let list: UnsafeMutablePointer<GtkWidget>
     private let adjustment: UnsafeMutablePointer<GtkAdjustment>
     private let isWhole: Bool
@@ -152,10 +164,14 @@ private final class GTKListOffset {
         (self.clock, handler) = (nil, 0)
     }
 
+    func forget() {
+        stopWaiting()
+        (changes, jumped) = (0, false)
+    }
+
     private func laidOut() {
         let jumped = self.jumped
-        stopWaiting()
-        (changes, self.jumped) = (0, false)
+        forget()
         guard listListens else { return }
         // Rows it has now measured move the offset, but not by much; the end
         // stays the end.
