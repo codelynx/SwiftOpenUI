@@ -359,6 +359,22 @@ private class TextFieldState {
     init(handler: SubclassHandler) { self.handler = handler }
 }
 
+/// A new Edit control showing `text` (#547). The text is set once the control
+/// exists: a window's initial title can't be longer than 65,535 characters,
+/// and creating one with a longer title fails. Its limit is raised first, to
+/// the most an Edit holds: the default 30,000 stopped the user typing past
+/// it, and SwiftUI's text fields have no limit.
+func win32CreateEdit(text: String, style: DWORD, width: Int32, height: Int32,
+                     in context: RenderContext) -> HWND? {
+    guard let hwnd = win32_CreateChildWindow(win32_WC_EDIT(), nil, style, 0, 0, width, height,
+                                             context.parent, nil, context.hInstance) else { return nil }
+    SendMessageW(hwnd, UINT(EM_SETLIMITTEXT), 0, 0)
+    if !text.isEmpty {
+        _ = text.withCString(encodedAs: UTF16.self) { SetWindowTextW(hwnd, $0) }
+    }
+    return hwnd
+}
+
 extension TextField: WinRenderable {
     public func winCreateWidget(in context: RenderContext) -> HWND? {
         let currentText = text.wrappedValue
@@ -367,17 +383,10 @@ extension TextField: WinRenderable {
         let tfStyle = getCurrentEnvironment().textFieldStyle
         let borderStyle: Int32 = (tfStyle == .plain) ? 0 : WS_BORDER
 
-        let hwnd = currentText.withCString(encodedAs: UTF16.self) { wstr in
-            win32_CreateChildWindow(
-                win32_WC_EDIT(),
-                wstr,
-                DWORD(ES_AUTOHSCROLL | borderStyle | WS_TABSTOP),
-                0, 0, max(measured.width + px(16, for: context.parent), px(150, for: context.parent)), measured.height + px(8, for: context.parent),
-                context.parent,
-                nil,
-                context.hInstance
-            )
-        }
+        let hwnd = win32CreateEdit(
+            text: currentText, style: DWORD(ES_AUTOHSCROLL | borderStyle | WS_TABSTOP),
+            width: max(measured.width + px(16, for: context.parent), px(150, for: context.parent)),
+            height: measured.height + px(8, for: context.parent), in: context)
 
         guard let hwnd = hwnd else { return nil }
         // Focus and selection find it again by identity (#291).
@@ -5660,14 +5669,10 @@ extension SecureField: WinRenderable {
         let tfStyle = getCurrentEnvironment().textFieldStyle
         let borderStyle: Int32 = (tfStyle == .plain) ? 0 : WS_BORDER
 
-        let hwnd = currentText.withCString(encodedAs: UTF16.self) { wstr in
-            win32_CreateChildWindow(
-                win32_WC_EDIT(), wstr,
-                DWORD(ES_PASSWORD | ES_AUTOHSCROLL | borderStyle | WS_TABSTOP),
-                0, 0, max(measured.width + px(16, for: context.parent), px(150, for: context.parent)), measured.height + px(8, for: context.parent),
-                context.parent, nil, context.hInstance
-            )
-        }
+        let hwnd = win32CreateEdit(
+            text: currentText, style: DWORD(ES_PASSWORD | ES_AUTOHSCROLL | borderStyle | WS_TABSTOP),
+            width: max(measured.width + px(16, for: context.parent), px(150, for: context.parent)),
+            height: measured.height + px(8, for: context.parent), in: context)
 
         guard let hwnd = hwnd else { return nil }
         // Focus and selection find it again by identity (#291).
@@ -5715,14 +5720,10 @@ extension TextEditor: WinRenderable {
         let tfStyle = getCurrentEnvironment().textFieldStyle
         let borderStyle: Int32 = (tfStyle == .plain) ? 0 : WS_BORDER
 
-        let hwnd = currentText.withCString(encodedAs: UTF16.self) { wstr in
-            win32_CreateChildWindow(
-                win32_WC_EDIT(), wstr,
-                DWORD(ES_MULTILINE | ES_WANTRETURN | ES_AUTOVSCROLL | borderStyle | WS_VSCROLL | WS_TABSTOP),
-                0, 0, px(200, for: context.parent), px(100, for: context.parent),
-                context.parent, nil, context.hInstance
-            )
-        }
+        let hwnd = win32CreateEdit(
+            text: currentText,
+            style: DWORD(ES_MULTILINE | ES_WANTRETURN | ES_AUTOVSCROLL | borderStyle | WS_VSCROLL | WS_TABSTOP),
+            width: px(200, for: context.parent), height: px(100, for: context.parent), in: context)
 
         guard let hwnd = hwnd else { return nil }
         // Focus and selection find it again by identity (#291).
