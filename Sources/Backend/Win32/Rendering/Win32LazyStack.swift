@@ -236,6 +236,8 @@ final class Win32DeferredRenderContext {
     /// this context would render the same under another
     /// (`win32EnvironmentSignature`).
     private(set) lazy var environmentSignature = win32EnvironmentSignature(environment)
+    /// Whether the rows are enabled: false under `.disabled` (#619).
+    var isEnabled: Bool { environment.isEnabled }
 
     init() {
         environment = getCurrentEnvironment()
@@ -748,6 +750,14 @@ final class Win32LazyStackState: Win32ViewportObserver {
         var width: Int32 = 0
         var naturalMain: Int32 = 0
         if let rowHwnd {
+            // What the views above set when they were created reaches a
+            // row built later too (#619). Colors are looked up when they
+            // paint; under .disabled, every row is disabled here, as the
+            // rows built with the stack were: also one a kept stack builds
+            // again when only a host below the .disabled rebuilds. (Rows
+            // built while .disabled renders are disabled again after it;
+            // that is harmless.)
+            if !context.isEnabled { win32DisableLateRow(rowHwnd) }
             let size = windowSize(of: rowHwnd)
             width = cross(size)
             naturalMain = main(size)
@@ -994,6 +1004,10 @@ final class Win32LazyStackState: Win32ViewportObserver {
         SetParent(hwnd, parent)
         win32PostAppearanceActions(rows.beginGeneration(rows: newPaths), from: hwnd)
         let sameEnvironment = context.environmentSignature == newContext.environmentSignature
+        // .disabled turned off: the stack window was disabled with its
+        // rows (#619). Turned on, .disabled disables it again after this
+        // render.
+        if newContext.isEnabled { EnableWindow(hwnd, true) }
         self.paths = newPaths
         self.makeRow = makeRow
         self.describeRow = describeRow

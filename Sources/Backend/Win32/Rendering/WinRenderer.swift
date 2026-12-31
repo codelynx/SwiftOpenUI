@@ -1732,6 +1732,14 @@ class FlatButtonState {
     var textColorR: Float?
     var textColorG: Float?
     var textColorB: Float?
+    /// The title's color from a `.foregroundColor` above: the nearest one,
+    /// looked up when it paints, so a button in a row a lazy stack builds
+    /// later has it too (#619); else the one set on it.
+    var foregroundColor: (Float, Float, Float)? {
+        if let c = win32NearestForegroundColor(of: hwnd) { return (c.0, c.1, c.2) }
+        if let r = textColorR, let g = textColorG, let b = textColorB { return (r, g, b) }
+        return nil
+    }
     /// The color the title was last drawn in (r, g, b, alpha): for tests.
     var titleColor: (Float, Float, Float, Float)?
     /// Custom DirectWrite text format set by .font(), nil = default
@@ -1837,11 +1845,12 @@ class FlatButtonState {
         // Text — centered, with optional custom color/font
         let tr: Float, tg: Float, tb: Float
         var ta: Float = 1
+        let foreground = foregroundColor
         if buttonStyle == .borderless {
             // A color set outside the button stays as strong when it is
             // disabled; else the text color, half as strong (a quarter
             // disabled).
-            if let r = textColorR, let g = textColorG, let b = textColorB {
+            if let (r, g, b) = foreground {
                 tr = r; tg = g; tb = b
             } else {
                 tr = 0.1; tg = 0.1; tb = 0.1
@@ -1851,9 +1860,9 @@ class FlatButtonState {
             // Faded text for disabled state
             tr = 0.6; tg = 0.6; tb = 0.6
         } else if buttonStyle == .borderedProminent {
-            tr = textColorR ?? 1.0; tg = textColorG ?? 1.0; tb = textColorB ?? 1.0
+            (tr, tg, tb) = foreground ?? (1, 1, 1)
         } else {
-            tr = textColorR ?? 0.1; tg = textColorG ?? 0.1; tb = textColorB ?? 0.1
+            (tr, tg, tb) = foreground ?? (0.1, 0.1, 0.1)
         }
         titleColor = (tr, tg, tb, ta)
         d2d1_SolidColorBrush_SetColor(brush, tr, tg, tb, ta)
@@ -7846,6 +7855,18 @@ extension DisabledView: WinDescribable {
             children: [winDescribeView(content)]
         )
     }
+}
+
+/// Disable a row a lazy stack builds under `.disabled` (#619): as the rows
+/// built with it.
+func win32DisableLateRow(_ row: HWND) {
+    var inBorderlessLabel = false
+    var window = GetParent(row)
+    while let w = window, !inBorderlessLabel {
+        inBorderlessLabel = win32IsBorderlessLabelButton(w)
+        window = GetParent(w)
+    }
+    win32DisableTree(row, inBorderlessLabel: inBorderlessLabel)
 }
 
 /// Recursively disable a window and all its children via EnableWindow.
