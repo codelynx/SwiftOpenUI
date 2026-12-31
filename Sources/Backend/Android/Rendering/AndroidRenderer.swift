@@ -245,7 +245,7 @@ extension SwiftOpenUI.Button: AndroidRenderable {
         // Register action closure — id will be assigned after return
         // We need the id now, so read it from the current path stack
         let nodeId = androidCurrentNodeId()
-        androidButtonActions[nodeId] = action
+        androidButtonActions[nodeId] = androidBindingRenderEnvironment(action)
         // Render label to get text content
         let labelNode = androidRenderView(label)
         if labelNode.type == "text", let text = labelNode.props["content"] {
@@ -898,28 +898,43 @@ extension NavigationDestinationModifier: AndroidRenderable {
 
 // MARK: - Presentation modifier views
 
+/// The node of a presented sheet. The sheet's own `dismiss` and Kotlin's
+/// dismissal of it (a swipe, a tap outside) do the same: `close` resets the
+/// binding, then `onDismiss` runs, in the environment of the presenting view.
+/// Once per presentation: a sheet no longer presented isn't dismissed again.
+private func androidSheetNode<V: View>(
+    _ content: V, isPresented: @escaping () -> Bool,
+    close: @escaping () -> Void, onDismiss: (() -> Void)?
+) -> RenderNode {
+    let dismiss = androidBindingRenderEnvironment {
+        guard isPresented() else { return }
+        close()
+        onDismiss?()
+    }
+    let sheetNode = RenderNode(type: "sheet")
+    let nodeId = androidPushChild(typeTag: "sheet")
+    sheetNode.id = nodeId
+
+    let previous = getCurrentEnvironment()
+    var env = previous
+    env.dismiss = DismissAction(handler: dismiss)
+    setCurrentEnvironment(env)
+    sheetNode.children = [androidRenderView(content)]
+    setCurrentEnvironment(previous)
+    androidPopChild()
+
+    androidButtonActions[nodeId] = dismiss
+    return sheetNode
+}
+
 extension SheetModifierView: AndroidRenderable {
     public func androidCreateNode() -> RenderNode {
         let node = androidRenderView(content)
-        
         if isPresented.wrappedValue {
-            let sheetNode = RenderNode(type: "sheet")
-            let nodeId = androidPushChild(typeTag: "sheet")
-            sheetNode.id = nodeId
-            sheetNode.children = [androidRenderView(sheetContent)]
-            androidPopChild()
-            
-            // Register a dismissal action
-            let binding = isPresented
-            let userDismiss = onDismiss
-            androidButtonActions[nodeId] = {
-                binding.wrappedValue = false
-                userDismiss?()
-            }
-            
-            node.children.append(sheetNode)
+            node.children.append(androidSheetNode(
+                sheetContent, isPresented: { isPresented.wrappedValue },
+                close: { isPresented.wrappedValue = false }, onDismiss: onDismiss))
         }
-        
         return node
     }
 }
@@ -927,24 +942,11 @@ extension SheetModifierView: AndroidRenderable {
 extension ItemSheetModifierView: AndroidRenderable {
     public func androidCreateNode() -> RenderNode {
         let node = androidRenderView(content)
-        
-        if let val = item.wrappedValue {
-            let sheetNode = RenderNode(type: "sheet")
-            let nodeId = androidPushChild(typeTag: "sheet")
-            sheetNode.id = nodeId
-            sheetNode.children = [androidRenderView(sheetContent(val))]
-            androidPopChild()
-            
-            let binding = item
-            let userDismiss = onDismiss
-            androidButtonActions[nodeId] = {
-                binding.wrappedValue = nil
-                userDismiss?()
-            }
-            
-            node.children.append(sheetNode)
+        if let value = item.wrappedValue {
+            node.children.append(androidSheetNode(
+                sheetContent(value), isPresented: { item.wrappedValue != nil },
+                close: { item.wrappedValue = nil }, onDismiss: onDismiss))
         }
-        
         return node
     }
 }
@@ -975,7 +977,7 @@ extension AlertModifierView: AndroidRenderable {
                 btnNode.props["role"] = "\(button.role)"
                 
                 // Register button action (includes dismissal)
-                let action = button.action
+                let action = androidBindingRenderEnvironment(button.action)
                 androidButtonActions[btnId] = {
                     binding.wrappedValue = false
                     action()
@@ -1082,7 +1084,7 @@ extension TapGestureView: AndroidRenderable {
         let node = androidRenderView(content)
         node.props["onTap"] = "true"
         node.props["tapCount"] = "\(count)"
-        androidButtonActions[node.id] = action
+        androidButtonActions[node.id] = androidBindingRenderEnvironment(action)
         return node
     }
 }
@@ -1091,7 +1093,7 @@ extension LongPressGestureView: AndroidRenderable {
     public func androidCreateNode() -> RenderNode {
         let node = androidRenderView(content)
         node.props["onLongPress"] = "true"
-        androidButtonActions[node.id] = action
+        androidButtonActions[node.id] = androidBindingRenderEnvironment(action)
         return node
     }
 }
@@ -1103,8 +1105,8 @@ extension DragGestureView: AndroidRenderable {
         node.props["dragMinDist"] = "\(minimumDistance)"
         androidDragHandlers[node.id] = AndroidDragHandler(
             minimumDistance: minimumDistance,
-            onChanged: onChanged,
-            onEnded: onEnded
+            onChanged: onChanged.map { androidBindingRenderEnvironment($0) },
+            onEnded: onEnded.map { androidBindingRenderEnvironment($0) }
         )
         return node
     }
