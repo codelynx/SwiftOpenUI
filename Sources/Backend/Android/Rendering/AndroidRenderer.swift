@@ -22,7 +22,13 @@ private struct AndroidLayoutMeasureContext: LayoutMeasureContext {
         case "button":
             // Precision layout admits only text-label buttons (see
             // androidCanUsePrecisionLayout), so the label is there.
-            size = androidEstimatedButtonSize(label: node.props["label"] ?? "")
+            if let label = node.props["label"] {
+                size = androidEstimatedButtonSize(label: label)
+            } else {
+                // Just a text: a plain or borderless one.
+                size = AndroidLayoutMeasureContext(children: node.children)
+                    .measure(LayoutSubview(index: 0), proposal: proposal).size
+            }
         case "textfield", "securefield":
             size = ViewSize(width: proposal.width ?? 200.0, height: 56.0)
         case "toggle":
@@ -260,7 +266,13 @@ extension SwiftOpenUI.Button: AndroidRenderable {
         let style = getCurrentEnvironment().buttonStyle
         if style != .automatic { node.props["buttonStyle"] = "\(style)" }
         if style == .plain || style == .borderless {
-            // Just the label, laid out as outside a button.
+            // Just the label, laid out as outside a button. Compose dims a
+            // borderless one's texts; shapes get their color here.
+            let color = _androidCurrentForegroundColor
+            if style == .borderless, color == nil {
+                _androidCurrentForegroundColor = Color(red: 0, green: 0, blue: 0, opacity: getCurrentEnvironment().isEnabled ? 0.5 : 0.25)
+            }
+            defer { _androidCurrentForegroundColor = color }
             node.children = [androidRenderView(label)]
         } else {
             androidSetLabel(label, of: node)
@@ -392,8 +404,10 @@ private func androidCanUsePrecisionLayout(_ children: [RenderNode]) -> Bool {
             return false
         }
         // A button with a non-text label (no "label" prop) can't be
-        // estimated, so its stack falls back to Compose too (#246).
-        if node.type == "button", node.props["label"] == nil {
+        // estimated, so its stack falls back to Compose too (#246). The text
+        // of a plain or borderless one can, like any text.
+        if node.type == "button", node.props["label"] == nil,
+           !(node.props["buttonStyle"] != nil && node.children.map(\.type) == ["text"]) {
             return false
         }
     }

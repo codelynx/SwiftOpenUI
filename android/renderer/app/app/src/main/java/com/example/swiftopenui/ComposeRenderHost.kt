@@ -551,7 +551,10 @@ object ComposeRenderHost {
         val borderless = props.optString("buttonStyle", "") == "borderless"
         val color = LocalContentColor.current
         val shown = if (borderless && !LocalHasForegroundColor.current) color.copy(alpha = color.alpha * if (enabled) 0.5f else 0.25f) else color
-        Box(Modifier.clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+        // Stacks fill the width they're offered; a label keeps its own.
+        val fills = (0 until children.length()).any { fillsWidth(children.getJSONObject(it)) }
+        Box((if (fills) Modifier else Modifier.width(IntrinsicSize.Max))
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
             .alpha(if (enabled || borderless) 1f else 0.4f)) {
             CompositionLocalProvider(LocalContentColor provides shown) { RenderChildren(children, onNewJson) }
         }

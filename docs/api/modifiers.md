@@ -91,7 +91,7 @@ All modifier view structs live in `Sources/SwiftOpenUI/Modifiers/`. Each wraps c
 
 | Modifier | Description |
 |----------|-------------|
-| `.buttonStyle(_:)` | Sets button style: `.automatic`, `.plain`, `.bordered`, `.borderedProminent`. |
+| `.buttonStyle(_:)` | Sets button style: `.automatic`, `.plain`, `.bordered`, `.borderedProminent`, `.borderless`. |
 | `.toggleStyle(_:)` | Sets toggle style: `.automatic`, `.checkbox`, `.switch`. |
 | `.textFieldStyle(_:)` | Sets text field style: `.automatic`, `.plain`, `.roundedBorder`. |
 

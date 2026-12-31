@@ -21,6 +21,15 @@ backend.
 
 ---
 
+## 2026-12-31 — Coordinator — the `.borderless` button style (#583)
+
+- **Shared surface (core):** `ButtonStyleType` gains `.borderless`: no border,
+  a dimmed label unless `.foregroundColor` set a color, and a title that wraps.
+- **Impact:** a `switch` over the styles needs the new case, and a comparison
+  with `.plain` may need it too. Web and Android draw it. GTK4 and Win32 only
+  leave out the border so far. Android now follows every button style.
+- **Ping:** coordinator (core); the GTK4 and Win32 owners for its look.
+
 ## 2026-12-31 — GTK4 (contributor) — semantic toolbar placements, `ToolbarItemGroup`
 
 - **Shared surface (core, `Modifiers/ToolbarModifier.swift`):**
