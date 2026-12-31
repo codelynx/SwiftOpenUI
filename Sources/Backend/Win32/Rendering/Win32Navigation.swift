@@ -136,8 +136,10 @@ class Win32NavigationContext {
 
     /// Push a new view onto the navigation stack.
     func push(title: String, content: @escaping () -> HWND?) {
-        // Hide current top
+        // Hide current top. What its views present closes, and what they
+        // ask for waits until it's shown again, as in SwiftUI.
         if let top = entries.last {
+            win32SetPageCovered(top.hwnd, true)
             ShowWindow(top.hwnd, SW_HIDE)
         }
 
@@ -242,11 +244,13 @@ class Win32NavigationContext {
     /// Remove the top page here, without touching the path.
     private func removeTop() {
         let removed = entries.removeLast()
+        win32ForgetPage(removed.hwnd)
         DestroyWindow(removed.hwnd)
 
         // Show previous
         if let top = entries.last {
             ShowWindow(top.hwnd, SW_SHOW)
+            win32SetPageCovered(top.hwnd, false)
         }
 
         updateHeader()
@@ -651,7 +655,13 @@ extension NavigationStack: WinRenderable {
         let title = win32ExtractTitle(from: content)
         let rootContext = RenderContext(parent: contentArea, hInstance: context.hInstance)
         // The root page is page 0; pages pushed for the path are 1, 2, …
-        let rootHwnd = withViewPathComponent(.child(0)) { winRenderView(content, in: rootContext) }
+        // Covered at once when pages will be pushed over it: what its views
+        // present waits for them to be popped.
+        let pagesAbove = !(pathBinding?.wrappedValue.isEmpty ?? true)
+            || navCtx.memory?.pages.contains { $0.pathDepth == (pathBinding?.wrappedValue.count ?? 0) } == true
+        let rootHwnd = win32RenderingCovered(pagesAbove) {
+            withViewPathComponent(.child(0)) { winRenderView(content, in: rootContext) }
+        }
 
         setCurrentEnvironment(prevEnv)
         setCurrentNavigationContext(nil)

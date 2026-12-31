@@ -287,7 +287,8 @@ final class Win32PresentedContentTests: XCTestCase {
         XCTAssertEqual(log, ["appear"], "something was dismissed, appeared or disappeared")
         set(itemID, nil)
         XCTAssertEqual(shown(), [])
-        XCTAssertEqual(log, ["appear", "disappear", "dismissed"])
+        // As in SwiftUI, onDismiss runs before the content disappears.
+        XCTAssertEqual(log, ["appear", "dismissed", "disappear"])
         set(itemID, 3)
         XCTAssertEqual(shown(), ["value 3 own 0"], "reopened with the old state")
         close(root)

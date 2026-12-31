@@ -492,7 +492,11 @@ func win32DispatchKeyboardShortcut(wParam: WPARAM, hwnd: HWND) -> Bool {
     let windowID = Int(bitPattern: topHwnd)
 
     let shortcut = KeyboardShortcut(key, modifiers: modifiers)
-    return KeyboardShortcutRegistry.shared.dispatch(shortcut, windowID: windowID)
+    if KeyboardShortcutRegistry.shared.dispatch(shortcut, windowID: windowID) { return true }
+    // Escape that no .cancelAction button or .onExitCommand took closes
+    // the sheet it was pressed in.
+    if key == .escape, modifiers.isEmpty { return win32CloseSheetOnEscape(from: hwnd) }
+    return false
 }
 
 /// Maps a Win32 virtual key code to a KeyEquivalent.

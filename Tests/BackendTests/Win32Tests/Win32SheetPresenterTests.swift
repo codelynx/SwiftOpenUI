@@ -292,20 +292,23 @@ final class Win32SheetPresenterTests: XCTestCase {
         XCTAssertEqual(dismissed, ["p"])
     }
 
-    /// An unselected tab or a covered page is still there: its sheet stays.
-    func testASheetStaysOnAHiddenTabOrACoveredPage() throws {
+    /// An unselected tab or a covered page presents nothing, as in SwiftUI
+    /// (macOS 27.3.1): hiding it closes its sheet, running onDismiss but
+    /// keeping isPresented, and showing it opens the sheet again.
+    func testASheetClosesOnAHiddenTabOrACoveredPageAndComesBack() throws {
         let tabs = try show(ComingAndGoing(place: .tab))
         set("open", true)
         XCTAssertEqual(openSheets(), ["sheet P"])
         try pick("Two", in: tabs)
         counter?.wrappedValue = 1
         pump()
-        XCTAssertEqual(openSheets(), ["sheet P"], "an unselected tab closed it")
+        XCTAssertEqual(openSheets(), [], "an unselected tab kept it")
+        XCTAssertEqual(dismissed, ["p"])
         try pick("One", in: tabs)
         counter?.wrappedValue = 2
         pump()
-        XCTAssertEqual(openSheets(), ["sheet P"])
-        XCTAssertEqual(dismissed, [])
+        XCTAssertEqual(openSheets(), ["sheet P"], "it didn't come back")
+        XCTAssertEqual(dismissed, ["p"])
         tearDown()
         setUp()
 
@@ -313,10 +316,11 @@ final class Win32SheetPresenterTests: XCTestCase {
         set("open", true)
         XCTAssertEqual(openSheets(), ["sheet P"])
         set("pushed", true)
-        XCTAssertEqual(openSheets(), ["sheet P"], "a covered page closed it")
+        XCTAssertEqual(openSheets(), [], "a covered page kept it")
+        XCTAssertEqual(dismissed, ["p"])
         set("pushed", false)
-        XCTAssertEqual(openSheets(), ["sheet P"])
-        XCTAssertEqual(dismissed, [])
+        XCTAssertEqual(openSheets(), ["sheet P"], "it didn't come back")
+        XCTAssertEqual(dismissed, ["p"])
     }
 
     /// Closing a sheet closes the sheet opened from inside it.
