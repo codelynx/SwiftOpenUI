@@ -2368,6 +2368,7 @@ extension FullScreenCoverView: GTKRendersChildrenUntracked, GTKRenderable {
             // Inject dismiss action
             let binding = isPresented
             let dismiss = onDismiss
+            presentation.onDismiss = dismiss
             var env = getCurrentEnvironment()
             env.dismiss = DismissAction {
                 binding.wrappedValue = false
@@ -2381,8 +2382,7 @@ extension FullScreenCoverView: GTKRendersChildrenUntracked, GTKRenderable {
             gtk_swift_window_fullscreen(window)
 
             // Store the window on the anchor for programmatic dismissal
-            g_object_set_data(gobject, "swift-fullscreen-window",
-                              UnsafeMutableRawPointer(window))
+            presentation.setWindow(window, key: "swift-fullscreen-window")
 
             // Handle close-request (Escape, window close button)
             let closeBox = Unmanaged.passRetained(ClosureBox {
@@ -3681,6 +3681,9 @@ private func gtkPresentConfirmationDialog(
     gtk_window_set_default_size(dialogWin, 300, -1)
     gtk_window_set_resizable(dialogWin, 0)
     gtk_window_set_transient_for(dialogWin, sheetWin)
+    // The sheet can close without an answer: see gtkDestroySheetWindow.
+    g_object_set_data(UnsafeMutableRawPointer(dialogWin).assumingMemoryBound(to: GObject.self),
+                      gtkDismissalConfirmationKey, gpointer(bitPattern: 1))
 
     let vbox = gtk_box_new(GTK_ORIENTATION_VERTICAL, 8)!
     gtk_widget_set_margin_top(vbox, 20)
@@ -3832,7 +3835,7 @@ extension SheetModifierView: GTKRendersChildrenUntracked, GTKRenderable {
             if let dialogPtr = g_object_get_data(gobject, "swift-sheet-window") {
                 let dialog = dialogPtr.assumingMemoryBound(to: GtkWindow.self)
                 g_object_set_data(gobject, "swift-sheet-window", nil)
-                gtk_window_destroy(dialog)
+                gtkDestroySheetWindow(dialog)
                 onDismiss?()
             }
             return opaqueFromWidget(widget)
@@ -3847,6 +3850,7 @@ extension SheetModifierView: GTKRendersChildrenUntracked, GTKRenderable {
         let sheetView = sheetContent
         let binding = isPresented
         let userOnDismiss = onDismiss
+        presentation.onDismiss = userOnDismiss
         let dismissalConfig = gtkExtractDismissalConfig(from: sheetView)
         let info = Unmanaged.passRetained(SheetInfo(
             anchor: anchor,
@@ -3912,8 +3916,7 @@ extension SheetModifierView: GTKRendersChildrenUntracked, GTKRenderable {
                 return 0
             }
 
-            let anchorObj = info.presentation.object
-            g_object_set_data(anchorObj, "swift-sheet-window", gpointer(dialogWin))
+            info.presentation.setWindow(dialogWin, key: "swift-sheet-window")
 
             if let config = info.dismissalConfig {
                 // User-triggered close: show confirmation dialog on top of the sheet
@@ -3984,7 +3987,7 @@ extension ItemSheetModifierView: GTKRendersChildrenUntracked, GTKRenderable {
             if let dialogPtr = g_object_get_data(gobject, "swift-sheet-window") {
                 let dialog = dialogPtr.assumingMemoryBound(to: GtkWindow.self)
                 g_object_set_data(gobject, "swift-sheet-window", nil)
-                gtk_window_destroy(dialog)
+                gtkDestroySheetWindow(dialog)
                 onDismiss?()
             }
             return opaqueFromWidget(widget)
@@ -4004,7 +4007,7 @@ extension ItemSheetModifierView: GTKRendersChildrenUntracked, GTKRenderable {
                 g_object_set_data(gobject, "swift-sheet-active", nil)
                 g_object_set_data(gobject, "swift-sheet-window", nil)
                 g_object_set_data(gobject, "swift-sheet-item-id", nil)
-                gtk_window_destroy(dialog)
+                gtkDestroySheetWindow(dialog)
                 onDismiss?()
             }
         }
@@ -4014,6 +4017,7 @@ extension ItemSheetModifierView: GTKRendersChildrenUntracked, GTKRenderable {
         let sheetBuilder = sheetContent
         let itemBinding = item
         let userOnDismiss = onDismiss
+        presentation.onDismiss = userOnDismiss
         let itemDismissalConfig = gtkTrackOwnReads {
             gtkExtractDismissalConfig(from: sheetBuilder(currentItem))
         }
@@ -4080,8 +4084,7 @@ extension ItemSheetModifierView: GTKRendersChildrenUntracked, GTKRenderable {
                 return 0
             }
 
-            let anchorObj = info.presentation.object
-            g_object_set_data(anchorObj, "swift-sheet-window", gpointer(dialogWin))
+            info.presentation.setWindow(dialogWin, key: "swift-sheet-window")
 
             if let config = info.dismissalConfig {
                 let closeHandler: () -> Void = {
@@ -4271,8 +4274,7 @@ extension AlertModifierView: GTKRendersChildrenUntracked, GTKRenderable {
             gtk_box_append(boxPointer(vbox), buttonBox)
             gtk_window_set_child(dialogWin, vbox)
 
-            let anchorObj = presentation.object
-            g_object_set_data(anchorObj, "swift-alert-window", gpointer(dialogWin))
+            presentation.setWindow(dialogWin, key: "swift-alert-window")
 
             let closeDismiss = Unmanaged.passRetained(ClosureBox(onDismiss)).toOpaque()
             g_signal_connect_data(
@@ -7968,8 +7970,7 @@ extension ConfirmationDialogView: GTKRendersChildrenUntracked, GTKRenderable {
                 gtk_box_append(boxPointer(vbox), btn)
             }
 
-            let anchorObj = presentation.object
-            g_object_set_data(anchorObj, "swift-dialog-window", gpointer(dialogWin))
+            presentation.setWindow(dialogWin, key: "swift-dialog-window")
 
             let closeDismiss = Unmanaged.passRetained(ClosureBox(onDismiss)).toOpaque()
             g_signal_connect_data(

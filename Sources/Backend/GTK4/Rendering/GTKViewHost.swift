@@ -29,6 +29,9 @@ final class GTKLifecycle {
     /// rebuilds (RFC #37). Used when this lifecycle belongs to a stateful
     /// child.
     let childState = ChildStateSlot()
+    /// What the presenting views rendered in this host's passes have open
+    /// (#230), until the view goes: its sheet, cover or dialog then closes.
+    var presentations: [ViewIdentity: GTKPresentationState] = [:]
     /// For a GeometryReader's content: the size it was last built for.
     var geometrySize: GeometrySize?
     /// Lifecycles of the stateful children rendered in this host's passes.
@@ -92,6 +95,11 @@ final class GTKLifecycle {
     /// child that went away.
     func commit(_ result: ViewPassResult) -> ViewAppearanceActions {
         restorable.commit(result)
+        // By what is present, not by what disappeared: a scrolled-out row's
+        // recorder starts over (`endAppearance()`).
+        for identity in Array(presentations.keys) where !result.present.contains(identity) {
+            presentations.removeValue(forKey: identity)?.presenterGone()
+        }
         // Two children claimed one identity: neither restores next time.
         for identity in result.collisions {
             children[identity]?.childState.reset()
@@ -127,6 +135,8 @@ final class GTKLifecycle {
     /// Everything in this host and its stateful children disappears.
     func teardown() -> ViewAppearanceActions {
         restorable.removeAll()
+        presentations.values.forEach { $0.presenterGone() }
+        presentations = [:]
         var actions = appearance.teardown()
         for child in children.values {
             actions.disappear += child.teardown().disappear
