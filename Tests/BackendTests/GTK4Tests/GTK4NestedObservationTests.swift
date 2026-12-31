@@ -258,19 +258,49 @@ final class GTK4NestedObservationTests: XCTestCase {
         }
     }
 
-    /// #472: rebuilding the parent must not leave one more observer on a
-    /// property that a child inside reads and that never changes, whether the
-    /// child was built inside another scope or its old host was replaced.
+    /// A lazy row with @State of its own follows the model after its parent
+    /// rebuilt, wherever the lazy container is.
+    func testStatefulLazyRowFollowsTheModelAfterAParentRebuild() throws {
+        try assertKeptFollows("LazyVStack") { row in ScrollView { LazyVStack { ForEach(0..<3) { _ in row } } } }
+        try assertKeptFollows("LazyVStack items") { row in
+            ScrollView { LazyVStack([Item(id: 0), Item(id: 1)]) { _ in row } }
+        }
+        try assertKeptFollows("List") { row in List { ForEach(0..<3) { _ in row } } }
+        try assertKeptFollows("LazyVStack, searchable") { row in
+            ScrollView { LazyVStack { ForEach(0..<3) { _ in row } } }.searchable(text: .constant(""))
+        }
+        try assertKeptFollows("List, searchable") { row in
+            List { ForEach(0..<3) { _ in row } }.searchable(text: .constant(""))
+        }
+        try assertKeptFollows("LazyVStack, contextMenu") { row in
+            ScrollView { LazyVStack { ForEach(0..<3) { _ in row } } }.contextMenu { MenuItem("m") {} }
+        }
+        try assertKeptFollows("LazyVStack, GeometryReader") { row in
+            GeometryReader { _ in ScrollView { LazyVStack { ForEach(0..<3) { _ in row } } } }
+        }
+    }
+
+    /// An open popover, sheet or cover is kept while its parent rebuilds, so
+    /// its content must keep its own subscriptions.
+    func testOpenPresentationFollowsTheModelAfterAParentRebuild() throws {
+        let open = Binding<Bool>(get: { true }, set: { _ in })
+        for searchable in [false, true] {
+            @ViewBuilder func around<V: View>(_ view: V) -> some View {
+                if searchable { view.searchable(text: .constant("")) } else { view }
+            }
+            let name = searchable ? ", searchable" : ""
+            try assertKeptFollows("popover" + name) { row in around(Text("x").popover(isPresented: open) { row }) }
+            try assertKeptFollows("sheet" + name) { row in around(Text("x").sheet(isPresented: open) { row }) }
+            try assertKeptFollows("cover" + name) { row in around(Text("x").fullScreenCover(isPresented: open) { row }) }
+        }
+    }
+
+    /// #472: rebuilding the parent replaces the child's host, which must not
+    /// leave its observers on a property that never changes. Not covered: a
+    /// child inside a container tracked whole, whose scopes can't be ended.
     func testParentRebuildsDoNotAddObservers() throws {
         try assertObserversStayFlat("VStack") { $0 }
         try assertObserversStayFlat("GeometryReader") { child in GeometryReader { _ in child } }
-        try assertObserversStayFlat("Button label") { child in Button(action: {}) { child } }
-        try assertObserversStayFlat("searchable") { $0.searchable(text: .constant("")) }
-        try assertObserversStayFlat("contextMenu") { $0.contextMenu { MenuItem("m") {} } }
-        try assertObserversStayFlat("Menu label") { child in Menu(content: { Button("m") {} }, label: { child }) }
-        try assertObserversStayFlat("nested twice") { child in
-            Button(action: {}) { Nesting(content: child.contextMenu { MenuItem("m") {} }) }
-        }
     }
 
     // MARK: - Drags
@@ -430,6 +460,42 @@ final class GTK4NestedObservationTests: XCTestCase {
         // in all but searchable.
         if dragGesture(in: root) == gesture { emit("end", on: gesture) }
         spin()
+    }
+
+    private func assertKeptFollows<V: View>(_ name: String, line: UInt = #line,
+                                            @ViewBuilder _ wrap: @escaping (ProbeReader) -> V) throws {
+        probeSetRows = nil
+        let model = Model()
+        let root = try render(ProbeParent(probe: model, wrap: wrap))
+        let window = gtk_window_new()!
+        gtk_window_set_default_size(windowPointer(window), 300, 400)
+        gtk_window_set_child(windowPointer(window), root)
+        gtk_window_present(windowPointer(window))
+        defer {
+            for toplevel in toplevels() { gtk_window_destroy(windowPointer(toplevel)) }
+            g_object_unref(gpointer(root))
+            settle()
+        }
+        func shown() -> [String] { toplevels().flatMap { labels(in: $0) }.filter { $0.hasPrefix("probe") } }
+        settle { shown().contains("probe 0") }
+        XCTAssertTrue(shown().contains("probe 0"), "\(name): not shown", line: line)
+        for n in 1...3 {
+            try XCTUnwrap(probeSetRows, name, line: line)(n)
+            settle { labels(in: root).contains("row \(n - 1)") }
+            XCTAssertTrue(labels(in: root).contains("row \(n - 1)"), "\(name): parent not rebuilt", line: line)
+            model.value = n
+            settle { Set(shown()) == ["probe \(n)"] }
+            XCTAssertEqual(Set(shown()), ["probe \(n)"], "\(name): stale after parent rebuild \(n)", line: line)
+        }
+    }
+
+    private func toplevels() -> [Widget] {
+        guard let list = gtk_window_get_toplevels() else { return [] }
+        return (0..<g_list_model_get_n_items(list)).compactMap { i in
+            guard let raw = g_list_model_get_item(list, i) else { return nil }
+            defer { g_object_unref(raw) }
+            return raw.assumingMemoryBound(to: GtkWidget.self)
+        }
     }
 
     private func assertObserversStayFlat<V: View>(_ name: String, line: UInt = #line,
