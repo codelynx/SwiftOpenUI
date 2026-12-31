@@ -4909,10 +4909,17 @@ func webLazyItemPaths<Data>(_ items: [Data]) -> [ViewPath] {
 
 /// Render a lazy container's items, each at its own path (#192). Web's lazy
 /// stacks and grids build every item in the parent's pass, so a row keeps
-/// its identity, and its state, across the parent's rebuilds.
+/// its identity, and its state, across the parent's rebuilds. A row that is
+/// several views is split first, like any container's child.
 func webRenderLazyItems<Data, Content: View>(
     _ items: [Data], _ contentBuilder: (Data) -> Content, _ body: (JSValue) -> Void
 ) {
+    if let rows = items as? [LazyStackRow] {
+        for row in webTrackOwnReads({ lazyStackRows(rows, bodies: webBody) }) {
+            body(withViewPath(ViewPath([.element(row.id)])) { webRenderView(webTrackOwnReads { row.view() }) })
+        }
+        return
+    }
     for (item, path) in zip(items, webTrackOwnReads { webLazyItemPaths(items) }) {
         body(withViewPath(path) { webRenderView(webTrackOwnReads { contentBuilder(item) }) })
     }

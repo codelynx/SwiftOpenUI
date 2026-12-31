@@ -129,7 +129,7 @@ private func isCustomView(_ view: any View) -> Bool {
 ///
 /// `contentIsList`: whether the `content` of the custom modifier whose body
 /// this is stands for a list.
-private func isListType(
+func isListType(
     _ type: any View.Type, contentIsList: Bool = false, visited: Set<ObjectIdentifier> = []
 ) -> Bool {
     if type == AnyView.self || type == EmptyView.self || type is any _GridRowMarker.Type { return true }

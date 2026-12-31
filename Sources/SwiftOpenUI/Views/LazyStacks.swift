@@ -142,19 +142,29 @@ public struct LazyStackRow: Identifiable {
     /// outside any section.
     public let section: Int?
     fileprivate let make: () -> any View
+    /// The view's type, when known without building it.
+    fileprivate let viewType: (any View.Type)?
 
     public init(id: AnyHashable, role: Role = .item, section: Int? = nil,
                 view make: @escaping () -> any View) {
+        self.init(id: id, role: role, section: section, viewType: nil, view: make)
+    }
+
+    fileprivate init(id: AnyHashable, role: Role = .item, section: Int?,
+                     viewType: (any View.Type)?, view make: @escaping () -> any View) {
         self.id = id
         self.role = role
         self.section = section
+        self.viewType = viewType
         self.make = make
     }
 
     /// The id `ScrollViewProxy.scrollTo` finds the row by: a section
-    /// item's own id, else `id`.
+    /// item's own id, else `id`. The rows one view was split into share its
+    /// id: the first of them is found.
     public var scrollID: AnyHashable {
-        (id.base as? LazySectionItemID)?.element ?? id
+        let whole = (id.base as? LazyRowPartID)?.row ?? id
+        return (whole.base as? LazySectionItemID)?.element ?? whole
     }
 
     /// The row's view, built now.
@@ -176,6 +186,13 @@ public struct LazySectionPartID: Hashable, @unchecked Sendable {
     public enum Part: Hashable, Sendable { case header, footer }
     public let section: AnyHashable
     public let part: Part
+}
+
+/// The id of one of the rows that a row's views were split into: the row's
+/// id, and the view's path in it.
+public struct LazyRowPartID: Hashable, @unchecked Sendable {
+    public let row: AnyHashable
+    public let path: ViewPath
 }
 
 /// A `Section`, as a lazy stack splits it.
@@ -214,7 +231,7 @@ extension ForEach: _LazyStackRowSource {
         let content = self.content
         let id = self.id
         return data.map { item in
-            LazyStackRow(id: AnyHashable(item[keyPath: id])) { content(item) }
+            LazyStackRow(id: AnyHashable(item[keyPath: id]), section: nil, viewType: Content.self) { content(item) }
         }
     }
 }
@@ -234,6 +251,79 @@ public func lazyStackRows(of content: any View) -> [LazyStackRow] {
     var builder = LazyStackRowBuilder()
     builder.append(content, splittingSections: true)
     return builder.rows
+}
+
+/// `rows`, with each row that is several views replaced by a row for each
+/// (docs/proposals/multi-view-bodies.md): `LazyVStack { Two(); c }` has three
+/// rows. A row whose view is empty is gone, and a `Section` in a custom view's
+/// body, outside any other, is split into rows as one in the content is.
+///
+/// Call it once per render of the container, at the container's path: `bodies`
+/// evaluates each split view at `.element(row.id)` below it. Whether a row is
+/// several views is known from its type, so a row that is one view isn't built
+/// here. `scrollTo` finds the first row of a split one by the whole one's id.
+public func lazyStackRows(_ rows: [LazyStackRow], bodies: @escaping ViewBodyEvaluator) -> [LazyStackRow] {
+    var isList: [ObjectIdentifier: Bool] = [:]
+    func isSplit(_ row: LazyStackRow) -> Bool {
+        guard let type = row.viewType else { return false }
+        if let known = isList[ObjectIdentifier(type)] { return known }
+        let value = isListType(type) || hasSectionBody(type)
+        isList[ObjectIdentifier(type)] = value
+        return value
+    }
+
+    var result: [LazyStackRow] = []
+    var sectionCount = 0
+    var sections: [Int: Int] = [:]
+    func append(_ row: LazyStackRow, section: Int?) {
+        func views() -> [(path: ViewPath, view: any View)]? {
+            let view = row.make()
+            if section == nil, let body = sectionInBody(of: view, bodies: bodies) { return [(ViewPath([]), body)] }
+            return layoutElements(of: view, bodies: bodies)
+        }
+        guard isSplit(row), let views = withViewPath(ViewPath([.element(row.id)]), views) else {
+            result.append(LazyStackRow(id: row.id, role: row.role, section: section, viewType: row.viewType, view: row.make))
+            return
+        }
+        for (path, view) in views {
+            let id = AnyHashable(LazyRowPartID(row: row.id, path: path))
+            if section == nil, let source = view as? any _LazySectionSource {
+                var builder = LazyStackRowBuilder()
+                builder.appendSection(source, id: id)
+                let index = sectionCount
+                sectionCount += 1
+                for row in builder.rows { append(row, section: index) }
+            } else {
+                // Not split again: its body may have been evaluated.
+                result.append(LazyStackRow(id: id, role: row.role, section: section, viewType: nil) { view })
+            }
+        }
+    }
+    for row in rows {
+        // Sections found in the rows before shift the numbers.
+        let section = row.section.map { old -> Int in
+            if let new = sections[old] { return new }
+            sections[old] = sectionCount
+            sectionCount += 1
+            return sectionCount - 1
+        }
+        append(row, section: section)
+    }
+    return result
+}
+
+/// Whether this is a custom view whose body is one `Section`, or another such
+/// view.
+private func hasSectionBody(_ type: any View.Type) -> Bool {
+    func body<V: View>(_: V.Type) -> any View.Type { V.Body.self }
+    let next = body(type)
+    return next is any _LazySectionSource.Type || (next != Never.self && next != type && hasSectionBody(next))
+}
+
+/// The `Section` that such a view's body is.
+private func sectionInBody(of view: any View, bodies: ViewBodyEvaluator) -> (any View)? {
+    guard hasSectionBody(type(of: view)), let body = bodies(view) else { return nil }
+    return body is any _LazySectionSource ? body : sectionInBody(of: body, bodies: bodies)
 }
 
 private struct LazyStackRowBuilder {
@@ -260,12 +350,12 @@ private struct LazyStackRowBuilder {
                     continue
                 }
                 let view = element.view
-                rows.append(LazyStackRow(id: lazyStackRowID(element.path)) { view })
+                rows.append(LazyStackRow(id: lazyStackRowID(element.path), section: nil, viewType: type(of: view)) { view })
             }
             return
         }
         if content is EmptyView { return }
-        rows.append(LazyStackRow(id: lazyStackRowID(ViewPath([.child(0)]))) { content })
+        rows.append(LazyStackRow(id: lazyStackRowID(ViewPath([.child(0)])), section: nil, viewType: type(of: content)) { content })
     }
 
     mutating func appendSection(_ section: any _LazySectionSource, id: AnyHashable) {
@@ -273,17 +363,17 @@ private struct LazyStackRowBuilder {
         sectionCount += 1
         if let header = section._lazySectionHeader {
             rows.append(LazyStackRow(id: LazySectionPartID(section: id, part: .header),
-                                     role: .sectionHeader, section: index) { header })
+                                     role: .sectionHeader, section: index, viewType: type(of: header)) { header })
         }
         var items = LazyStackRowBuilder()
         items.append(section._lazySectionContent, splittingSections: false)
         for row in items.rows {
             rows.append(LazyStackRow(id: LazySectionItemID(section: id, element: row.id),
-                                     role: .item, section: index, view: row.make))
+                                     role: .item, section: index, viewType: row.viewType, view: row.make))
         }
         if let footer = section._lazySectionFooter {
             rows.append(LazyStackRow(id: LazySectionPartID(section: id, part: .footer),
-                                     role: .sectionFooter, section: index) { footer })
+                                     role: .sectionFooter, section: index, viewType: type(of: footer)) { footer })
         }
     }
 }
