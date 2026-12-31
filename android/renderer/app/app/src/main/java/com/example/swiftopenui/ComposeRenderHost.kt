@@ -273,14 +273,14 @@ object ComposeRenderHost {
                 }
             }
             "both" -> {
-                Box(modifier = Modifier.verticalScroll(rememberScrollState()).horizontalScroll(rememberScrollState())) {
+                Box(modifier = Modifier.scrollHeight().verticalScroll(rememberScrollState()).horizontalScroll(rememberScrollState())) {
                     Column {
                         RenderChildren(children, onNewJson)
                     }
                 }
             }
             else -> {
-                Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
+                Column(modifier = Modifier.scrollHeight().verticalScroll(rememberScrollState())) {
                     RenderChildren(children, onNewJson)
                 }
             }
@@ -302,7 +302,7 @@ object ComposeRenderHost {
         }
         val itemCount = filteredChildren.size
 
-        LazyColumn(modifier = Modifier.fillMaxSize()) {
+        LazyColumn(modifier = Modifier.fillMaxWidth().scrollHeight(fills = true)) {
             items(itemCount) { index ->
                 val child = filteredChildren[index]
                 Column(modifier = Modifier.fillMaxWidth()) {
