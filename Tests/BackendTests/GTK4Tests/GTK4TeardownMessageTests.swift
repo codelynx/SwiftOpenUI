@@ -50,8 +50,12 @@ final class GTK4TeardownMessageTests: XCTestCase {
             messages.append(String(cString: message!))
         }, nil)
         defer { g_log_remove_handler("GLib-GObject", handler) }
+        (appeared, disappeared) = ([], [])
         let window = show(Rows())
-        disappeared = []
+        let shown = Date().addingTimeInterval(5)
+        while appeared.count < 3, Date() < shown { g_main_context_iteration(nil, 0) }
+        XCTAssertEqual(appeared.sorted(), [0, 1, 2])
+        XCTAssertEqual(disappeared, [])
         number?.wrappedValue += 1
         let limit = Date().addingTimeInterval(5)
         while !labels(in: window).contains("extra"), Date() < limit { g_main_context_iteration(nil, 0) }
@@ -98,6 +102,7 @@ private typealias Widget = UnsafeMutablePointer<GtkWidget>
 
 nonisolated(unsafe) private var number: Binding<Int>?
 nonisolated(unsafe) private var messages: [String] = []
+nonisolated(unsafe) private var appeared: [Int] = []
 nonisolated(unsafe) private var disappeared: [Int] = []
 nonisolated(unsafe) private var menusGone = 0
 
@@ -128,11 +133,14 @@ private struct Rows: View {
         return VStack {
             // One view more: not updated in place.
             if n > 0 { Text("extra") }
-            ScrollView {
-                LazyVStack {
-                    ForEach(0..<3) { row in
-                        Text("row \(row)").onDisappear { disappeared.append(row) }
-                    }
+            // It scrolls by itself, and gets the rest of the window: room for
+            // every row, whatever the font. In a ScrollView it is so low that
+            // the last row may be out of view, and never appear.
+            LazyVStack {
+                ForEach(0..<3) { row in
+                    Text("row \(row)")
+                        .onAppear { appeared.append(row) }
+                        .onDisappear { disappeared.append(row) }
                 }
             }
         }
