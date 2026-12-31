@@ -738,7 +738,7 @@ extension NavigationStack: GTKRendersChildrenUntracked, GTKRenderable {
     }
 }
 
-extension NavigationLink: GTKRenderable {
+extension NavigationLink: GTKRendersChildrenUntracked, GTKRenderable {
     public func gtkCreateWidget() -> OpaquePointer {
         let button: UnsafeMutablePointer<GtkWidget>
         if label.isEmpty {

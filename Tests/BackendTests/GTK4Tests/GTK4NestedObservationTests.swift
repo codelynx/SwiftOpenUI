@@ -111,6 +111,18 @@ final class GTK4NestedObservationTests: XCTestCase {
             NavigationSplitView { Text("x") } detail: { child }
         }
         try assertIsolated("ViewModifier") { $0.modifier(Plain()) }
+        try assertIsolated("Button label") { child in Button(action: {}) { child } }
+        try assertIsolated("Menu label") { child in Menu(content: { Button("m") {} }, label: { child }) }
+        try assertIsolated("Menu content") { child in Menu(content: { child }, label: { Text("m") }) }
+        try assertIsolated("searchable") { $0.searchable(text: .constant("")) }
+        try assertIsolated("contextMenu") { $0.contextMenu { MenuItem("m") {} } }
+        // Titled: without a title, the stack looks for one in the child's body.
+        try assertIsolated("NavigationLink label") { child in
+            NavigationStack { NavigationLink(destination: { Text("d") }, label: { child }).navigationTitle("t") }
+        }
+        let focus = FocusState<Bool>(), field = FocusState<Int?>()
+        try assertIsolated("focused") { $0.focused(focus.projectedValue) }
+        try assertIsolated("focused(equals:)") { $0.focused(field.projectedValue, equals: 1) }
     }
 
     // MARK: - The parent's own reads still rebuild it
@@ -194,6 +206,12 @@ final class GTK4NestedObservationTests: XCTestCase {
             NavigationSplitView(columnVisibility: Binding(
                 get: { m.flag ? .detailOnly : .all }, set: { _ in })) { Text("a") } detail: { Text("b") }
         }
+        try assertRebuilds("search text", change: { $0.value = 1 }) { m in
+            Text("x").searchable(text: Binding(get: { "\(m.value)" }, set: { _ in }))
+        }
+        try assertRebuilds("search isPresented", change: setFlag) { m in
+            Text("x").searchable(text: .constant(""), isPresented: flag(m))
+        }
     }
 
     /// A rebuild replaces the reads of the build before it, those a change
@@ -238,10 +256,10 @@ final class GTK4NestedObservationTests: XCTestCase {
 
     // MARK: - A child host built inside its parent's scope
 
-    /// A primitive that isn't marked `GTKRendersChildrenUntracked` is
-    /// tracked as a whole, child hosts included. A child's own @State change
-    /// must still leave the parent alone, and the parent must keep its own
-    /// subscription.
+    /// A primitive that isn't marked `GTKRendersChildrenUntracked` (an app's
+    /// own, here `TrackedWhole`) is tracked as a whole, child hosts included.
+    /// A child's own @State change must still leave the parent alone, and the
+    /// parent must keep its own subscription.
     func testNestedChildsOwnStateDoesNotRebuildTheParent() throws {
         for grows in [false, true] {
             try assertStateStaysInChild("VStack", grows) { $0 }
@@ -252,8 +270,9 @@ final class GTK4NestedObservationTests: XCTestCase {
             try assertStateStaysInChild("Menu label", grows) { child in
                 Menu(content: { Button("m") {} }, label: { child })
             }
+            try assertStateStaysInChild("tracked whole", grows) { child in TrackedWhole { child } }
             try assertStateStaysInChild("nested twice", grows) { child in
-                Button(action: {}) { Nesting(content: child.contextMenu { MenuItem("m") {} }) }
+                TrackedWhole { Nesting(content: TrackedWhole { child }) }
             }
         }
     }
@@ -275,6 +294,9 @@ final class GTK4NestedObservationTests: XCTestCase {
         try assertKeptFollows("LazyVStack, contextMenu") { row in
             ScrollView { LazyVStack { ForEach(0..<3) { _ in row } } }.contextMenu { MenuItem("m") {} }
         }
+        try assertKeptFollows("LazyVStack, tracked whole") { row in
+            TrackedWhole { ScrollView { LazyVStack { ForEach(0..<3) { _ in row } } } }
+        }
         try assertKeptFollows("LazyVStack, GeometryReader") { row in
             GeometryReader { _ in ScrollView { LazyVStack { ForEach(0..<3) { _ in row } } } }
         }
@@ -284,11 +306,11 @@ final class GTK4NestedObservationTests: XCTestCase {
     /// its content must keep its own subscriptions.
     func testOpenPresentationFollowsTheModelAfterAParentRebuild() throws {
         let open = Binding<Bool>(get: { true }, set: { _ in })
-        for searchable in [false, true] {
+        for whole in [false, true] {
             @ViewBuilder func around<V: View>(_ view: V) -> some View {
-                if searchable { view.searchable(text: .constant("")) } else { view }
+                if whole { TrackedWhole { view } } else { view }
             }
-            let name = searchable ? ", searchable" : ""
+            let name = whole ? ", tracked whole" : ""
             try assertKeptFollows("popover" + name) { row in around(Text("x").popover(isPresented: open) { row }) }
             try assertKeptFollows("sheet" + name) { row in around(Text("x").sheet(isPresented: open) { row }) }
             try assertKeptFollows("cover" + name) { row in around(Text("x").fullScreenCover(isPresented: open) { row }) }
@@ -297,10 +319,34 @@ final class GTK4NestedObservationTests: XCTestCase {
 
     /// #472: rebuilding the parent replaces the child's host, which must not
     /// leave its observers on a property that never changes. Not covered: a
-    /// child inside a container tracked whole, whose scopes can't be ended.
+    /// child inside an app's own container, tracked whole (`TrackedWhole`),
+    /// whose scopes can't be ended.
     func testParentRebuildsDoNotAddObservers() throws {
         try assertObserversStayFlat("VStack") { $0 }
         try assertObserversStayFlat("GeometryReader") { child in GeometryReader { _ in child } }
+        try assertObserversStayFlat("Button label") { child in Button(action: {}) { child } }
+        try assertObserversStayFlat("Menu label") { child in Menu(content: { Button("m") {} }, label: { child }) }
+        try assertObserversStayFlat("Menu content") { child in Menu(content: { child }, label: { Text("m") }) }
+        try assertObserversStayFlat("searchable") { $0.searchable(text: .constant("")) }
+        try assertObserversStayFlat("contextMenu") { $0.contextMenu { MenuItem("m") {} } }
+        try assertObserversStayFlat("NavigationLink label") { child in
+            NavigationStack { NavigationLink(destination: { Text("d") }, label: { child }) }
+        }
+        let focus = FocusState<Bool>(), field = FocusState<Int?>()
+        try assertObserversStayFlat("focused") { $0.focused(focus.projectedValue) }
+        try assertObserversStayFlat("focused(equals:)") { $0.focused(field.projectedValue, equals: 1) }
+        try assertObserversStayFlat("LazyVStack") { child in
+            ScrollView { LazyVStack { ForEach(0..<1) { _ in child } } }
+        }
+        try assertObserversStayFlat("LazyHStack") { child in
+            ScrollView(.horizontal) { LazyHStack { ForEach(0..<1) { _ in child } } }
+        }
+        try assertObserversStayFlat("LazyVGrid") { child in
+            ScrollView { LazyVGrid(columns: [GridItem(.flexible())]) { ForEach(0..<1) { _ in child } } }
+        }
+        try assertObserversStayFlat("OutlineGroup") { child in
+            OutlineGroup([Item(id: 1)], id: \.id, children: \.none) { _ in child }
+        }
     }
 
     // MARK: - Drags
@@ -366,13 +412,15 @@ final class GTK4NestedObservationTests: XCTestCase {
         spin()
     }
 
-    /// A child inside a container that is tracked whole keeps updating while
-    /// something else in the parent is dragged.
+    /// A child inside a container keeps updating while something else in the
+    /// parent is dragged, and its change doesn't rebuild the dragged view.
     func testNestedChildUpdatesDuringADragInTheParent() throws {
         try assertUpdatesDuringDrag("Button label") { meter in Button(action: {}) { meter } }
         try assertUpdatesDuringDrag("contextMenu") { $0.contextMenu { MenuItem("m") {} } }
         try assertUpdatesDuringDrag("searchable") { $0.searchable(text: .constant("")) }
         try assertUpdatesDuringDrag("Menu label") { meter in Menu(content: { Button("m") {} }, label: { meter }) }
+        // Tracked whole, the child's read rebuilds the parent.
+        try assertUpdatesDuringDrag("tracked whole", rebuildsParent: true) { meter in TrackedWhole { meter } }
     }
 
     // MARK: - A child's widgets replaced since the parent last looked
@@ -443,7 +491,7 @@ final class GTK4NestedObservationTests: XCTestCase {
         check(root, 4)
     }
 
-    private func assertUpdatesDuringDrag<V: View>(_ name: String, line: UInt = #line,
+    private func assertUpdatesDuringDrag<V: View>(_ name: String, rebuildsParent: Bool = false, line: UInt = #line,
                                                   @ViewBuilder _ wrap: @escaping (Meter) -> V) throws {
         let model = Model(), ticker = Model()
         let root = try render(DragBeside(model: model, ticker: ticker, wrap: wrap))
@@ -453,11 +501,15 @@ final class GTK4NestedObservationTests: XCTestCase {
         emit("drag-update", on: gesture, 1, 0)
         spin()
         XCTAssertEqual(model.value, 1, "\(name): drag", line: line)
+        // The parent reads what the drag changes. Beside a container with no
+        // in-place update, that has rebuilt it already and ended the drag.
+        let dragged = try XCTUnwrap(find("GtkDrawingArea", in: root), line: line)
+        g_object_ref(gpointer(dragged))
+        defer { g_object_unref(gpointer(dragged)) }
         ticker.value = 10
         spin()
         XCTAssertTrue(labels(in: root).contains("meter 10"), "\(name): stale \(labels(in: root))", line: line)
-        // The parent rebuilds for the child's read, which cancels the drag
-        // in all but searchable.
+        XCTAssertEqual(find("GtkDrawingArea", in: root) != dragged, rebuildsParent, "\(name): rebuilt", line: line)
         if dragGesture(in: root) == gesture { emit("end", on: gesture) }
         spin()
     }
@@ -631,7 +683,10 @@ private func count(_ name: String) { bodies[name, default: 0] += 1 }
     var copy = 0
 }
 
-private struct Item: Identifiable { let id: Int }
+private struct Item: Identifiable {
+    let id: Int
+    var none: [Item]? { nil }
+}
 
 private struct Child: View {
     let model: Model
@@ -679,6 +734,14 @@ private struct Wrapper<V: View>: View {
         count("wrapper")
         return wrap(Meter(model: model))
     }
+}
+
+/// An app's own GTK container. It isn't marked `GTKRendersChildrenUntracked`,
+/// so the host around it tracks it as a whole.
+private struct TrackedWhole<V: View>: View, GTKRenderable {
+    @ViewBuilder let content: V
+    var body: Never { fatalError() }
+    func gtkCreateWidget() -> OpaquePointer { gtkRenderView(content) }
 }
 
 private struct Growing: View {

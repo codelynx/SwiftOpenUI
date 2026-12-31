@@ -371,7 +371,7 @@ extension TextField: GTKRenderable {
     }
 }
 
-extension FocusedView: GTKRenderable {
+extension FocusedView: GTKRendersChildrenUntracked, GTKRenderable {
     public func gtkCreateWidget() -> OpaquePointer {
         let widget = widgetFromOpaque(gtkRenderView(content))
         gtk_widget_set_focusable(widget, 1)
@@ -428,7 +428,7 @@ extension FocusedView: GTKRenderable {
     }
 }
 
-extension FocusedEqualsView: GTKRenderable {
+extension FocusedEqualsView: GTKRendersChildrenUntracked, GTKRenderable {
     public func gtkCreateWidget() -> OpaquePointer {
         let widget = widgetFromOpaque(gtkRenderView(content))
         gtk_widget_set_focusable(widget, 1)
@@ -557,7 +557,7 @@ final class GTKButtonBox {
     }
 }
 
-extension Button: GTKRenderable, GTKDescribable {
+extension Button: GTKRendersChildrenUntracked, GTKRenderable, GTKDescribable {
     public func gtkDescribeNode() -> GTK4DescriptorNode {
         // The title and action are refreshed in place (GTKButtonBox), so a
         // Button never forces a full rebuild of the Text or Canvas beside it.
@@ -2836,7 +2836,7 @@ extension FixedSizeView: GTKRendersChildrenUntracked, GTKRenderable {
 
 // MARK: - contextMenu GTK extension
 
-extension ContextMenuView: GTKRenderable {
+extension ContextMenuView: GTKRendersChildrenUntracked, GTKRenderable {
     public func gtkCreateWidget() -> OpaquePointer {
         let widget = widgetFromOpaque(gtkRenderView(content))
 
@@ -7470,15 +7470,16 @@ private class SearchBox {
     }
 }
 
-extension SearchableView: GTKRenderable, GTKDescribable {
+extension SearchableView: GTKRendersChildrenUntracked, GTKRenderable, GTKDescribable {
     public func gtkDescribeNode() -> GTK4DescriptorNode {
-        GTK4DescriptorNode(
+        let (query, presented) = gtkTrackOwnReads { (text.wrappedValue, isPresented?.wrappedValue) }
+        return GTK4DescriptorNode(
             kind: .searchable, typeName: "SearchableView",
             props: .searchable(GTK4SearchableDescriptor(
-                text: text.wrappedValue,
+                text: query,
                 prompt: prompt,
                 placement: placement,
-                isPresented: isPresented?.wrappedValue,
+                isPresented: presented,
                 tokens: tokens,
                 tokenMode: tokenMode,
                 suggestions: suggestions,
@@ -7501,12 +7502,13 @@ extension SearchableView: GTKRenderable, GTKDescribable {
         gtk_box_append(boxPtr, entry)
         gtkInstallIMECompositionGuard(on: entry)
 
-        if !text.wrappedValue.isEmpty {
-            gtk_swift_editable_set_text(entry, text.wrappedValue)
+        let (query, presented) = gtkTrackOwnReads { (text.wrappedValue, isPresented?.wrappedValue) }
+        if !query.isEmpty {
+            gtk_swift_editable_set_text(entry, query)
         }
 
         // Honor isPresented: hide entire search UI surface when false
-        let isDismissed = isPresented.map { !$0.wrappedValue } ?? false
+        let isDismissed = presented == false
         if isDismissed {
             gtk_widget_set_visible(entry, 0)
         }
@@ -7644,7 +7646,7 @@ private class MenuActionBox {
     var actions: [ClosureBox] = []
 }
 
-extension Menu: GTKRenderable {
+extension Menu: GTKRendersChildrenUntracked, GTKRenderable {
     public func gtkCreateWidget() -> OpaquePointer {
         let button = gtk_menu_button_new()!
 
