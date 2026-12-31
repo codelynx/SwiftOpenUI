@@ -147,6 +147,35 @@ final class Win32TextWrappingTests: XCTestCase {
         }
     }
 
+    /// A small bordered button shows its whole title when it fits with a
+    /// little room, as in SwiftUI on macOS: "+" down to 20pt, "OK" at 40pt.
+    /// Narrower, "OK" is "…" alone (at 28pt and 24pt); the box a title is
+    /// drawn in is never narrower than "…", so "+" still shows.
+    func testSmallBorderedButtonsShowTheirTitle() throws {
+        let widths: [Double] = [40, 28, 24, 20]
+        for style in [ButtonStyleType.bordered, .automatic, .borderedProminent] {
+            for title in ["+", "OK"] {
+                let root = try render(HStack(spacing: 4) {
+                    ForEach(widths, id: \.self) { w in Button(title) {}.buttonStyle(style).frame(width: w) }
+                }, width: 400, height: 60)
+                let found = buttons(in: root).sorted { rect($0).left < rect($1).left }
+                XCTAssertEqual(found.count, widths.count, "\(style) \(title)")
+                for (button, w) in zip(found, widths) {
+                    let box = try XCTUnwrap(win32FlatButtonTitleBox(button))
+                    let label = "\(style) \"\(title)\" at \(Int(w)): draws \"\(box.text)\" in \(box.width) for a title \(box.titleWidth) wide"
+                    XCTAssertLessThanOrEqual(Int32(box.x + box.width), width(button), label)
+                    if title == "+" || w >= 40 {
+                        XCTAssertEqual(box.text, title, label)
+                        XCTAssertGreaterThanOrEqual(box.width, box.titleWidth, label + " cuts it")
+                    } else {
+                        XCTAssertEqual(box.text, "…", label)
+                    }
+                }
+                DestroyWindow(root)
+            }
+        }
+    }
+
     func testPlainButtonTitleWraps() throws {
         let root = try render(VStack(spacing: 0) {
             Button(long) {}.buttonStyle(.plain)

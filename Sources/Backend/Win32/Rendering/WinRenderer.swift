@@ -1827,12 +1827,16 @@ class FlatButtonState {
             // As in SwiftUI: a bordered button keeps its title on one line,
             // cut short with "…"; a plain one wraps it, and is as tall as
             // its lines (win32FlatButtonHeight).
-            let singleLine = buttonStyle != .plain
-            if singleLine { D2DRenderer.shared.setSingleLine(fmt, true) }
-            let inset = singleLine ? Float(px(12, for: hwnd)) : 0
-            D2DRenderer.shared.drawText(title, target: rt, format: fmt,
-                                         brush: brush, x: inset, y: 0, width: max(0, w - 2 * inset), height: h)
-            if singleLine { D2DRenderer.shared.setSingleLine(fmt, false) }
+            if buttonStyle == .plain {
+                D2DRenderer.shared.drawText(title, target: rt, format: fmt,
+                                             brush: brush, x: 0, y: 0, width: w, height: h)
+            } else {
+                let box = singleLineTitleBox(width: w, format: fmt)
+                D2DRenderer.shared.setSingleLine(fmt, true)
+                D2DRenderer.shared.drawText(box.text, target: rt, format: fmt,
+                                             brush: brush, x: box.x, y: 0, width: box.width, height: h)
+                D2DRenderer.shared.setSingleLine(fmt, false)
+            }
             dwrite_TextFormat_SetTextAlignment(fmt, 0) // restore to leading
         }
 
@@ -2062,11 +2066,39 @@ func createCustomLabelButton<Label: View>(label: Label, action: @escaping () -> 
 }
 
 extension FlatButtonState {
+    /// What a bordered button draws as its one-line title, `width` wide,
+    /// and where:
+    /// - the whole title, centered, when it fits with 6pt on each side;
+    /// - if not, the title cut short with "…" inside the button's 12pt
+    ///   padding, in a box never narrower than "…" itself;
+    /// - "…" alone when that box can't hold the first character and "…":
+    ///   DirectWrite keeps the first character, which would spill out.
+    /// Matches SwiftUI on macOS: "+" is whole down to 20pt; "OK" is whole at
+    /// 40pt and "…" at 28pt and 24pt.
+    func singleLineTitleBox(width w: Float, format: DWriteTextFormat) -> (x: Float, width: Float, text: String) {
+        let measure = { (s: String) in D2DRenderer.shared.measureText(s, format: format).0 }
+        if measure(title) + 2 * Float(pxExact(6, for: hwnd)) <= w { return (0, w, title) }
+        let boxWidth = max(w - 2 * Float(px(12, for: hwnd)), measure("…"))
+        let x = (w - boxWidth) / 2
+        guard let first = title.first, measure(title) > boxWidth else { return (x, boxWidth, title) }
+        return (x, boxWidth, measure(String(first) + "…") > boxWidth ? "…" : title)
+    }
+
     /// The format the title is drawn with.
     func titleFormat() -> DWriteTextFormat? {
         customTextFormat ?? D2DRenderer.shared.textFormat(
             fontSize: Float(defaultBodyFontSize) * Float(dpiScaleFactor(for: hwnd)))
     }
+}
+
+/// Where a bordered flat button draws its title at its current width, and
+/// the title's whole width: nil if `hwnd` isn't one. For tests.
+func win32FlatButtonTitleBox(_ hwnd: HWND) -> (x: Float, width: Float, text: String, titleWidth: Float)? {
+    guard let state = flatButtonState(hwnd), state.buttonStyle != .plain, let fmt = state.titleFormat() else { return nil }
+    var r = RECT()
+    GetClientRect(hwnd, &r)
+    let box = state.singleLineTitleBox(width: Float(r.right), format: fmt)
+    return (box.x, box.width, box.text, D2DRenderer.shared.measureText(state.title, format: fmt).0)
 }
 
 /// A flat button's height at `width`, nil if `hwnd` isn't one. A plain
