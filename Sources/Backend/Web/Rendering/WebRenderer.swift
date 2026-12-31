@@ -3015,6 +3015,13 @@ extension BackgroundView: WebRendersChildrenUntracked, WebRenderable, WebDescrib
             contentAxes.formUnion(webFlexAxes(fromAttribute: stack.children[index].getAttribute(webFlexAttribute).string))
         }
         webSetFlexAxes(stack, contentAxes)
+        // Nor does it make smaller content bigger (a GeometryReader behind a
+        // thin line): stretched over the stack, it adds no size of its own.
+        if count == 2, webFlexAxes(fromAttribute: stack.children[0].getAttribute(webFlexAttribute).string)
+            == [.horizontal, .vertical] {
+            _ = stack.children[0].style.setProperty("contain", "size")
+            _ = stack.children[0].style.setProperty("contain-intrinsic-size", "0px")
+        }
         webSetSpacingRole(stack, .content)
         return stack
     }
@@ -4020,6 +4027,34 @@ extension DatePicker: WebRenderable {
 
 // MARK: - Phase B modifiers
 
+/// CSS that places an overlay over its content: across it on the axes the
+/// overlay expands on (`fills`), else at its own size by `alignment`. The
+/// margins align an expanding overlay that has a maximum size.
+func webOverlayCSS(_ alignment: Alignment, fills: Axis) -> String {
+    let placement = webZStackPlacement(alignment)
+    var css = "position: absolute;"
+    func place(_ position: String, fills: Bool, start: String, end: String) -> String {
+        if fills {
+            css += " \(start): 0; \(end): 0;"
+            if position != "start" { css += " margin-\(start): auto;" }
+            if position != "end" { css += " margin-\(end): auto;" }
+            return "0"
+        }
+        switch position {
+        case "start": css += " \(start): 0;"
+        case "end": css += " \(end): 0;"
+        default:
+            css += " \(start): 50%;"
+            return "-50%"
+        }
+        return "0"
+    }
+    let x = place(placement.justify, fills: fills.contains(.horizontal), start: "left", end: "right")
+    let y = place(placement.align, fills: fills.contains(.vertical), start: "top", end: "bottom")
+    if x != "0" || y != "0" { css += " transform: translate(\(x), \(y));" }
+    return css
+}
+
 extension OverlayView: WebRendersChildrenUntracked, WebRenderable {
     public func webCreateElement() -> JSValue {
         let wrapper = document.createElement("div")
@@ -4031,21 +4066,11 @@ extension OverlayView: WebRendersChildrenUntracked, WebRenderable {
         webAdoptFlexRoot(wrapper, child: base)
 
         let overlayEl = withViewPathComponent(.child(1)) { webRenderView(overlay) }
-        let css: String
-        switch alignment {
-        case .topLeading:    css = "position: absolute; top: 0; left: 0;"
-        case .top:           css = "position: absolute; top: 0; left: 50%; transform: translateX(-50%);"
-        case .topTrailing:   css = "position: absolute; top: 0; right: 0;"
-        case .leading:       css = "position: absolute; top: 50%; left: 0; transform: translateY(-50%);"
-        case .center:        css = "position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%);"
-        case .trailing:      css = "position: absolute; top: 50%; right: 0; transform: translateY(-50%);"
-        case .bottomLeading: css = "position: absolute; bottom: 0; left: 0;"
-        case .bottom:        css = "position: absolute; bottom: 0; left: 50%; transform: translateX(-50%);"
-        case .bottomTrailing:css = "position: absolute; bottom: 0; right: 0;"
-        }
         let overlayWrapper = document.createElement("div")
-        overlayWrapper.style = .string(css)
+        overlayWrapper.style = .string(webOverlayCSS(
+            alignment, fills: webFlexAxes(fromAttribute: overlayEl.getAttribute(webFlexAttribute).string)))
         _ = overlayWrapper.appendChild(overlayEl)
+        webAdoptFlexRoot(overlayWrapper, child: overlayEl)
         _ = wrapper.appendChild(overlayWrapper)
 
         return wrapper
@@ -5602,10 +5627,16 @@ func webObservedContentSize(_ args: [JSValue]) -> (width: Double, height: Double
 /// A GeometryReader takes the space offered on both axes, as in SwiftUI.
 let webGeometryReaderFlexAxes: Axis = [.horizontal, .vertical]
 
+/// A GeometryReader's size never depends on its content, as in SwiftUI: it
+/// fills what it's offered, and is 10 points where a container asks for its
+/// own size (a ScrollView, `.fixedSize()`). Sized by its content, it would be
+/// measured, rebuilt and resized again without end.
+let webGeometryReaderCSS = "flex: 1; position: relative; contain: size; contain-intrinsic-size: 10px;"
+
 extension GeometryReader: WebRendersChildrenUntracked, WebRenderable {
     public func webCreateElement() -> JSValue {
         let wrapper = document.createElement("div")
-        wrapper.style = "width: 100%; flex: 1; position: relative;"
+        wrapper.style = .string(webGeometryReaderCSS)
 
         // The content has a host of its own: built now at the size known so
         // far (zero at first), and rebuilt when the ResizeObserver reports
@@ -5614,6 +5645,9 @@ extension GeometryReader: WebRendersChildrenUntracked, WebRenderable {
         let host = webMakeGeometryHost(for: self) { size in
             webRenderView(webTrackOwnReads { builder(GeometryProxy(size: size)) })
         }
+        // It's offered the reader's size, from its top leading corner.
+        _ = host.container.style.setProperty("position", "absolute")
+        _ = host.container.style.setProperty("inset", "0")
         _ = wrapper.appendChild(host.container)
 
         let observerCallback = webMakeClosure { [weak host] entries in

@@ -265,4 +265,28 @@ final class WebSliderFlexTests: XCTestCase {
         XCTAssertEqual(css.map(\.property), ["align-self", "width", "min-width"])
         XCTAssertFalse(css.contains { $0.property == "flex" })
     }
+
+    /// Sized by its content, a GeometryReader would be rebuilt and resized
+    /// again without end.
+    func testGeometryReaderIsNotSizedByItsContent() {
+        XCTAssertTrue(webGeometryReaderCSS.contains("contain: size;"))
+        XCTAssertTrue(webGeometryReaderCSS.contains("contain-intrinsic-size: 10px;"))
+    }
+
+    func testOverlayWithItsOwnSizeIsAligned() {
+        XCTAssertEqual(webOverlayCSS(.center, fills: []),
+                       "position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%);")
+        XCTAssertEqual(webOverlayCSS(.bottomTrailing, fills: []), "position: absolute; right: 0; bottom: 0;")
+        XCTAssertEqual(webOverlayCSS(.top, fills: []),
+                       "position: absolute; left: 50%; top: 0; transform: translate(-50%, 0);")
+    }
+
+    /// A Color or GeometryReader over a view covers it; a maximum size keeps
+    /// it at its alignment.
+    func testExpandingOverlayFillsItsContent() {
+        XCTAssertEqual(webOverlayCSS(.topTrailing, fills: [.horizontal, .vertical]),
+                       "position: absolute; left: 0; right: 0; margin-left: auto; top: 0; bottom: 0; margin-bottom: auto;")
+        XCTAssertEqual(webOverlayCSS(.bottom, fills: .horizontal),
+                       "position: absolute; left: 0; right: 0; margin-left: auto; margin-right: auto; bottom: 0;")
+    }
 }
