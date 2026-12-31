@@ -273,6 +273,35 @@ final class Win32LazyMultiViewRowsTests: XCTestCase {
         XCTAssertLessThan(abs(pt.y), 4, "its first row isn't at the top: \(pt.y)")
     }
 
+    /// The same in a Section, beside another view: the row's id is then a
+    /// section item's id around a split row's id around a path ending in
+    /// the element's id. In a List and in a LazyVStack; and a ForEach of
+    /// one-view rows beside a view in a Section, whose ids are section
+    /// items around paths.
+    func testScrollToARowInASection() throws {
+        for list in [true, false] {
+            for split in [true, false] {
+                let p = Probe()
+                let root = try show(SectionRows(probe: p, list: list, split: split))
+                try XCTUnwrap(p.proxy).scrollTo(150)
+                pump()
+                let name = "\(list ? "List" : "LazyVStack"), \(split ? "two" : "one")-view rows"
+                let found = frames(["name 150"], in: root)
+                let scroll = try scrollView(in: root)
+                guard let first = found["name 150"] else {
+                    XCTFail("\(name): row 150 not built")
+                    DestroyWindow(root)
+                    continue
+                }
+                var pt = POINT(x: first.left, y: first.top)
+                ScreenToClient(scroll, &pt)
+                XCTAssertLessThan(abs(pt.y), 4, "\(name): row 150 isn't at the top: \(pt.y)")
+                DestroyWindow(root)
+                pump()
+            }
+        }
+    }
+
     /// A long List whose rows are single views builds only the rows shown and
     /// evaluates no other row's body.
     func testALongListStaysLazy() throws {
@@ -375,6 +404,33 @@ private struct ManyRows: View {
                     }
                 }
             }
+        }
+    }
+}
+
+private struct SectionRows: View {
+    let probe: Probe
+    let list: Bool
+    let split: Bool
+    var body: some View {
+        ScrollViewReader { proxy in
+            let _ = { probe.proxy = proxy }()
+            if list {
+                List { section }
+            } else {
+                ScrollView { LazyVStack { section } }
+            }
+        }
+    }
+
+    private var section: some View {
+        Section {
+            Text("first")
+            ForEach(0..<300, id: \.self) { id in
+                if split { NamedCounter(id: id, probe: probe) } else { Text("name \(id)") }
+            }
+        } header: {
+            Text("header")
         }
     }
 }

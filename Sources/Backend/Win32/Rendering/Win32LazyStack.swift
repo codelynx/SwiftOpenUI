@@ -1075,19 +1075,26 @@ final class Win32LazyStackState: Win32ViewportObserver {
     /// element's), if there is one.
     func index(ofElement id: AnyHashable) -> Int? {
         if let index = paths.firstIndex(of: ViewPath([.element(id)])) { return index }
-        // An item in a section, by its own id, and the first of the rows a
-        // row's views were split into, by the whole row's id: as
-        // `LazyStackRow.scrollID`.
+        // A row's id wraps the element's: in a section's item id, in a split
+        // row's id (the first of the rows a row's views were split into is
+        // found by the whole row's id), and for a ForEach beside other
+        // views, in a path ending in the element's id. Unwrapped in any
+        // order they are nested: a split row in a section is a section item
+        // around a split row around a path.
         return paths.firstIndex { path in
-            guard path.components.count == 1, case .element(let element) = path.components[0] else { return false }
-            let whole = (element.base as? LazyRowPartID)?.row ?? element
-            if whole == id || (whole.base as? LazySectionItemID)?.element == id { return true }
-            // A ForEach beside other views: its rows' ids are their paths,
-            // which end in the element's id.
-            if let path = whole.base as? ViewPath, case .element(let last)? = path.components.last {
-                return last == id
+            guard path.components.count == 1, case .element(var element) = path.components[0] else { return false }
+            while true {
+                if element == id { return true }
+                if let part = element.base as? LazyRowPartID {
+                    element = part.row
+                } else if let item = element.base as? LazySectionItemID {
+                    element = item.element
+                } else if let inner = element.base as? ViewPath, case .element(let last)? = inner.components.last {
+                    return last == id
+                } else {
+                    return false
+                }
             }
-            return false
         }
     }
 
