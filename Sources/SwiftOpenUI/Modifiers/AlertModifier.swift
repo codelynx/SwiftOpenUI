@@ -7,6 +7,19 @@ public enum AlertButtonRole {
     case destructive
 }
 
+extension AlertButtonRole {
+    /// The alert role for a button's `ButtonRole`: `.destructive` and
+    /// `.cancel` map to the cases of the same name; `.confirm`, `.close` and
+    /// `nil` map to `.default`.
+    public init(_ role: ButtonRole?) {
+        switch role {
+        case .destructive?: self = .destructive
+        case .cancel?: self = .cancel
+        default: self = .default
+        }
+    }
+}
+
 /// A button configuration for an alert dialog.
 public struct AlertButton {
     public let label: String
