@@ -3162,6 +3162,28 @@ extension TextFieldStyleModifier: GTKRendersChildrenUntracked, GTKRenderable {
 
 // MARK: - Gesture GTK extensions
 
+/// The widget a gesture on `content` goes on.
+/// A disabled control hears no events, but a gesture around it does: it gets
+/// a box of its own.
+private func gtkGestureTarget(_ content: OpaquePointer) -> UnsafeMutablePointer<GtkWidget> {
+    var target = widgetFromOpaque(content)
+    if getCurrentEnvironment().isEnabled, gtk_widget_get_sensitive(target) == 0 {
+        let control = target
+        target = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0)!
+        gtk_widget_set_hexpand(target, gtk_widget_get_hexpand(control))
+        gtk_widget_set_vexpand(target, gtk_widget_get_vexpand(control))
+        gtk_widget_set_halign(target, gtk_widget_get_halign(control))
+        gtk_widget_set_valign(target, gtk_widget_get_valign(control))
+        gtkMarkLayoutTraitsPassthrough(target)
+        gtk_box_append(boxPointer(target), control)
+    }
+    // The rendered content may be a hit-transparent layout wrapper
+    // (gtkMarkLayoutTransparent); an attached gesture needs its widget
+    // to be a pointer target again (approximates SwiftUI .contentShape).
+    gtkMarkInteractive(target)
+    return target
+}
+
 /// Box for tap gesture that carries the required tap count.
 private class TapClosureBox {
     let requiredCount: Int
@@ -3186,11 +3208,9 @@ extension TapGestureView: GTKRendersChildrenUntracked, GTKRenderable, GTKDescrib
     }
 
     public func gtkCreateWidget() -> OpaquePointer {
-        let widget = widgetFromOpaque(gtkRenderView(content))
-        // The rendered content may be a hit-transparent layout wrapper
-        // (gtkMarkLayoutTransparent); an attached gesture needs its widget
-        // to be a pointer target again (approximates SwiftUI .contentShape).
-        gtkMarkInteractive(widget)
+        let widget = gtkGestureTarget(gtkRenderView(content))
+        // A gesture inside `.disabled(true)` doesn't run.
+        guard getCurrentEnvironment().isEnabled else { return opaqueFromWidget(widget) }
         let gesture = gtk_gesture_click_new()!
 
         let boundAction = bindActionToCurrentEnvironment(action)
@@ -3218,8 +3238,8 @@ extension TapGestureView: GTKRendersChildrenUntracked, GTKRenderable, GTKDescrib
 
 extension LongPressGestureView: GTKRendersChildrenUntracked, GTKRenderable {
     public func gtkCreateWidget() -> OpaquePointer {
-        let widget = widgetFromOpaque(gtkRenderView(content))
-        gtkMarkInteractive(widget)  // see TapGestureView note
+        let widget = gtkGestureTarget(gtkRenderView(content))
+        guard getCurrentEnvironment().isEnabled else { return opaqueFromWidget(widget) }  // see TapGestureView
         let gesture = gtk_gesture_long_press_new()!
 
         let boundAction = bindActionToCurrentEnvironment(action)
@@ -3372,8 +3392,8 @@ extension DragGestureView: GTKRendersChildrenUntracked, GTKRenderable, GTKDescri
     }
 
     public func gtkCreateWidget() -> OpaquePointer {
-        let widget = widgetFromOpaque(gtkRenderView(content))
-        gtkMarkInteractive(widget)  // see TapGestureView note
+        let widget = gtkGestureTarget(gtkRenderView(content))
+        guard getCurrentEnvironment().isEnabled else { return opaqueFromWidget(widget) }  // see TapGestureView
         let gesture = gtk_gesture_drag_new()!
 
         let dragState = GTKDragState()
