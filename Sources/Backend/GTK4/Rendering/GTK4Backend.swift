@@ -800,7 +800,7 @@ extension Window: GTKWindowRenderable {
         gtk_window_set_title(winPtr, title)
 
         // Set window ID in environment for keyboard shortcut scoping
-        var wsEnv = getCurrentEnvironment()
+        var wsEnv = getCurrentEnvironment().gtkShownElsewhere
         wsEnv.windowID = Int(bitPattern: winPtr)
         setCurrentEnvironment(wsEnv)
 

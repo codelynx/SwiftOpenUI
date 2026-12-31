@@ -65,11 +65,8 @@ final class GTKPresentedContent {
     func closePresentations() { host?.lifecycle.closePresentations() }
 
     private var contentEnvironment: EnvironmentValues {
-        var result = environment
+        var result = environment.gtkShownElsewhere
         if let dismiss { result.dismiss = dismiss }
-        // Not scrolled by what it is presented over.
-        (result.gtkScrollAxes, result.gtkListIsScrollViewsContent) = ([], false)
-        result.gtkTextStaysOnOneLine = false
         if place != .popover { result.gtkShortcutScope = shortcutScope }
         return result
     }

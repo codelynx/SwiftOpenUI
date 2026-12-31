@@ -162,16 +162,12 @@ class GTKNavigationContext {
     /// The environment of each page this stack shows, its root included, from
     /// the one around the stack, the link or the `.navigationDestination`.
     func pageEnvironment(_ surrounding: EnvironmentValues) -> EnvironmentValues {
-        var result = surrounding
+        var result = surrounding.gtkShownElsewhere
         result[NavigateKey.self] = NavigateAction(
             push: { [weak self] value in self?.pushValue(value) },
             pop: { [weak self] in self?.pop() },
             popToRoot: { [weak self] in self?.popToRoot() }
         )
-        // Not scrolled by the List or ScrollView the link is in (#558), nor
-        // kept on one line because the link is in a toolbar.
-        (result.gtkScrollAxes, result.gtkListIsScrollViewsContent) = ([], false)
-        result.gtkTextStaysOnOneLine = false
         return result
     }
 
@@ -753,9 +749,12 @@ extension NavigationStack: GTKRendersChildrenUntracked, GTKRenderable {
 extension NavigationLink: GTKRendersChildrenUntracked, GTKRenderable {
     public func gtkCreateWidget() -> OpaquePointer {
         let button: UnsafeMutablePointer<GtkWidget>
+        // As a Button's title, but it wraps in a List's row too.
+        let environment = getCurrentEnvironment()
+        let wraps = environment.buttonStyle == .plain || environment.gtkIsInListRow
         if label.isEmpty {
             button = gtk_button_new()!
-            let childWidget = widgetFromOpaque(gtkRenderView(labelView))
+            let childWidget = widgetFromOpaque(gtkRenderingTitle(wraps: wraps) { gtkRenderView(labelView) })
             let btnPtr = UnsafeMutableRawPointer(button).assumingMemoryBound(to: GtkButton.self)
             gtk_button_set_child(btnPtr, childWidget)
             applyCSSToWidget(button, properties: """
@@ -766,7 +765,7 @@ extension NavigationLink: GTKRendersChildrenUntracked, GTKRenderable {
                 min-width: 0;
                 """)
         } else {
-            button = gtk_button_new_with_label(label)!
+            button = gtkButton(titled: label, wraps: wraps)
         }
 
         // Capture context strongly at render time

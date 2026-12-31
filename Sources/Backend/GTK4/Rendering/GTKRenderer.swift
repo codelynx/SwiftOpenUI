@@ -246,6 +246,10 @@ private struct GTKTextIsShortenedKey: EnvironmentKey {
     static let defaultValue = false
 }
 
+private struct GTKIsInListRowKey: EnvironmentKey {
+    static let defaultValue = false
+}
+
 extension EnvironmentValues {
     /// Whether a Text keeps its whole text on one line: in a title bar, and in
     /// a button drawn as one, which would become a tall column when narrow.
@@ -260,6 +264,38 @@ extension EnvironmentValues {
         get { self[GTKTextIsShortenedKey.self] }
         set { self[GTKTextIsShortenedKey.self] = newValue }
     }
+
+    /// In a row of a `List`, where a NavigationLink's title wraps.
+    var gtkIsInListRow: Bool {
+        get { self[GTKIsInListRowKey.self] }
+        set { self[GTKIsInListRowKey.self] = newValue }
+    }
+
+    /// For content shown elsewhere than the view that opens it: a page, a
+    /// sheet, a window. It isn't scrolled by the List or ScrollView that view
+    /// is in (#558), nor in its List's row or its toolbar.
+    var gtkShownElsewhere: EnvironmentValues {
+        var result = self
+        (result.gtkScrollAxes, result.gtkListIsScrollViewsContent) = ([], false)
+        result.gtkTextStaysOnOneLine = false
+        result.gtkIsInListRow = false
+        return result
+    }
+}
+
+/// Render the title of a Button or NavigationLink: as any Text, or on one
+/// line, with "…" if it doesn't fit. In a title bar it is whole.
+func gtkRenderingTitle<R>(wraps: Bool, _ body: () -> R) -> R {
+    let whole = getCurrentEnvironment().gtkTextStaysOnOneLine
+    return gtkWithTextOnOneLine(!wraps || whole, shortened: !whole, body)
+}
+
+/// A button with this title.
+func gtkButton(titled title: String, wraps: Bool) -> UnsafeMutablePointer<GtkWidget> {
+    let button = gtk_button_new_with_label(title)!
+    let label = gtk_button_get_child(UnsafeMutableRawPointer(button).assumingMemoryBound(to: GtkButton.self))!
+    gtkRenderingTitle(wraps: wraps) { gtkSetTextLines(of: label, getCurrentEnvironment()) }
+    return button
 }
 
 /// Render `body` with its Texts on one line each, or not; shortened where
@@ -649,23 +685,15 @@ extension Button: GTKRendersChildrenUntracked, GTKRenderable, GTKDescribable {
 
         // A plain button's title wraps, as any Text. Another's stays on one
         // line, with "…" if it doesn't fit; in a title bar it is whole.
-        let environment = getCurrentEnvironment()
-        let oneLine = environment.buttonStyle != .plain
-        let shortened = !environment.gtkTextStaysOnOneLine
+        let wraps = getCurrentEnvironment().buttonStyle == .plain
 
         if let textLabel = label as? Text {
             // Simple text label — use native label button
-            button = gtk_button_new_with_label(textLabel.content)!
-            let title = gtk_button_get_child(UnsafeMutableRawPointer(button).assumingMemoryBound(to: GtkButton.self))!
-            gtkWithTextOnOneLine(oneLine || !shortened, shortened: shortened) {
-                gtkSetTextLines(of: title, getCurrentEnvironment())
-            }
+            button = gtkButton(titled: textLabel.content, wraps: wraps)
         } else {
             // Custom label view — render it and set as button child
             button = gtk_button_new()!
-            let childWidget = widgetFromOpaque(gtkWithTextOnOneLine(oneLine || !shortened, shortened: shortened) {
-                gtkRenderView(label)
-            })
+            let childWidget = widgetFromOpaque(gtkRenderingTitle(wraps: wraps) { gtkRenderView(label) })
             childWantsHExpand = gtk_widget_get_hexpand(childWidget) != 0
             let btnPtr = UnsafeMutableRawPointer(button).assumingMemoryBound(to: GtkButton.self)
             gtk_button_set_child(btnPtr, childWidget)
@@ -5366,6 +5394,12 @@ func gtkLazyRowPaths<Data>(_ items: [Data]) -> [ViewPath] {
 
 extension List: GTKRendersChildrenUntracked, GTKRenderable {
     public func gtkCreateWidget() -> OpaquePointer {
+        let around = getCurrentEnvironment()
+        var environment = around
+        environment.gtkIsInListRow = true
+        setCurrentEnvironment(environment)
+        defer { setCurrentEnvironment(around) }
+
         // If the list's content is itself a self-scrolling widget (a
         // virtualized OutlineGroup tree), render it directly as the
         // list's body rather than nesting it in a one-row-tall listbox.
