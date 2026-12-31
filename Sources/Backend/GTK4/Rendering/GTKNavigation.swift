@@ -989,8 +989,8 @@ extension NavigationSplitView: GTKRendersChildrenUntracked, GTKRenderable {
 
         let sidebarW = gtkExtractColumnWidth(from: sidebar) ?? Double(sidebarWidth)
 
-        let sidebarWidget = widgetFromOpaque(gtkRenderView(sidebar))
-        let detailWidget = widgetFromOpaque(gtkRenderView(detail))
+        let sidebarWidget = widgetFromOpaque(withViewPathComponent(.child(0)) { gtkRenderView(sidebar) })
+        let detailWidget = widgetFromOpaque(withViewPathComponent(.child(2)) { gtkRenderView(detail) })
 
         // Apply min width from column width modifier (walks modifier chain)
         if let provider = gtkExtractColumnWidthProvider(from: sidebar),
@@ -1023,9 +1023,9 @@ extension NavigationSplitView: GTKRendersChildrenUntracked, GTKRenderable {
         // Inner paned: [sidebar | content]
         let innerPaned = gtk_paned_new(GTK_ORIENTATION_HORIZONTAL)!
 
-        let sidebarWidget = widgetFromOpaque(gtkRenderView(sidebar))
-        let contentWidget = widgetFromOpaque(gtkRenderView(content))
-        let detailWidget = widgetFromOpaque(gtkRenderView(detail))
+        let sidebarWidget = widgetFromOpaque(withViewPathComponent(.child(0)) { gtkRenderView(sidebar) })
+        let contentWidget = widgetFromOpaque(withViewPathComponent(.child(1)) { gtkRenderView(content) })
+        let detailWidget = widgetFromOpaque(withViewPathComponent(.child(2)) { gtkRenderView(detail) })
 
         let sidebarW = gtkExtractColumnWidth(from: sidebar) ?? Double(sidebarWidth)
         let contentW = gtkExtractColumnWidth(from: content) ?? 250.0
