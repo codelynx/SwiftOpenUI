@@ -167,7 +167,7 @@ extension WindowGroup: Win32WindowRenderable {
 
         // Render the content view tree into the window
         let context = RenderContext(parent: hwnd, hInstance: hInstance)
-        if let contentHwnd = winRenderView(content, in: context) {
+        if let contentHwnd = winRenderRootView(content, in: context) {
             let contentRect: RECT = {
                 var rect = RECT()
                 GetWindowRect(contentHwnd, &rect)
@@ -270,7 +270,7 @@ extension WindowGroup: Win32WindowRenderable {
                 var env = getCurrentEnvironment()
                 env.windowID = Int(bitPattern: hwnd)
                 setCurrentEnvironment(env)
-                return winRenderView(rootContent, in: RenderContext(parent: hwnd, hInstance: hInstance))
+                return winRenderRootView(rootContent, in: RenderContext(parent: hwnd, hInstance: hInstance))
             }
             let retained = Unmanaged.passRetained(state).toOpaque()
             win32_SetWindowLongPtrW(hwnd, GWLP_USERDATA, LONG_PTR(Int(bitPattern: retained)))
@@ -897,7 +897,7 @@ extension Window: Win32WindowRenderable {
 
         // Render the content view tree
         let context = RenderContext(parent: hwnd, hInstance: hInstance)
-        if let contentHwnd = winRenderView(content, in: context) {
+        if let contentHwnd = winRenderRootView(content, in: context) {
             var clientRect = RECT()
             GetClientRect(hwnd, &clientRect)
             SetWindowPos(
@@ -922,7 +922,7 @@ extension Window: Win32WindowRenderable {
                 var env = getCurrentEnvironment()
                 env.windowID = Int(bitPattern: hwnd)
                 setCurrentEnvironment(env)
-                return winRenderView(rootContent, in: RenderContext(parent: hwnd, hInstance: hInstance))
+                return winRenderRootView(rootContent, in: RenderContext(parent: hwnd, hInstance: hInstance))
             }
             let retained = Unmanaged.passRetained(state).toOpaque()
             win32_SetWindowLongPtrW(hwnd, GWLP_USERDATA, LONG_PTR(Int(bitPattern: retained)))
