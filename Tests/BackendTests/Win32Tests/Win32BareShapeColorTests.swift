@@ -147,6 +147,28 @@ final class Win32BareShapeColorTests: XCTestCase {
         XCTAssertEqual(fills(in: root), [red, red, [0, 0, 0, 0.5], blue])
     }
 
+    /// A shape lifted out of its place (.offset, .shadow) takes the color
+    /// around its place, also in a borderless label.
+    func testALiftedShape() throws {
+        let root = try show(VStack {
+            VStack { Circle().frame(width: 10, height: 10).offset(x: 4) }.foregroundColor(.red)
+            Circle().frame(width: 10, height: 10).shadow(radius: 2).foregroundColor(.red)
+            Button {} label: { Circle().frame(width: 10, height: 10).offset(y: 2) }.buttonStyle(.borderless)
+        })
+        // Lifted windows are children of the root: compare in any order.
+        XCTAssertEqual(fills(in: root).map(\.description).sorted(),
+                       [red, red, [0, 0, 0, 0.5]].map(\.description).sorted())
+    }
+
+    /// A disabled borderless button in a borderless label is drawn as a
+    /// disabled one.
+    func testANestedDisabledButton() throws {
+        let root = try show(Button {} label: {
+            HStack { Button {} label: { Circle().frame(width: 10, height: 10) }.buttonStyle(.borderless).disabled(true) }
+        }.buttonStyle(.borderless))
+        XCTAssertEqual(fills(in: root), [[0, 0, 0, 0.25]])
+    }
+
     func testAColorChangedInARebuild() throws {
         let probe = ColorProbe()
         let root = try show(ColorFlip(probe: probe))

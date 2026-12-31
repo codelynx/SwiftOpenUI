@@ -51,14 +51,28 @@ func win32Blend(_ color: COLORREF, strength: Float, over background: (Float, Flo
 /// windows above it (#610): the nearest `.foregroundColor`, else black. In a
 /// borderless button's label with no color, black dimmed as the label's text
 /// is (`dimmed`); a color set outside the button is at full strength.
+///
+/// A lifted layer (`.offset`, `.shadow`, …) is a child of its lift root, not
+/// of its placeholder: the walk goes on from the placeholder.
 func win32BareShapeColor(_ hwnd: HWND) -> (r: Float, g: Float, b: Float, a: Float, dimmed: Bool) {
-    var window = GetParent(hwnd)
+    // A disabled borderless button in a dimmed label (nested) is drawn as
+    // a disabled one.
+    var disabledButton = false
+    var window = win32ParentForColor(of: hwnd)
     while let w = window {
         if let c = win32ForegroundColor(of: w) { return (c.0, c.1, c.2, c.3, false) }
         if win32IsDimmedLabelButton(w) {
-            return (0, 0, 0, win32BorderlessStrength(enabled: IsWindowEnabled(w)), true)
+            let enabled = IsWindowEnabled(w) && !disabledButton
+            return (0, 0, 0, win32BorderlessStrength(enabled: enabled), true)
         }
-        window = GetParent(w)
+        if win32IsBorderlessLabelButton(w) && !IsWindowEnabled(w) { disabledButton = true }
+        window = win32ParentForColor(of: w)
     }
     return (0, 0, 0, 1, false)
+}
+
+/// The window whose color `hwnd` takes: its parent, or for a lifted layer,
+/// its placeholder.
+private func win32ParentForColor(of hwnd: HWND) -> HWND? {
+    win32LiftedLayer(lifted: hwnd)?.placeholder ?? GetParent(hwnd)
 }
