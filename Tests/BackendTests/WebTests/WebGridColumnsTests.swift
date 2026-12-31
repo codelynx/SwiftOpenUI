@@ -21,7 +21,7 @@ final class WebGridColumnsTests: XCTestCase {
             GridRow { Text("y"); Text("z") }
         }
         XCTAssertTrue(grid.useExplicitRows)
-        XCTAssertEqual(webGridColumnCount(rows: rows(of: grid)), 2)
+        XCTAssertEqual(webGridColumnCount(of: grid.content), 2)
     }
 
     /// A spanning cell counts its span; the widest row sets the count.
@@ -30,13 +30,13 @@ final class WebGridColumnsTests: XCTestCase {
             GridRow { Text("a"); Text("b") }
             GridRow { Text("a very wide spanning cell").gridCellColumns(2) }
         }
-        XCTAssertEqual(webGridColumnCount(rows: rows(of: spanned)), 2)
+        XCTAssertEqual(webGridColumnCount(of: spanned.content), 2)
 
         let uneven = Grid {
             GridRow { Text("a") }
             GridRow { Text("b").gridCellColumns(2); Text("c") }
         }
-        XCTAssertEqual(webGridColumnCount(rows: rows(of: uneven)), 3)
+        XCTAssertEqual(webGridColumnCount(of: uneven.content), 3)
     }
 
     /// Each column is sized by its content (`auto`), not shared equally
@@ -98,7 +98,7 @@ final class WebGridColumnsTests: XCTestCase {
             HStack(spacing: 0) { Text("p"); Text("q"); Text("r") }
             GridRow { Text("b"); Text("c") }
         }
-        XCTAssertEqual(webGridColumnCount(rows: rows(of: grid)), 2)
+        XCTAssertEqual(webGridColumnCount(of: grid.content), 2)
         XCTAssertEqual(grid.webStyle, webGridStyle(columns: 2, hSpacing: 4, vSpacing: 4))
     }
 
@@ -124,7 +124,7 @@ final class WebGridColumnsTests: XCTestCase {
         }
         let children = rows(of: grid)
         XCTAssertNil(gridRowCells(of: children[1]))
-        XCTAssertEqual(webGridColumnCount(rows: children), 3)
+        XCTAssertEqual(webGridColumnCount(of: grid.content), 3)
     }
 
     /// A grid with only full-width children has 1 column.
@@ -133,7 +133,7 @@ final class WebGridColumnsTests: XCTestCase {
             HStack { Text("p"); Text("q"); Text("r") }
             Divider()
         }
-        XCTAssertEqual(webGridColumnCount(rows: rows(of: grid)), 1)
+        XCTAssertEqual(webGridColumnCount(of: grid.content), 1)
     }
 
     // MARK: - Identity
@@ -162,7 +162,7 @@ final class WebGridColumnsTests: XCTestCase {
         XCTAssertEqual(Array(after.rows.suffix(2)), before.rows)
         XCTAssertEqual([before.cells.count, after.cells.count], [3, 5])
         XCTAssertEqual([after.cells[1], after.cells[3], after.cells[4]], before.cells)
-        XCTAssertEqual(webGridColumnCount(rows: webGridRows(of: grid([1, 2], banner: false).content).map(\.view)), 4)
+        XCTAssertEqual(webGridColumnCount(of: grid([1, 2], banner: false).content), 4)
     }
 
     func testASingleGridRowIsOneRow() {
@@ -209,4 +209,13 @@ final class WebGridColumnsTests: XCTestCase {
         XCTAssertEqual(wrapped.count, 3)
         XCTAssertEqual(Set(wrapped.map(\.path)).count, 3)
     }
+}
+
+/// The column count and the style that rendering a grid gives it.
+private func webGridColumnCount(of content: any View) -> Int {
+    webGridColumnCount(cells: webGridRows(of: content).map(\.cells))
+}
+
+private extension Grid {
+    var webStyle: String { webStyle(rows: useExplicitRows ? webGridRows(of: content) : []) }
 }

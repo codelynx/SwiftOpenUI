@@ -1121,6 +1121,14 @@ public func webRenderStatefulView<V: View>(_ view: V) -> JSValue {
     return webBuildHost(host, parent: parent)
 }
 
+/// Render a window's content in a host, also when it has no state itself: a
+/// stateful view whose body's views join a stack here updates that host.
+func webRenderRoot<V: View>(_ content: V) -> JSValue {
+    if !(content is WebRenderable), hasReactiveProperties(content) { return webRenderStatefulView(content) }
+    webInstallMutationHooks()
+    return webBuildHost(WebViewHost(buildBody: { webRenderView(content) }), parent: nil)
+}
+
 /// A host for `content`, whose size a GeometryReader finds out only after
 /// layout. `view` is the GeometryReader, for its identity in the parent's
 /// pass. Rebuilding this host for a new size releases the content's old

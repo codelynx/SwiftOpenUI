@@ -1,7 +1,7 @@
 # Proposal: A View Contributes Every View in Its Body
 
 > **Status: Accepted (2026-12-31)** by the project owner, all three decisions
-> as recommended. **Done:** core and Android. **To do:** Web, GTK4 and Win32,
+> as recommended. **Done:** core, Android and Web. **To do:** GTK4 and Win32,
 > then the modifiers that keep a list as one unit. See "For the other backends"
 > below. Affects core and every backend. Builds on
 > [modifier-distribution.md](modifier-distribution.md) (#5) and
@@ -173,6 +173,10 @@ is the example. A backend:
 4. Describes and renders from the same result, if it describes views first.
 5. Uses the elements when they aren't nil, and doesn't ask again: a list's
    custom views have been evaluated by then.
+
+On Web and Android, a view that is split has no host, so it needs one around
+it. Web therefore gives the window's root a host even when it has no state
+(`webRenderRoot`). Where no host is being built, a stateful view stays whole.
 
 ## Order of work
 
