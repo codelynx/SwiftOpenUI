@@ -51,37 +51,10 @@ final class GTKLazyScrollTarget {
             { Unmanaged<GTKLazyScrollTarget>.fromOpaque($0!).release() })
     }
 
-    /// GTK goes by an estimate of where a row is until the rows there are laid
-    /// out, and can stop a little short: ask again after that, unless asked
-    /// for something else by then.
+    /// GTK scrolls in its next layout.
     func scroll(_ view: Widget, to index: Int) {
-        let scroll = { [scroll] (view: Widget) in
-            gtkForgetOffsetGiven(to: view)
-            scroll(view, index)
-        }
-        scroll(view)
-        let again = Again(self, scroll: scroll)
-        latest = again
-        gtk_widget_add_tick_callback(view, { widget, _, data in
-            let again = Unmanaged<Again>.fromOpaque(data!).takeUnretainedValue()
-            again.frames += 1
-            guard again.target?.latest === again else { return 0 }
-            // The first call is before that frame's layout.
-            guard again.frames == 2 else { return 1 }
-            again.scroll(widget!)
-            return 0
-        }, Unmanaged.passRetained(again).toOpaque(), { Unmanaged<Again>.fromOpaque($0!).release() })
-    }
-
-    func forgetRow() { latest = nil }
-
-    private weak var latest: Again?
-
-    private final class Again {
-        weak var target: GTKLazyScrollTarget?
-        let scroll: (Widget) -> Void
-        var frames = 0
-        init(_ target: GTKLazyScrollTarget, scroll: @escaping (Widget) -> Void) { (self.target, self.scroll) = (target, scroll) }
+        gtkForgetOffsetGiven(to: view)
+        scroll(view, index)
     }
 
     static func of(_ widget: Widget) -> GTKLazyScrollTarget? {

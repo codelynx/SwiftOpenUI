@@ -87,14 +87,17 @@ final class GTKReaderContent {
     private let widget = GTKWeakWidget()
     /// In order: a later one waits for those before it.
     private var requests: [AnyHashable] = []
-    /// The frames the first request has waited.
+    /// The frames the first request has waited, first to be scrolled to, then
+    /// to be asked for again.
     private var frames = 0
+    /// Whether it was scrolled to once, in a lazy container.
+    private var isBegun = false
     private var ticker: Ticker?
 
     func set(_ content: UnsafeMutablePointer<GtkWidget>) {
         widget.set(content)
         ticker = nil
-        frames = 0
+        startOver()
         if !requests.isEmpty { gtkOnIdle { self.scroll() } }
     }
 
@@ -112,10 +115,24 @@ final class GTKReaderContent {
         _ = widget.with { root in
             while let id = requests.first {
                 if let target = GTKFoundTarget.first(id, in: root) {
-                    let around = Around(target.widget)
-                    guard around.isReady || frames > 5 else {
-                        if ticker == nil { ticker = Ticker(self, on: root) }
-                        return
+                    let around = Around(target)
+                    // The last request to a lazy container is the one that counts.
+                    if let container = around.lazyContainer, isAskedLater(for: container, in: root) {
+                        requests.removeFirst()
+                        if isBegun { startOver() }
+                        continue
+                    }
+                    // Again in the second frame: the first call is before that
+                    // frame's layout.
+                    guard isBegun ? frames >= 2 : around.isReady || frames > 5 else { return wait(on: root) }
+                    // A lazy container scrolls in its next layout, by an estimate of
+                    // where a row is until the rows there are laid out, and can stop
+                    // a little short. So ask again after that. Until then the request
+                    // stays: a rebuild in between begins it again.
+                    if around.lazyContainer != nil, !isBegun, around.isReady || around.isMapped {
+                        (isBegun, frames) = (true, 0)
+                        around.scroll(to: target)
+                        return wait(on: root)
                     }
                     // First, as what scrolling runs may ask for more.
                     removeFirst()
@@ -129,24 +146,42 @@ final class GTKReaderContent {
         }
     }
 
-    private func removeFirst() {
-        requests.removeFirst()
-        frames = 0
+    private func isAskedLater(for container: Widget, in root: Widget) -> Bool {
+        requests.dropFirst().contains { id in
+            GTKFoundTarget.first(id, in: root).map { Around($0).lazyContainer == container } ?? false
+        }
     }
 
-    /// What decides when `widget` can be scrolled to.
+    private func wait(on root: Widget) {
+        if ticker == nil { ticker = Ticker(self, on: root) }
+    }
+
+    private func removeFirst() {
+        requests.removeFirst()
+        startOver()
+    }
+
+    private func startOver() { (isBegun, frames) = (false, 0) }
+
+    /// What decides when a target can be scrolled to.
     private struct Around {
         var keepers: [GTKScrollKeeper] = []
         /// The widget; for one in a lazy container, which has no size out of
         /// view, the container.
         var sized: Widget
         var isUndecided = false
+        /// For a row or a view in one, the innermost.
+        var lazyContainer: Widget?
 
-        init(_ widget: Widget) {
-            sized = widget
-            var ancestor = gtk_widget_get_parent(widget)
+        init(_ target: GTKFoundTarget) {
+            sized = target.widget
+            if case .row(_, let container) = target { lazyContainer = container }
+            var ancestor = gtk_widget_get_parent(sized)
             while let current = ancestor {
-                if GTKLazyScrollTarget.of(current) != nil { sized = current }
+                if GTKLazyScrollTarget.of(current) != nil {
+                    sized = current
+                    lazyContainer = lazyContainer ?? current
+                }
                 if let keeper = GTKScrollKeeper.of(current) { keepers.append(keeper) }
                 if g_object_get_data(object(current), gtkViewThatFitsIsUndecided) != nil { isUndecided = true }
                 ancestor = gtk_widget_get_parent(current)
@@ -198,10 +233,9 @@ private func gtkScrollIntoView(_ view: Widget) {
     var ancestor = gtk_widget_get_parent(view)
     while let current = ancestor {
         ancestor = gtk_widget_get_parent(current)
-        if let list = GTKLazyScrollTarget.of(current) {
+        if GTKLazyScrollTarget.of(current) != nil {
             // A lazy container scrolls to a view in one of its rows only for
             // the focus.
-            list.forgetRow()
             let wasFocusable = gtk_widget_get_focusable(view)
             gtk_widget_set_focusable(view, 1)
             gtk_widget_grab_focus(view)

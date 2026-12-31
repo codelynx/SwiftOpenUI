@@ -250,32 +250,36 @@ final class GTK4ScrollReaderScopeTests: XCTestCase {
 
     /// Rebuilt again before the row it was asked for was laid out.
     func testAnotherRebuildBeforeItScrolls() throws {
+        for lazy in [false, true] { try assertScrolls(lazy: lazy, rebuiltAfter: 0) }
+    }
+
+    /// Or while it scrolls: a lazy container does so in its next layout.
+    func testAnotherRebuildWhileItScrolls() throws {
         for lazy in [false, true] {
-            let probe = Probe()
-            show(Growing(probe: probe, lazy: lazy))
-            try XCTUnwrap(probe.generation).wrappedValue = 70
-            while probe.built != 70 { g_main_context_iteration(nil, 0) }
-            try XCTUnwrap(probe.other).wrappedValue += 1
-            settleWindows(atLeast: 0.5)
-            XCTAssertTrue(try isShown("row 69", orMissing: true), "lazy: \(lazy)")
-            tearDown()
+            for delay in [0, 0.004, 0.008, 0.012, 0.02, 0.03, 0.045, 0.06] {
+                try assertScrolls(lazy: lazy, rebuiltAfter: delay, busyFor: 0.02)
+            }
         }
     }
 
-    /// Or right after it began to scroll.
-    func testAnotherRebuildRightAfter() throws {
-        for lazy in [false, true] {
-            for delay in [0.01, 0.03, 0.06] {
-                let probe = Probe()
-                show(Growing(probe: probe, lazy: lazy))
-                try XCTUnwrap(probe.generation).wrappedValue = 70
-                settleWindows(atLeast: delay)
-                try XCTUnwrap(probe.other).wrappedValue += 1
-                settleWindows(atLeast: 0.5)
-                XCTAssertTrue(try isShown("row 69", orMissing: true), "lazy: \(lazy), \(delay)")
-                tearDown()
-            }
-        }
+    private func assertScrolls(lazy: Bool, rebuiltAfter delay: TimeInterval, busyFor busy: TimeInterval = 0) throws {
+        let probe = Probe()
+        show(Growing(probe: probe, lazy: lazy))
+        try XCTUnwrap(probe.generation).wrappedValue = 70
+        while probe.built != 70 { g_main_context_iteration(nil, 0) }
+        // Not `settleWindows`, which waits for frames too.
+        let end = Date().addingTimeInterval(delay)
+        while Date() < end { if g_main_context_iteration(nil, 0) == 0 { usleep(200) } }
+        // On a busy machine the next frame comes later than the rebuild.
+        usleep(UInt32(busy * 1_000_000))
+        try XCTUnwrap(probe.other).wrappedValue += 1
+        settleWindows(atLeast: 0.3)
+        let limit = Date().addingTimeInterval(5)
+        while try !isShown("row 69", orMissing: true), Date() < limit { settleWindows(atLeast: 0.05) }
+        settleWindows(atLeast: 0.1)
+        XCTAssertTrue(try isShown("row 69", orMissing: true),
+                      "lazy: \(lazy), after \(delay), at \((try? offset("row")) ?? -1)")
+        tearDown()
     }
 
     func testTheLastOfSeveralRequestsWins() throws {
@@ -289,6 +293,23 @@ final class GTK4ScrollReaderScopeTests: XCTestCase {
             }
             tearDown()
         }
+    }
+
+    /// As from a slider: a request each frame, and the list keeps up.
+    func testManyRequestsDoNotPileUp() throws {
+        let probe = Probe()
+        show(Reader("it", probe) { LazyRows("it") })
+        let clock = try XCTUnwrap(gtk_widget_get_frame_clock(try scrolledWindow(XCTUnwrap(label("it 0")))))
+        func frame() -> gint64 { gdk_frame_clock_get_frame_counter(clock) }
+        for row in 1...20 {
+            probe["it"]?.scrollTo(row * 4)
+            let now = frame(), limit = Date().addingTimeInterval(1)
+            while frame() == now, Date() < limit { if g_main_context_iteration(nil, 0) == 0 { usleep(200) } }
+        }
+        let last = frame(), limit = Date().addingTimeInterval(5)
+        while try !isShown("it 80", orMissing: true), Date() < limit { if g_main_context_iteration(nil, 0) == 0 { usleep(200) } }
+        XCTAssertTrue(try isShown("it 80", orMissing: true))
+        XCTAssertLessThan(frame() - last, 8)
     }
 
     /// ViewThatFits builds each candidate, and shows the second here.
