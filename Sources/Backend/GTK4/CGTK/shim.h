@@ -994,6 +994,84 @@ gtk_swift_popover_popup(GtkWidget *popover) {
     gtk_popover_popup(GTK_POPOVER(popover));
 }
 
+// The layout of a popover's content: its one child fills it, as in
+// GtkBinLayout, but its minimum size is never more than the size it has. GTK
+// closes a popover whose content's minimum outgrows it, before giving it the
+// new size; this way it gets its natural size instead, which has to be asked
+// for once the layout at the old size is done.
+static inline GtkSizeRequestMode
+gtk_swift_popover_content_mode(GtkWidget *widget) {
+    GtkWidget *child = gtk_widget_get_first_child(widget);
+    return child ? gtk_widget_get_request_mode(child) : GTK_SIZE_REQUEST_CONSTANT_SIZE;
+}
+
+static inline void
+gtk_swift_popover_content_measure(GtkWidget *widget, GtkOrientation orientation, int for_size,
+                                  int *minimum, int *natural,
+                                  int *minimum_baseline, int *natural_baseline) {
+    GtkWidget *child = gtk_widget_get_first_child(widget);
+    *minimum = *natural = 0;
+    *minimum_baseline = *natural_baseline = -1;
+    if (!child || !gtk_widget_should_layout(child)) return;
+    if (for_size >= 0) {
+        int across = 0;
+        gtk_widget_measure(child, orientation == GTK_ORIENTATION_VERTICAL
+                               ? GTK_ORIENTATION_HORIZONTAL : GTK_ORIENTATION_VERTICAL,
+                           -1, &across, NULL, NULL, NULL);
+        for_size = MAX(for_size, across);
+    }
+    gtk_widget_measure(child, orientation, for_size, minimum, natural, NULL, NULL);
+    int current = orientation == GTK_ORIENTATION_VERTICAL
+        ? gtk_widget_get_height(widget) : gtk_widget_get_width(widget);
+    if (current > 0) *minimum = MIN(*minimum, current);
+}
+
+static inline gboolean
+gtk_swift_popover_content_resize(gpointer data) {
+    GtkWidget *widget = GTK_WIDGET(data);
+    GtkWidget *popover = gtk_widget_get_ancestor(widget, GTK_TYPE_POPOVER);
+    if (popover && gtk_widget_get_mapped(popover)) {
+        gtk_widget_queue_resize(widget);
+        gtk_popover_present(GTK_POPOVER(popover));
+    } else {
+        // Being moved to a rebuilt view's widget: ask when it's shown there.
+        g_object_set_data(G_OBJECT(widget), "swift-natural-width", NULL);
+    }
+    return G_SOURCE_REMOVE;
+}
+
+static inline void
+gtk_swift_popover_content_allocate(GtkWidget *widget, int width, int height, int baseline) {
+    GtkWidget *child = gtk_widget_get_first_child(widget);
+    if (!child || !gtk_widget_should_layout(child)) return;
+    int min_width = 0, min_height = 0;
+    gtk_widget_measure(child, GTK_ORIENTATION_HORIZONTAL, -1, &min_width, NULL, NULL, NULL);
+    width = MAX(width, min_width);
+    gtk_widget_measure(child, GTK_ORIENTATION_VERTICAL, width, &min_height, NULL, NULL, NULL);
+    gtk_widget_allocate(child, width, MAX(height, min_height), baseline, NULL);
+
+    // Once for each natural size: the screen may not have room for it.
+    int natural_width = 0, natural_height = 0;
+    gtk_widget_measure(child, GTK_ORIENTATION_HORIZONTAL, -1, NULL, &natural_width, NULL, NULL);
+    gtk_widget_measure(child, GTK_ORIENTATION_VERTICAL, natural_width, NULL, &natural_height, NULL, NULL);
+    GObject *object = G_OBJECT(widget);
+    if (natural_width == GPOINTER_TO_INT(g_object_get_data(object, "swift-natural-width")) &&
+        natural_height == GPOINTER_TO_INT(g_object_get_data(object, "swift-natural-height"))) return;
+    g_object_set_data(object, "swift-natural-width", GINT_TO_POINTER(natural_width));
+    g_object_set_data(object, "swift-natural-height", GINT_TO_POINTER(natural_height));
+    if (natural_width != width || natural_height != height) {
+        g_idle_add_full(G_PRIORITY_DEFAULT, gtk_swift_popover_content_resize,
+                        g_object_ref(widget), g_object_unref);
+    }
+}
+
+static inline GtkLayoutManager *
+gtk_swift_popover_content_layout_new(void) {
+    return gtk_custom_layout_new(gtk_swift_popover_content_mode,
+                                 gtk_swift_popover_content_measure,
+                                 gtk_swift_popover_content_allocate);
+}
+
 static inline void
 gtk_swift_popover_set_child(GtkWidget *popover, GtkWidget *child) {
     gtk_popover_set_child(GTK_POPOVER(popover), child);
