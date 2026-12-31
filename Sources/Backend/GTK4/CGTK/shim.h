@@ -750,6 +750,12 @@ gtk_swift_allocate_child(GtkWidget *child, int x, int y,
     gtk_widget_allocate(child, width, height, baseline, t);
 }
 
+// Tell an adjustment's listeners its value again.
+static inline void
+gtk_swift_adjustment_value_changed(GtkAdjustment *adjustment) {
+    g_signal_emit_by_name(adjustment, "value-changed");
+}
+
 // Allocate a child at a fractional (x, y), as GtkFixed does.
 static inline void
 gtk_swift_allocate_child_at(GtkWidget *child, double x, double y,

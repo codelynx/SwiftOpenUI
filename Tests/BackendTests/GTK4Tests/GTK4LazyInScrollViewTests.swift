@@ -1,0 +1,317 @@
+import XCTest
+import Foundation
+import SwiftOpenUI
+@testable import BackendGTK4
+import CGTK
+import CGTKBridge
+
+/// #558: a lazy stack or grid in a ScrollView is as long as its rows, scrolls
+/// with the ScrollView, and builds only the rows on screen. Real windows.
+final class GTK4LazyInScrollViewTests: XCTestCase {
+    private var windows: [UnsafeMutablePointer<GtkWindow>] = []
+
+    override func setUpWithError() throws {
+        try XCTSkipUnless(gtk_is_initialized() != 0 || gtk_init_check() != 0, "GTK not available")
+        (built, appeared, disappeared, proxy) = ([], [], [], nil)
+    }
+
+    override func tearDown() {
+        windows.reversed().forEach { gtk_window_destroy($0) }
+        windows = []
+        settleWindows(atLeast: 0.01)
+    }
+
+    // MARK: - Size and laziness
+
+    func testFillsTheSpaceAndStaysLazy() {
+        let forms: [(String, AnyView, String)] = [
+            ("whole content", AnyView(ScrollView { rows(5000) }), "row 0"),
+            ("padded", AnyView(ScrollView { rows(5000).padding() }), "row 0"),
+            ("below a header", AnyView(ScrollView { VStack { Text("header"); rows(5000); Text("footer") } }), "header"),
+            ("view of its own", AnyView(ScrollView { Custom() }), "row 0"),
+            ("grid", AnyView(ScrollView { grid(5000) }), "row 0"),
+            ("grid below a header", AnyView(ScrollView { VStack { Text("header"); grid(5000) } }), "header"),
+        ]
+        for (name, view, first) in forms {
+            (built, appeared, disappeared) = ([], [], [])
+            let window = show(view)
+            let shown = visible(in: window)
+            // On Wayland the title bar is part of the window's 400.
+            let height = Double(gtk_widget_get_height(gtk_window_get_child(window)))
+            XCTAssertEqual(shown.first?.text, first, name)
+            XCTAssertGreaterThan((shown.last?.y ?? 0) + (shown.last?.height ?? 0), height - 35, "\(name): fills \(height)")
+            XCTAssertFalse(shown.contains { $0.text == "footer" }, name)
+            XCTAssertLessThan(built.count, 400, "\(name): lazy")
+            tearDown()
+        }
+    }
+
+    func testHorizontal() {
+        let forms: [(String, AnyView)] = [
+            ("whole content", AnyView(ScrollView(.horizontal) { columns(5000) })),
+            ("beside a view", AnyView(ScrollView(.horizontal) { HStack { Text("header"); columns(5000) } })),
+            ("grid", AnyView(ScrollView(.horizontal) {
+                LazyHGrid(rows: [GridItem(.fixed(30)), GridItem(.fixed(30))]) {
+                    ForEach(0..<5000, id: \.self) { Row(index: $0) }
+                }
+            })),
+        ]
+        for (name, view) in forms {
+            built = []
+            let shown = visible(in: show(view), horizontally: true)
+            XCTAssertGreaterThan((shown.last?.x ?? 0) + (shown.last?.width ?? 0), 250, "\(name): fills 300")
+            XCTAssertLessThan(built.count, 400, "\(name): lazy")
+            tearDown()
+        }
+    }
+
+    func testShortListKeepsWhatFollowsCloseBy() {
+        let shown = visible(in: show(ScrollView { VStack { rows(3); Text("footer") } }))
+        XCTAssertEqual(shown.map(\.text), ["row 0", "row 1", "row 2", "footer"])
+        XCTAssertLessThan(shown.last?.y ?? .infinity, 130)
+    }
+
+    func testBesideOtherViewsInAFrameAndNested() {
+        var shown = visible(in: show(VStack { Text("above"); ScrollView { rows(5000) }; Text("below") }))
+        XCTAssertEqual([shown.first?.text, shown.last?.text], ["above", "below"])
+        XCTAssertGreaterThan(shown.count, 11)
+        shown = visible(in: show(ScrollView { VStack { Text("header"); rows(5000) } }.frame(width: 200, height: 150)))
+        XCTAssertTrue((4...7).contains(shown.count), "\(shown.map(\.text))")
+        // A lazy stack in a row of another.
+        shown = visible(in: show(ScrollView { LazyVStack { Text("header"); rows(8); Text("footer") } }))
+        XCTAssertEqual(shown.map(\.text), ["header"] + (0..<8).map { "row \($0)" } + ["footer"])
+    }
+
+    func testInASheet() {
+        show(SheetHost())
+        settleWindows(atLeast: 0.3)
+        XCTAssertGreaterThan(appeared.count, 8)
+        XCTAssertLessThan(built.count, 400)
+    }
+
+    // MARK: - Scrolling
+
+    func testScrollsToTheEndAndBack() {
+        for (name, view, last) in [
+            ("whole content", AnyView(ScrollView { rows(1000) }), "row 999"),
+            ("between views", AnyView(ScrollView { VStack { Text("header"); rows(1000); Text("footer") } }), "footer"),
+            ("uneven rows", AnyView(ScrollView { VStack { Text("header"); uneven(1000); Text("footer") } }), "footer"),
+            ("grid", AnyView(ScrollView { VStack { grid(1001); Text("footer") } }), "footer"),
+        ] {
+            (built, appeared, disappeared) = ([], [], [])
+            let window = show(view)
+            let first = visible(in: window).first?.text
+            // The end moves as rows are measured.
+            for _ in 0..<5 { scroll(window, to: .infinity) }
+            let end = visible(in: window)
+            XCTAssertEqual(end.last?.text, last, name)
+            XCTAssertTrue(end.contains { $0.text == "row 999" }, "\(name): \(end.map(\.text))")
+            assertEvenlySpaced(end, name)
+            XCTAssertTrue(disappeared.contains(0), "\(name): row 0 is gone")
+            scroll(window, to: 0)
+            XCTAssertEqual(visible(in: window).first?.text, first, name)
+            tearDown()
+        }
+    }
+
+    /// In steps, every row comes by, once, in order, without gaps.
+    func testScrollsInSteps() {
+        let window = show(ScrollView { VStack { Text("header"); rows(300); Text("footer") } })
+        var last = -1
+        for step in 0..<20 {
+            scroll(window, to: Double(step) * 200)
+            let shown = visible(in: window).compactMap { Int($0.text.dropFirst(4)) }
+            XCTAssertEqual(shown, Array((shown.first ?? 0)...(shown.last ?? 0)), "step \(step)")
+            XCTAssertLessThanOrEqual(shown.first ?? .max, last + 1, "step \(step)")
+            last = shown.last ?? last
+        }
+        XCTAssertGreaterThan(last, 100)
+    }
+
+    /// Also outside a ScrollView: a click far down the scrollbar, say.
+    func testFirstJumpIsFarBelowTheBuiltRows() {
+        for (name, view) in [("lazy stack", AnyView(rows(5000))),
+                             ("whole content", AnyView(ScrollView { rows(5000) })),
+                             ("below a header", AnyView(ScrollView { VStack { Text("header"); rows(5000) } })),
+                             ("list", AnyView(List { ForEach(0..<5000, id: \.self) { Row(index: $0) } }))] {
+            built = []
+            let window = show(view)
+            scroll(window, to: 60000)
+            XCTAssertGreaterThan(visible(in: window).count, 7, name)
+            XCTAssertLessThan(built.count, 800, name)
+            tearDown()
+        }
+    }
+
+    func testScrollTo() {
+        for (name, view) in [
+            ("whole content", AnyView(ScrollViewReader { p in let _ = proxy = p; ScrollView { rows(5000) } })),
+            ("below a header", AnyView(ScrollViewReader { p in
+                let _ = proxy = p
+                ScrollView { VStack { Text("header"); rows(5000); Text("footer") } }
+            })),
+        ] {
+            let window = show(view)
+            for target in [4000, 10, 4999, 0] {
+                proxy?.scrollTo(target)
+                settleWindows(atLeast: 0.2)
+                let row = visible(in: window).first { $0.text == "row \(target)" }
+                XCTAssertNotNil(row, "\(name): \(target)")
+                XCTAssertGreaterThanOrEqual(row?.y ?? -1, -1, "\(name): \(target)")
+                XCTAssertLessThanOrEqual((row?.y ?? 999) + (row?.height ?? 0), 401, "\(name): \(target)")
+            }
+            tearDown()
+        }
+    }
+
+    func testPositionIsKeptWhenAViewAroundIsRebuilt() {
+        for header in [false, true] {
+            let model = Model()
+            let window = show(Rebuilt(model: model, header: header))
+            scroll(window, to: 3000)
+            let before = visible(in: window).map(\.text)
+            model.count += 1
+            settleWindows(atLeast: 0.3)
+            let after = visible(in: window).map(\.text)
+            XCTAssertEqual([before.first, after.first], ["count 0", "count 1"])
+            // The offset is the same; what GTK estimates for the rows above
+            // isn't quite.
+            let rows = [before, after].map { Int($0[1].dropFirst(4)) ?? -9 }
+            XCTAssertEqual(rows[1], rows[0], accuracy: 1, "header \(header)")
+            XCTAssertGreaterThan(rows[1], 90)
+            tearDown()
+        }
+    }
+
+    // MARK: - Helpers
+
+    /// Scroll the window's outermost ScrollView.
+    private func scroll(_ window: UnsafeMutablePointer<GtkWindow>, to offset: Double) {
+        func find(_ widget: UnsafeMutablePointer<GtkWidget>) -> UnsafeMutablePointer<GtkWidget>? {
+            if String(cString: g_type_name(gtk_swift_get_widget_type(widget))) == "GtkScrolledWindow" { return widget }
+            var child = gtk_widget_get_first_child(widget)
+            while let current = child {
+                if let found = find(current) { return found }
+                child = gtk_widget_get_next_sibling(current)
+            }
+            return nil
+        }
+        let adjustment = gtk_scrolled_window_get_vadjustment(OpaquePointer(find(gtk_window_get_child(window)!)!))!
+        gtk_adjustment_set_value(adjustment, min(offset, gtk_adjustment_get_upper(adjustment)))
+        settleWindows(atLeast: 0.06)
+    }
+
+    /// No row on another, and none missing between two.
+    private func assertEvenlySpaced(_ shown: [Shown], _ name: String, line: UInt = #line) {
+        let rows = shown.compactMap { Int($0.text.dropFirst(4)) }
+        XCTAssertEqual(rows, Array((rows.first ?? 0)...(rows.last ?? 0)), name, line: line)
+        for (a, b) in zip(shown, shown.dropFirst()) where b.y != a.y {
+            XCTAssertGreaterThanOrEqual(b.y, a.y + a.height - 0.5, "\(name): \(a.text), \(b.text)", line: line)
+        }
+    }
+
+    @discardableResult
+    private func show(_ view: some View, width: Int = 300, height: Int = 400) -> UnsafeMutablePointer<GtkWindow> {
+        let window = UnsafeMutableRawPointer(gtk_window_new()!).assumingMemoryBound(to: GtkWindow.self)
+        windows.append(window)
+        gtk_window_set_child(window, gtkRootContentContainer(widgetFromOpaque(gtkRenderView(view))))
+        gtk_window_set_default_size(window, gint(width), gint(height))
+        gtk_window_present(window)
+        settleWindows(atLeast: 0.1)
+        return window
+    }
+
+    private struct Shown { var text: String; var x, y, width, height: Double }
+
+    /// The texts in view, from the top, or from the left.
+    private func visible(in window: UnsafeMutablePointer<GtkWindow>, horizontally: Bool = false) -> [Shown] {
+        let root = gtk_window_get_child(window)!
+        var found: [Shown] = []
+        func visit(_ widget: UnsafeMutablePointer<GtkWidget>, _ clip: (Double, Double, Double, Double)) {
+            guard gtk_widget_get_mapped(widget) != 0 else { return }
+            var origin = graphene_point_t(x: 0, y: 0), point = graphene_point_t()
+            guard gtk_widget_compute_point(widget, root, &origin, &point) != 0 else { return }
+            let frame = (Double(point.x), Double(point.y), Double(point.x) + Double(gtk_widget_get_width(widget)),
+                         Double(point.y) + Double(gtk_widget_get_height(widget)))
+            let part = (max(clip.0, frame.0), max(clip.1, frame.1), min(clip.2, frame.2), min(clip.3, frame.3))
+            if gtk_swift_is_label(widget) != 0 {
+                if part.2 > part.0, part.3 > part.1 {
+                    found.append(Shown(text: String(cString: gtk_label_get_text(OpaquePointer(widget))),
+                                       x: frame.0, y: frame.1, width: frame.2 - frame.0, height: frame.3 - frame.1))
+                }
+                return
+            }
+            let clips = gtk_widget_get_overflow(widget) == GTK_OVERFLOW_HIDDEN
+            var child = gtk_widget_get_first_child(widget)
+            while let current = child {
+                visit(current, clips ? part : clip)
+                child = gtk_widget_get_next_sibling(current)
+            }
+        }
+        visit(root, (0, 0, Double(gtk_widget_get_width(root)), Double(gtk_widget_get_height(root))))
+        return found.sorted { horizontally ? $0.x < $1.x : ($0.y, $0.x) < ($1.y, $1.x) }
+    }
+}
+
+// MARK: - Fixtures
+
+nonisolated(unsafe) private var built: Set<Int> = []
+nonisolated(unsafe) private var appeared: [Int] = []
+nonisolated(unsafe) private var disappeared: [Int] = []
+nonisolated(unsafe) private var proxy: ScrollViewProxy?
+
+private func rows(_ count: Int) -> some View { LazyVStack { ForEach(0..<count, id: \.self) { Row(index: $0) } } }
+
+private func columns(_ count: Int) -> some View {
+    LazyHStack { ForEach(0..<count, id: \.self) { Row(index: $0) } }
+}
+
+private func uneven(_ count: Int) -> some View {
+    LazyVStack { ForEach(0..<count, id: \.self) { Row(index: $0).frame(height: CGFloat(20 + $0 % 7 * 15)) } }
+}
+
+private func grid(_ count: Int) -> some View {
+    LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())]) {
+        ForEach(0..<count, id: \.self) { Row(index: $0) }
+    }
+}
+
+private struct Row: View {
+    let index: Int
+    var body: some View {
+        let _ = built.insert(index)
+        Text("row \(index)").onAppear { appeared.append(index) }.onDisappear { disappeared.append(index) }
+    }
+}
+
+private struct Custom: View {
+    var body: some View { LazyVStack { ForEach(0..<5000, id: \.self) { Row(index: $0) } } }
+}
+
+private struct SheetHost: View {
+    @State private var shown = true
+    var body: some View {
+        Text("under").sheet(isPresented: $shown) {
+            ScrollView { VStack { Text("header"); Custom() } }.frame(width: 300, height: 400)
+        }
+    }
+}
+
+private final class Model: SwiftOpenUI.ObservableObject {
+    @SwiftOpenUI.Published var count = 0
+}
+
+private struct Rebuilt: View {
+    @ObservedObject var model: Model
+    let header: Bool
+    var body: some View {
+        VStack {
+            Text("count \(model.count)")
+            if header {
+                ScrollView { VStack { Text("header"); Custom() } }
+            } else {
+                ScrollView { LazyVStack { ForEach(0..<5000, id: \.self) { Row(index: $0) } } }
+            }
+        }
+    }
+}

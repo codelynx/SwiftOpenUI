@@ -1,0 +1,324 @@
+import CGTK
+import CGTKBridge
+import SwiftOpenUI
+
+// MARK: - Lazy stacks and grids in a ScrollView (#558)
+//
+// GtkListView and GtkGridView build only the rows they show, and find those by
+// scrolling themselves. On their own they get a scrolled window. In a
+// ScrollView along the same axis they must not: they are as long as their rows
+// and scroll with what is around them.
+// - As the ScrollView's whole content, the list is its scrolled window's child.
+// - Anywhere deeper (padded, below a header, in a view of its own), it is in a
+//   box as long as all its rows, and gets only the part of the box in view,
+//   scrolled to match. So it still builds only the rows there.
+
+private struct GTKScrollAxesKey: EnvironmentKey {
+    static let defaultValue: Axis = []
+}
+
+private struct GTKListIsScrollViewsContentKey: EnvironmentKey {
+    static let defaultValue = false
+}
+
+extension EnvironmentValues {
+    /// The axes along which a ScrollView around this view scrolls it.
+    var gtkScrollAxes: Axis {
+        get { self[GTKScrollAxesKey.self] }
+        set { self[GTKScrollAxesKey.self] = newValue }
+    }
+
+    /// Whether this view is a lazy list and a ScrollView's whole content.
+    var gtkListIsScrollViewsContent: Bool {
+        get { self[GTKListIsScrollViewsContentKey.self] }
+        set { self[GTKListIsScrollViewsContentKey.self] = newValue }
+    }
+}
+
+/// Render `body` as scrolled along `axes`, in addition to those around it.
+func gtkScrolled<R>(along axes: Axis, listIsContent: Bool = false, _ body: () -> R) -> R {
+    let previous = getCurrentEnvironment()
+    var environment = previous
+    environment.gtkScrollAxes.formUnion(axes)
+    environment.gtkListIsScrollViewsContent = listIsContent
+    setCurrentEnvironment(environment)
+    defer { setCurrentEnvironment(previous) }
+    return body()
+}
+
+/// A view that is a lazy list along an axis.
+protocol GTKLazyScrollContent {
+    var gtkLazyAxis: Axis { get }
+}
+
+extension LazyVStack: GTKLazyScrollContent { var gtkLazyAxis: Axis { .vertical } }
+extension LazyVGrid: GTKLazyScrollContent { var gtkLazyAxis: Axis { .vertical } }
+extension LazyHStack: GTKLazyScrollContent { var gtkLazyAxis: Axis { .horizontal } }
+extension LazyHGrid: GTKLazyScrollContent { var gtkLazyAxis: Axis { .horizontal } }
+
+/// The widget for `list`, a GtkListView or GtkGridView, in a ScrollView along
+/// its axis; nil where there is none.
+func gtkLazyListInScrollView(
+    _ list: UnsafeMutablePointer<GtkWidget>, _ orientation: GtkOrientation
+) -> UnsafeMutablePointer<GtkWidget>? {
+    let horizontal = orientation == GTK_ORIENTATION_HORIZONTAL
+    let environment = getCurrentEnvironment()
+    if environment.gtkListIsScrollViewsContent {
+        gtk_widget_set_hexpand(list, 1)
+        gtk_widget_set_vexpand(list, 1)
+        return list
+    }
+    guard environment.gtkScrollAxes.contains(horizontal ? .horizontal : .vertical) else { return nil }
+    return GTKLazySlice.box(list, horizontal: horizontal)
+}
+
+/// Make a list view whose offset is `adjustment` show the rows it jumps to.
+///
+/// The first time a GtkListView or GtkGridView (4.22) is scrolled past the
+/// rows it has built, it builds none there and stays empty: a click far down
+/// the scrollbar, for example. Told of the same offset again, it does. Call
+/// this after the list has the adjustment: its own handler must run first.
+func gtkShowRowsAfterJumps(_ adjustment: UnsafeMutablePointer<GtkAdjustment>?) {
+    guard let adjustment else { return }
+    let changed: @convention(c) (gpointer?, gpointer?) -> Void = { adjustment, data in
+        let last = Unmanaged<GTKLastOffset>.fromOpaque(data!).takeUnretainedValue()
+        let adjustment = adjustment!.assumingMemoryBound(to: GtkAdjustment.self)
+        let value = gtk_adjustment_get_value(adjustment)
+        let jumped = abs(value - last.value) > gtk_adjustment_get_page_size(adjustment)
+        last.value = value
+        if jumped { gtk_swift_adjustment_value_changed(adjustment) }
+    }
+    g_signal_connect_data(gpointer(adjustment), "value-changed", unsafeBitCast(changed, to: GCallback.self),
+                          Unmanaged.passRetained(GTKLastOffset(gtk_adjustment_get_value(adjustment))).toOpaque(),
+                          { data, _ in Unmanaged<GTKLastOffset>.fromOpaque(data!).release() },
+                          GConnectFlags(rawValue: 0))
+}
+
+private final class GTKLastOffset {
+    var value: Double
+    init(_ value: Double) { self.value = value }
+}
+
+/// The box of a lazy list deeper in a ScrollView.
+final class GTKLazySlice {
+    typealias Widget = UnsafeMutablePointer<GtkWidget>
+    private static let key = "gtk-swift-lazy-slice"
+    private let box: Widget
+    private let list: Widget
+    private let horizontal: Bool
+    /// The list's own offset and page.
+    private let inner: UnsafeMutablePointer<GtkAdjustment>
+    /// The ScrollView's viewport, and its offset, while the box is in it.
+    private var viewport: Widget?
+    private var outer: UnsafeMutablePointer<GtkAdjustment>?
+    private var outerHandler: gulong = 0
+    /// The box is setting the list's offset: it isn't the list's own wish.
+    private var placing = false
+    /// How far the list has moved itself since it was placed: the ScrollView
+    /// follows before the next frame.
+    private var ahead = 0.0
+    /// The offset the box last gave the list.
+    private var lastStart = 0.0
+    private var following: guint = 0
+
+    /// `list`, a GtkListView or GtkGridView, in a box.
+    static func box(_ list: Widget, horizontal: Bool) -> Widget {
+        let box = gtk_box_new(horizontal ? GTK_ORIENTATION_HORIZONTAL : GTK_ORIENTATION_VERTICAL, 0)!
+        let slice = GTKLazySlice(box: box, list: list, horizontal: horizontal)
+        g_object_set_data_full(object(box), key, Unmanaged.passRetained(slice).toOpaque()) {
+            Unmanaged<GTKLazySlice>.fromOpaque($0!).release()
+        }
+        slice.install()
+        return box
+    }
+
+    private init(box: Widget, list: Widget, horizontal: Bool) {
+        self.box = box
+        self.list = list
+        self.horizontal = horizontal
+        inner = gtk_adjustment_new(0, 0, 0, 0, 0, 0)!
+        g_object_ref_sink(gpointer(inner))
+    }
+
+    deinit {
+        if following != 0 { g_source_remove(following) }
+        detach()
+        g_object_unref(gpointer(inner))
+    }
+
+    private static func object(_ widget: Widget) -> UnsafeMutablePointer<GObject> {
+        UnsafeMutableRawPointer(widget).assumingMemoryBound(to: GObject.self)
+    }
+
+    private static func of(_ widget: Widget?) -> GTKLazySlice? {
+        widget.flatMap { g_object_get_data(object($0), key) }
+            .map { Unmanaged<GTKLazySlice>.fromOpaque($0).takeUnretainedValue() }
+    }
+
+    private func install() {
+        let scrollable = OpaquePointer(list)
+        if horizontal {
+            gtk_scrollable_set_hadjustment(scrollable, inner)
+        } else {
+            gtk_scrollable_set_vadjustment(scrollable, inner)
+        }
+        // As wide as it can be, like a lazy stack; its length is its rows'.
+        gtk_widget_set_hexpand(box, horizontal ? 0 : 1)
+        gtk_widget_set_vexpand(box, horizontal ? 1 : 0)
+        gtk_box_append(boxPointer(box), list)
+        gtk_swift_widget_set_layout_manager(box, gtk_swift_custom_layout_new(
+            { widget in
+                GTKLazySlice.of(widget)?.horizontal == true ? GTK_SIZE_REQUEST_WIDTH_FOR_HEIGHT : GTK_SIZE_REQUEST_HEIGHT_FOR_WIDTH
+            },
+            { widget, orientation, forSize, minimum, natural, minimumBaseline, naturalBaseline in
+                minimumBaseline?.pointee = -1
+                naturalBaseline?.pointee = -1
+                GTKLazySlice.of(widget)?.measure(orientation, forSize, minimum, natural)
+            },
+            { widget, width, height, _ in GTKLazySlice.of(widget)?.allocate(Int(width), Int(height)) })!)
+
+        let me = Unmanaged.passUnretained(self).toOpaque()
+        gtkShowRowsAfterJumps(inner)
+        // The keyboard focus moved to a row out of view, for example.
+        g_signal_connect_data(gpointer(inner), "value-changed", unsafeBitCast({ _, data in
+            Unmanaged<GTKLazySlice>.fromOpaque(data!).takeUnretainedValue().listScrolled()
+        } as @convention(c) (gpointer?, gpointer?) -> Void, to: GCallback.self), me, nil, GConnectFlags(rawValue: 0))
+        g_signal_connect_data(gpointer(box), "map", unsafeBitCast({ _, data in
+            Unmanaged<GTKLazySlice>.fromOpaque(data!).takeUnretainedValue().attach()
+        } as @convention(c) (gpointer?, gpointer?) -> Void, to: GCallback.self), me, nil, GConnectFlags(rawValue: 0))
+        g_signal_connect_data(gpointer(box), "unmap", unsafeBitCast({ _, data in
+            Unmanaged<GTKLazySlice>.fromOpaque(data!).takeUnretainedValue().detach()
+        } as @convention(c) (gpointer?, gpointer?) -> Void, to: GCallback.self), me, nil, GConnectFlags(rawValue: 0))
+    }
+
+    /// Follow the ScrollView around the box that scrolls along its axis.
+    private func attach() {
+        guard outer == nil else { return }
+        var parent = gtk_widget_get_parent(box)
+        while let widget = parent {
+            parent = gtk_widget_get_parent(widget)
+            guard gtkTypeName(widget) == "GtkScrolledWindow" else { continue }
+            var policies = (GTK_POLICY_NEVER, GTK_POLICY_NEVER)
+            gtk_scrolled_window_get_policy(OpaquePointer(widget), &policies.0, &policies.1)
+            // EXTERNAL: a frame that clips its content.
+            guard (horizontal ? policies.0 : policies.1) == GTK_POLICY_AUTOMATIC else { continue }
+            let adjustment = horizontal ? gtk_scrolled_window_get_hadjustment(OpaquePointer(widget))
+                                        : gtk_scrolled_window_get_vadjustment(OpaquePointer(widget))
+            guard let adjustment else { return }
+            viewport = gtk_scrolled_window_get_child(OpaquePointer(widget))
+            outer = adjustment
+            g_object_ref(gpointer(adjustment))
+            outerHandler = g_signal_connect_data(gpointer(adjustment), "value-changed", unsafeBitCast({ _, data in
+                Unmanaged<GTKLazySlice>.fromOpaque(data!).takeUnretainedValue().scrolled()
+            } as @convention(c) (gpointer?, gpointer?) -> Void, to: GCallback.self),
+                Unmanaged.passUnretained(self).toOpaque(), nil, GConnectFlags(rawValue: 0))
+            gtk_widget_queue_allocate(box)
+            return
+        }
+    }
+
+    private func detach() {
+        guard let outer else { return }
+        g_signal_handler_disconnect(gpointer(outer), outerHandler)
+        g_object_unref(gpointer(outer))
+        self.outer = nil
+        viewport = nil
+    }
+
+    private func gtkTypeName(_ widget: Widget) -> String {
+        String(cString: g_type_name(gtk_swift_get_widget_type(widget)))
+    }
+
+    private var axis: GtkOrientation { horizontal ? GTK_ORIENTATION_HORIZONTAL : GTK_ORIENTATION_VERTICAL }
+
+    private func measure(_ orientation: GtkOrientation, _ forSize: gint,
+                         _ minimum: UnsafeMutablePointer<gint>?, _ natural: UnsafeMutablePointer<gint>?) {
+        var least: gint = 0, liked: gint = 0
+        gtk_widget_measure(list, orientation, forSize, &least, &liked, nil, nil)
+        // As long as all its rows.
+        minimum?.pointee = orientation == axis ? max(least, liked) : least
+        natural?.pointee = max(least, liked)
+    }
+
+    /// Where the box last was: its length, its place in the viewport, the
+    /// viewport's length, and the ScrollView's offset at the time.
+    private var last: (length: Int, position: Int, page: Int, offset: Double)?
+
+    /// The ScrollView has a new offset. Scroll the list now, for it to build
+    /// its rows before the layout: during it, that would ask for another.
+    private func scrolled() {
+        if let last, let outer {
+            let position = last.position - Int((gtk_adjustment_get_value(outer) - last.offset).rounded())
+            scrollList(to: part(length: last.length, position: position, page: last.page), of: last.length)
+        }
+        gtk_widget_queue_allocate(box)
+    }
+
+    /// The part of the box in the viewport. Out of view, that is a pixel at
+    /// the nearest end.
+    private func part(length: Int, position: Int, page: Int) -> (start: Int, size: Int) {
+        let start = min(max(0, -position), length)
+        let size = min(length, max(start, page - position)) - start
+        return size > 0 ? (start, size) : (min(start, max(0, length - 1)), min(length, 1))
+    }
+
+    private func scrollList(to part: (start: Int, size: Int), of length: Int) {
+        placing = true
+        lastStart = Double(part.start)
+        let page = Double(part.size)
+        gtk_adjustment_configure(inner, lastStart, 0, Double(length), page * 0.1, page * 0.9, page)
+        placing = false
+    }
+
+    private func allocate(_ width: Int, _ height: Int) {
+        let length = horizontal ? width : height
+        var shown = (start: 0, size: min(length, 1))
+        last = nil
+        if let viewport, let outer, let position = position(in: viewport) {
+            let page = Int(horizontal ? gtk_widget_get_width(viewport) : gtk_widget_get_height(viewport))
+            shown = part(length: length, position: position, page: page)
+            last = (length, position, page, gtk_adjustment_get_value(outer))
+        }
+        scrollList(to: shown, of: length)
+        // The list scrolls itself in here: scrollTo, or rows above the ones in
+        // view that turn out longer or shorter than it had estimated.
+        placing = true
+        if horizontal {
+            gtk_swift_allocate_child(list, gint(shown.start), 0, gint(shown.size), gint(height), -1)
+        } else {
+            gtk_swift_allocate_child(list, 0, gint(shown.start), gint(width), gint(shown.size), -1)
+        }
+        placing = false
+        ahead = 0
+        let moved = gtk_adjustment_get_value(inner) - lastStart
+        if last != nil, shown.size > 1, abs(moved) >= 1 { follow(moved) }
+    }
+
+    /// Where the box starts in `viewport`, as scrolled now.
+    private func position(in viewport: Widget) -> Int? {
+        var origin = graphene_point_t(x: 0, y: 0), point = graphene_point_t()
+        guard gtk_widget_compute_point(box, viewport, &origin, &point) != 0 else { return nil }
+        return Int((horizontal ? point.x : point.y).rounded())
+    }
+
+    private func listScrolled() {
+        guard !placing else { return }
+        follow(gtk_adjustment_get_value(inner) - lastStart)
+    }
+
+    /// Have the ScrollView scroll as far as the list has. Not at once: this can
+    /// be during its layout.
+    private func follow(_ distance: Double) {
+        ahead = distance
+        guard following == 0, distance != 0 else { return }
+        following = g_idle_add_full(G_PRIORITY_HIGH, { data in
+            let slice = Unmanaged<GTKLazySlice>.fromOpaque(data!).takeUnretainedValue()
+            slice.following = 0
+            if let outer = slice.outer, slice.ahead != 0 {
+                gtk_adjustment_set_value(outer, gtk_adjustment_get_value(outer) + slice.ahead)
+            }
+            slice.ahead = 0
+            return 0
+        }, Unmanaged.passUnretained(self).toOpaque(), nil)
+    }
+}

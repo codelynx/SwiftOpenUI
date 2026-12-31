@@ -4626,7 +4626,10 @@ extension ScrollView: GTKRendersChildrenUntracked, GTKRenderable, GTKDescribable
             gtk_scrolled_window_set_propagate_natural_height(scrolledOp, 0)
         }
 
-        let child = widgetFromOpaque(gtkRenderView(content))
+        // A lazy list along a scroll axis is what this scrolls.
+        let lazyAxis = (content as? GTKLazyScrollContent)?.gtkLazyAxis
+        let scrollsList = lazyAxis.map { axes.contains($0) } ?? false
+        let child = widgetFromOpaque(gtkScrolled(along: axes, listIsContent: scrollsList) { gtkRenderView(content) })
         // Read the content's expand flags before clearing them on the
         // scroll axes below: they decide the cross-axis sizing.
         let childHExpand = gtk_widget_get_hexpand(child) != 0
@@ -4636,15 +4639,20 @@ extension ScrollView: GTKRendersChildrenUntracked, GTKRenderable, GTKDescribable
         // would let GtkViewport stretch it over the whole viewport, and a
         // stretched GtkLabel then centers its text (#107). The cross axis
         // keeps its alignment.
+        // A list the ScrollView scrolls itself starts at the start anyway.
         if axes.contains(.vertical) {
             gtk_widget_set_vexpand(child, 0)
-            gtk_widget_set_valign(child, GTK_ALIGN_START)
+            if !scrollsList { gtk_widget_set_valign(child, GTK_ALIGN_START) }
         }
         if axes.contains(.horizontal) {
             gtk_widget_set_hexpand(child, 0)
-            gtk_widget_set_halign(child, GTK_ALIGN_START)
+            if !scrollsList { gtk_widget_set_halign(child, GTK_ALIGN_START) }
         }
         gtk_scrolled_window_set_child(scrolledOp, child)
+        if scrollsList {
+            gtkShowRowsAfterJumps(lazyAxis == .horizontal
+                ? gtk_scrolled_window_get_hadjustment(scrolledOp) : gtk_scrolled_window_get_vadjustment(scrolledOp))
+        }
         // Keep the offset across a parent rebuild (#216).
         gtkKeepScrollPosition(scrolled)
 
@@ -5125,8 +5133,8 @@ extension List: GTKRendersChildrenUntracked, GTKRenderable {
 
         // Content that makes its own widgets has a row for each.
         let children = content is GTKMultiChildRenderable
-            ? gtkRenderChildren(content)
-            : rows.map { row in withViewPath(row.path) { row.build() } }
+            ? gtkScrolled(along: .vertical) { gtkRenderChildren(content) }
+            : gtkScrolled(along: .vertical) { rows.map { row in withViewPath(row.path) { row.build() } } }
         for child in children {
             let widget = widgetFromOpaque(child)
             gtk_widget_set_hexpand(widget, 1)
@@ -5932,7 +5940,10 @@ final class GTKDeferredRenderContext {
 
     /// `rowPaths` is every row's path below the container, by row index.
     init(rowPaths: [ViewPath]) {
-        environment = getCurrentEnvironment()
+        var environment = getCurrentEnvironment()
+        // That is the container, not a lazy list in one of its rows (#558).
+        environment.gtkListIsScrollViewsContent = false
+        self.environment = environment
         foregroundColor = _gtkCurrentForegroundColor
         navigationContext = getCurrentNavigationContext()
         host = GTKViewHost.getCurrentRebuilding()
@@ -6128,15 +6139,7 @@ private func gtkCreateLazyListWidget(
         gtk_list_view_scroll_to(OpaquePointer($0), guint($1), GTK_LIST_SCROLL_NONE, nil)
     }
 
-    let scrolled = gtk_scrolled_window_new()!
-    gtk_scrolled_window_set_policy(OpaquePointer(scrolled),
-        GTK_POLICY_AUTOMATIC, GTK_POLICY_AUTOMATIC)
-    gtk_scrolled_window_set_child(OpaquePointer(scrolled), listView)
-    gtk_widget_set_vexpand(scrolled, 1)
-    gtk_widget_set_hexpand(scrolled, 1)
-
-    switch style {
-    case .transparent:
+    if style == .transparent {
         // Transparent background so parent shows through
         applyCSSToWidget(listView, properties: "background-color: transparent;")
         let rowCSS = "listview.gtk-swift-lazy-transparent row { background-color: transparent; }"
@@ -6149,6 +6152,22 @@ private func gtkCreateLazyListWidget(
         )
         g_object_unref(gpointer(rowProvider))
         gtk_widget_add_css_class(listView, "gtk-swift-lazy-transparent")
+        // In a ScrollView it doesn't scroll by itself.
+        if let widget = gtkLazyListInScrollView(listView, orientation) { return opaqueFromWidget(widget) }
+    }
+
+    let scrolled = gtk_scrolled_window_new()!
+    gtk_scrolled_window_set_policy(OpaquePointer(scrolled),
+        GTK_POLICY_AUTOMATIC, GTK_POLICY_AUTOMATIC)
+    gtk_scrolled_window_set_child(OpaquePointer(scrolled), listView)
+    gtkShowRowsAfterJumps(orientation == GTK_ORIENTATION_HORIZONTAL
+        ? gtk_scrolled_window_get_hadjustment(OpaquePointer(scrolled))
+        : gtk_scrolled_window_get_vadjustment(OpaquePointer(scrolled)))
+    gtk_widget_set_vexpand(scrolled, 1)
+    gtk_widget_set_hexpand(scrolled, 1)
+
+    switch style {
+    case .transparent:
         applyCSSToWidget(scrolled, properties: "background-color: transparent;")
     case .list:
         // Same look as the eager GtkListBox List; `.swiftopenui-list row`
@@ -6562,6 +6581,7 @@ private func gtkCreateLazyTreeWidget(_ context: LazyTreeContext) -> OpaquePointe
     gtk_scrolled_window_set_policy(OpaquePointer(scrolled),
         GTK_POLICY_AUTOMATIC, GTK_POLICY_AUTOMATIC)
     gtk_scrolled_window_set_child(OpaquePointer(scrolled), listView)
+    gtkShowRowsAfterJumps(gtk_scrolled_window_get_vadjustment(OpaquePointer(scrolled)))
     gtk_widget_set_vexpand(scrolled, 1)
     gtk_widget_set_hexpand(scrolled, 1)
     applyCSSToWidget(scrolled, properties: "background-color: transparent;")
@@ -6677,7 +6697,7 @@ private func gtkCreateLazyGridWidget<Data, Content: View>(
         }
     }
 
-    return opaqueFromWidget(gridView)
+    return opaqueFromWidget(gtkLazyListInScrollView(gridView, orientation) ?? gridView)
 }
 
 // Factory callbacks for lazy grids
