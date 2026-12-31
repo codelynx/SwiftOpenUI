@@ -887,6 +887,10 @@ class GTK4WindowRegistry {
         liveWindows.removeValue(forKey: id)
     }
 
+    func liveWindow(id: String) -> UnsafeMutablePointer<GtkWindow>? {
+        liveWindows[id]
+    }
+
     /// Open or refocus the window with the given id.
     /// If a live window exists, it is presented (refocused).
     /// Otherwise, the factory creates a new one.
