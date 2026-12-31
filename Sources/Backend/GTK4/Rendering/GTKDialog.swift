@@ -114,6 +114,8 @@ final class GTKDialog {
 
         showText()
         makeButtons()
+        // The window has these, so they can't hold the dialog.
+        gtkAttachPresentedWindowKeys(to: window, scope: nil, onEscape: { [weak self] in self?.escape() })
         connect(window, "close-request", unsafeBitCast({ (_: gpointer?, userData: gpointer?) -> gboolean in
             Unmanaged<GTKDialog>.fromOpaque(userData!).takeUnretainedValue().dismissed()
             return 0
@@ -184,6 +186,17 @@ final class GTKDialog {
         button.action()
         answered(button)
         gtk_window_close(windowPointer(window))
+    }
+
+    /// As measured in SwiftUI on macOS 27.3.1: the cancel button if there is
+    /// one. Without, a confirmation dialog closes, and an alert with a choice
+    /// does, but one with a single button waits for it.
+    private func escape() {
+        if let cancel = content.buttons.firstIndex(where: { $0.role == .cancel }), buttons.indices.contains(cancel) {
+            clicked(buttons[cancel])
+        } else if style == .confirmation || content.buttons.count != 1, let window {
+            gtk_window_close(windowPointer(window))
+        }
     }
 
     /// Connect `signal` to `handler` with self, held, as its data.

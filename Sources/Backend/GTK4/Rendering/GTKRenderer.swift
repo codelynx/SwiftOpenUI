@@ -702,7 +702,7 @@ extension Button: GTKRendersChildrenUntracked, GTKRenderable, GTKDescribable {
         )
         // Register keyboard shortcut if present in environment
         if let ks = getCurrentEnvironment().keyboardShortcut {
-            let windowID = getCurrentEnvironment().windowID
+            let windowID = getCurrentEnvironment().gtkShortcutScope
             let actionClosure = { buttonBox.perform() }
             let regID = KeyboardShortcutRegistry.shared.register(ks, windowID: windowID, action: actionClosure)
 
@@ -2364,7 +2364,10 @@ extension FullScreenCoverView: GTKRendersChildrenUntracked, GTKRenderable {
             // Store the window on the anchor for programmatic dismissal
             presentation.setWindow(window, key: "swift-fullscreen-window")
 
-            // Handle close-request (Escape, window close button)
+            // Escape doesn't close a cover, as in SwiftUI; its content can.
+            gtkAttachPresentedWindowKeys(to: window, scope: shown.shortcutScope, onEscape: nil)
+
+            // Handle close-request (closed by the window manager)
             let closeBox = Unmanaged.passRetained(ClosureBox {
                 presentation.resetBinding?()
                 g_object_set_data(presentation.object, "swift-fullscreen-window", nil)
@@ -3796,6 +3799,9 @@ private func gtkPresentSheet(
             GConnectFlags(rawValue: 0)
         )
 
+        // Escape closes it as its close button does.
+        gtkAttachPresentedWindowKeys(to: dialog, scope: info.content.shortcutScope,
+                                     onEscape: { gtk_window_close(dialogWin) })
         gtk_window_present(dialogWin)
         return 0
     }, info)
@@ -5791,7 +5797,7 @@ extension OnExitCommandView: GTKRendersChildrenUntracked, GTKRenderable {
         // window's key controller (gtkAttachKeyboardShortcutController)
         // already dispatches Escape to it. Unregister on widget destroy,
         // mirroring FocusedValueView's lifecycle.
-        let windowID = getCurrentEnvironment().windowID
+        let windowID = getCurrentEnvironment().gtkShortcutScope
         let boundAction = bindActionToCurrentEnvironment(action)
         let regID = KeyboardShortcutRegistry.shared.register(
             KeyboardShortcut(.escape, modifiers: []),
