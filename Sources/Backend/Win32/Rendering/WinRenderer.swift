@@ -1822,10 +1822,17 @@ class FlatButtonState {
         }
         d2d1_SolidColorBrush_SetColor(brush, tr, tg, tb, 1)
         let dpiScale = Float(dpiScaleFactor(for: hwnd))
-        if let fmt = customTextFormat ?? D2DRenderer.shared.textFormat(fontSize: Float(defaultBodyFontSize) * dpiScale) {
+        if let fmt = titleFormat() {
             dwrite_TextFormat_SetTextAlignment(fmt, 2) // center
+            // As in SwiftUI: a bordered button keeps its title on one line,
+            // cut short with "…"; a plain one wraps it, and is as tall as
+            // its lines (win32FlatButtonHeight).
+            let singleLine = buttonStyle != .plain
+            if singleLine { D2DRenderer.shared.setSingleLine(fmt, true) }
+            let inset = singleLine ? Float(px(12, for: hwnd)) : 0
             D2DRenderer.shared.drawText(title, target: rt, format: fmt,
-                                         brush: brush, x: 0, y: 0, width: w, height: h)
+                                         brush: brush, x: inset, y: 0, width: max(0, w - 2 * inset), height: h)
+            if singleLine { D2DRenderer.shared.setSingleLine(fmt, false) }
             dwrite_TextFormat_SetTextAlignment(fmt, 0) // restore to leading
         }
 
@@ -2052,6 +2059,39 @@ func createCustomLabelButton<Label: View>(label: Label, action: @escaping () -> 
     SetWindowSubclass(container, customButtonProc, 30, DWORD_PTR(UInt(bitPattern: infoPtr)))
 
     return container
+}
+
+extension FlatButtonState {
+    /// The format the title is drawn with.
+    func titleFormat() -> DWriteTextFormat? {
+        customTextFormat ?? D2DRenderer.shared.textFormat(
+            fontSize: Float(defaultBodyFontSize) * Float(dpiScaleFactor(for: hwnd)))
+    }
+}
+
+/// A flat button's height at `width`, nil if `hwnd` isn't one. A plain
+/// button wraps its title (as in SwiftUI), so it grows by the lines it
+/// adds; a bordered one keeps one line.
+func win32FlatButtonHeight(_ hwnd: HWND, width: Int32, natural: Int32) -> Int32? {
+    guard let state = flatButtonState(hwnd) else { return nil }
+    guard state.buttonStyle == .plain, let fmt = state.titleFormat() else { return natural }
+    let oneLine = D2DRenderer.shared.measureText(state.title, format: fmt).1
+    let wrapped = D2DRenderer.shared.measureText(state.title, format: fmt, maxWidth: Float(max(1, width))).1
+    return natural + Int32(max(0, wrapped - oneLine))
+}
+
+/// A flat button's narrowest width, nil if `hwnd` isn't one: a bordered
+/// button can shrink to its padding and "…"; a plain one to its longest
+/// word.
+func win32FlatButtonMinWidth(_ hwnd: HWND, natural: Int32) -> Int32? {
+    guard let state = flatButtonState(hwnd), let fmt = state.titleFormat() else { return nil }
+    if state.buttonStyle == .plain {
+        let longest = state.title.split(whereSeparator: \.isWhitespace)
+            .map { D2DRenderer.shared.measureText(String($0), format: fmt).0 }.max() ?? 0
+        return min(natural, Int32(longest.rounded(.up)) + 1)
+    }
+    let ellipsis = D2DRenderer.shared.measureText("…", format: fmt).0
+    return min(natural, Int32(ellipsis.rounded(.up)) + 2 * px(12, for: hwnd))
 }
 
 private func flatButtonState(_ hwnd: HWND) -> FlatButtonState? {
