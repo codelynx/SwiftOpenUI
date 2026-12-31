@@ -4394,7 +4394,7 @@ private let d2dSliderProc: SUBCLASSPROC = { (hwnd, uMsg, wParam, lParam, uIdSubc
     case UINT(WM_LBUTTONDOWN):
         var rect = RECT()
         GetClientRect(hwnd, &rect)
-        let x = Float(Int16(truncatingIfNeeded: win32_LOWORD(DWORD_PTR(lParam))))
+        let x = Float(Int16(truncatingIfNeeded: win32_LOWORD(DWORD_PTR(truncatingIfNeeded: lParam))))
         let newValue = state.valueFromX(x, trackWidth: Float(rect.right))
         if !state.dragging {
             state.interactionHosts = winContainingViewHosts(from: hwnd!)
@@ -4411,7 +4411,7 @@ private let d2dSliderProc: SUBCLASSPROC = { (hwnd, uMsg, wParam, lParam, uIdSubc
         if state.dragging {
             var rect = RECT()
             GetClientRect(hwnd, &rect)
-            let x = Float(Int16(truncatingIfNeeded: win32_LOWORD(DWORD_PTR(lParam))))
+            let x = Float(Int16(truncatingIfNeeded: win32_LOWORD(DWORD_PTR(truncatingIfNeeded: lParam))))
             let newValue = state.valueFromX(x, trackWidth: Float(rect.right))
             if newValue != state.currentValue {
                 state.currentValue = newValue
@@ -7739,8 +7739,8 @@ private let viewThatFitsResizeProc: SUBCLASSPROC = { (hwnd, uMsg, wParam, lParam
                 UnsafeMutableRawPointer(bitPattern: UInt(dwRefData))!
             ).takeUnretainedValue()
 
-            let availW = Int32(win32_LOWORD(DWORD_PTR(lParam)))
-            let availH = Int32(win32_HIWORD(DWORD_PTR(lParam)))
+            let availW = Int32(win32_LOWORD(DWORD_PTR(truncatingIfNeeded: lParam)))
+            let availH = Int32(win32_HIWORD(DWORD_PTR(truncatingIfNeeded: lParam)))
 
             // Destroy current selection
             if let sel = info.selectedHwnd {
@@ -8623,7 +8623,8 @@ private let splitViewLayoutProc: SUBCLASSPROC = { (hwnd, uMsg, wParam, lParam, u
         return DefSubclassProc(hwnd, uMsg, wParam, lParam)
 
     case UINT(WM_LBUTTONDOWN):
-        let x = Int32(win32_LOWORD(DWORD_PTR(lParam)))
+        // Signed: a captured drag left of the window is negative.
+        let x = Int32(Int16(truncatingIfNeeded: win32_LOWORD(DWORD_PTR(truncatingIfNeeded: lParam))))
         let divider = state.hitTestDivider(x: x)
         if divider > 0 {
             state.draggingDivider = divider
@@ -8633,7 +8634,8 @@ private let splitViewLayoutProc: SUBCLASSPROC = { (hwnd, uMsg, wParam, lParam, u
         return DefSubclassProc(hwnd, uMsg, wParam, lParam)
 
     case UINT(WM_MOUSEMOVE):
-        let x = Int32(win32_LOWORD(DWORD_PTR(lParam)))
+        // Signed: a captured drag left of the window is negative.
+        let x = Int32(Int16(truncatingIfNeeded: win32_LOWORD(DWORD_PTR(truncatingIfNeeded: lParam))))
         if state.draggingDivider > 0 {
             if state.draggingDivider == 1 {
                 state.sidebarWidth = max(state.sidebarMinWidth, x)

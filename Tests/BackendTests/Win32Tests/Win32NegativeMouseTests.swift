@@ -1,0 +1,90 @@
+import XCTest
+import Foundation
+@testable import SwiftOpenUI
+@testable import BackendWin32
+import WinSDK
+import CWin32
+import CWin32Bridge
+
+// A captured drag that leaves a control above or to its left gets mouse
+// messages with negative coordinates, so a negative lParam. Converting it
+// with DWORD_PTR(lParam) trapped ("Negative value is not representable").
+
+private var testWindow: HWND!
+private let testClassName: [WCHAR] = Array("SwiftUINegativeMouseTest".utf16) + [0]
+
+private func testContext() -> RenderContext {
+    let hInstance = GetModuleHandleW(nil)!
+    if testWindow == nil {
+        var wc = WNDCLASSEXW()
+        wc.cbSize = UINT(MemoryLayout<WNDCLASSEXW>.size)
+        wc.lpfnWndProc = DefWindowProcW
+        wc.hInstance = hInstance
+        testClassName.withUnsafeBufferPointer { ptr in
+            wc.lpszClassName = ptr.baseAddress!
+            RegisterClassExW(&wc)
+        }
+        testWindow = testClassName.withUnsafeBufferPointer { ptr in
+            CreateWindowExW(0, ptr.baseAddress!, nil, DWORD(WS_OVERLAPPEDWINDOW),
+                            0, 0, 600, 400, nil, nil, hInstance, nil)
+        }
+    }
+    return RenderContext(parent: testWindow, hInstance: hInstance)
+}
+
+private func descendants(of parent: HWND) -> [HWND] {
+    var result: [HWND] = []
+    var child = GetWindow(parent, UINT(GW_CHILD))
+    while let c = child {
+        result.append(c)
+        result.append(contentsOf: descendants(of: c))
+        child = GetWindow(c, UINT(GW_HWNDNEXT))
+    }
+    return result
+}
+
+/// (x, y) packed as a mouse message's lParam, sign-extended as Windows does.
+private func mouseLParam(_ x: Int16, _ y: Int16) -> LPARAM {
+    LPARAM(Int32(bitPattern: UInt32(UInt16(bitPattern: y)) << 16 | UInt32(UInt16(bitPattern: x))))
+}
+
+final class Win32NegativeMouseTests: XCTestCase {
+    override func tearDown() {
+        ReleaseCapture()
+        if let testWindow {
+            while let child = GetWindow(testWindow, UINT(GW_CHILD)) { DestroyWindow(child) }
+        }
+        super.tearDown()
+    }
+
+    /// Dragging a slider out above and to the left of it goes to its minimum.
+    func testASliderDraggedOutAboveAndLeft() throws {
+        var value = 0.5
+        let binding = Binding(get: { value }, set: { value = $0 })
+        let root = try XCTUnwrap(winRenderView(Slider(value: binding, in: 0...1).frame(width: 200), in: testContext()))
+        let slider = try XCTUnwrap(([root] + descendants(of: root)).first { winRefreshSlider($0, value: value, binding: nil) })
+        XCTAssertLessThan(mouseLParam(-20, -20), 0)
+        SendMessageW(slider, UINT(WM_LBUTTONDOWN), WPARAM(MK_LBUTTON), mouseLParam(100, 5))
+        SendMessageW(slider, UINT(WM_MOUSEMOVE), WPARAM(MK_LBUTTON), mouseLParam(-20, -20))
+        SendMessageW(slider, UINT(WM_LBUTTONUP), 0, mouseLParam(-20, -20))
+        XCTAssertEqual(value, 0, accuracy: 0.001)
+    }
+
+    /// A split view's divider dragged left of the window stays at its minimum,
+    /// not at a huge width.
+    func testASplitViewDividerDraggedOutLeft() throws {
+        let root = try XCTUnwrap(winRenderView(NavigationSplitView {
+            Text("sidebar")
+        } detail: {
+            Text("detail")
+        }, in: testContext()))
+        for hwnd in [root] + descendants(of: root) {
+            SendMessageW(hwnd, UINT(WM_MOUSEMOVE), WPARAM(MK_LBUTTON), mouseLParam(-20, -20))
+            SendMessageW(hwnd, UINT(WM_LBUTTONDOWN), WPARAM(MK_LBUTTON), mouseLParam(-20, -20))
+            SendMessageW(hwnd, UINT(WM_LBUTTONUP), 0, mouseLParam(-20, -20))
+        }
+        var rect = RECT()
+        GetWindowRect(root, &rect)
+        XCTAssertLessThan(rect.right - rect.left, 5000, "a negative x read as a huge width")
+    }
+}
