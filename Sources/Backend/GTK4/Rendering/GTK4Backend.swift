@@ -300,21 +300,21 @@ private final class GTKPresentedWindowKeys {
     }
 
     func captured(_ keyval: guint, _ state: guint) -> Bool {
-        guard let scope, !isEscape(keyval, state), let shortcut = gtkKeyboardShortcut(keyval, state) else { return false }
+        guard let scope, !gtkIsEscape(keyval, state), let shortcut = gtkKeyboardShortcut(keyval, state) else { return false }
         return KeyboardShortcutRegistry.shared.dispatch(shortcut, windowID: scope)
     }
 
     func bubbled(_ keyval: guint, _ state: guint) -> Bool {
-        guard isEscape(keyval, state) else { return false }
+        guard gtkIsEscape(keyval, state) else { return false }
         if let scope, KeyboardShortcutRegistry.shared.dispatch(.cancelAction, windowID: scope) { return true }
         onEscape?()
         return onEscape != nil
     }
+}
 
-    /// Escape with no Shift, Control or Alt.
-    private func isEscape(_ keyval: guint, _ state: guint) -> Bool {
-        gtkKeyEquivalentFromKeyval(keyval) == .escape && state & (1 | 4 | 8) == 0
-    }
+/// Escape with no Shift, Control or Alt.
+func gtkIsEscape(_ keyval: guint, _ state: guint) -> Bool {
+    gtkKeyEquivalentFromKeyval(keyval) == .escape && state & (1 | 4 | 8) == 0
 }
 
 private struct GTKShortcutScopeKey: EnvironmentKey {
