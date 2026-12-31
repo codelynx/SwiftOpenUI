@@ -6320,6 +6320,8 @@ func win32CloseSheetOnEscape(from hwnd: HWND) -> Bool {
     var current: HWND? = hwnd
     while let window = current {
         if let popover = win32PopoverState(of: window) {
+            // Taken either way: it doesn't reach the sheet below.
+            if let popup = popover.popoverWindow, win32InteractiveDismissDisabled(in: popup) { return true }
             win32ClosePopover(popover)
             return true
         }
@@ -6371,6 +6373,9 @@ private let sheetDismissProc: SUBCLASSPROC = { (hwnd, uMsg, wParam, lParam, uIdS
             let info = Unmanaged<SheetDismissInfo>.fromOpaque(
                 UnsafeMutableRawPointer(bitPattern: UInt(dwRefData))!
             ).takeUnretainedValue()
+            // Escape or the close button, which .interactiveDismissDisabled()
+            // turns off: no close and no confirmation.
+            if let hwnd, win32InteractiveDismissDisabled(in: hwnd) { return 0 }
             // Dismissal interception: keep sheet open and show confirmation dialog
             if let config = info.dismissalConfig {
                 config.isPresented.wrappedValue = true
@@ -10308,6 +10313,9 @@ private let fullScreenCoverKeyboardHookProc: HOOKPROC = { (nCode, wParam, lParam
             var current = focus
             while let hwnd = current {
                 if GetPropW(hwnd, fullScreenCoverInfoPropName) != nil {
+                    // Turned off: the key goes on, as in a sheet, to a
+                    // .cancelAction button or .onExitCommand.
+                    if win32InteractiveDismissDisabled(in: hwnd) { break }
                     PostMessageW(hwnd, UINT(WM_CLOSE), 0, 0)
                     return 1  // swallow the keystroke
                 }
@@ -10330,6 +10338,7 @@ private let fullScreenCoverInfoPropName: UnsafePointer<WCHAR> = {
 private let fullScreenCoverProc: SUBCLASSPROC = { (hwnd, uMsg, wParam, lParam, uIdSubclass, dwRefData) in
     switch uMsg {
     case UINT(WM_CLOSE):
+        if let hwnd, win32InteractiveDismissDisabled(in: hwnd) { return 0 }
         if dwRefData != 0 {
             let info = Unmanaged<FullScreenCoverDismissInfo>.fromOpaque(
                 UnsafeMutableRawPointer(bitPattern: UInt(dwRefData))!
@@ -10391,6 +10400,9 @@ extension FullScreenCoverView: WinRenderable {
             let screenW = GetSystemMetrics(SM_CXSCREEN)
             let screenH = GetSystemMetrics(SM_CYSCREEN)
 
+            // Its class may not be registered yet: a cover opened before
+            // any stack was rendered got no window.
+            registerStackClassIfNeeded(hInstance: context.hInstance)
             // WS_EX_TOPMOST ensures cover appears above the taskbar
             let popup = CreateWindowExW(
                 DWORD(WS_EX_TOPMOST),
@@ -10911,6 +10923,10 @@ private let popoverDismissProc: SUBCLASSPROC = { (hwnd, uMsg, wParam, lParam, uI
     case UINT(WM_ACTIVATE):
         let activateState = Int32(win32_LOWORD(DWORD_PTR(wParam)))
         if activateState == WA_INACTIVE {
+            // .interactiveDismissDisabled() in it: a click outside leaves it.
+            if let hwnd, win32InteractiveDismissDisabled(in: hwnd) {
+                return DefSubclassProc(hwnd, uMsg, wParam, lParam)
+            }
             // Dismiss on deactivation (click outside)
             let statePtr = UnsafeMutableRawPointer(bitPattern: UInt(dwRefData))!
             let state = Unmanaged<PopoverState>.fromOpaque(statePtr).takeUnretainedValue()
