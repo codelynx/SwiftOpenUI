@@ -263,10 +263,87 @@ func gtkAttachKeyboardShortcutController(to window: UnsafeMutablePointer<GtkWidg
     gtk_widget_add_controller(window, controller)
 }
 
+/// Keys in the window of a sheet, cover, alert or dialog. The shortcuts of the
+/// buttons in it (`scope`) work there, and not those of the window behind it.
+/// `onEscape` runs for an Escape that nothing in the window took: no
+/// shortcut, no text being composed, no popover or search field.
+func gtkAttachPresentedWindowKeys(to window: UnsafeMutablePointer<GtkWidget>, scope: Int?,
+                                  onEscape: (() -> Void)?) {
+    let keys = GTKPresentedWindowKeys(scope: scope, onEscape: onEscape)
+    func attach(_ phase: GtkPropagationPhase, _ handler: @escaping @convention(c) (OpaquePointer?, guint, guint, guint, gpointer?) -> gboolean) {
+        let controller = gtk_event_controller_key_new()!
+        g_signal_connect_data(
+            gpointer(controller), "key-pressed", unsafeBitCast(handler, to: GCallback.self),
+            Unmanaged.passRetained(keys).toOpaque(),
+            { (userData: gpointer?, _: UnsafeMutablePointer<GClosure>?) in
+                Unmanaged<GTKPresentedWindowKeys>.fromOpaque(userData!).release()
+            },
+            GConnectFlags(rawValue: 0))
+        gtk_event_controller_set_propagation_phase(controller, phase)
+        gtk_widget_add_controller(window, controller)
+    }
+    attach(GTK_PHASE_CAPTURE) { _, keyval, _, state, userData in
+        Unmanaged<GTKPresentedWindowKeys>.fromOpaque(userData!).takeUnretainedValue().captured(keyval, state) ? 1 : 0
+    }
+    attach(GTK_PHASE_BUBBLE) { _, keyval, _, state, userData in
+        Unmanaged<GTKPresentedWindowKeys>.fromOpaque(userData!).takeUnretainedValue().bubbled(keyval, state) ? 1 : 0
+    }
+}
+
+private final class GTKPresentedWindowKeys {
+    let scope: Int?
+    let onEscape: (() -> Void)?
+
+    init(scope: Int?, onEscape: (() -> Void)?) {
+        self.scope = scope
+        self.onEscape = onEscape
+    }
+
+    func captured(_ keyval: guint, _ state: guint) -> Bool {
+        guard let scope, !isEscape(keyval, state), let shortcut = gtkKeyboardShortcut(keyval, state) else { return false }
+        return KeyboardShortcutRegistry.shared.dispatch(shortcut, windowID: scope)
+    }
+
+    func bubbled(_ keyval: guint, _ state: guint) -> Bool {
+        guard isEscape(keyval, state) else { return false }
+        if let scope, KeyboardShortcutRegistry.shared.dispatch(.cancelAction, windowID: scope) { return true }
+        onEscape?()
+        return onEscape != nil
+    }
+
+    /// Escape with no Shift, Control or Alt.
+    private func isEscape(_ keyval: guint, _ state: guint) -> Bool {
+        gtkKeyEquivalentFromKeyval(keyval) == .escape && state & (1 | 4 | 8) == 0
+    }
+}
+
+private struct GTKShortcutScopeKey: EnvironmentKey {
+    static let defaultValue: (windowID: Int, scope: Int)? = nil
+}
+
+extension EnvironmentValues {
+    /// Where a view's keyboard shortcuts work: the sheet or cover it is in,
+    /// else its window. Not `windowID`, which also says whose
+    /// `.focusedValue` a sheet's content provides: the app window's. An app
+    /// window opened from a sheet inherits its environment, not its scope.
+    var gtkShortcutScope: Int {
+        get {
+            if let presented = self[GTKShortcutScopeKey.self], presented.windowID == windowID { return presented.scope }
+            return windowID
+        }
+        set { self[GTKShortcutScopeKey.self] = (windowID, newValue) }
+    }
+}
+
 /// Handler for GtkEventControllerKey "key-pressed" signal.
 /// Signature: (controller, keyval, keycode, state, user_data) -> gboolean
 /// user_data carries the window pointer for dispatch scoping.
 private let gtkKeyPressedHandler: @convention(c) (OpaquePointer?, guint, guint, guint, gpointer?) -> gboolean = { _, keyval, _, state, userData in
+    guard let shortcut = gtkKeyboardShortcut(keyval, state) else { return 0 }
+    return KeyboardShortcutRegistry.shared.dispatch(shortcut, windowID: Int(bitPattern: userData)) ? 1 : 0
+}
+
+private func gtkKeyboardShortcut(_ keyval: guint, _ state: guint) -> KeyboardShortcut? {
     var modifiers: EventModifiers = []
     // GDK_CONTROL_MASK = 1 << 2 = 4
     if state & 4 != 0 { modifiers.insert(.command) }
@@ -277,13 +354,7 @@ private let gtkKeyPressedHandler: @convention(c) (OpaquePointer?, guint, guint, 
     // GDK_LOCK_MASK = 1 << 1 = 2
     if state & 2 != 0 { modifiers.insert(.capsLock) }
 
-    guard let key = gtkKeyEquivalentFromKeyval(keyval) else {
-        return 0
-    }
-
-    let windowID = Int(bitPattern: userData)
-    let shortcut = KeyboardShortcut(key, modifiers: modifiers)
-    return KeyboardShortcutRegistry.shared.dispatch(shortcut, windowID: windowID) ? 1 : 0
+    return gtkKeyEquivalentFromKeyval(keyval).map { KeyboardShortcut($0, modifiers: modifiers) }
 }
 
 /// Maps a GDK keyval to a KeyEquivalent.
