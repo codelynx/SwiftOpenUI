@@ -72,8 +72,10 @@ public func winRenderChildren<V: View>(_ view: V, in context: RenderContext) -> 
     if let elements = win32LayoutElements(of: view) {
         // Each child inside its path, so its identity survives an `if`
         // above it showing or hiding (#173).
+        // A ForEach row is a scroll target by its element's id.
         return elements.compactMap { child in
-            withViewPath(child.path) { winRenderAnyView(child.view, in: context) }
+            win32MarkElementRow(withViewPath(child.path) { winRenderAnyView(child.view, in: context) },
+                                path: child.path)
         }
     }
     if let hwnd = winRenderView(view, in: context) {
@@ -96,7 +98,8 @@ private func winRenderDistributedList(_ elements: [(path: ViewPath, view: any Vi
     )!
     let childContext = RenderContext(parent: container, hInstance: context.hInstance)
     let childHwnds = elements.compactMap { child in
-        withViewPath(child.path) { winRenderAnyView(child.view, in: childContext) }
+        win32MarkElementRow(withViewPath(child.path) { winRenderAnyView(child.view, in: childContext) },
+                            path: child.path)
     }
     let info = StackLayoutInfo(direction: .vertical, spacing: 0, children: childHwnds, flexibleIndices: [])
     let infoPtr = Unmanaged.passRetained(info).toOpaque()
@@ -2745,9 +2748,13 @@ extension Group: WinRendersChildrenUntracked, WinRenderable {
 extension ForEach: WinRendersChildrenUntracked, WinRenderable, WinMultiChildRenderable {
     public func winRenderChildren(in context: RenderContext) -> [HWND] {
         data.compactMap { item in
-            withViewPathComponent(.element(AnyHashable(item[keyPath: id]))) {
+            let element = AnyHashable(item[keyPath: id])
+            let hwnd = withViewPathComponent(.element(element)) {
                 winRenderView(win32TrackOwnReads { content(item) }, in: context)
             }
+            // A scroll target by its element's id.
+            if let hwnd { win32MarkScrollTarget(hwnd, id: element) }
+            return hwnd
         }
     }
 
@@ -10798,7 +10805,8 @@ extension IdView: WinRendersChildrenUntracked, WinRenderable {
         guard let hwnd = withViewPathComponent(.explicit(AnyHashable(id)), {
             winRenderView(content, in: context)
         }) else { return nil }
-        registerViewID(id, element: hwnd)
+        // Found by the ScrollViewReader it is in (Win32ScrollTargets.swift).
+        win32MarkScrollTarget(hwnd, id: AnyHashable(id))
         return hwnd
     }
 }
@@ -10806,71 +10814,89 @@ extension IdView: WinRendersChildrenUntracked, WinRenderable {
 extension ScrollViewReader: WinRendersChildrenUntracked, WinRenderable {
     public func winCreateWidget(in context: RenderContext) -> HWND? {
         var proxy = ScrollViewProxy()
-        // The reader's content window, set once it is rendered.
-        var root: HWND?
-        proxy.scrollToAction = { anyID, anchor in
+        // Where the reader's content window is, set once it is rendered.
+        // Kept under the reader's identity, so a proxy from an earlier build
+        // reaches the content that replaced it.
+        var target = Win32ScrollReaderTarget()
+        if let lifecycle = win32CurrentPassLifecycle(), let identity = lifecycle.recorder.record(Self.self) {
+            if let kept = lifecycle.restorable.value(Win32ScrollReaderTarget.self, for: identity) {
+                target = kept
+            } else {
+                lifecycle.restorable.set(target, for: identity)
+            }
+        }
+        proxy.scrollToAction = { [target] anyID, anchor in
+            // Only in this reader's content (Win32ScrollTargets.swift).
+            guard let root = target.root, IsWindow(root) else { return }
             // A lazy stack's row, by its ForEach element's id: built or not,
             // the stack scrolls to it and builds it (#287 phase 3).
-            if let root, IsWindow(root), let (lazy, index) = winLazyStackRow(withID: anyID, under: root) {
+            if let (lazy, index) = winLazyStackRow(withID: anyID, under: root) {
                 lazy.scrollToRow(index)
                 return
             }
-            // A view rendered with `.id(_:)`; its window is gone if it was in
-            // a lazy row that scrolled out.
-            guard let target = lookupViewID(anyID) as? HWND, IsWindow(target) else { return }
-            // Find the enclosing scroll container and scroll to make target visible
-            var targetRect = RECT()
-            GetWindowRect(target, &targetRect)
-
-            var parent = GetParent(target)
-            while let p = parent {
-                var cls: [WCHAR] = Array(repeating: 0, count: 64)
-                GetClassNameW(p, &cls, 64)
-                let name = String(decodingCString: cls, as: UTF16.self)
-                if name == "SwiftUIScrollView" {
-                    // Convert target screen position to scroll container client coords.
-                    // ScreenToClient gives viewport-relative Y, but the content child
-                    // is already offset by -scrollY. Add current scroll offset to get
-                    // the true content-relative position.
-                    var pt = POINT(x: targetRect.left, y: targetRect.top)
-                    ScreenToClient(p, &pt)
-
-                    var si = SCROLLINFO()
-                    si.cbSize = UINT(MemoryLayout<SCROLLINFO>.size)
-                    si.fMask = UINT(SIF_POS)
-                    GetScrollInfo(p, INT(SB_VERT), &si)
-                    var contentY = pt.y + si.nPos  // viewport-relative + current scroll = content-relative
-                    var contentX = pt.x + (winScrollViewState(of: p)?.scrollX ?? 0)
-                    // In tall or wide content, by where layout put it: on
-                    // screen it may be clamped or shifted (#292, #435).
-                    if let state = winScrollViewState(of: p), state.isTall || state.isWide,
-                       let content = state.child,
-                       let logical = win32LogicalOffset(of: target, in: content, state: state) {
-                        if state.isTall { contentY = logical.y }
-                        if state.isWide { contentX = logical.x }
-                    }
-
-                    // Scroll by a 32-bit position: a scroll message carries
-                    // only 16 bits, too few for a long lazy stack (#287).
-                    // Note: anchor parameter is ignored — always scrolls target
-                    // to the leading edge of the viewport. Anchor-based
-                    // positioning deferred.
-                    if let state = winScrollViewState(of: p) {
-                        if state.scrollsVertically {
-                            state.requestedY = nil
-                            winScrollViewScroll(p, state: state, to: max(contentY, 0))
-                        }
-                        if state.scrollsHorizontally {
-                            winScrollViewScrollX(p, state: state, to: max(contentX, 0))
-                        }
-                    }
-                    break
-                }
-                parent = GetParent(p)
-            }
+            // A view rendered with `.id(_:)`, or a ForEach row by its
+            // element's id: the first in the content.
+            guard let target = win32ScrollTarget(withID: anyID, under: root) else { return }
+            win32ScrollToWindow(target)
         }
-        root = winRenderView(win32TrackOwnReads { content(proxy) }, in: context)
+        let root = winRenderView(win32TrackOwnReads { content(proxy) }, in: context)
+        target.root = root
         return root
+    }
+}
+
+/// Scroll the scroll view around `target` so it is at the top (and leading
+/// edge) of its visible area.
+private func win32ScrollToWindow(_ target: HWND) {
+    // Find the enclosing scroll container and scroll to make target visible
+    var targetRect = RECT()
+    GetWindowRect(target, &targetRect)
+
+    var parent = GetParent(target)
+    while let p = parent {
+        var cls: [WCHAR] = Array(repeating: 0, count: 64)
+        GetClassNameW(p, &cls, 64)
+        let name = String(decodingCString: cls, as: UTF16.self)
+        if name == "SwiftUIScrollView" {
+            // Convert target screen position to scroll container client coords.
+            // ScreenToClient gives viewport-relative Y, but the content child
+            // is already offset by -scrollY. Add current scroll offset to get
+            // the true content-relative position.
+            var pt = POINT(x: targetRect.left, y: targetRect.top)
+            ScreenToClient(p, &pt)
+
+            var si = SCROLLINFO()
+            si.cbSize = UINT(MemoryLayout<SCROLLINFO>.size)
+            si.fMask = UINT(SIF_POS)
+            GetScrollInfo(p, INT(SB_VERT), &si)
+            var contentY = pt.y + si.nPos  // viewport-relative + current scroll = content-relative
+            var contentX = pt.x + (winScrollViewState(of: p)?.scrollX ?? 0)
+            // In tall or wide content, by where layout put it: on
+            // screen it may be clamped or shifted (#292, #435).
+            if let state = winScrollViewState(of: p), state.isTall || state.isWide,
+               let content = state.child,
+               let logical = win32LogicalOffset(of: target, in: content, state: state) {
+                if state.isTall { contentY = logical.y }
+                if state.isWide { contentX = logical.x }
+            }
+
+            // Scroll by a 32-bit position: a scroll message carries
+            // only 16 bits, too few for a long lazy stack (#287).
+            // Note: anchor parameter is ignored — always scrolls target
+            // to the leading edge of the viewport. Anchor-based
+            // positioning deferred.
+            if let state = winScrollViewState(of: p) {
+                if state.scrollsVertically {
+                    state.requestedY = nil
+                    winScrollViewScroll(p, state: state, to: max(contentY, 0))
+                }
+                if state.scrollsHorizontally {
+                    winScrollViewScrollX(p, state: state, to: max(contentX, 0))
+                }
+            }
+            break
+        }
+        parent = GetParent(p)
     }
 }
 
@@ -12680,7 +12706,7 @@ extension ViewList: WinRendersChildrenUntracked, WinRenderable {
         var maxW: Int32 = 0
 
         for (path, child) in win32TrackOwnReads({ identifiedChildren(of: self) }) {
-            if let hwnd = withViewPath(path, { winRenderAnyView(child, in: childContext) }) {
+            if let hwnd = win32MarkElementRow(withViewPath(path, { winRenderAnyView(child, in: childContext) }), path: path) {
                 var r = RECT()
                 GetWindowRect(hwnd, &r)
                 let w = r.right - r.left
