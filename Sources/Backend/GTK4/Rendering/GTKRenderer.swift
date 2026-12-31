@@ -3613,22 +3613,37 @@ extension OnDisappearView: GTKRendersChildrenUntracked, GTKRenderable {
 
 // MARK: - Sheet GTK extension
 
-/// Holds sheet configuration for deferred presentation.
-/// Extract dismissal-confirmation configuration from a view tree.
-private func gtkExtractDismissalConfig(from view: Any, depth: Int = 0) -> DismissalConfirmationConfiguration? {
-    guard depth < 20 else { return nil }
-    if let provider = view as? DismissalConfirmationProvider {
-        if let config = provider.dismissalConfirmationConfiguration {
-            return config
+/// The question of a rendered `dismissalConfirmationDialog`, on its widget:
+/// with the binding of the view on screen, wherever in the sheet it is.
+private final class GTKDismissalQuestion {
+    let configuration: DismissalConfirmationConfiguration
+    init(_ configuration: DismissalConfirmationConfiguration) { self.configuration = configuration }
+
+    private static let key = "swift-dismissal-question"
+
+    func attach(to widget: UnsafeMutablePointer<GtkWidget>) {
+        g_object_set_data_full(UnsafeMutableRawPointer(widget).assumingMemoryBound(to: GObject.self), Self.key,
+                               Unmanaged.passRetained(self).toOpaque()) {
+            Unmanaged<GTKDismissalQuestion>.fromOpaque($0!).release()
         }
     }
-    let mirror = Mirror(reflecting: view)
-    for child in mirror.children {
-        if let result = gtkExtractDismissalConfig(from: child.value, depth: depth + 1) {
-            return result
+
+    /// The first one in `widget`, outermost first. Not in an open popover:
+    /// its question isn't the sheet's.
+    static func find(in widget: UnsafeMutablePointer<GtkWidget>) -> GTKDismissalQuestion? {
+        if let raw = g_object_get_data(UnsafeMutableRawPointer(widget).assumingMemoryBound(to: GObject.self), key) {
+            return Unmanaged<GTKDismissalQuestion>.fromOpaque(raw).takeUnretainedValue()
         }
+        var child = gtk_widget_get_first_child(widget)
+        while let c = child {
+            if g_type_check_instance_is_a(UnsafeMutableRawPointer(c).assumingMemoryBound(to: GTypeInstance.self),
+                                          gtk_popover_get_type()) == 0, let found = find(in: c) {
+                return found
+            }
+            child = gtk_widget_get_next_sibling(c)
+        }
+        return nil
     }
-    return nil
 }
 
 /// Keeps a window's memory alive; the window itself may be destroyed.
@@ -3713,7 +3728,8 @@ private final class SheetInfo {
     /// Show the content's `dismissalConfirmationDialog`, as it is now;
     /// false if it has none.
     func askBeforeClosing(_ window: UnsafeMutablePointer<GtkWindow>) -> Bool {
-        guard let config = gtkExtractDismissalConfig(from: content.view) else { return false }
+        guard let content = gtk_window_get_child(window),
+              let config = GTKDismissalQuestion.find(in: content)?.configuration else { return false }
         config.isPresented.wrappedValue = true
         gtkPresentConfirmationDialog(config: config, transientFor: window, onActualDismiss: { [weak self] in
             self?.dismissed()
@@ -7491,6 +7507,9 @@ extension ToolbarConfigurationView: GTKRendersChildrenUntracked, GTKRenderable {
 extension ConfirmationDialogView: GTKRendersChildrenUntracked, GTKRenderable {
     public func gtkCreateWidget() -> OpaquePointer {
         let widget = widgetFromOpaque(gtkRenderView(content))
+        if let configuration = dismissalConfirmationConfiguration {
+            GTKDismissalQuestion(configuration).attach(to: widget)
+        }
 
         let anchor: UnsafeMutablePointer<GtkWidget>
         if let host = GTKViewHost.getCurrentRebuilding() {
