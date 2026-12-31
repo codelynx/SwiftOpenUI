@@ -281,6 +281,7 @@ extension EnvironmentValues {
         result.gtkTextStaysOnOneLine = false
         result.gtkIsInListRow = false
         (result.gtkForegroundColor, result.gtkBorderlessLabelIsEnabled) = (nil, nil)
+        (result.gtkFadesColors, result.gtkColorIsFaded) = (false, false)
         return result
     }
 }
@@ -808,6 +809,7 @@ extension Button: GTKRendersChildrenUntracked, GTKRenderable, GTKDescribable {
             )
         }
 
+        gtkColorTitle(of: button)
         gtkApplyEnabledState(to: button)
         return opaqueFromWidget(button)
     }
@@ -2180,15 +2182,20 @@ extension ForegroundColorView: GTKRendersChildrenUntracked, GTKRenderable, GTKDe
 
     public func gtkCreateWidget() -> OpaquePointer {
         let prev = _gtkCurrentForegroundColor
-        gtkSetCurrentForegroundColor(color)
         let environment = getCurrentEnvironment()
+        let color = environment.gtkFadesColors ? self.color.gtkFaded : self.color
+        gtkSetCurrentForegroundColor(color)
         var colored = environment
         colored.gtkForegroundColor = color
+        colored.gtkColorIsFaded = environment.gtkFadesColors
         setCurrentEnvironment(colored)
         let widget = widgetFromOpaque(gtkRenderView(content))
         setCurrentEnvironment(environment)
         gtkSetCurrentForegroundColor(prev)
-        applyCSSToWidget(widget, properties: "color: \(color.hex);")
+        if gtk_widget_has_css_class(widget, gtkHasColorClass) == 0 {
+            applyCSSToWidget(widget, properties: "color: \(color.hex);")
+        }
+        if environment.gtkFadesColors { gtkMarkIconsAsFaded(in: widget) }
         return opaqueFromWidget(widget)
     }
 }

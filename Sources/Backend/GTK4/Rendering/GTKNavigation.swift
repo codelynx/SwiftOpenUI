@@ -778,6 +778,8 @@ extension NavigationLink: GTKRendersChildrenUntracked, GTKRenderable {
             gtkApplyEnabledState(to: button)
         }
 
+        gtkColorTitle(of: button)
+
         // Capture context strongly at render time
         guard let context = getCurrentNavigationContext() else {
             // Not inside a NavigationStack — render as plain button
