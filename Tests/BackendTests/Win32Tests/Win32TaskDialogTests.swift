@@ -75,6 +75,13 @@ private var dialogSteps: [(HWND) -> Void] = []
 private var dialogSeen: [Bool] = []
 /// Whether the timer had to end a dialog its steps left open.
 private var dialogEnded = false
+/// The current test's timer; another test's that's still alive is ignored.
+private var dialogTimer: UINT_PTR = 0
+
+private func startDialogTimer() {
+    if dialogTimer != 0 { KillTimer(nil, dialogTimer) }
+    dialogTimer = SetTimer(nil, 0, 200, dialogTimerProc)
+}
 
 /// The task dialog this thread shows, owned by the test window.
 private func openTaskDialog() -> HWND? {
@@ -93,6 +100,10 @@ private func openTaskDialog() -> HWND? {
 }
 
 private let dialogTimerProc: TIMERPROC = { _, _, timer, _ in
+    guard timer == dialogTimer else {
+        KillTimer(nil, timer)
+        return
+    }
     let dialog = openTaskDialog()
     dialogSeen.append(dialog != nil)
     guard let dialog else {
@@ -129,6 +140,7 @@ final class Win32TaskDialogTests: XCTestCase {
         XCTAssertFalse(dialogEnded, "a task dialog stayed open after its steps")
         dialogEnded = false
         dialogSeen = []
+        if dialogTimer != 0 { KillTimer(nil, dialogTimer); dialogTimer = 0 }
         if let testWindow {
             while let child = GetWindow(testWindow, UINT(GW_CHILD)) { DestroyWindow(child) }
         }
@@ -277,7 +289,7 @@ final class Win32TaskDialogTests: XCTestCase {
     func testARealTaskDialogClosesOnEscapeWhenAllowed() throws {
         _ = testContext()
         dialogSteps = [pressEscape, { click($0, id: 100) }]
-        SetTimer(nil, 0, 200, dialogTimerProc)
+        startDialogTimer()
         let chosen = win32RunDialog(root: testWindow, Win32DialogRequest(
             title: "Delete it?", message: "", buttons: [AlertButton("Delete"), AlertButton("Cancel", role: .cancel)],
             isAlert: true))
@@ -289,7 +301,7 @@ final class Win32TaskDialogTests: XCTestCase {
     func testARealTaskDialogStaysOnEscapeWhenNotAllowed() throws {
         _ = testContext()
         dialogSteps = [pressEscape, { click($0, id: 100) }]
-        SetTimer(nil, 0, 200, dialogTimerProc)
+        startDialogTimer()
         let chosen = win32RunDialog(root: testWindow, Win32DialogRequest(
             title: "Saved", message: "", buttons: [AlertButton("OK")], isAlert: true))
         XCTAssertEqual(dialogSeen.prefix(2), [true, true], "it closed on Escape")
@@ -318,7 +330,7 @@ final class Win32TaskDialogTests: XCTestCase {
             collect(dialog)
             click(dialog, id: 101)
         }]
-        SetTimer(nil, 0, 200, dialogTimerProc)
+        startDialogTimer()
         let chosen = win32RunDialog(root: testWindow, Win32DialogRequest(
             title: "Close?", message: "Unsaved changes.",
             buttons: [AlertButton("Cancel", role: .cancel), AlertButton("Save & Quit"), AlertButton("Discard", role: .destructive)],
@@ -347,7 +359,7 @@ extension Win32TaskDialogTests {
                 PostMessageW(focus, UINT(WM_KEYDOWN), WPARAM(VK_RETURN), 1)
                 PostMessageW(focus, UINT(WM_KEYUP), WPARAM(VK_RETURN), LPARAM(bitPattern: 0xC000_0001))
             }]
-            SetTimer(nil, 0, 200, dialogTimerProc)
+            startDialogTimer()
             let request = Win32DialogRequest(title: "Sure?", message: "", buttons: buttons, isAlert: true)
             let chosen = win32RunDialog(root: testWindow, request)
             XCTAssertEqual(chosen.map { request.buttons[$0].label }, expected, "\(buttons.map(\.label))")
