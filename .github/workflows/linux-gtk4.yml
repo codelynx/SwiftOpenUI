@@ -21,7 +21,7 @@ jobs:
           sudo apt-get install -y libgtk-4-dev pkg-config xvfb
           pkg-config --modversion gtk4
 
-      - name: Install Swift 6.2.4 with swiftly
+      - name: Install Swift 6.4.4 with swiftly
         run: |
           curl -fsSL -O "https://download.swift.org/swiftly/linux/swiftly-$(uname -m).tar.gz"
           tar zxf "swiftly-$(uname -m).tar.gz"
@@ -30,7 +30,7 @@ jobs:
           # swiftly exits non-zero when the toolchain needs system packages
           # the runner lacks (e.g. libcurl4-openssl-dev); have it write them
           # to a script instead, and run that as root.
-          swiftly install --use 6.2.4 --post-install-file "$RUNNER_TEMP/swift-deps.sh"
+          swiftly install --use 6.4.4 --post-install-file "$RUNNER_TEMP/swift-deps.sh"
           if [ -s "$RUNNER_TEMP/swift-deps.sh" ]; then sudo bash "$RUNNER_TEMP/swift-deps.sh"; fi
           echo "${SWIFTLY_BIN_DIR:-$HOME/.local/share/swiftly/bin}" >> "$GITHUB_PATH"
           swift --version

@@ -117,7 +117,7 @@ Launches a native Win32 window.
 Cross-compiles from macOS using the Swift Wasm SDK.
 
 ```bash
-# One-time setup (see docs/guides/web-setup.md; on Xcode 27 also set DEVELOPER_DIR)
+# One-time setup (see docs/guides/web-setup.md)
 cd web && npm install && cd ..
 
 # Build and serve one example

@@ -163,6 +163,9 @@ All 14 examples work on Windows.
 - Direct2D is used for Canvas, Slider, opacity, scale, and rotation effects.
 - Image rendering uses Windows Imaging Component (WIC) — supports PNG, JPEG, BMP, GIF.
 - Timer-based apps (Stopwatch) work via a hybrid RunLoop + Win32 message pump.
+- With more than one Swift toolchain installed, Swift 6.4's default build engine can fail
+  with `platform 'windows' already registered`. Add `--build-system native` to `swift build`
+  and `swift test`.
 
 ---
 
@@ -186,23 +189,23 @@ SwiftOpenUI compiles to WebAssembly and renders into the browser DOM via [JavaSc
    ./configure
    ```
 
-   This installs swiftly, Swift 6.3.3, and the Wasm SDK automatically, without changing
+   This installs swiftly, Swift 6.4.4, and the Wasm SDK automatically, without changing
    your default toolchain. Swift 6.3 or later is required for Wasm (#200).
 
 2. **Wasm SDK**
 
    If not installed by `./configure`:
    ```bash
-   swiftly install 6.3.3
+   swiftly install 6.4.4
    swiftly run swift sdk install \
-     https://download.swift.org/swift-6.3.3-release/wasm-sdk/swift-6.3.3-RELEASE/swift-6.3.3-RELEASE_wasm.artifactbundle.tar.gz \
-     --checksum cabfa08b73bb8ac783927ecd15fa386e99d0c139c5f232445067bcf58379cae7 +6.3.3
+     https://download.swift.org/swift-6.4.4-release/wasm-sdk/swift-6.4.4-RELEASE/swift-6.4.4-RELEASE_wasm.artifactbundle.tar.gz \
+     --checksum 01e9c7af493f398d545050d5279901fff0fd9f3d0bd2fb345fd5ea862063a734 +6.4.4
    ```
 
    Verify:
    ```bash
-   swiftly run swift sdk list +6.3.3
-   # Should include: swift-6.3.3-RELEASE_wasm
+   swiftly run swift sdk list +6.4.4
+   # Should include: swift-6.4.4-RELEASE_wasm
    ```
 
 3. **Node.js** (18+) — for the Vite dev server
@@ -228,9 +231,8 @@ SwiftOpenUI compiles to WebAssembly and renders into the browser DOM via [JavaSc
 
 The `run.sh` script builds a single example (through `build-wasm.sh`, into
 `web/examples/`) and serves it with Vite. It needs `cd web && npm install`
-once, and stops with the build's error if the example doesn't build. On
-Xcode 27, set `DEVELOPER_DIR` to an Xcode 26.x first (see
-[web-setup.md](web-setup.md)).
+once, and stops with the build's error if the example doesn't build. See
+[web-setup.md](web-setup.md).
 
 ```bash
 ./web/run.sh HelloWorld
@@ -348,11 +350,8 @@ swift run HelloWorld
 
 # Open-source Swift for Wasm builds, selected per command
 source ~/.swiftly/env.sh
-swiftly run swift package --swift-sdk swift-6.3.3-RELEASE_wasm js --product HelloWorld +6.3.3
+swiftly run swift package --swift-sdk swift-6.4.4-RELEASE_wasm js --product HelloWorld +6.4.4
 ```
-
-On Xcode 27, prefix Wasm builds with `DEVELOPER_DIR=<Xcode 26.x>/Contents/Developer`
-(see [web-setup.md](web-setup.md#toolchain-notes)).
 
 After switching, you may need to clean the build cache:
 

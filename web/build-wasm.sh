@@ -14,9 +14,9 @@ cd "$(dirname "$0")/.."
 
 # The Wasm toolchain: open-source Swift via swiftly (Xcode's Swift has no Wasm
 # backend), with the matching swift.org Wasm SDK (docs/guides/web-setup.md).
-# Selected with swiftly's +<version>, so neither the repo's .swift-version
-# (the native toolchain) nor the global selection applies, and neither changes.
-WASM_SWIFT_VERSION=6.3.3
+# Selected with swiftly's +<version>, so the global selection doesn't apply
+# and doesn't change. The same version as the repo's .swift-version.
+WASM_SWIFT_VERSION=6.4.4
 WASM_SDK="swift-${WASM_SWIFT_VERSION}-RELEASE_wasm"
 [ -d "$HOME/.swiftly/bin" ] && export PATH="$HOME/.swiftly/bin:$PATH"
 if ! command -v swiftly > /dev/null; then
@@ -58,7 +58,6 @@ cp "$SYMBOLS/MaterialSymbolsRounded-Regular.ttf" "$SYMBOLS/MaterialSymbolsRounde
    "$SYMBOLS/LICENSES/Material-Symbols-Apache-2.0.txt" "$WEB_EXAMPLES/fonts/"
 
 FAILED=()
-SDK_HINT=""
 LOG=$(mktemp -t swiftopenui-build-wasm)
 for product in $PRODUCTS; do
     echo "Building $product for Wasm..."
@@ -71,7 +70,6 @@ for product in $PRODUCTS; do
         cat "$LOG" >&2
         echo "  FAILED: $product" >&2
         FAILED+=("$product")
-        grep -q -- "-target-arch-variant" "$LOG" && SDK_HINT=1
         rm -rf "$DEST" "$WEB_EXAMPLES/${product}.html"
         continue
     fi
@@ -123,10 +121,6 @@ rm -f "$LOG"
 echo ""
 if (( ${#FAILED} )); then
     echo "error: ${#FAILED} of ${#PRODUCTS} examples failed to build: ${FAILED[*]}" >&2
-    if [[ -n "$SDK_HINT" ]]; then
-        echo "hint: Swift $WASM_SWIFT_VERSION can't use Xcode 27's SDK. Point DEVELOPER_DIR at an Xcode 26.x," >&2
-        echo "      e.g. DEVELOPER_DIR=/Applications/Xcode-26.x.app/Contents/Developer (docs/guides/web-setup.md)" >&2
-    fi
     exit 1
 fi
 echo "Built ${#PRODUCTS} example(s). Serve them with: cd web && npx vite"

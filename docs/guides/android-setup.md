@@ -274,4 +274,4 @@ The script auto-detects the emulator with the app installed, force-stops between
 
 ## Staying on Stable
 
-The repo's `.swift-version` is pinned to `6.2.4` (stable). The 6.3 snapshot is opt-in for Android development only: `build-so.sh` and the `swiftly run ... +<toolchain>` commands above use it without switching. If you ran `swiftly use 6.3-snapshot` yourself, switch back with `swiftly use 6.2.4`.
+The repo's `.swift-version` is pinned to `6.4.4` (stable). The 6.3 snapshot is opt-in for Android development only: `build-so.sh` and the `swiftly run ... +<toolchain>` commands above use it without switching. If you ran `swiftly use 6.3-snapshot` yourself, switch back with `swiftly use 6.4.4`.
