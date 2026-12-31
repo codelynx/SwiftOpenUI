@@ -295,18 +295,20 @@ SwiftOpenUI uses Jetpack Compose for Android rendering, bridged via JNI. Tested 
 
 ### Prerequisites
 
-1. **Swift toolchain (6.3 snapshot)**
+1. **Swift toolchain (6.4.4)**
 
-   Install the specific version needed for Android SDK support via [swiftly](https://github.com/swiftlang/swiftly):
+   Install it via [swiftly](https://github.com/swiftlang/swiftly):
    ```bash
-   swiftly install 6.3-snapshot-2026-03-05
+   swiftly install 6.4.4
    ```
 
 2. **Swift Android SDK**
 
    Install the SDK artifact bundle:
    ```bash
-   swift sdk install https://download.swift.org/swift-6.3-branch/android-sdk/swift-6.3-DEVELOPMENT-SNAPSHOT-2026-03-05-a/swift-6.3-DEVELOPMENT-SNAPSHOT-2026-03-05-a_android.artifactbundle.tar.gz
+   swiftly run swift sdk install \
+     https://download.swift.org/swift-6.4.4-release/android-sdk/swift-6.4.4-RELEASE/swift-6.4.4-RELEASE_android.artifactbundle.tar.gz \
+     --checksum 02cbb6152920de71709c135d21e4b6797ee136825f834ed68396246f4a20f770 +6.4.4
    ```
 
 3. **Android Studio and NDK**
@@ -315,7 +317,7 @@ SwiftOpenUI uses Jetpack Compose for Android rendering, bridged via JNI. Tested 
    - Run the setup script to link the NDK sysroot:
      ```bash
      ANDROID_NDK_HOME=~/Library/Android/sdk/ndk/<version> \
-     ~/Library/org.swift.swiftpm/swift-sdks/<sdk-name>/swift-android/scripts/setup-android-sdk.sh
+     ~/Library/org.swift.swiftpm/swift-sdks/swift-6.4.4-RELEASE_android.artifactbundle/swift-android/scripts/setup-android-sdk.sh
      ```
 
 ### Build and Run

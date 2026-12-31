@@ -187,7 +187,7 @@ build folder.)
 ## Android (experimental)
 
 - Backend: `BackendAndroid` → Swift renders view tree to JSON → Kotlin `RenderHost` builds Android Views
-- Requires Swift 6.3 dev snapshot toolchain (opt-in, not the repo default)
+- Requires Swift 6.4.4 (the repo default) and the matching Swift Android SDK
 - Architecture design: Swift owns state/diff, Kotlin host owns UI (see [Android Backend Design](../architecture/android-backend-design.md))
 - Setup: see [Android Setup Guide](../guides/android-setup.md)
 - SwiftOpenUI core compiles for `aarch64-unknown-linux-android28` via the official Swift Android SDK
