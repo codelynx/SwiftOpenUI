@@ -5973,8 +5973,20 @@ private func win32RefreshSheetOnDismiss(for sheet: HWND?, onDismiss: (() -> Void
     dismissInfo.onDismiss = onDismiss
 }
 
-/// The sheet `hwnd` is in, if any. A sheet opened from inside it is owned
-/// by it, so it closes with it.
+/// The sheet or cover `hwnd` is in, if any. A sheet or cover opened from
+/// inside it is owned by it, so it closes with it.
+private func win32ContainingPresentationWindow(from hwnd: HWND?) -> HWND? {
+    var current = hwnd
+    while let window = current {
+        if GetPropW(window, sheetInfoPropName) != nil || GetPropW(window, fullScreenCoverInfoPropName) != nil {
+            return window
+        }
+        current = GetParent(window)
+    }
+    return nil
+}
+
+/// The sheet `hwnd` is in, if any.
 private func win32ContainingSheetWindow(from hwnd: HWND?) -> HWND? {
     var current = hwnd
     while let window = current {
@@ -6147,7 +6159,7 @@ extension SheetModifierView: WinRenderable {
                     sheet: sheetContent,
                     root: root,
                     hInstance: context.hInstance,
-                    owner: win32ContainingSheetWindow(from: context.parent) ?? root,
+                    owner: win32ContainingPresentationWindow(from: context.parent) ?? root,
                     dismissInfo: dismissInfo,
                     slot: slot
                 )
@@ -6269,7 +6281,7 @@ extension ItemSheetModifierView: WinRenderable {
                     sheet: sheet,
                     root: root,
                     hInstance: context.hInstance,
-                    owner: win32ContainingSheetWindow(from: context.parent) ?? root,
+                    owner: win32ContainingPresentationWindow(from: context.parent) ?? root,
                     dismissInfo: dismissInfo,
                     slot: slot
                 )
@@ -10010,9 +10022,47 @@ private let fullScreenCoverPropName: UnsafePointer<WCHAR> = {
     }
 }()
 
+/// The cover opened last in `root`'s window, if it's still open: for a cover
+/// modifier rendered outside any host's pass.
 private func win32ActiveFullScreenCover(for root: HWND) -> HWND? {
-    guard let existing = GetPropW(root, fullScreenCoverPropName) else { return nil }
-    return HWND(bitPattern: Int(bitPattern: existing))
+    guard let existing = GetPropW(root, fullScreenCoverPropName),
+          let cover = HWND(bitPattern: Int(bitPattern: existing)), IsWindow(cover) else { return nil }
+    return cover
+}
+
+/// The cover one `.fullScreenCover` presented, kept by that view's identity
+/// in its host's pass, as each `.sheet` keeps its sheet (#467). Sharing one
+/// slot on the root window, one cover modifier closed or blocked another's.
+private final class Win32CoverSlot: Win32Presentation {
+    /// Cleared when the cover is destroyed: Windows can give its handle to
+    /// another window.
+    var window: HWND?
+    var open: HWND? {
+        guard let window, IsWindow(window), GetPropW(window, fullScreenCoverInfoPropName) != nil else { return nil }
+        return window
+    }
+
+    /// Close the cover, from the message loop, as a sheet's slot does.
+    func presenterGone() {
+        guard let window = open, let handle = GetPropW(window, fullScreenCoverInfoPropName),
+              let raw = UnsafeMutableRawPointer(bitPattern: Int(bitPattern: handle)) else { return }
+        let info = Unmanaged<FullScreenCoverDismissInfo>.fromOpaque(raw).takeUnretainedValue()
+        runOnMainThread(hwnd: info.root) { [self] in
+            guard self.window == window, IsWindow(window) else { return }
+            info.keepsBinding = true
+            DestroyWindow(window)
+        }
+    }
+}
+
+private func win32CoverSlot(_ type: Any.Type) -> Win32CoverSlot? {
+    guard let lifecycle = win32CurrentPassLifecycle(), let identity = lifecycle.recorder.record(type) else {
+        return nil
+    }
+    if let slot = lifecycle.presentations[identity] as? Win32CoverSlot { return slot }
+    let slot = Win32CoverSlot()
+    lifecycle.presentations[identity] = slot
+    return slot
 }
 
 private class FullScreenCoverDismissInfo {
@@ -10022,6 +10072,10 @@ private class FullScreenCoverDismissInfo {
     let popupHwnd: UnsafeMutablePointer<HWND?>
     var keyboardHook: HHOOK?
     var dismissed = false
+    /// The slot that holds this cover, cleared when the cover is destroyed.
+    weak var slot: Win32CoverSlot?
+    /// Its presenting view went: onDismiss runs, the binding stays.
+    var keepsBinding = false
     init(root: HWND, dismiss: @escaping () -> Void, onDismiss: (() -> Void)?) {
         self.root = root
         self.dismiss = dismiss
@@ -10036,7 +10090,7 @@ private class FullScreenCoverDismissInfo {
         guard !dismissed else { return }
         dismissed = true
         removeKeyboardHook()
-        dismiss()
+        if !keepsBinding { dismiss() }
         onDismiss?()
     }
     func removeKeyboardHook() {
@@ -10095,8 +10149,12 @@ private let fullScreenCoverProc: SUBCLASSPROC = { (hwnd, uMsg, wParam, lParam, u
                 UnsafeMutableRawPointer(bitPattern: UInt(dwRefData))!
             )
             let val = info.takeUnretainedValue()
-            RemovePropW(val.root, fullScreenCoverPropName)
+            if let last = GetPropW(val.root, fullScreenCoverPropName),
+               HWND(bitPattern: Int(bitPattern: last)) == hwnd {
+                RemovePropW(val.root, fullScreenCoverPropName)
+            }
             RemovePropW(hwnd, fullScreenCoverInfoPropName)
+            if let slot = val.slot, slot.window == hwnd { slot.window = nil }
             val.dismissOnce()
             info.release()
         }
@@ -10115,7 +10173,8 @@ extension FullScreenCoverView: WinRenderable {
         else { return nil }
 
         let root = findRootWindow(from: anchor)
-        let existingCover = win32ActiveFullScreenCover(for: root)
+        let slot = win32CoverSlot(Self.self)
+        let existingCover = slot.map(\.open) ?? win32ActiveFullScreenCover(for: root)
 
         if isPresented.wrappedValue {
             // Duplicate prevention: skip if cover already open. Its content
@@ -10135,10 +10194,11 @@ extension FullScreenCoverView: WinRenderable {
                 stackContainerClassName, nil,
                 DWORD(WS_POPUP) | DWORD(WS_VISIBLE),
                 0, 0, screenW, screenH,
-                root, nil, context.hInstance, nil
+                win32ContainingPresentationWindow(from: context.parent) ?? root, nil, context.hInstance, nil
             )
 
             if let popup {
+                slot?.window = popup
                 // Track the cover on the root window
                 SetPropW(root, fullScreenCoverPropName,
                          HANDLE(bitPattern: Int(bitPattern: popup)))
@@ -10151,6 +10211,7 @@ extension FullScreenCoverView: WinRenderable {
                     dismiss: { binding.wrappedValue = false },
                     onDismiss: dismissCb
                 )
+                dismissInfo.slot = slot
                 let infoPtr = Unmanaged.passRetained(dismissInfo).toOpaque()
                 SetPropW(popup, fullScreenCoverInfoPropName,
                          HANDLE(bitPattern: Int(bitPattern: infoPtr)))
