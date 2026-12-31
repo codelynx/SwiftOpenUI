@@ -650,7 +650,7 @@ public func gtkDescribeView<V: View>(_ view: V) -> GTK4DescriptorNode {
         var node = GTK4DescriptorNode(
             kind: .composite,
             typeName: String(describing: type(of: view)),
-            children: gtkDescribeElements(gtkTrackOwnReads { identifiedChildren(of: view) })
+            children: gtkDescribeChildren(of: view)
         )
         node.isComplete = node.children.allSatisfy(\.isComplete)
         return node
