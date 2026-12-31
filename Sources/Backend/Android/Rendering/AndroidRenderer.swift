@@ -263,21 +263,26 @@ extension SwiftOpenUI.Button: AndroidRenderable {
         // We need the id now, so read it from the current path stack
         let nodeId = androidCurrentNodeId()
         androidButtonActions[nodeId] = androidBindingRenderEnvironment(action)
-        let style = getCurrentEnvironment().buttonStyle
-        if style != .automatic { node.props["buttonStyle"] = "\(style)" }
-        if style == .plain || style == .borderless {
-            // Just the label, laid out as outside a button. Compose dims a
-            // borderless one's texts; shapes get their color here.
-            let color = _androidCurrentForegroundColor
-            if style == .borderless, color == nil {
-                _androidCurrentForegroundColor = Color(red: 0, green: 0, blue: 0, opacity: getCurrentEnvironment().isEnabled ? 0.5 : 0.25)
-            }
-            defer { _androidCurrentForegroundColor = color }
-            node.children = [androidRenderView(label)]
-        } else {
-            androidSetLabel(label, of: node)
-        }
+        androidSetStyledLabel(label, of: node)
         return node
+    }
+}
+
+/// The label of a button or link, in the environment's button style.
+private func androidSetStyledLabel<V: View>(_ label: V, of node: RenderNode) {
+    let style = getCurrentEnvironment().buttonStyle
+    if style != .automatic { node.props["buttonStyle"] = "\(style)" }
+    if style == .plain || style == .borderless {
+        // Just the label, laid out as outside a button. Compose dims a
+        // borderless one's texts; shapes get their color here.
+        let color = _androidCurrentForegroundColor
+        if style == .borderless, color == nil {
+            _androidCurrentForegroundColor = Color(red: 0, green: 0, blue: 0, opacity: getCurrentEnvironment().isEnabled ? 0.5 : 0.25)
+        }
+        defer { _androidCurrentForegroundColor = color }
+        node.children = [androidRenderView(label)]
+    } else {
+        androidSetLabel(label, of: node)
     }
 }
 
@@ -921,7 +926,7 @@ extension NavigationLink: AndroidRenderable {
         let node = RenderNode(type: "navigationLink")
         androidSetEnabled(node)
         node.props["title"] = title
-        androidSetLabel(labelView, of: node)
+        androidSetStyledLabel(labelView, of: node)
 
         guard let context = _androidNavContext else { return node }
         let value: AnyHashable
