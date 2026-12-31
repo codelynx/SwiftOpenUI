@@ -110,8 +110,8 @@ final class WebGridColumnsTests: XCTestCase {
             HStack(spacing: 0) { Text("p"); Text("q") }
         }
         let children = rows(of: grid)
-        XCTAssertEqual(webGridRowCells(children[0])?.count, 2)
-        XCTAssertNil(webGridRowCells(children[1]))
+        XCTAssertEqual(gridRowCells(of: children[0])?.count, 2)
+        XCTAssertNil(gridRowCells(of: children[1]))
         XCTAssertEqual(webGridFullWidthColumn, "1 / -1")
     }
 
@@ -123,7 +123,7 @@ final class WebGridColumnsTests: XCTestCase {
             GridRow { Text("d"); Text("e"); Text("f") }
         }
         let children = rows(of: grid)
-        XCTAssertNil(webGridRowCells(children[1]))
+        XCTAssertNil(gridRowCells(of: children[1]))
         XCTAssertEqual(webGridColumnCount(rows: children), 3)
     }
 
@@ -155,7 +155,7 @@ final class WebGridColumnsTests: XCTestCase {
         }
         func paths(_ grid: Grid<some View>) -> (rows: [ViewPath], cells: [ViewPath]) {
             let rows = webGridRows(of: grid.content)
-            return (rows.map(\.path), webGridRowCells(rows.last!.view)!.map(\.path))
+            return (rows.map(\.path), gridRowCells(of: rows.last!.view)!.map(\.path))
         }
         let before = paths(grid([1, 2], banner: false)), after = paths(grid([0, 1, 2], banner: true))
         XCTAssertEqual([before.rows.count, after.rows.count], [2, 4])
@@ -169,13 +169,13 @@ final class WebGridColumnsTests: XCTestCase {
         let grid = Grid { GridRow { Text("a"); Text("b") } }
         let rows = webGridRows(of: grid.content)
         XCTAssertEqual(rows.count, 1)
-        XCTAssertEqual(webGridRowCells(rows[0].view)?.count, 2)
+        XCTAssertEqual(gridRowCells(of: rows[0].view)?.count, 2)
     }
 
     // MARK: - Lists inside lists
 
     private func layout<V: View>(_ grid: Grid<V>) -> [Int?] {
-        webGridRows(of: grid.content).map { webGridRowCells($0.view)?.count }
+        webGridRows(of: grid.content).map { gridRowCells(of: $0.view)?.count }
     }
 
     /// A `ForEach` with two rows per element, or a row in an `if`, still

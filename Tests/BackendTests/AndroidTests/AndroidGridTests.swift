@@ -140,9 +140,8 @@ final class AndroidGridTests: XCTestCase {
         XCTAssertFalse(ids.contains(0))
     }
 
-    /// A GridRow outside a Grid is a Group, as in SwiftUI: a container's
-    /// only content is its cells; among other views it's a "gridrow" node,
-    /// which Compose draws as a Group.
+    /// A GridRow outside a Grid is a Group, as in SwiftUI: its cells join
+    /// the container, among other views too.
     func testGridRowOutsideAGridIsAGroup() {
         let only = androidRenderView(VStack {
             GridRow { Text("a"); Text("b") }
@@ -153,7 +152,6 @@ final class AndroidGridTests: XCTestCase {
             Text("title")
             GridRow { Text("a"); Text("b") }
         })
-        XCTAssertEqual(among.children.map(\.type), ["text", "gridrow"])
-        XCTAssertEqual(texts(among.children[1]), ["a", "b"])
+        XCTAssertEqual(among.children.map { $0.props["content"] }, ["title", "a", "b"])
     }
 }

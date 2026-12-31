@@ -123,8 +123,8 @@ extension FontWeightView: SpacingTestContentWrapper { var wrapped: [any View] { 
 
 private protocol SpacingTestStackContent { var elements: [any View] { get } }
 extension VStack: SpacingTestStackContent {
-    var elements: [any View] { webStackElements(of: content)?.map(\.view) ?? [content] }
+    var elements: [any View] { layoutElements(of: content)?.map(\.view) ?? [content] }
 }
 extension HStack: SpacingTestStackContent {
-    var elements: [any View] { webStackElements(of: content)?.map(\.view) ?? [content] }
+    var elements: [any View] { layoutElements(of: content)?.map(\.view) ?? [content] }
 }
