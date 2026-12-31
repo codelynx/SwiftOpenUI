@@ -189,6 +189,19 @@ final class Win32LazyRows {
     }
 }
 
+/// A lazy container's items as it shows them. Its SwiftUI form's rows
+/// (`LazyStackRow`s) with each row that is several views split into a row
+/// for each (docs/proposals/multi-view-bodies.md): `List { Two() }` has two
+/// rows. Call it once per render of the container, at its path, in the
+/// host's pass: the split views' bodies are evaluated here, their state
+/// adopted by the host being built, which a change rebuilds. A row that is
+/// one view isn't built here. With the data initializer, each item stays
+/// one row.
+func win32ShownLazyItems<Data>(_ items: [Data]) -> [Data] {
+    guard let rows = items as? [LazyStackRow] else { return items }
+    return win32TrackOwnReads { lazyStackRows(rows, bodies: win32Body) } as! [Data]
+}
+
 /// Every row's path below the container, by index: `.element(id)` for
 /// identified or hashable data, else `.child(index)`.
 func win32LazyRowPaths<Data>(_ items: [Data]) -> [ViewPath] {
@@ -1062,11 +1075,19 @@ final class Win32LazyStackState: Win32ViewportObserver {
     /// element's), if there is one.
     func index(ofElement id: AnyHashable) -> Int? {
         if let index = paths.firstIndex(of: ViewPath([.element(id)])) { return index }
-        // An item in a section, by its own id (`LazyStackRow.scrollID`).
+        // An item in a section, by its own id, and the first of the rows a
+        // row's views were split into, by the whole row's id: as
+        // `LazyStackRow.scrollID`.
         return paths.firstIndex { path in
-            guard path.components.count == 1, case .element(let element) = path.components[0],
-                  let scoped = element.base as? LazySectionItemID else { return false }
-            return scoped.element == id
+            guard path.components.count == 1, case .element(let element) = path.components[0] else { return false }
+            let whole = (element.base as? LazyRowPartID)?.row ?? element
+            if whole == id || (whole.base as? LazySectionItemID)?.element == id { return true }
+            // A ForEach beside other views: its rows' ids are their paths,
+            // which end in the element's id.
+            if let path = whole.base as? ViewPath, case .element(let last)? = path.components.last {
+                return last == id
+            }
+            return false
         }
     }
 
