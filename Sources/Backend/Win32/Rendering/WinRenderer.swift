@@ -1006,8 +1006,10 @@ extension Button: WinRendersChildrenUntracked, WinRenderable {
                                       style: style, context: context)
         } else {
             // Custom-label buttons: the container uses native HWND painting,
-            // not D2D. Only .borderless changes how it looks: no background,
-            // and a label with no color dimmed (Win32BorderlessButton.swift).
+            // not D2D. .plain and .borderless have no background; a
+            // borderless label with no color is dimmed
+            // (Win32BorderlessButton.swift). The other styles keep the
+            // button face, so white text in the label stays readable.
             hwnd = createCustomLabelButton(label: label, action: action, style: style, context: context)
         }
         // Lets the narrow path find this button and refresh it in place (#72).
@@ -2104,6 +2106,7 @@ func createCustomLabelButton<Label: View>(label: Label, action: @escaping () -> 
     // Install click handler
     let btnInfo = CustomButtonInfo(action: action, child: childHwnd)
     btnInfo.borderless = borderless
+    btnInfo.bare = style.win32IsBare
     btnInfo.dimmed = dimmed
     let infoPtr = Unmanaged.passRetained(btnInfo).toOpaque()
     SetWindowSubclass(container, customButtonProc, 30, DWORD_PTR(UInt(bitPattern: infoPtr)))
@@ -2285,8 +2288,11 @@ private class CustomButtonInfo {
     var action: () -> Void
     let child: HWND?
     var pressed: Bool = false
-    /// `.borderless`: no background.
+    /// `.borderless`: its label keeps its colors when disabled, and may be
+    /// dimmed.
     var borderless = false
+    /// `.plain` or `.borderless`: no background, what is behind it (#611).
+    var bare = false
     /// `.borderless` with no color set outside: texts with no color of
     /// their own are dimmed.
     var dimmed = false
@@ -2359,8 +2365,9 @@ private let customButtonProc: SUBCLASSPROC = { (hwnd, uMsg, wParam, lParam, uIdS
         }
         invalidateInheritedBackgrounds()  // children's backdrop changed
         InvalidateRect(hwnd, nil, true)
-        // A borderless label's dimmed color depends on it.
-        if info.borderless { RedrawWindow(hwnd, nil, nil, UINT(RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN)) }
+        // What is behind a bare button, and a borderless label's dimmed
+        // color, depend on it.
+        if info.bare { RedrawWindow(hwnd, nil, nil, UINT(RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN)) }
         return 0
 
     // --- Mouse activation ---
@@ -2443,11 +2450,11 @@ private let customButtonProc: SUBCLASSPROC = { (hwnd, uMsg, wParam, lParam, uIdS
         EndPaint(hwnd, &ps)
         return 0
 
-    case UINT(WM_ERASEBKGND) where info.borderless:
+    case UINT(WM_ERASEBKGND) where info.bare:
         // No background: what is behind it.
         return eraseWithInheritedBackground(hwnd: hwnd!, wParam: wParam)
 
-    case UINT(WM_CTLCOLORSTATIC) where info.borderless, UINT(WM_CTLCOLORBTN) where info.borderless:
+    case UINT(WM_CTLCOLORSTATIC) where info.bare, UINT(WM_CTLCOLORBTN) where info.bare:
         // The background behind it, and an outer .foregroundColor; a
         // label's own color is set after this, by the container below.
         var brush = LRESULT(Int(bitPattern: GetSysColorBrush(COLOR_WINDOW)))
