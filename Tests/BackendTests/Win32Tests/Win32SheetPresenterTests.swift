@@ -170,6 +170,21 @@ private struct Presenter: View {
     }
 }
 
+/// Two covers on one view. Their content is named "sheet …" for `openSheets`.
+private struct TwoCovers: View {
+    @SwiftOpenUI.State private var a = false
+    @SwiftOpenUI.State private var b = false
+    @SwiftOpenUI.State private var other = 0
+    var body: some View {
+        expose("a", $a)
+        expose("b", $b)
+        if win32CurrentPassLifecycle()?.recorder.isInPass == true { counter = $other }
+        return VStack { Text("anchor \(other)"); ForEach(0..<other) { Text("row \($0)") } }
+            .fullScreenCover(isPresented: $a, onDismiss: { dismissed.append("a") }) { Text("sheet A") }
+            .fullScreenCover(isPresented: $b, onDismiss: { dismissed.append("b") }) { Text("sheet B") }
+    }
+}
+
 final class Win32SheetPresenterTests: XCTestCase {
     override func setUp() {
         super.setUp()
@@ -284,6 +299,20 @@ final class Win32SheetPresenterTests: XCTestCase {
         XCTAssertEqual(openSheets(), [], "the inner sheet stayed open")
         XCTAssertEqual(Set(dismissed), ["a", "b"])
         XCTAssertEqual(dismissed.count, 2)
+    }
+
+    func testTwoCoverModifiersEachShowTheirOwn() throws {
+        try show(TwoCovers())
+        set("a", true)
+        XCTAssertEqual(openSheets(), ["sheet A"])
+        counter?.wrappedValue = 1
+        pump()
+        XCTAssertEqual(openSheets(), ["sheet A"], "a rebuild closed the cover")
+        set("b", true)
+        XCTAssertEqual(openSheets(), ["sheet A", "sheet B"])
+        set("a", false)
+        XCTAssertEqual(openSheets(), ["sheet B"])
+        XCTAssertEqual(dismissed, ["a"], "the wrong onDismiss ran")
     }
 
     @discardableResult

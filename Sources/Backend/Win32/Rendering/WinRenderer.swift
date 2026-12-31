@@ -10010,9 +10010,33 @@ private let fullScreenCoverPropName: UnsafePointer<WCHAR> = {
     }
 }()
 
+/// The cover opened last in `root`'s window, if it's still open: for a cover
+/// modifier rendered outside any host's pass.
 private func win32ActiveFullScreenCover(for root: HWND) -> HWND? {
-    guard let existing = GetPropW(root, fullScreenCoverPropName) else { return nil }
-    return HWND(bitPattern: Int(bitPattern: existing))
+    guard let existing = GetPropW(root, fullScreenCoverPropName),
+          let cover = HWND(bitPattern: Int(bitPattern: existing)), IsWindow(cover) else { return nil }
+    return cover
+}
+
+/// The cover one `.fullScreenCover` presented, kept by that view's identity
+/// in its host's pass, as each `.sheet` keeps its sheet (#467). Sharing one
+/// slot on the root window, one cover modifier closed or blocked another's.
+private final class Win32CoverSlot {
+    var window: HWND?
+    var open: HWND? {
+        guard let window, IsWindow(window) else { return nil }
+        return window
+    }
+}
+
+private func win32CoverSlot(_ type: Any.Type) -> Win32CoverSlot? {
+    guard let lifecycle = win32CurrentPassLifecycle(), let identity = lifecycle.recorder.record(type) else {
+        return nil
+    }
+    if let slot = lifecycle.restorable.value(Win32CoverSlot.self, for: identity) { return slot }
+    let slot = Win32CoverSlot()
+    lifecycle.restorable.set(slot, for: identity)
+    return slot
 }
 
 private class FullScreenCoverDismissInfo {
@@ -10095,7 +10119,10 @@ private let fullScreenCoverProc: SUBCLASSPROC = { (hwnd, uMsg, wParam, lParam, u
                 UnsafeMutableRawPointer(bitPattern: UInt(dwRefData))!
             )
             let val = info.takeUnretainedValue()
-            RemovePropW(val.root, fullScreenCoverPropName)
+            if let last = GetPropW(val.root, fullScreenCoverPropName),
+               HWND(bitPattern: Int(bitPattern: last)) == hwnd {
+                RemovePropW(val.root, fullScreenCoverPropName)
+            }
             RemovePropW(hwnd, fullScreenCoverInfoPropName)
             val.dismissOnce()
             info.release()
@@ -10115,7 +10142,8 @@ extension FullScreenCoverView: WinRenderable {
         else { return nil }
 
         let root = findRootWindow(from: anchor)
-        let existingCover = win32ActiveFullScreenCover(for: root)
+        let slot = win32CoverSlot(Self.self)
+        let existingCover = slot.map(\.open) ?? win32ActiveFullScreenCover(for: root)
 
         if isPresented.wrappedValue {
             // Duplicate prevention: skip if cover already open. Its content
@@ -10139,6 +10167,7 @@ extension FullScreenCoverView: WinRenderable {
             )
 
             if let popup {
+                slot?.window = popup
                 // Track the cover on the root window
                 SetPropW(root, fullScreenCoverPropName,
                          HANDLE(bitPattern: Int(bitPattern: popup)))
