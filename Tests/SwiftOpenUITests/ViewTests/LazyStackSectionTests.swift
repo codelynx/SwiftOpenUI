@@ -131,4 +131,16 @@ final class LazyStackSectionTests: XCTestCase {
         }
         XCTAssertEqual(stack.items.map(\.role), [.sectionHeader, .item, .sectionFooter])
     }
+
+    /// SwiftUI finds a ForEach's element by its id also with other views
+    /// beside the ForEach (measured on macOS 27.3.1, in a List, a LazyVStack
+    /// and a Section).
+    func testScrollIDsWithSiblings() {
+        let ids: [AnyHashable] = [7, 8]
+        let stack = LazyVStack { Text("top"); ForEach([7, 8], id: \.self) { Text("\($0)") } }
+        XCTAssertEqual(stack.items.suffix(2).map(\.scrollID), ids)
+        XCTAssertFalse(ids.contains(stack.items[0].scrollID))
+        let section = LazyVStack { Section { Text("top"); ForEach([7, 8], id: \.self) { Text("\($0)") } } }
+        XCTAssertEqual(section.items.suffix(2).map(\.scrollID), ids)
+    }
 }
