@@ -271,16 +271,25 @@ final class Win32PresentedContentTests: XCTestCase {
         }
     }
 
-    /// `sheet(item:)` showing another item: its content is new, with state of
-    /// its own, and appears.
-    func testAnotherItemGetsNewContent() throws {
+    /// `sheet(item:)` showing another item keeps the open sheet, as SwiftUI
+    /// on macOS does: its content shows the new item and keeps its state, and
+    /// nothing is dismissed, appears or disappears. Setting nil closes it;
+    /// opening it again starts over.
+    func testAnotherItemKeepsTheSheet() throws {
         let root = try show(ItemParent())
         set(itemID, 1)
         set(own, 5)
         XCTAssertEqual(shown(), ["value 1 own 5"])
+        let sheet = roots()
         set(itemID, 2)
-        XCTAssertEqual(shown(), ["value 2 own 0"], "the new item took the old one's state")
-        XCTAssertEqual(log.filter { !$0.hasPrefix("dismissed") }, ["appear", "disappear", "appear"])
+        XCTAssertEqual(roots(), sheet, "another sheet opened")
+        XCTAssertEqual(shown(), ["value 2 own 5"], "the content lost its state")
+        XCTAssertEqual(log, ["appear"], "something was dismissed, appeared or disappeared")
+        set(itemID, nil)
+        XCTAssertEqual(shown(), [])
+        XCTAssertEqual(log, ["appear", "disappear", "dismissed"])
+        set(itemID, 3)
+        XCTAssertEqual(shown(), ["value 3 own 0"], "reopened with the old state")
         close(root)
     }
 
