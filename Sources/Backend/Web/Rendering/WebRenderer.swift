@@ -2123,9 +2123,11 @@ extension NavigationDestinationModifier: WebRendersChildrenUntracked, WebRendera
 
 // MARK: - Gesture views
 
+/// `.disabled` turns gestures off, as in SwiftUI: those inside it.
 extension TapGestureView: WebRendersChildrenUntracked, WebRenderable {
     public func webCreateElement() -> JSValue {
         let element = webRenderView(content)
+        if webIsDisabled() { return element }
 
         if count <= 1 {
             // Single tap — use click event
@@ -2169,6 +2171,7 @@ extension TapGestureView: WebRendersChildrenUntracked, WebRenderable {
 extension LongPressGestureView: WebRendersChildrenUntracked, WebRenderable {
     public func webCreateElement() -> JSValue {
         let element = webRenderView(content)
+        if webIsDisabled() { return element }
         let durationMs = Int(minimumDuration * 1000)
 
         var timer: JSValue = .undefined
@@ -2235,6 +2238,7 @@ func webDragGestureValue(
 extension DragGestureView: WebRendersChildrenUntracked, WebRenderable {
     public func webCreateElement() -> JSValue {
         let element = webRenderView(content)
+        if webIsDisabled() { return element }
         let minDist = minimumDistance
 
         var startX: Double = 0
