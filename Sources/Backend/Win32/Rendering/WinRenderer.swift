@@ -4635,7 +4635,7 @@ extension Spacer: WinDescribable {
     }
 }
 
-extension ScrollView: WinRenderable {
+extension ScrollView: WinRendersChildrenUntracked, WinRenderable {
     public func winCreateWidget(in context: RenderContext) -> HWND? {
         registerScrollViewClassIfNeeded(hInstance: context.hInstance)
 
@@ -5257,14 +5257,15 @@ private let scrollViewWndProc: WNDPROC = { (hwnd, uMsg, wParam, lParam) in
     }
 }
 
-extension List: WinRenderable {
+extension List: WinRendersChildrenUntracked, WinRenderable {
     public func winCreateWidget(in context: RenderContext) -> HWND? {
         // Content that scrolls itself (e.g. OutlineGroup's native tree
         // control) is rendered directly — wrapping it in another
         // ScrollView would double-scroll it and collapse it to its
         // content width. Everything else gets the default scroll wrapper.
         if let selfScrolling = content as? WinSelfScrollingContent {
-            return selfScrolling.winSelfScrollingWidget(in: context)
+            // An OutlineGroup's tree reads its data and calls its closures.
+            return win32TrackOwnReads { selfScrolling.winSelfScrollingWidget(in: context) }
         }
         // A List is always lazy, as in SwiftUI: it renders as a LazyVStack
         // that is a ScrollView's whole content, so rows are built as they
@@ -7753,7 +7754,7 @@ private let datePickerNotifyProc: SUBCLASSPROC = { (hwnd, uMsg, wParam, lParam, 
     }
 }
 
-extension LazyVStack: WinRenderable {
+extension LazyVStack: WinRendersChildrenUntracked, WinRenderable {
     public func winCreateWidget(in context: RenderContext) -> HWND? {
         // In a vertical ScrollView: virtualized, rows built as they scroll
         // into view (#287).
@@ -7770,7 +7771,7 @@ extension LazyVStack: WinRenderable {
     }
 }
 
-extension LazyHStack: WinRenderable {
+extension LazyHStack: WinRendersChildrenUntracked, WinRenderable {
     public func winCreateWidget(in context: RenderContext) -> HWND? {
         // In a horizontal ScrollView: virtualized, items built as they
         // scroll into view (#287).
@@ -8078,7 +8079,7 @@ extension GridCellSpanView: WinRendersChildrenUntracked, WinRenderable {
     }
 }
 
-extension LazyVGrid: WinRenderable {
+extension LazyVGrid: WinRendersChildrenUntracked, WinRenderable {
     /// Columns from the GridItems across the grid's width (#296). In a
     /// vertical ScrollView, lines are built as they scroll into view (#287).
     public func winCreateWidget(in context: RenderContext) -> HWND? {
@@ -8093,7 +8094,7 @@ extension LazyVGrid: WinRenderable {
     }
 }
 
-extension LazyHGrid: WinRenderable {
+extension LazyHGrid: WinRendersChildrenUntracked, WinRenderable {
     /// Rows from the GridItems down the grid's height, filled a column at
     /// a time (#296). In a horizontal ScrollView, columns are built as they
     /// scroll into view (#287).
@@ -10324,7 +10325,7 @@ extension IdView: WinRendersChildrenUntracked, WinRenderable {
     }
 }
 
-extension ScrollViewReader: WinRenderable {
+extension ScrollViewReader: WinRendersChildrenUntracked, WinRenderable {
     public func winCreateWidget(in context: RenderContext) -> HWND? {
         var proxy = ScrollViewProxy()
         // The reader's content window, set once it is rendered.
@@ -10390,7 +10391,7 @@ extension ScrollViewReader: WinRenderable {
                 parent = GetParent(p)
             }
         }
-        root = winRenderView(content(proxy), in: context)
+        root = winRenderView(win32TrackOwnReads { content(proxy) }, in: context)
         return root
     }
 }

@@ -539,9 +539,10 @@ public class Win32ViewHost: AnyViewHost, DependencyTrackingHost {
     /// host.
     func trackDeferredChildRender<R>(_ render: () -> R) -> R {
         beginDependencyTracking()
-        // A lazy row is tracked as a whole, as before #463: a child host
-        // inside a row still subscribes this host too.
-        let result: R? = Win32ObservationScope.with(owner: self) { win32TrackOwnReads(render) }
+        // As in a pass: this host's own code in the row (its content
+        // closure, unmarked primitives) opens this host's scopes, and a
+        // child host in the row tracks itself (#472).
+        let result: R? = Win32ObservationScope.with(owner: self) { render() }
         if let tracking = endDependencyTracking() {
             lastReadSet?.formUnion(tracking.readSet)
             if let snapshot = lastInputSnapshot, !snapshot.isEmpty {

@@ -274,6 +274,20 @@ private struct ForEachReadParent<W: View>: View {
     }
 }
 
+/// Lazy rows whose content closure reads the model.
+@available(macOS 14.0, iOS 17.0, *)
+private struct PlainLazyParent: View {
+    let meter: Meter
+    @State private var unused = 0
+    var body: some View {
+        ScrollView {
+            LazyVStack([0, 1, 2]) { id in
+                Text("plain \(id): \(meter.value)")
+            }
+        }
+    }
+}
+
 // MARK: - Tests
 
 @available(macOS 14.0, iOS 17.0, *)
@@ -486,5 +500,95 @@ final class Win32NestedObservationTests: XCTestCase {
         assertForEachReadUpdates("Grid, GridRow") { content in Grid { GridRow { content } } }
         assertForEachReadUpdates("Section") { content in Section { content } }
         assertForEachReadUpdates("overlay") { content in Text("base").overlay { VStack { content } } }
+    }
+
+    // MARK: - Scroll views and lazy containers (#463, #472)
+
+    func testScrollAndLazyContainersKeepAChildsChangeToTheChild() {
+        let grid = [GridItem(), GridItem()]
+        assertChangeStaysInChild("ScrollView") { child in ScrollView { child } }
+        assertChangeStaysInChild("ScrollView, horizontal") { child in ScrollView(.horizontal) { child } }
+        assertChangeStaysInChild("ScrollViewReader") { child in ScrollViewReader { _ in child } }
+        assertChangeStaysInChild("LazyVStack, scrolling") { child in
+            ScrollView { LazyVStack { ForEach(0..<3) { _ in child } } }
+        }
+        assertChangeStaysInChild("LazyVStack items, scrolling") { child in
+            ScrollView { LazyVStack([0, 1, 2]) { _ in child } }
+        }
+        assertChangeStaysInChild("LazyVStack, not scrolling") { child in LazyVStack { ForEach(0..<3) { _ in child } } }
+        assertChangeStaysInChild("LazyHStack, scrolling") { child in
+            ScrollView(.horizontal) { LazyHStack { ForEach(0..<3) { _ in child } } }
+        }
+        assertChangeStaysInChild("LazyVGrid, scrolling") { child in
+            ScrollView { LazyVGrid(columns: grid) { ForEach(0..<4) { _ in child } } }
+        }
+        assertChangeStaysInChild("LazyVGrid, not scrolling") { child in
+            LazyVGrid(columns: grid) { ForEach(0..<4) { _ in child } }
+        }
+        assertChangeStaysInChild("LazyHGrid, scrolling") { child in
+            ScrollView(.horizontal) { LazyHGrid(rows: grid) { ForEach(0..<4) { _ in child } } }
+        }
+        assertChangeStaysInChild("List") { child in List { ForEach(0..<3) { _ in child } } }
+    }
+
+    func testContentClosuresInScrollAndLazyContainersAreTheParentsReads() {
+        let grid = [GridItem(), GridItem()]
+        assertForEachReadUpdates("ScrollView") { content in ScrollView { content } }
+        assertForEachReadUpdates("ScrollViewReader") { content in ScrollViewReader { _ in VStack { content } } }
+        assertForEachReadUpdates("LazyVStack, scrolling") { content in ScrollView { LazyVStack { content } } }
+        assertForEachReadUpdates("LazyVStack, not scrolling") { content in LazyVStack { content } }
+        assertForEachReadUpdates("LazyVGrid, scrolling") { content in ScrollView { LazyVGrid(columns: grid) { content } } }
+        assertForEachReadUpdates("LazyVGrid, not scrolling") { content in LazyVGrid(columns: grid) { content } }
+        assertForEachReadUpdates("List") { content in List { content } }
+    }
+
+    /// A lazy row's content closure (the items initializer's) is the
+    /// parent's read.
+    func testLazyItemsContentIsTheParentsRead() {
+        let meter = Meter()
+        let root = render(PlainLazyParent(meter: meter))
+        defer { DestroyWindow(root) }
+        XCTAssertTrue(texts(in: root).contains("plain 1: 0"))
+        meter.value = 6
+        pump()
+        XCTAssertTrue(texts(in: root).contains("plain 1: 6"), "\(texts(in: root))")
+    }
+
+    /// A lazy row with @State of its own follows the model after its parent
+    /// rebuilt: the stack keeps the row, so the row must track itself.
+    private func assertKeptFollows<W: View>(_ name: String, line: UInt = #line,
+                                            _ wrap: @escaping (ProbeChild) -> W) {
+        let meter = Meter()
+        let probe = StateProbe()
+        let root = render(ProbeParent(meter: meter, probe: probe, wrap: wrap))
+        defer { DestroyWindow(root) }
+        XCTAssertTrue(texts(in: root).contains("probe 0"), "\(name): \(texts(in: root))", line: line)
+        for n in 1...2 {
+            probe.count.wrappedValue = n
+            pump()
+        }
+        XCTAssertTrue(texts(in: root).contains("parent 2"), name, line: line)
+        meter.value = 7
+        pump()
+        XCTAssertTrue(texts(in: root).contains("probe 7"), "\(name): stale \(texts(in: root))", line: line)
+        XCTAssertFalse(texts(in: root).contains("probe 0"), "\(name): a row stale \(texts(in: root))", line: line)
+    }
+
+    func testStatefulLazyRowFollowsTheModelAfterAParentRebuild() {
+        let grid = [GridItem(), GridItem()]
+        assertKeptFollows("LazyVStack") { row in ScrollView { LazyVStack { ForEach(0..<3) { _ in row } } } }
+        assertKeptFollows("LazyVStack items") { row in ScrollView { LazyVStack([0, 1]) { _ in row } } }
+        assertKeptFollows("LazyHStack") { row in ScrollView(.horizontal) { LazyHStack { ForEach(0..<3) { _ in row } } } }
+        assertKeptFollows("LazyVGrid") { row in ScrollView { LazyVGrid(columns: grid) { ForEach(0..<4) { _ in row } } } }
+        assertKeptFollows("List") { row in List { ForEach(0..<3) { _ in row } } }
+        assertKeptFollows("List, unmarked around it") { row in UnmarkedBox { List { ForEach(0..<3) { _ in row } } } }
+    }
+
+    func testParentRebuildsDoNotAddObserversInScrollViews() {
+        assertObserversStayFlat("ScrollView") { child in ScrollView { child } }
+        assertObserversStayFlat("ScrollView, full rebuild", restructures: true) { child in ScrollView { child } }
+        assertObserversStayFlat("LazyVStack row", restructures: true) { child in
+            ScrollView { LazyVStack { ForEach(0..<2) { _ in child } } }
+        }
     }
 }

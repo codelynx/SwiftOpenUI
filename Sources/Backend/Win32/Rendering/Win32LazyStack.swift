@@ -1404,19 +1404,28 @@ private func winCreateVirtualizedLines<Data, Content: View>(
 ) -> HWND? {
     guard let scrollView = winEnclosingScrollView(from: context.parent, along: axis),
           let scrollState = winScrollViewState(of: scrollView) else { return nil }
-    let paths = win32LazyRowPaths(items)
+    let paths = win32TrackOwnReads { win32LazyRowPaths(items) }
     let passRows = win32CurrentPassLifecycle()?.lazyRows()
+    // A row's content closure is the owner's code, so its reads are the
+    // owner's. The row's views render outside that scope, so a child host
+    // in a row tracks itself, and follows its model even while the stack
+    // keeps the row across a rebuild of the owner (#472).
     let makeRow: (Int, RenderContext) -> (HWND?, [String]?) = { index, rowContext in
-        let view = contentBuilder(items[index])
-        return (winRenderView(view, in: rowContext), win32RowSignature(view))
+        let (view, signature) = win32TrackOwnReads { () -> (Content, [String]?) in
+            let view = contentBuilder(items[index])
+            return (view, win32RowSignature(view))
+        }
+        return (winRenderView(view, in: rowContext), signature)
     }
-    let describeRow: (Int) -> [String]? = { index in win32RowSignature(contentBuilder(items[index])) }
+    let describeRow: (Int) -> [String]? = { index in
+        win32TrackOwnReads { win32RowSignature(contentBuilder(items[index])) }
+    }
     let spacingPx = px(Double(resolveStackSpacing(spacing)), for: context.parent)
     let keepsVisibleRows = !win32TakeListStackMarker()
     // A grid with sections breaks its lines at them.
     let placements: [Win32LazyRowPlacement]? = {
         guard case .grid = lines else { return nil }
-        return win32LazyRowPlacements(items)
+        return win32TrackOwnReads { win32LazyRowPlacements(items) }
     }()
 
     // The stack a full rebuild of the host set aside for these rows: adopt
