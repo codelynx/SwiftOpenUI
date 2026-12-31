@@ -1147,45 +1147,57 @@ extension TextCaseView: WebRendersChildrenUntracked, WebRenderable {
 extension IdView: WebRendersChildrenUntracked, WebRenderable {
     public func webCreateElement() -> JSValue {
         let element = withViewPathComponent(.explicit(AnyHashable(id))) { webRenderView(content) }
-        registerViewID(id, element: element)
+        webMarkScrollTarget(element, AnyHashable(id), as: webViewIDAttribute)
         return element
     }
 }
 
-/// The attribute with the ids of the `ForEach` elements an element belongs
-/// to, by hash value, for `scrollTo`. It goes with the element, so unlike the
-/// registry of `.id(_:)`s it can't name a removed one or keep it alive.
+/// The attributes with the ids an element has for `scrollTo`, by hash value:
+/// its `.id(_:)`s, and those of the `ForEach` elements it belongs to. They go
+/// with the element, so they can't name a removed one or keep it alive, and a
+/// reader finds only those in its own content.
+private let webViewIDAttribute = "data-view-id"
 private let webScrollTargetAttribute = "data-scroll-target"
 
 private func webMarkScrollTarget(_ element: JSValue, _ path: ViewPath) {
-    let ids = path.components.compactMap { component -> String? in
-        if case .element(let id) = component { return "\(id.hashValue)" }
-        return nil
+    for case .element(let id) in path.components {
+        webMarkScrollTarget(element, id, as: webScrollTargetAttribute)
     }
-    guard !ids.isEmpty, element.setAttribute.function != nil else { return }
-    let others = element.getAttribute(webScrollTargetAttribute).string.map { [$0] } ?? []
-    _ = element.setAttribute(webScrollTargetAttribute, (others + ids).joined(separator: " "))
 }
 
-/// What `scrollTo(id)` goes to: the view with that `.id(_:)`, else the first
-/// one of the `ForEach` element with that id in the reader's content.
+private func webMarkScrollTarget(_ element: JSValue, _ id: AnyHashable, as attribute: String) {
+    guard element.setAttribute.function != nil else { return }
+    let others = element.getAttribute(attribute).string.map { $0 + " " } ?? ""
+    _ = element.setAttribute(attribute, "\(others)\(id.hashValue)")
+}
+
+/// What `scrollTo(id)` goes to in the reader's content, as in SwiftUI: the
+/// first view with that `.id(_:)`, else the first one of the `ForEach`
+/// element with that id. A view outside the reader isn't found.
 private func webScrollTarget(_ id: AnyHashable, in content: JSValue?) -> JSValue? {
-    if let element = lookupViewID(id) as? JSValue, element.isConnected.boolean == true { return element }
     guard let content, content.isConnected.boolean == true else { return nil }
-    let selector = "[\(webScrollTargetAttribute)~=\"\(id.hashValue)\"]"
-    if content.matches(selector).boolean == true { return content }
-    let found = content.querySelector(selector)
-    return found.isNull ? nil : found
+    for attribute in [webViewIDAttribute, webScrollTargetAttribute] {
+        let selector = "[\(attribute)~=\"\(id.hashValue)\"]"
+        if content.matches(selector).boolean == true { return content }
+        let found = content.querySelector(selector)
+        if !found.isNull { return found }
+    }
+    return nil
 }
 
-/// A reader's content, which its proxy searches: made after the proxy.
+/// A reader's content, which its proxy searches: made after the proxy. Kept
+/// by the reader's identity, so a proxy from before a rebuild (in a `Task`)
+/// finds the new content.
 private final class WebReaderContent {
     var element: JSValue?
 }
 
 extension ScrollViewReader: WebRendersChildrenUntracked, WebRenderable {
     public func webCreateElement() -> JSValue {
-        let rendered = WebReaderContent()
+        let lifecycle = WebViewHost.currentBuilding?.lifecycle
+        let identity = lifecycle?.recorder.record(Self.self)
+        let rendered = lifecycle?.restorable.value(WebReaderContent.self, for: identity) ?? WebReaderContent()
+        lifecycle?.restorable.set(rendered, for: identity)
         var proxy = ScrollViewProxy()
         proxy.scrollToAction = { anyID, anchor in
             // scrollIntoView is the simplest and most reliable Web API.
