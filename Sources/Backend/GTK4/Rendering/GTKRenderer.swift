@@ -2826,7 +2826,7 @@ extension IdView: GTKRendersChildrenUntracked, GTKRenderable {
         let widget = widgetFromOpaque(withViewPathComponent(.explicit(AnyHashable(id))) {
             gtkRenderView(content)
         })
-        registerViewID(id, element: widget)
+        gtkMarkScrollTarget(widget, id: AnyHashable(id))
         return opaqueFromWidget(widget)
     }
 }
@@ -2834,29 +2834,14 @@ extension IdView: GTKRendersChildrenUntracked, GTKRenderable {
 extension ScrollViewReader: GTKRendersChildrenUntracked, GTKRenderable {
     public func gtkCreateWidget() -> OpaquePointer {
         var proxy = ScrollViewProxy()
-        let content = GTKWeakWidget()
-        proxy.scrollToAction = { anyID, anchor in
-            // A row of a lazy stack or grid: it may have no widget yet.
-            if content.with({ GTKLazyScrollTarget.scroll(to: anyID, in: $0) }) == true { return }
-            guard let widget = lookupViewID(anyID) as? UnsafeMutablePointer<GtkWidget> else { return }
-            // Verify the widget is still alive before operating on it
-            guard gtk_swift_is_widget(widget) != 0 else { return }
-            // Find the enclosing GtkScrolledWindow and scroll to the widget.
-            var parent = gtk_widget_get_parent(widget)
-            while let p = parent {
-                let typeName = String(cString: g_type_name(gtk_swift_get_widget_type(p)))
-                if typeName == "GtkScrolledWindow" {
-                    // Temporarily make the widget focusable so grab_focus
-                    // triggers GTK4 auto-scroll. Restore after.
-                    let wasFocusable = gtk_widget_get_focusable(widget)
-                    gtk_widget_set_focusable(widget, 1)
-                    gtk_widget_grab_focus(widget)
-                    gtk_widget_set_focusable(widget, wasFocusable)
-                    break
-                }
-                parent = gtk_widget_get_parent(p)
-            }
-        }
+        let lifecycle = gtkCurrentPassLifecycle()
+        let identity = lifecycle?.recorder.record(Self.self)
+        // Not when two readers claim one identity: each has its own content.
+        let isOnlyOne = identity.map { lifecycle?.recorder.timesRecorded($0) == 1 } ?? false
+        let kept = isOnlyOne ? lifecycle?.restorable.value(GTKReaderContent.self, for: identity) : nil
+        let content = kept ?? GTKReaderContent()
+        lifecycle?.restorable.set(content, for: identity)
+        proxy.scrollToAction = { id, _ in content.scroll(to: id) }
         let widget = gtkRenderView(gtkTrackOwnReads { self.content(proxy) })
         content.set(widgetFromOpaque(widget))
         return widget
@@ -5446,7 +5431,7 @@ extension List: GTKRendersChildrenUntracked, GTKRenderable {
         // Content that makes its own widgets has a row for each.
         let children = content is GTKMultiChildRenderable
             ? gtkScrolled(along: .vertical) { gtkRenderChildren(content) }
-            : gtkScrolled(along: .vertical) { rows.map { row in withViewPath(row.path) { row.build() } } }
+            : gtkScrolled(along: .vertical) { rows.map { row in gtkRenderElement(at: row.path) { row.build() } } }
         for child in children {
             let widget = widgetFromOpaque(child)
             gtk_widget_set_hexpand(widget, 1)
@@ -5564,7 +5549,7 @@ extension TupleView: GTKRendersChildrenUntracked, GTKRenderable {
         let box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0)!
         gtkMarkSpacingEdge(box, .vStack)
         for (path, child) in gtkTrackOwnReads({ gtkSplittingLists(identifiedChildren(of: self), bodies: gtkBody) }) {
-            let widget = withViewPath(path) { gtkRenderAnyView(child) }
+            let widget = gtkRenderElement(at: path) { gtkRenderAnyView(child) }
             gtk_box_append(boxPointer(box), widgetFromOpaque(widget))
         }
         return opaqueFromWidget(box)
@@ -5897,6 +5882,8 @@ private func gtkCollectGridRows<V: View>(_ view: V) -> [[GTKGridCell]] {
                 rows.append([GTKGridCell(widget: render(child), columnSpan: 1)])
             }
         }
+        // A row of a `ForEach`: its first cell.
+        if let cell = rows.last?.first { gtkMarkScrollTarget(widgetFromOpaque(cell.widget), path: rowPath) }
     }
     columnCount = max(columnCount, 1)
     for row in fullWidthRows {
@@ -5914,7 +5901,9 @@ private func gtkCollectGridRows<V: View>(_ view: V) -> [[GTKGridCell]] {
 /// The cells of a GridRow; nil for any other view.
 private func gtkExtractRowCells(_ view: any View) -> [GTKGridCell]? {
     gtkTrackOwnReads { gridRowCells(of: view, bodies: gtkBody) }?.map { path, child in
-        withViewPath(path) { gtkMakeCell(from: child) }
+        let cell = withViewPath(path) { gtkMakeCell(from: child) }
+        gtkMarkScrollTarget(widgetFromOpaque(cell.widget), path: path)
+        return cell
     }
 }
 
@@ -6373,8 +6362,8 @@ private class LazyListContext {
     let itemCount: Int
     let renderItem: (Int) -> UnsafeMutablePointer<GtkWidget>
     let layout: GTKLazyStackLayout
-    /// What `scrollTo` finds each row by; none for a `List`.
-    let scrollIDs: [AnyHashable?]
+    /// What `scrollTo` finds each row by.
+    let scrollIDs: [[AnyHashable]]
 
     init(items: GTKLazyItems, layout: GTKLazyStackLayout) {
         let renderContext = GTKDeferredRenderContext(
@@ -6394,7 +6383,7 @@ private class LazyListContext {
         let paths = rows.map(\.path)
         let renderContext = GTKDeferredRenderContext(rowPaths: paths, scrolledAlong: .vertical)
         self.itemCount = rows.count
-        self.scrollIDs = []
+        self.scrollIDs = paths.map { $0.components.compactMap { if case .element(let id) = $0 { id } else { nil } } }
         self.layout = .none
         self.renderItem = { index in renderContext.render(row: index, at: paths[index], rows[index].build) }
     }
@@ -8605,6 +8594,10 @@ extension SafeAreaPaddingView: GTKRendersChildrenUntracked, GTKRenderable, GTKDe
 
 // MARK: - ViewThatFits GTK extension
 
+/// Set on a ViewThatFits' stack until it has picked its view: it shows the
+/// first until then.
+let gtkViewThatFitsIsUndecided = "gtk-swift-view-that-fits-is-undecided"
+
 private class GTKViewThatFitsContext {
     let stack: UnsafeMutablePointer<GtkWidget>
     let childWidgets: [UnsafeMutablePointer<GtkWidget>]
@@ -8631,6 +8624,7 @@ private class GTKViewThatFitsContext {
         lastWidth = w
         lastHeight = h
         selectBestFit(allocWidth: w, allocHeight: h)
+        g_object_set_data(UnsafeMutableRawPointer(stack).assumingMemoryBound(to: GObject.self), gtkViewThatFitsIsUndecided, nil)
     }
 
     private func selectBestFit(allocWidth: Int, allocHeight: Int) {
@@ -8687,6 +8681,8 @@ extension ViewThatFits: GTKRendersChildrenUntracked, GTKRenderable {
 
         if !children.isEmpty {
             gtk_stack_set_visible_child_name(stackOp, "vtf-0")
+            g_object_set_data(UnsafeMutableRawPointer(stack).assumingMemoryBound(to: GObject.self),
+                              gtkViewThatFitsIsUndecided, UnsafeMutableRawPointer(bitPattern: 1))
         }
 
         let context = GTKViewThatFitsContext(
