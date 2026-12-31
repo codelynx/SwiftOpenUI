@@ -3687,7 +3687,7 @@ private func gtkPresentConfirmationDialog(
 
 /// One presentation of a sheet, from the view that asks for it to the end of
 /// its window.
-private final class SheetInfo {
+final class SheetInfo {
     let anchor: UnsafeMutablePointer<GtkWidget>
     /// Where the sheet's open state is kept (#230).
     let presentation: GTKPresentationState
@@ -3704,6 +3704,35 @@ private final class SheetInfo {
     /// dismissed, or presented again with a callback of its own.
     var isCurrent: Bool {
         g_object_get_data(presentation.object, "swift-sheet-active") == Unmanaged.passUnretained(self).toOpaque()
+    }
+
+    /// Make its window, or wait if its tab isn't shown. False if there is no
+    /// window to open it from.
+    func present() -> Bool {
+        if presentation.presenterWidget.isInHiddenTab == true {
+            presentation.waitingSheet = self
+            return true
+        }
+        guard let root = presentation.presenterWidget.root else { return false }
+        gtkMakeSheetWindow(self, over: root)
+        return true
+    }
+
+    /// Another tab is shown, or the presenting view has a new widget.
+    func followTab() {
+        guard isCurrent, let isHidden = presentation.presenterWidget.isInHiddenTab else { return }
+        if presentation.waitingSheet === self {
+            guard !isHidden else { return }
+            presentation.waitingSheet = nil
+            _ = present()
+        } else if isHidden, let window = g_object_get_data(presentation.object, "swift-sheet-window") {
+            // Closed, but still wanted.
+            presentation.waitingSheet = self
+            g_object_set_data(presentation.object, "swift-sheet-window", nil)
+            content.closePresentations()
+            gtkDestroySheetWindow(window.assumingMemoryBound(to: GtkWindow.self))
+            presentation.onDismiss?()
+        }
     }
 
     /// The sheet's window is closing: reset the binding and tell the app.
@@ -3751,6 +3780,7 @@ private func gtkPresentSheet(
     g_object_ref(gpointer(anchor))
     let content = GTKPresentedContent(view, in: .sheet)
     let sheet = SheetInfo(anchor: anchor, presentation: presentation, content: content)
+    GTKSheetsInTabs.shared.add(sheet)
     // The window's close handler holds the sheet.
     content.dismiss = DismissAction { [weak sheet] in sheet?.dismiss() }
     presentation.content = content
@@ -3762,51 +3792,52 @@ private func gtkPresentSheet(
         let info = Unmanaged<SheetInfo>.fromOpaque(userData!).takeRetainedValue()
         defer { g_object_unref(gpointer(info.anchor)) }
         guard info.isCurrent else { return 0 }
-        guard let root = gtk_widget_get_root(info.anchor) else {
+        if info.present() { return 0 }
+        if let root = gtk_widget_get_root(info.anchor) {
+            gtkMakeSheetWindow(info, over: UnsafeMutableRawPointer(root).assumingMemoryBound(to: GtkWindow.self))
+        } else {
             info.dismissed()
-            return 0
         }
-
-        let dialog = gtk_window_new()!
-        let dialogWin = windowPointer(dialog)
-        gtk_window_set_modal(dialogWin, 1)
-        gtk_window_set_title(dialogWin, "")
-        gtk_window_set_default_size(dialogWin, 400, 300)
-        gtk_window_set_transient_for(
-            dialogWin,
-            UnsafeMutableRawPointer(root).assumingMemoryBound(to: GtkWindow.self)
-        )
-        gtk_window_set_child(dialogWin, info.content.makeWidget())
-        // Dismissed by its own content while that was rendered.
-        guard info.isCurrent else {
-            gtk_window_destroy(dialogWin)
-            return 0
-        }
-        info.presentation.setWindow(dialogWin, key: "swift-sheet-window")
-
-        g_signal_connect_data(
-            gpointer(dialog),
-            "close-request",
-            unsafeBitCast({ (window: gpointer?, userData: gpointer?) -> gboolean in
-                let info = Unmanaged<SheetInfo>.fromOpaque(userData!).takeUnretainedValue()
-                // Asked: the window stays open until there is an answer.
-                if info.askBeforeClosing(window!.assumingMemoryBound(to: GtkWindow.self)) { return 1 }
-                info.dismissed()
-                return 0
-            } as @convention(c) (gpointer?, gpointer?) -> gboolean, to: GCallback.self),
-            Unmanaged.passRetained(info).toOpaque(),
-            { (userData: gpointer?, _: UnsafeMutablePointer<GClosure>?) in
-                Unmanaged<SheetInfo>.fromOpaque(userData!).release()
-            },
-            GConnectFlags(rawValue: 0)
-        )
-
-        // Escape closes it as its close button does.
-        gtkAttachPresentedWindowKeys(to: dialog, scope: info.content.shortcutScope,
-                                     onEscape: { gtk_window_close(dialogWin) })
-        gtk_window_present(dialogWin)
         return 0
     }, info)
+}
+
+private func gtkMakeSheetWindow(_ info: SheetInfo, over root: UnsafeMutablePointer<GtkWindow>) {
+    let dialog = gtk_window_new()!
+    let dialogWin = windowPointer(dialog)
+    gtk_window_set_modal(dialogWin, 1)
+    gtk_window_set_title(dialogWin, "")
+    gtk_window_set_default_size(dialogWin, 400, 300)
+    gtk_window_set_transient_for(dialogWin, root)
+    gtk_window_set_child(dialogWin, info.content.makeWidget())
+    // Dismissed by its own content while that was rendered.
+    guard info.isCurrent else {
+        gtk_window_destroy(dialogWin)
+        return
+    }
+    info.presentation.setWindow(dialogWin, key: "swift-sheet-window")
+
+    g_signal_connect_data(
+        gpointer(dialog),
+        "close-request",
+        unsafeBitCast({ (window: gpointer?, userData: gpointer?) -> gboolean in
+            let info = Unmanaged<SheetInfo>.fromOpaque(userData!).takeUnretainedValue()
+            // Asked: the window stays open until there is an answer.
+            if info.askBeforeClosing(window!.assumingMemoryBound(to: GtkWindow.self)) { return 1 }
+            info.dismissed()
+            return 0
+        } as @convention(c) (gpointer?, gpointer?) -> gboolean, to: GCallback.self),
+        Unmanaged.passRetained(info).toOpaque(),
+        { (userData: gpointer?, _: UnsafeMutablePointer<GClosure>?) in
+            Unmanaged<SheetInfo>.fromOpaque(userData!).release()
+        },
+        GConnectFlags(rawValue: 0)
+    )
+
+    // Escape closes it as its close button does.
+    gtkAttachPresentedWindowKeys(to: dialog, scope: info.content.shortcutScope,
+                                 onEscape: { gtk_window_close(dialogWin) })
+    gtk_window_present(dialogWin)
 }
 
 extension SheetModifierView: GTKRendersChildrenUntracked, GTKRenderable {
@@ -3822,9 +3853,12 @@ extension SheetModifierView: GTKRendersChildrenUntracked, GTKRenderable {
         // Whether it is open is kept by this view's identity, not on the
         // anchor, which a rebuild can recreate (#230).
         let presentation = gtkPresentationState(Self.self, anchor: anchor)
+        presentation.presenterWidget.set(widget)
+        if presentation.waitingSheet != nil { GTKSheetsInTabs.shared.updateSoon() }
         let gobject = presentation.object
 
         if !gtkTrackOwnReads({ isPresented.wrappedValue }) {
+            presentation.waitingSheet = nil
             // Dismiss active sheet if binding turned false. Also one whose
             // window doesn't exist yet: its idle callback then makes none.
             g_object_set_data(gobject, "swift-sheet-active", nil)
@@ -3863,9 +3897,12 @@ extension ItemSheetModifierView: GTKRendersChildrenUntracked, GTKRenderable {
         // Whether it is open is kept by this view's identity, not on the
         // anchor, which a rebuild can recreate (#230).
         let presentation = gtkPresentationState(Self.self, anchor: anchor)
+        presentation.presenterWidget.set(widget)
+        if presentation.waitingSheet != nil { GTKSheetsInTabs.shared.updateSoon() }
         let gobject = presentation.object
 
         guard let currentItem = gtkTrackOwnReads({ item.wrappedValue }) else {
+            presentation.waitingSheet = nil
             // Dismiss active sheet if item became nil. Also one whose
             // window doesn't exist yet: its idle callback then makes none.
             g_object_set_data(gobject, "swift-sheet-active", nil)
@@ -5225,6 +5262,7 @@ extension TabView: GTKRendersChildrenUntracked, GTKRenderable {
     public func gtkCreateWidget() -> OpaquePointer {
         let stack = gtk_stack_new()!
         gtk_swift_stack_set_transition_type(stack, GTK_STACK_TRANSITION_TYPE_SLIDE_LEFT_RIGHT)
+        gtkFollowShownTab(stack)
 
         // The selected tab, without a selection binding: kept by identity in
         // the pass, so a rebuild that recreates the TabView shows the tab the
