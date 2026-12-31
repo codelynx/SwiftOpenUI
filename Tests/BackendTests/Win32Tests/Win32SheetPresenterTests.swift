@@ -65,13 +65,16 @@ private func windowText(of hwnd: HWND) -> String {
     return String(decodingCString: buffer, as: UTF16.self)
 }
 
-/// The windows owned by the test window: its open sheets.
+/// The windows the test window owns, directly or through another: its open
+/// sheets, and the sheets opened from inside them.
 private func ownedWindows() -> [HWND] {
     guard let testWindow else { return [] }
     var owned: [HWND] = []
     var window = GetTopWindow(nil)
     while let w = window {
-        if GetWindow(w, UINT(GW_OWNER)) == testWindow, IsWindowVisible(w) { owned.append(w) }
+        var owner = GetWindow(w, UINT(GW_OWNER))
+        while let o = owner, o != testWindow { owner = GetWindow(o, UINT(GW_OWNER)) }
+        if owner != nil, IsWindowVisible(w) { owned.append(w) }
         window = GetWindow(w, UINT(GW_HWNDNEXT))
     }
     return owned
@@ -126,6 +129,47 @@ private struct Inner: View {
     }
 }
 
+/// A sheet presenter that comes and goes, inside a TabView page or a
+/// NavigationStack's root page. The sheet's binding is the parent's, so it
+/// stays true when the presenter goes.
+private struct ComingAndGoing: View {
+    enum Place { case plain, tab, navigation }
+    let place: Place
+    @SwiftOpenUI.State private var show = true
+    @SwiftOpenUI.State private var open = false
+    @SwiftOpenUI.State private var path = NavigationPath()
+    @SwiftOpenUI.State private var other = 0
+    var body: some View {
+        expose("show", $show)
+        expose("open", $open)
+        expose("pushed", Binding(get: { !path.isEmpty }, set: { if $0 { path.append(1) } else { path = NavigationPath() } }))
+        if win32CurrentPassLifecycle()?.recorder.isInPass == true { counter = $other }
+        return VStack {
+            Text("other \(other)")
+            switch place {
+            case .plain:
+                if show { Presenter(isPresented: $open) }
+            case .tab:
+                TabView {
+                    Tab("One") { Presenter(isPresented: $open) }
+                    Tab("Two") { Text("page two") }
+                }
+            case .navigation:
+                NavigationStack(path: $path) {
+                    Presenter(isPresented: $open).navigationDestination(for: Int.self) { Text("page \($0)") }
+                }
+            }
+        }
+    }
+}
+
+private struct Presenter: View {
+    @SwiftOpenUI.Binding var isPresented: Bool
+    var body: some View {
+        Text("anchor").sheet(isPresented: $isPresented, onDismiss: { dismissed.append("p") }) { Text("sheet P") }
+    }
+}
+
 final class Win32SheetPresenterTests: XCTestCase {
     override func setUp() {
         super.setUp()
@@ -174,12 +218,86 @@ final class Win32SheetPresenterTests: XCTestCase {
         XCTAssertEqual(dismissed, [])
     }
 
+    /// The presenting view goes: its sheet closes and onDismiss runs once.
+    /// isPresented stays, so the view coming back opens exactly one.
+    func testASheetClosesWhenItsPresenterGoes() throws {
+        try show(ComingAndGoing(place: .plain))
+        set("open", true)
+        XCTAssertEqual(openSheets(), ["sheet P"])
+        counter?.wrappedValue = 1
+        pump()
+        XCTAssertEqual(openSheets(), ["sheet P"], "a parent rebuild closed it")
+        set("show", false)
+        XCTAssertEqual(openSheets(), [], "it stayed open with no presenter")
+        XCTAssertEqual(dismissed, ["p"])
+        XCTAssertEqual(states["open"]?.wrappedValue, true, "isPresented changed")
+        set("show", true)
+        XCTAssertEqual(openSheets(), ["sheet P"], "the returning presenter didn't open exactly one")
+        XCTAssertEqual(dismissed, ["p"])
+    }
+
+    /// The whole view goes: its sheet closes too.
+    func testASheetClosesWhenItsHostGoes() throws {
+        let root = try show(ComingAndGoing(place: .plain))
+        set("open", true)
+        XCTAssertEqual(openSheets(), ["sheet P"])
+        DestroyWindow(root)
+        pump()
+        XCTAssertEqual(openSheets(), [], "it stayed open with no presenter")
+        XCTAssertEqual(dismissed, ["p"])
+    }
+
+    /// An unselected tab or a covered page is still there: its sheet stays.
+    func testASheetStaysOnAHiddenTabOrACoveredPage() throws {
+        let tabs = try show(ComingAndGoing(place: .tab))
+        set("open", true)
+        XCTAssertEqual(openSheets(), ["sheet P"])
+        try pick("Two", in: tabs)
+        counter?.wrappedValue = 1
+        pump()
+        XCTAssertEqual(openSheets(), ["sheet P"], "an unselected tab closed it")
+        try pick("One", in: tabs)
+        counter?.wrappedValue = 2
+        pump()
+        XCTAssertEqual(openSheets(), ["sheet P"])
+        XCTAssertEqual(dismissed, [])
+        tearDown()
+        setUp()
+
+        try show(ComingAndGoing(place: .navigation))
+        set("open", true)
+        XCTAssertEqual(openSheets(), ["sheet P"])
+        set("pushed", true)
+        XCTAssertEqual(openSheets(), ["sheet P"], "a covered page closed it")
+        set("pushed", false)
+        XCTAssertEqual(openSheets(), ["sheet P"])
+        XCTAssertEqual(dismissed, [])
+    }
+
+    /// Closing a sheet closes the sheet opened from inside it.
+    func testASheetInsideASheetClosesWithIt() throws {
+        try show(NestedSheets())
+        set("a", true)
+        set("b", true)
+        XCTAssertEqual(openSheets(), ["sheet A", "sheet B"])
+        set("a", false)
+        XCTAssertEqual(openSheets(), [], "the inner sheet stayed open")
+        XCTAssertEqual(Set(dismissed), ["a", "b"])
+        XCTAssertEqual(dismissed.count, 2)
+    }
+
     @discardableResult
     private func show<V: View>(_ view: V) throws -> HWND {
         let root = try XCTUnwrap(winRenderView(view, in: testContext()))
         addTeardownBlock { DestroyWindow(root) }
         pump()
         return root
+    }
+
+    private func pick(_ title: String, in root: HWND) throws {
+        let button = try XCTUnwrap(descendants(of: root).first { windowText(of: $0) == title }, "no tab \(title)")
+        XCTAssertTrue(dispatchCommand(wParam: WPARAM(GetDlgCtrlID(button))))
+        pump()
     }
 
     private func set(_ name: String, _ value: Bool) {

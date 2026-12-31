@@ -12,6 +12,13 @@ import Observation
 ///
 /// Uses PostMessage(WM_SWIFTUI_REBUILD) for coalesced scheduling
 /// instead of GTK's g_idle_add.
+/// What one presenting view has open: a sheet or a cover (#467).
+protocol Win32Presentation: AnyObject {
+    /// The presenting view went: close what it has open, from the message
+    /// loop, without changing the app's `isPresented`.
+    func presenterGone()
+}
+
 /// A host's view identities and lifecycle actions across its passes
 /// (#173). It outlives the host when the host belongs to a parent's pass:
 /// a parent's full rebuild destroys and recreates its stateful children's
@@ -31,6 +38,9 @@ final class Win32Lifecycle {
     let childState = ChildStateSlot()
     /// Lifecycles of the stateful children rendered in this host's passes.
     var children: [ViewIdentity: Win32Lifecycle] = [:]
+    /// What the presenting views rendered in this host's passes have open,
+    /// until the view goes: its sheet or cover then closes.
+    var presentations: [ViewIdentity: Win32Presentation] = [:]
     /// For a lazy row (#287): its views have appeared and haven't
     /// disappeared, so a new lazy stack of the next generation builds it
     /// again rather than letting it disappear.
@@ -81,6 +91,11 @@ final class Win32Lifecycle {
     /// child that went away.
     func commit(_ result: ViewPassResult) -> ViewAppearanceActions {
         restorable.commit(result)
+        // By what is present, not by what disappeared: a scrolled-out row's
+        // recorder starts over (`endAppearance()`).
+        for identity in Array(presentations.keys) where !result.present.contains(identity) {
+            presentations.removeValue(forKey: identity)?.presenterGone()
+        }
         // Two children claimed one identity: neither restores next time.
         for identity in result.collisions {
             children[identity]?.childState.reset()
@@ -116,6 +131,8 @@ final class Win32Lifecycle {
     /// Everything in this host and its stateful children disappears.
     func teardown() -> ViewAppearanceActions {
         restorable.removeAll()
+        presentations.values.forEach { $0.presenterGone() }
+        presentations = [:]
         var actions = appearance.teardown()
         for child in children.values {
             actions.disappear += child.teardown().disappear
