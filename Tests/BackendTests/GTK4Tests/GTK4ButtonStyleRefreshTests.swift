@@ -25,7 +25,7 @@ final class GTK4ButtonStyleRefreshTests: XCTestCase {
     }
 
     func testStyledButtonIsKeptAcrossTicks() throws {
-        for style in [ButtonStyleType.automatic, .plain, .bordered, .borderedProminent] {
+        for style in [ButtonStyleType.automatic, .plain, .borderless, .bordered, .borderedProminent] {
             Probe.reset()
             try assertButtonIsKept(TickingButton(style: style), "\(style)")
         }

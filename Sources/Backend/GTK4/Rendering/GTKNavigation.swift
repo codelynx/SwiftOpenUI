@@ -163,6 +163,7 @@ class GTKNavigationContext {
     /// the one around the stack, the link or the `.navigationDestination`.
     func pageEnvironment(_ surrounding: EnvironmentValues) -> EnvironmentValues {
         var result = surrounding.gtkShownElsewhere
+        result.gtkForegroundColor = foregroundColor
         result[NavigateKey.self] = NavigateAction(
             push: { [weak self] value in self?.pushValue(value) },
             pop: { [weak self] in self?.pop() },
@@ -170,6 +171,9 @@ class GTKNavigationContext {
         )
         return result
     }
+
+    /// The color set around the stack: its pages' texts have it.
+    private let foregroundColor = getCurrentEnvironment().gtkForegroundColor
 
     init(stack: OpaquePointer, headerBar: OpaquePointer, backButton: UnsafeMutablePointer<GtkWidget>) {
         self.stack = stack
@@ -192,7 +196,7 @@ class GTKNavigationContext {
 
         // Install new toolbar items into header bar
         for item in toolbarItems {
-            let itemWidget = widgetFromOpaque(gtkWithTextOnOneLine { gtkRenderAnyView(item.wrapped) })
+            let itemWidget = widgetFromOpaque(gtkWithTextOnOneLine { gtkWithoutColorAround { gtkRenderAnyView(item.wrapped) } })
             switch item.placement.barEdge {
             case .leading:
                 gtk_header_bar_pack_start(headerBar, itemWidget)
@@ -677,7 +681,7 @@ extension NavigationStack: GTKRendersChildrenUntracked, GTKRenderable {
         var rootEntry = GTKNavigationEntry(title: title, name: "nav-root", widget: rootWidget)
         if !toolbarHidden {
         for item in toolbarItems {
-            let itemWidget = widgetFromOpaque(gtkWithTextOnOneLine { gtkRenderAnyView(item.wrapped) })
+            let itemWidget = widgetFromOpaque(gtkWithTextOnOneLine { gtkWithoutColorAround { gtkRenderAnyView(item.wrapped) } })
             switch item.placement.barEdge {
             case .leading:
                 gtk_header_bar_pack_start(headerBarOp, itemWidget)
@@ -751,21 +755,27 @@ extension NavigationLink: GTKRendersChildrenUntracked, GTKRenderable {
         let button: UnsafeMutablePointer<GtkWidget>
         // As a Button's title, but it wraps in a List's row too.
         let environment = getCurrentEnvironment()
-        let wraps = environment.buttonStyle == .plain || environment.gtkIsInListRow
+        let wraps = environment.buttonStyle.gtkIsBare || environment.gtkIsInListRow
         if label.isEmpty {
             button = gtk_button_new()!
-            let childWidget = widgetFromOpaque(gtkRenderingTitle(wraps: wraps) { gtkRenderView(labelView) })
+            let childWidget = widgetFromOpaque(gtkRenderingTitle(wraps: wraps) { gtkRenderButtonLabel(labelView) })
             let btnPtr = UnsafeMutableRawPointer(button).assumingMemoryBound(to: GtkButton.self)
             gtk_button_set_child(btnPtr, childWidget)
-            applyCSSToWidget(button, properties: """
-                border: none;
-                outline: none;
-                padding: 0;
-                min-height: 0;
-                min-width: 0;
-                """)
+            if environment.buttonStyle != .borderless {
+                applyCSSToWidget(button, properties: """
+                    border: none;
+                    outline: none;
+                    padding: 0;
+                    min-height: 0;
+                    min-width: 0;
+                    """)
+            }
         } else {
             button = gtkButton(titled: label, wraps: wraps)
+        }
+        if environment.buttonStyle == .borderless {
+            gtkMakeBorderless(button)
+            gtkApplyEnabledState(to: button)
         }
 
         // Capture context strongly at render time
@@ -938,7 +948,7 @@ private func gtkInstallToolbar<V: View>(from view: V, on widget: UnsafeMutablePo
     let headerBarOp = OpaquePointer(headerBar)
     gtk_header_bar_set_title_widget(headerBarOp, gtk_label_new(""))
     for item in toolbarItems {
-        let itemWidget = widgetFromOpaque(gtkWithTextOnOneLine { gtkRenderAnyView(item.wrapped) })
+        let itemWidget = widgetFromOpaque(gtkWithTextOnOneLine { gtkWithoutColorAround { gtkRenderAnyView(item.wrapped) } })
         switch item.placement.barEdge {
         case .leading:
             gtk_header_bar_pack_start(headerBarOp, itemWidget)
