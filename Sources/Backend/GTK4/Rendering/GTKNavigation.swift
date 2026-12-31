@@ -181,10 +181,10 @@ class GTKNavigationContext {
         // Install new toolbar items into header bar
         for item in toolbarItems {
             let itemWidget = widgetFromOpaque(gtkWithTextOnOneLine { gtkRenderAnyView(item.wrapped) })
-            switch item.placement {
+            switch item.placement.barEdge {
             case .leading:
                 gtk_header_bar_pack_start(headerBar, itemWidget)
-            case .primaryAction, .trailing:
+            case .trailing:
                 gtk_header_bar_pack_end(headerBar, itemWidget)
             }
             g_object_ref(gpointer(itemWidget))
@@ -286,10 +286,10 @@ class GTKNavigationContext {
 
         // Restore previous entry's toolbar widgets
         for item in previous.toolbarWidgets {
-            switch item.placement {
+            switch item.placement.barEdge {
             case .leading:
                 gtk_header_bar_pack_start(headerBar, item.widget)
-            case .primaryAction, .trailing:
+            case .trailing:
                 gtk_header_bar_pack_end(headerBar, item.widget)
             }
         }
@@ -671,10 +671,10 @@ extension NavigationStack: GTKRendersChildrenUntracked, GTKRenderable {
         if !toolbarHidden {
         for item in toolbarItems {
             let itemWidget = widgetFromOpaque(gtkWithTextOnOneLine { gtkRenderAnyView(item.wrapped) })
-            switch item.placement {
+            switch item.placement.barEdge {
             case .leading:
                 gtk_header_bar_pack_start(headerBarOp, itemWidget)
-            case .primaryAction, .trailing:
+            case .trailing:
                 gtk_header_bar_pack_end(headerBarOp, itemWidget)
             }
             g_object_ref(gpointer(itemWidget))
@@ -941,10 +941,10 @@ private func gtkInstallToolbar<V: View>(from view: V, on widget: UnsafeMutablePo
     gtk_header_bar_set_title_widget(headerBarOp, gtk_label_new(""))
     for item in toolbarItems {
         let itemWidget = widgetFromOpaque(gtkWithTextOnOneLine { gtkRenderAnyView(item.wrapped) })
-        switch item.placement {
+        switch item.placement.barEdge {
         case .leading:
             gtk_header_bar_pack_start(headerBarOp, itemWidget)
-        case .primaryAction, .trailing:
+        case .trailing:
             gtk_header_bar_pack_end(headerBarOp, itemWidget)
         }
     }
