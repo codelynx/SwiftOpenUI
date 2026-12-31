@@ -609,6 +609,7 @@ extension NavigationStack: GTKRendersChildrenUntracked, GTKRenderable {
         // Create stack for content
         let stack = gtk_stack_new()!
         let stackOp = OpaquePointer(stack)
+        gtkFollowShownPage(stack)
         gtk_stack_set_transition_duration(stackOp, 200)
         gtk_widget_set_vexpand(stack, 1)
         gtk_widget_set_hexpand(stack, 1)

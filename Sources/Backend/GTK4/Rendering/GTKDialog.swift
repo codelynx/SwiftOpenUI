@@ -238,20 +238,19 @@ func gtkPresentDialog(
         // Dismissed before this ran, or also presented again since, with a
         // callback of its own.
         guard g_object_get_data(presentation.object, activeKey) != nil, presentation.dialog === dialog else { return }
-        guard let root = gtk_widget_get_root(anchor) else {
-            dialog.dismissed()
-            return
+        let opens = presentation.openWhenShown(from: anchor) { root in
+            let window = dialog.makeWindow(transientFor: root)
+            presentation.setWindow(window, key: windowKey)
+            gtk_window_present(window)
         }
-        let window = dialog.makeWindow(
-            transientFor: UnsafeMutableRawPointer(root).assumingMemoryBound(to: GtkWindow.self))
-        presentation.setWindow(window, key: windowKey)
-        gtk_window_present(window)
+        if !opens { dialog.dismissed() }
     }).toOpaque())
 }
 
 /// Close the dialog presented under `key`. Also one whose window doesn't
 /// exist yet: its idle callback then makes none (#459).
 func gtkDismissDialog(key: String, presentation: GTKPresentationState) {
+    presentation.waiting = nil
     g_object_set_data(presentation.object, key + "-active", nil)
     guard let window = g_object_get_data(presentation.object, key + "-window") else { return }
     g_object_set_data(presentation.object, key + "-window", nil)

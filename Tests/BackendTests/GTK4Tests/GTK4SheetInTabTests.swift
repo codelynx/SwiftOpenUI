@@ -43,7 +43,7 @@ final class GTK4SheetInTabTests: XCTestCase {
         }
     }
 
-    /// Our choice, not measured: `onDismiss` runs, and it opens again.
+    /// `onDismiss` runs, and it opens again with the tab.
     func testLeavingItsTabClosesIt() {
         for place in Place.allCases {
             with(place) { root in
