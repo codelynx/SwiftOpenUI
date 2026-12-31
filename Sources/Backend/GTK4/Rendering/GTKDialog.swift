@@ -111,6 +111,7 @@ final class GTKDialog {
         gtk_box_append(boxPointer(vbox), box)
         buttonBox = box
         gtk_window_set_child(result, vbox)
+        gtkClosePopoversBeforeParent(of: result)
 
         showText()
         makeButtons()

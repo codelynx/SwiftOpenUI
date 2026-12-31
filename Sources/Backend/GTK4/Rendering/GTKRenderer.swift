@@ -2366,6 +2366,7 @@ extension FullScreenCoverView: GTKRendersChildrenUntracked, GTKRenderable {
 
             // Store the window on the anchor for programmatic dismissal
             presentation.setWindow(window, key: "swift-fullscreen-window")
+            gtkClosePopoversBeforeParent(of: windowPointer(window))
 
             // Escape doesn't close a cover, as in SwiftUI; its content can.
             gtkAttachPresentedWindowKeys(to: window, scope: shown.shortcutScope, onEscape: nil)
@@ -3800,6 +3801,7 @@ private func gtkMakeSheetWindow(_ info: SheetInfo, over root: UnsafeMutablePoint
         return
     }
     info.presentation.setWindow(dialogWin, key: "swift-sheet-window")
+    gtkClosePopoversBeforeParent(of: dialogWin)
 
     g_signal_connect_data(
         gpointer(dialog),
