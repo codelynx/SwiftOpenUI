@@ -752,9 +752,12 @@ final class Win32LazyStackState: Win32ViewportObserver {
         if let rowHwnd {
             // What the views above set when they were created reaches a
             // row built later too (#619). Colors are looked up when they
-            // paint; under .disabled, the row is disabled as the rows
-            // built with the stack were.
-            if !isCreating, !context.isEnabled { win32DisableLateRow(rowHwnd) }
+            // paint; under .disabled, every row is disabled here, as the
+            // rows built with the stack were: also one a kept stack builds
+            // again when only a host below the .disabled rebuilds. (Rows
+            // built while .disabled renders are disabled again after it;
+            // that is harmless.)
+            if !context.isEnabled { win32DisableLateRow(rowHwnd) }
             let size = windowSize(of: rowHwnd)
             width = cross(size)
             naturalMain = main(size)

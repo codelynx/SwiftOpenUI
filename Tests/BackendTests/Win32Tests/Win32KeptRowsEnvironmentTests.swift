@@ -192,6 +192,17 @@ final class Win32KeptRowsEnvironmentTests: XCTestCase {
         try check(root, text: redRef, button: [1, 0, 0], shape: [1, 0, 0, 1], "scrolled into view")
     }
 
+    /// The nearest color wins: one on a row's button over the List's, in
+    /// view and in rows built later.
+    func testANestedColor() throws {
+        let root = try show(List {
+            ForEach(0..<100, id: \.self) { i in Button("B\(i)") {}.foregroundColor(.red) }
+        }.foregroundColor(.blue), width: 300, height: 300)
+        XCTAssertEqual(Set(buttons(root).compactMap { win32FlatButtonTitleColor($0)?.0 }), [1], "in view")
+        scrollToBottom(root)
+        XCTAssertEqual(Set(buttons(root).compactMap { win32FlatButtonTitleColor($0)?.0 }), [1], "scrolled into view")
+    }
+
     func testAStyleChange() throws {
         let probe = Probe()
         // A borderless title wraps, and has no one-line title box; a

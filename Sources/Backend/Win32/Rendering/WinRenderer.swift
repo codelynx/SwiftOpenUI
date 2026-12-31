@@ -7857,9 +7857,8 @@ extension DisabledView: WinDescribable {
     }
 }
 
-/// Recursively disable a window and all its children via EnableWindow.
-/// Disable a row a lazy stack builds after `.disabled` disabled the stack
-/// (#619): as the rows built with it.
+/// Disable a row a lazy stack builds under `.disabled` (#619): as the rows
+/// built with it.
 func win32DisableLateRow(_ row: HWND) {
     var inBorderlessLabel = false
     var window = GetParent(row)
@@ -7870,6 +7869,7 @@ func win32DisableLateRow(_ row: HWND) {
     win32DisableTree(row, inBorderlessLabel: inBorderlessLabel)
 }
 
+/// Recursively disable a window and all its children via EnableWindow.
 private func win32DisableTree(_ hwnd: HWND, inBorderlessLabel: Bool = false) {
     // A borderless button's label keeps its own colors, as in SwiftUI: a
     // disabled Static would be drawn gray, so its Statics stay enabled. The
