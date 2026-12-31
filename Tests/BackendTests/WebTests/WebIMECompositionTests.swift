@@ -20,19 +20,19 @@ final class WebIMECompositionTests: XCTestCase {
 
     func testStartHoldsEveryContainingHost() {
         let inner = FakeHost(), outer = FakeHost()
-        let field = WebIMECompositionGuard()
+        let field = WebInteraction()
         field.begin(on: [inner, outer])
-        XCTAssertTrue(field.isComposing)
+        XCTAssertTrue(field.isActive)
         XCTAssertEqual(inner.depth, 1)
         XCTAssertEqual(outer.depth, 1)
     }
 
     func testEndReleasesTheHostsOnce() {
         let inner = FakeHost(), outer = FakeHost()
-        let field = WebIMECompositionGuard()
+        let field = WebInteraction()
         field.begin(on: [inner, outer])
         field.end()
-        XCTAssertFalse(field.isComposing)
+        XCTAssertFalse(field.isActive)
         XCTAssertEqual(inner.depth, 0)
         XCTAssertEqual(outer.depth, 0)
         XCTAssertTrue(field.hosts.isEmpty)
@@ -40,7 +40,7 @@ final class WebIMECompositionTests: XCTestCase {
 
     func testOneEndBalancesRepeatedStarts() {
         let host = FakeHost()
-        let field = WebIMECompositionGuard()
+        let field = WebInteraction()
         field.begin(on: [host])
         field.begin(on: [host])
         field.begin(on: [host])
@@ -52,7 +52,7 @@ final class WebIMECompositionTests: XCTestCase {
     /// compositionend then blur (or blur then compositionend) end once.
     func testRepeatedEndsEndOnce() {
         let host = FakeHost()
-        let field = WebIMECompositionGuard()
+        let field = WebInteraction()
         field.begin(on: [host])
         field.end()
         field.end()
@@ -60,16 +60,16 @@ final class WebIMECompositionTests: XCTestCase {
     }
 
     func testEndWithoutStartDoesNothing() {
-        let field = WebIMECompositionGuard()
+        let field = WebInteraction()
         field.end()
-        XCTAssertFalse(field.isComposing)
+        XCTAssertFalse(field.isActive)
     }
 
     /// A composition ends on the hosts it began on, even if the field has
     /// other hosts by then.
     func testEndUsesTheHostsBegunOn() {
         let first = FakeHost(), second = FakeHost()
-        let field = WebIMECompositionGuard()
+        let field = WebInteraction()
         field.begin(on: [first])
         field.end()
         field.begin(on: [second])
@@ -85,7 +85,7 @@ final class WebIMECompositionTests: XCTestCase {
     func testCompositionNestsWithOtherInteractions() {
         let host = FakeHost()
         host.beginInteractiveUpdate()
-        let field = WebIMECompositionGuard()
+        let field = WebInteraction()
         field.begin(on: [host])
         field.end()
         XCTAssertEqual(host.depth, 1)

@@ -972,7 +972,7 @@ extension TagView: WebRendersChildrenUntracked, WebRenderable {
 
 extension FullScreenCoverView: WebRendersChildrenUntracked, WebRenderable {
     public func webCreateElement() -> JSValue {
-        let child = webRenderView(content)
+        let child = withViewPathComponent(.child(0)) { webRenderView(content) }
         let wrapper = document.createElement("div")
         wrapper.style = .string("display: inline-block;")
         _ = wrapper.appendChild(child)
@@ -991,7 +991,7 @@ extension FullScreenCoverView: WebRendersChildrenUntracked, WebRenderable {
             env.dismiss = DismissAction { binding.wrappedValue = false }
             let prevEnv = getCurrentEnvironment()
             setCurrentEnvironment(env)
-            let coverChild = webRenderView(coverContent)
+            let coverChild = withViewPathComponent(.child(1)) { webRenderView(coverContent) }
             setCurrentEnvironment(prevEnv)
 
             _ = overlay.appendChild(coverChild)
@@ -1218,7 +1218,7 @@ extension ScrollViewReader: WebRendersChildrenUntracked, WebRenderable {
 
 extension PopoverView: WebRendersChildrenUntracked, WebRenderable {
     public func webCreateElement() -> JSValue {
-        let child = webRenderView(content)
+        let child = withViewPathComponent(.child(0)) { webRenderView(content) }
         let wrapper = document.createElement("div")
         wrapper.style = .string("display: inline-block; position: relative;")
         _ = wrapper.appendChild(child)
@@ -1238,7 +1238,7 @@ extension PopoverView: WebRendersChildrenUntracked, WebRenderable {
             env.dismiss = DismissAction { binding.wrappedValue = false }
             let prevEnv = getCurrentEnvironment()
             setCurrentEnvironment(env)
-            let popChild = webRenderView(popoverContent)
+            let popChild = withViewPathComponent(.child(1)) { webRenderView(popoverContent) }
             setCurrentEnvironment(prevEnv)
 
             _ = overlay.appendChild(popChild)
@@ -1420,16 +1420,24 @@ extension ContextMenuView: WebRendersChildrenUntracked, WebRenderable {
 
 // MARK: - onChange Web extension
 
+/// Fire an `.onChange` in the host being built. Outside a pass (content an
+/// event handler builds) nothing is compared: no rebuild builds it again.
+private func webFireOnChange<V, Value: Equatable>(_ type: V.Type, _ value: Value,
+                                                  _ action: (Value, Value) -> Void) {
+    guard let lifecycle = WebViewHost.currentBuilding?.lifecycle else { return }
+    webTrackOwnReads { lifecycle.fireOnChange(type, value, action) }
+}
+
 extension OnChangeView: WebRendersChildrenUntracked, WebRenderable {
     public func webCreateElement() -> JSValue {
-        webTrackOwnReads { onChangeCheckAndFire(value: value, action: action) }
+        webFireOnChange(Self.self, value) { _, new in action(new) }
         return webRenderView(content)
     }
 }
 
 extension OnChangeTwoArgView: WebRendersChildrenUntracked, WebRenderable {
     public func webCreateElement() -> JSValue {
-        webTrackOwnReads { onChangeCheckAndFireTwoArg(value: value, action: action) }
+        webFireOnChange(Self.self, value, action)
         return webRenderView(content)
     }
 }
@@ -3234,15 +3242,16 @@ extension Slider: WebRenderable, WebDescribable {
         webMarkHostedNodeKind(input, kind: .slider)
         webSetFlexAxes(input, webSliderFlexAxes)
 
-        // Interactive deferral: suppress host rebuilds during pointer drag
-        let host = WebViewHost.currentRebuilding
+        // Interactive deferral: during a pointer drag, no host around the
+        // slider rebuilds, as any of them would replace it.
+        let drag = WebInteraction()
         let downHandler = webMakeClosure { _ in
-            host?.beginInteractiveUpdate()
+            drag.begin(on: webContainingViewHosts(of: input))
             // Add document-level pointerup/pointercancel to catch release anywhere
             let doc = JSObject.global.document
             var upHandler: JSClosure!
             upHandler = webMakeClosure { _ in
-                host?.endInteractiveUpdate()
+                drag.end()
                 _ = doc.removeEventListener("pointerup", upHandler)
                 _ = doc.removeEventListener("pointercancel", upHandler)
                 return .undefined
@@ -3990,12 +3999,12 @@ extension OverlayView: WebRendersChildrenUntracked, WebRenderable {
         let wrapper = document.createElement("div")
         wrapper.style = "position: relative; display: inline-block;"
 
-        let base = webRenderView(content)
+        let base = withViewPathComponent(.child(0)) { webRenderView(content) }
         _ = wrapper.appendChild(base)
         // The overlay takes its content's size, so it expands with it.
         webAdoptFlexRoot(wrapper, child: base)
 
-        let overlayEl = webRenderView(overlay)
+        let overlayEl = withViewPathComponent(.child(1)) { webRenderView(overlay) }
         let css: String
         switch alignment {
         case .topLeading:    css = "position: absolute; top: 0; left: 0;"
@@ -4043,8 +4052,8 @@ extension SafeAreaInsetView: WebRendersChildrenUntracked, WebRenderable, WebDesc
         let container = document.createElement("div")
         container.style = .string(webSafeAreaContainerStyle(edge: edge, spacing: spacing))
 
-        let contentElement = webRenderView(content)
-        let insetElement = webRenderView(inset)
+        let contentElement = withViewPathComponent(.child(0)) { webRenderView(content) }
+        let insetElement = withViewPathComponent(.child(1)) { webRenderView(inset) }
         let contentWrapper = webSafeAreaWrappedContent(contentElement, edge: edge, spacing: spacing)
         let insetWrapper = webSafeAreaWrappedInset(insetElement, edge: edge, alignment: alignment, spacing: spacing)
 
@@ -4912,14 +4921,14 @@ extension Menu: WebRendersChildrenUntracked, WebRenderable {
         // View-shaped trigger: render the `label` view into the button.
         let btn = document.createElement("button")
         btn.style = "padding: 6px 12px; cursor: pointer; font-size: 14px;"
-        _ = btn.appendChild(webRenderView(label))
+        _ = btn.appendChild(withViewPathComponent(.child(0)) { webRenderView(label) })
 
         let dropdown = document.createElement("div")
         dropdown.style = "display: none; position: absolute; top: 100%; left: 0; min-width: 160px; background: #2a2a2a; border: 1px solid #444; border-radius: 4px; z-index: 9999; padding: 4px 0;"
 
         // View-shaped items: the `content` views (Buttons) render natively
         // with their own onclick actions.
-        _ = dropdown.appendChild(webRenderView(content))
+        _ = dropdown.appendChild(withViewPathComponent(.child(1)) { webRenderView(content) })
 
         let toggleHandler = webMakeClosure { _ in
             let current = dropdown.style.object?.display.string ?? "none"
@@ -5008,7 +5017,7 @@ extension NavigationSplitView: WebRendersChildrenUntracked, WebRenderable {
             sidebarEl.style = .string("width: \(Int(ideal))px; min-width: \(Int(minW))px; max-width: \(Int(maxW))px; border-right: 1px solid #444; overflow: auto;")
         }
 
-        let sidebarContent = webRenderView(sidebar)
+        let sidebarContent = withViewPathComponent(.child(0)) { webRenderView(sidebar) }
         _ = sidebarEl.appendChild(sidebarContent)
         _ = container.appendChild(sidebarEl)
 
@@ -5016,7 +5025,7 @@ extension NavigationSplitView: WebRendersChildrenUntracked, WebRenderable {
         if hasContentColumn {
             let contentEl = document.createElement("div")
             contentEl.style = "width: 250px; min-width: 200px; border-right: 1px solid #444; overflow: auto;"
-            let contentRendered = webRenderView(content)
+            let contentRendered = withViewPathComponent(.child(1)) { webRenderView(content) }
             _ = contentEl.appendChild(contentRendered)
             _ = container.appendChild(contentEl)
         }
@@ -5024,7 +5033,7 @@ extension NavigationSplitView: WebRendersChildrenUntracked, WebRenderable {
         // Detail
         let detailEl = document.createElement("div")
         detailEl.style = .string(webSplitDetailCSS)
-        let detailContent = webRenderView(detail)
+        let detailContent = withViewPathComponent(.child(2)) { webRenderView(detail) }
         _ = webAdoptFlexChild(detailContent, mainAxis: .vertical)
         _ = detailEl.appendChild(detailContent)
         _ = container.appendChild(detailEl)
@@ -5066,7 +5075,7 @@ private func webFindDismissalConfigAny(_ view: any View) -> DismissalConfirmatio
 
 extension SheetModifierView: WebRendersChildrenUntracked, WebRenderable {
     public func webCreateElement() -> JSValue {
-        let child = webRenderView(content)
+        let child = withViewPathComponent(.child(0)) { webRenderView(content) }
         let host = WebViewHost.currentRebuilding
         let sheetKey = host?.sheetKey(for: Self.self)
 
@@ -5093,7 +5102,7 @@ extension SheetModifierView: WebRendersChildrenUntracked, WebRenderable {
                 // Set intercepted sheet dismiss so confirmation buttons can close the sheet
                 let previousInterceptedDismiss = _webInterceptedSheetDismiss
                 _webInterceptedSheetDismiss = { presentedBinding.wrappedValue = false }
-                sheetEl = webRenderView(sheetContent)
+                sheetEl = withViewPathComponent(.child(1)) { webRenderView(sheetContent) }
                 _webInterceptedSheetDismiss = previousInterceptedDismiss
                 setCurrentEnvironment(previousEnv)
             } else {
@@ -5101,7 +5110,7 @@ extension SheetModifierView: WebRendersChildrenUntracked, WebRenderable {
                 var env = previousEnv
                 env.dismiss = DismissAction { presentedBinding.wrappedValue = false }
                 setCurrentEnvironment(env)
-                sheetEl = webRenderView(sheetContent)
+                sheetEl = withViewPathComponent(.child(1)) { webRenderView(sheetContent) }
                 setCurrentEnvironment(previousEnv)
             }
 
@@ -5124,7 +5133,7 @@ extension SheetModifierView: WebRendersChildrenUntracked, WebRenderable {
 
 extension ItemSheetModifierView: WebRendersChildrenUntracked, WebRenderable {
     public func webCreateElement() -> JSValue {
-        let child = webRenderView(content)
+        let child = withViewPathComponent(.child(0)) { webRenderView(content) }
         let host = WebViewHost.currentRebuilding
         let sheetKey = host?.sheetKey(for: Self.self)
 
@@ -5151,7 +5160,7 @@ extension ItemSheetModifierView: WebRendersChildrenUntracked, WebRenderable {
                 // Set intercepted sheet dismiss so confirmation buttons can close the sheet
                 let previousInterceptedDismiss = _webInterceptedSheetDismiss
                 _webInterceptedSheetDismiss = { itemBinding.wrappedValue = nil }
-                sheetEl = webRenderView(sheetContentView)
+                sheetEl = withViewPathComponent(.child(1)) { webRenderView(sheetContentView) }
                 _webInterceptedSheetDismiss = previousInterceptedDismiss
                 setCurrentEnvironment(previousEnv)
             } else {
@@ -5159,7 +5168,7 @@ extension ItemSheetModifierView: WebRendersChildrenUntracked, WebRenderable {
                 var env = previousEnv
                 env.dismiss = DismissAction { itemBinding.wrappedValue = nil }
                 setCurrentEnvironment(env)
-                sheetEl = webRenderView(sheetContentView)
+                sheetEl = withViewPathComponent(.child(1)) { webRenderView(sheetContentView) }
                 setCurrentEnvironment(previousEnv)
             }
 
@@ -5232,7 +5241,7 @@ private func webApplyToolbarConfig(_ ctx: WebNavigationContext) {
 
 extension ToolbarView: WebRendersChildrenUntracked, WebRenderable {
     public func webCreateElement() -> JSValue {
-        let child = webRenderView(content)
+        let child = withViewPathComponent(.child(0)) { webRenderView(content) }
 
         // Inject toolbar items into the current NavigationStack header.
         // Use the merged config from core (covers both modifier orders).
@@ -5243,8 +5252,8 @@ extension ToolbarView: WebRendersChildrenUntracked, WebRenderable {
             // Filter out removed placements from the merged config
             let config = toolbarConfiguration
             let removedSet = Set(config.removedPlacements)
-            for item in toolbarItems where !removedSet.contains(item.placement) {
-                let rendered = webRenderAnyView(item.wrapped)
+            for (index, item) in toolbarItems.enumerated() where !removedSet.contains(item.placement) {
+                let rendered = withViewPathComponent(.child(index + 1)) { webRenderAnyView(item.wrapped) }
                 _ = ctx.toolbarArea.appendChild(rendered)
             }
 
@@ -5583,9 +5592,9 @@ extension GeometryReader: WebRendersChildrenUntracked, WebRenderable {
 
         let observerCallback = webMakeClosure { [weak host] entries in
             guard let host, !host.isReleased, let size = webObservedContentSize(entries),
-                  size.width != host.lifecycle.geometrySize.width
-                    || size.height != host.lifecycle.geometrySize.height else { return .undefined }
-            host.lifecycle.geometrySize = GeometrySize(width: size.width, height: size.height)
+                  size.width != host.lifecycle.geometrySize?.width
+                    || size.height != host.lifecycle.geometrySize?.height else { return .undefined }
+            host.lifecycle.measured(GeometrySize(width: size.width, height: size.height))
             host.rebuildNow()
             return .undefined
         }

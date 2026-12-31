@@ -18,8 +18,12 @@ final class WebLifecycle {
     let childState = ChildStateSlot()
     /// The size a GeometryReader's content was last built for. A parent's
     /// rebuild starts from it, so content shown only above some size keeps
-    /// its identity and state.
-    var geometrySize = GeometrySize(width: 0, height: 0)
+    /// its identity and state. Nil until it's first measured.
+    private(set) var geometrySize: GeometrySize?
+    /// The sheets and covers presenting in the last build, by key, with
+    /// their onDismiss. Kept here so a dismissal is seen when the parent's
+    /// rebuild that closed the sheet also replaced this host.
+    var presentedSheets: [AnyHashable: (() -> Void)?] = [:]
     /// Lifecycles of the stateful children rendered in this host's passes.
     var children: [ViewIdentity: WebLifecycle] = [:]
 
@@ -39,8 +43,41 @@ final class WebLifecycle {
         let child = lifecycle(for: identity)
         if recorder.timesRecorded(identity) == 1 {
             child.childState.adopt(view)
+        } else {
+            child.forgetLastBuild()
         }
         return child
+    }
+
+    /// A GeometryReader's content is about to be built for `size`. The build
+    /// before the first size, at zero, isn't one to compare with: an
+    /// `.onChange` of the size mustn't fire for it.
+    func measured(_ size: GeometrySize) {
+        if geometrySize == nil { forgetLastBuild() }
+        geometrySize = size
+    }
+
+    /// Compare with and restore nothing from the last build: it wasn't
+    /// measured yet, or two views share this lifecycle and what it kept may
+    /// be the other one's.
+    private func forgetLastBuild() {
+        restorable.removeAll()
+        presentedSheets = [:]
+        for child in children.values { child.forgetLastBuild() }
+    }
+
+    /// Run `action` with the old value if the `.onChange` view of type `V` at
+    /// the current path had another value in this host's last build (#476).
+    /// Kept by identity, so other hosts' rebuilds and views coming or going
+    /// don't mix values up.
+    func fireOnChange<V, Value: Equatable>(_ type: V.Type, _ value: Value,
+                                           _ action: (Value, Value) -> Void) {
+        guard let identity = recorder.record(type) else { return }
+        // Two views claiming one identity can't be told apart: compare neither.
+        let previous = recorder.timesRecorded(identity) == 1
+            ? restorable.value(WebOnChangePrevious<Value>.self, for: identity) : nil
+        restorable.set(WebOnChangePrevious(value: value), for: identity)
+        if let previous, previous.value != value { action(previous.value, value) }
     }
 
     /// Finish a pass: this host's actions, plus every view of a stateful
@@ -51,6 +88,7 @@ final class WebLifecycle {
         // Two children claimed one identity: neither restores next time.
         for identity in result.collisions {
             children[identity]?.childState.reset()
+            children[identity]?.forgetLastBuild()
         }
         for identity in result.disappeared {
             if let gone = children.removeValue(forKey: identity) {
@@ -71,6 +109,10 @@ final class WebLifecycle {
         return actions
     }
 }
+
+/// The value an `.onChange` view had in the last build. Boxed, so a missing
+/// one isn't taken for a nil value.
+private struct WebOnChangePrevious<Value> { let value: Value }
 
 /// Lifecycle actions waiting for the next frame, oldest pass first.
 private var _webQueuedAppearance: [ViewAppearanceActions] = []
@@ -143,11 +185,13 @@ public class WebViewHost: AnyViewHost, DependencyTrackingHost {
     /// Per-host slot table — isolates slot ownership so rebuilding
     /// one host does not invalidate slots for unrelated hosts.
     let slotTable = WebSlotTable()
-    /// Per-host dismiss tracking for sheets and full-screen covers: each one
+    /// Dismiss tracking for sheets and full-screen covers: each one
     /// presenting registers its onDismiss under its key; one that presented
     /// in the last build and doesn't now is dismissed (`webDismissedSheets`).
-    var previousSheetState: [AnyHashable: (() -> Void)?] = [:]
-    var currentSheetState: [AnyHashable: (() -> Void)?] = [:]
+    var currentSheetState: [AnyHashable: (() -> Void)?] {
+        get { lifecycle.presentedSheets }
+        set { lifecycle.presentedSheets = newValue }
+    }
     var sheetCounter: Int = 0
 
     func nextSheetKey() -> Int {
@@ -314,7 +358,7 @@ public class WebViewHost: AnyViewHost, DependencyTrackingHost {
     private func addReads(_ readSet: Set<ObjectIdentifier>, _ snapshots: [StorageSnapshot]) {
         lastReadSet?.formUnion(readSet)
         if let snapshot = lastInputSnapshot, !snapshot.isEmpty {
-            lastInputSnapshot = snapshot + snapshots
+            lastInputSnapshot = webMergedSnapshots(snapshot, adding: snapshots)
         }
         readsOwner?.addReads(readSet, snapshots)
     }
@@ -480,7 +524,7 @@ public class WebViewHost: AnyViewHost, DependencyTrackingHost {
         releaseOwnedChildren()
 
         // Prepare sheet transition tracking for this render pass
-        previousSheetState = currentSheetState
+        let previousSheetState = currentSheetState
         currentSheetState = [:]
         sheetCounter = 0
 
@@ -497,7 +541,6 @@ public class WebViewHost: AnyViewHost, DependencyTrackingHost {
         WebViewHost.withHost(self) {
             let previousEnv = getCurrentEnvironment()
             setCurrentEnvironment(capturedEnvironment)
-            resetOnChangeTracking()
             // ID registry not cleared — global, overwrite + liveness handles stale entries
             beginDependencyTracking()
             beginPass()
@@ -634,6 +677,17 @@ public class WebViewHost: AnyViewHost, DependencyTrackingHost {
         hostStack.append(host)
         defer { hostStack.removeLast() }
         return body()
+    }
+}
+
+/// `snapshots` with those of `added` for storages it doesn't have. For one it
+/// has, the older entry stays: it's what the host last built with.
+func webMergedSnapshots(_ snapshots: [StorageSnapshot],
+                        adding added: [StorageSnapshot]) -> [StorageSnapshot] {
+    let known = Set(snapshots.compactMap { $0.storage.map(ObjectIdentifier.init) })
+    return snapshots + added.filter { snapshot in
+        guard let storage = snapshot.storage else { return false }
+        return !known.contains(ObjectIdentifier(storage))
     }
 }
 
@@ -1034,7 +1088,9 @@ func webMakeGeometryHost<V: View>(
     webInstallMutationHooks()
     let parent = WebViewHost.currentBuilding
     let lifecycle = parent?.lifecycle.adoptChild(view) ?? WebLifecycle()
-    let host = WebViewHost(buildBody: { content(lifecycle.geometrySize) }, lifecycle: lifecycle)
+    let host = WebViewHost(buildBody: {
+        content(lifecycle.geometrySize ?? GeometrySize(width: 0, height: 0))
+    }, lifecycle: lifecycle)
     host.readsOwner = parent
     _ = webBuildHost(host, parent: parent)
     return host
@@ -1060,7 +1116,9 @@ private func webBuildHost(_ host: WebViewHost, parent: WebViewHost?) -> JSValue 
     return WebViewHost.withHost(host) {
         let previousEnv = getCurrentEnvironment()
         host.capturedEnvironment = previousEnv
-        resetOnChangeTracking()
+        // A host this one replaces may have had sheets open.
+        let previousSheets = host.currentSheetState
+        host.currentSheetState = [:]
         // ID registry not cleared — global, overwrite + liveness handles stale entries
         beginDependencyTracking()
         host.beginPass()
@@ -1078,6 +1136,10 @@ private func webBuildHost(_ host: WebViewHost, parent: WebViewHost?) -> JSValue 
         _ = host.container.appendChild(element)
         webAdoptFlexRoot(host.container, child: element)
         host.endPass()
+        // On the next frame: the parent is still building.
+        var dismissals = ViewAppearanceActions()
+        dismissals.disappear = webDismissedSheets(previous: previousSheets, current: host.currentSheetState)
+        webRunAppearanceActionsNextFrame(dismissals)
 
         // Capture initial descriptor state for narrow mutation path
         /* Temporarily disabled to isolate OOM
