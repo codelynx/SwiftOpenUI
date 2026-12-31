@@ -237,16 +237,27 @@ extension SwiftOpenUI.Button: AndroidRenderable {
         // We need the id now, so read it from the current path stack
         let nodeId = androidCurrentNodeId()
         androidButtonActions[nodeId] = androidBindingRenderEnvironment(action)
-        // Render label to get text content
-        let labelNode = androidRenderView(label)
-        if labelNode.type == "text", let text = labelNode.props["content"] {
-            node.props["label"] = text
-        } else {
-            // Complex label — nest it
-            node.children = [labelNode]
-        }
+        androidSetLabel(label, of: node)
         return node
     }
+}
+
+/// A button's or link's label: plain text as the `label` prop, any other
+/// view as the only child, which Compose measures. Swift's estimate of a
+/// stack is for texts in the body font, and too narrow for some.
+private func androidSetLabel<V: View>(_ label: V, of node: RenderNode) {
+    let labelNode = androidRenderView(label)
+    if labelNode.type == "text", let text = labelNode.props["content"] {
+        node.props["label"] = text
+    } else {
+        androidRemoveLayout(labelNode)
+        node.children = [labelNode]
+    }
+}
+
+private func androidRemoveLayout(_ node: RenderNode) {
+    node.layout = nil
+    node.children.forEach(androidRemoveLayout)
 }
 
 extension SwiftOpenUI.TextField: AndroidRenderable {
@@ -823,12 +834,13 @@ extension NavigationStack: AndroidRenderable {
         }
 
         let node = RenderNode(type: "navigationStack")
-        node.props["title"] = (content as? NavigationTitled)?.navigationTitle ?? "Home"
 
         // Every page renders, in order, though only the last one shows: a
         // page has the destinations of the links on it, and a covered page
         // keeps its state.
-        node.children = [withViewPathComponent(.child(0)) { androidRenderView(content) }]
+        let root = withViewPathComponent(.child(0)) { androidRenderView(content) }
+        node.children = [root]
+        node.props["title"] = root.props["navigationTitle"] ?? "Home"
         for (index, value) in (context.path?.wrappedValue.elements ?? []).enumerated() {
             guard let page = withViewPathComponent(.child(index + 1), {
                 withViewPathComponent(.element(value)) { context.render(value) }
@@ -852,14 +864,7 @@ extension NavigationLink: AndroidRenderable {
     public func androidCreateNode() -> RenderNode {
         let node = RenderNode(type: "navigationLink")
         node.props["title"] = title
-        let labelNode = androidRenderView(labelView)
-        if !label.isEmpty {
-            node.props["label"] = label
-        } else if labelNode.type == "text", let text = labelNode.props["content"] {
-            node.props["label"] = text
-        } else {
-            node.children = [labelNode]
-        }
+        androidSetLabel(labelView, of: node)
 
         guard let context = _androidNavContext else { return node }
         let value: AnyHashable

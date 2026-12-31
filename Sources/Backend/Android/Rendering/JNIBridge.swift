@@ -464,18 +464,18 @@ private struct AndroidNavigationDemo: View {
                 }
             }
             .padding()
-            .navigationTitle("Home")
-        }
-        .navigationDestination(for: String.self) { value in
-            VStack(spacing: 8) {
-                Text("Detail: \(value)").font(.title)
-                Text("Pushed via NavigationPath")
-                Text("Path depth: \(path.count)")
-                Button("Push 'Sub-page'") { path.append("Sub-\(value)") }
-                Button("Pop") { path.removeLast() }
-                Button("Pop to Root") { path.removeLast(path.count) }
+            .navigationDestination(for: String.self) { value in
+                VStack(spacing: 8) {
+                    Text("Detail: \(value)").font(.title)
+                    Text("Pushed via NavigationPath")
+                    Text("Path depth: \(path.count)")
+                    Button("Push 'Sub-page'") { path.append("Sub-\(value)") }
+                    Button("Pop") { path.removeLast() }
+                    Button("Pop to Root") { path.removeLast(path.count) }
+                }
+                .padding()
             }
-            .padding()
+            .navigationTitle("Home")
         }
     }
 }

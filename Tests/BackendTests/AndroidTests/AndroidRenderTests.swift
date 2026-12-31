@@ -709,6 +709,20 @@ final class AndroidRenderTests: XCTestCase {
         androidCurrentHost = nil
     }
 
+    /// Compose measures a custom label: no sizes from Swift anywhere in it.
+    func testACustomLabelHasNoSwiftLayout() {
+        func layouts(_ node: RenderNode) -> Int { (node.layout == nil ? 0 : 1) + node.children.map(layouts).reduce(0, +) }
+        let stack = VStack { Text("up"); HStack { Text("a"); Text("b") } }
+        XCTAssertGreaterThan(layouts(androidRenderView(stack)), 0)
+        let button = androidRenderView(Button {} label: { stack })
+        let link = androidRenderView(NavigationLink(title: "T") { Text("page") } label: { stack })
+        for node in [button, link] {
+            XCTAssertNil(node.props["label"])
+            XCTAssertEqual(node.children.map(\.type), ["vstack"])
+            XCTAssertEqual(layouts(node), 0)
+        }
+    }
+
     func testNavigationLinkWithCustomLabelRendersNestedLabelNode() {
         let node = androidRenderView(
             NavigationLink(title: "Detail") {

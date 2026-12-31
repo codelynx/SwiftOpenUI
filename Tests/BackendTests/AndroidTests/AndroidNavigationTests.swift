@@ -128,6 +128,15 @@ final class AndroidNavigationTests: XCTestCase {
         XCTAssertNil(stack.props["showBack"])
     }
 
+    /// The root's title, with a destination before or after it.
+    func testTheRootsTitle() {
+        let root = Text("root")
+        show(NavigationStack { root.navigationTitle("A").navigationDestination(for: Int.self) { Text("\($0)") } })
+        XCTAssertEqual(stack.props["title"], "A")
+        show(NavigationStack { root.navigationDestination(for: Int.self) { Text("\($0)") }.navigationTitle("B") })
+        XCTAssertEqual(stack.props["title"], "B")
+    }
+
     func testTheAppsPathFollows() {
         show(WithPath())
         tap("closure")
