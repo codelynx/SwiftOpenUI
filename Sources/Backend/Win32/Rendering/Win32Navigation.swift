@@ -792,6 +792,9 @@ extension NavigationLink: WinRendersChildrenUntracked, WinRenderable {
 
         let destTitle = self.title
         let hInst = context.hInstance
+        // Drawn in its button style, as a Button is (#616); a string title
+        // also wraps in a List row.
+        let style = getCurrentEnvironment().buttonStyle
 
         if let value = pushValue {
             // Value-based NavigationLink — push the value, as GTK, a path
@@ -803,9 +806,10 @@ extension NavigationLink: WinRendersChildrenUntracked, WinRenderable {
                 navCtx?.pushValue(value)
             }
             if label.isEmpty {
-                return createCustomLabelButton(label: labelView, action: action, context: context)
+                return createCustomLabelButton(label: labelView, action: action, style: style, context: context)
             }
-            return createNativeButton(title: label, action: action, context: context)
+            return createNativeButton(title: label, action: action, style: style, wrapsInListRow: true,
+                                      context: context)
         }
 
         // Destination-based NavigationLink. Remembered by the stack, so a
@@ -820,9 +824,10 @@ extension NavigationLink: WinRendersChildrenUntracked, WinRenderable {
             })
         }
         if label.isEmpty {
-            return createCustomLabelButton(label: labelView, action: action, context: context)
+            return createCustomLabelButton(label: labelView, action: action, style: style, context: context)
         }
-        return createNativeButton(title: label, action: action, context: context)
+        return createNativeButton(title: label, action: action, style: style, wrapsInListRow: true,
+                                      context: context)
     }
 }
 

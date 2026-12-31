@@ -1311,6 +1311,19 @@ private func win32TakeListStackMarker() -> Bool {
     return win32ListStackPending
 }
 
+/// Whether `hwnd` is in a row of a List: below a List's lazy stack. What a
+/// row opens isn't: a pushed page goes to its NavigationStack, a sheet or a
+/// window is a window of its own. A lifted layer counts where its
+/// placeholder is.
+func win32IsInListRow(_ hwnd: HWND) -> Bool {
+    var window = win32LiftedLayer(lifted: hwnd)?.placeholder ?? GetParent(hwnd)
+    while let w = window {
+        if let stack = winLazyStackState(of: w), stack.isListStack { return true }
+        window = win32LiftedLayer(lifted: w)?.placeholder ?? GetParent(w)
+    }
+    return false
+}
+
 // MARK: - Parking across a host's full rebuild (#287 phase 3b)
 
 /// Stacks set aside by a host's full rebuild, by their rows: the render
