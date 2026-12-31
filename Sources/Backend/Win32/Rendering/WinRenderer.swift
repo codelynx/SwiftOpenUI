@@ -7429,7 +7429,9 @@ extension ToolbarConfigurationView: WinRenderable {
 
 extension ToolbarView: WinRenderable {
     public func winCreateWidget(in context: RenderContext) -> HWND? {
-        guard let hwnd = winRenderView(content, in: context) else { return nil }
+        // The content and each item at paths of their own (#478): views of
+        // one type in them keep their own state.
+        guard let hwnd = withViewPathComponent(.child(0), { winRenderView(content, in: context) }) else { return nil }
 
         // Prefer the merged configuration carried by ToolbarView itself.
         // Fall back to legacy wrapper discovery so older nested shapes still work.
@@ -7449,9 +7451,11 @@ extension ToolbarView: WinRenderable {
 
         // Filter out removed placements
         let removedPlacements = config?.removedPlacements ?? []
-        let filteredItems = removedPlacements.isEmpty
-            ? toolbarItems
-            : toolbarItems.filter { !removedPlacements.contains($0.placement) }
+        // Each with its index among all the items, which gives its path: one
+        // removed doesn't move the others.
+        let filteredItems = toolbarItems.enumerated()
+            .filter { !removedPlacements.contains($0.element.placement) }
+            .map { (index: $0.offset, item: $0.element) }
 
         // Extract toolbar items and render them into the navigation header.
         // If we're inside a NavigationStack, add buttons to the header bar.
@@ -7466,7 +7470,8 @@ extension ToolbarView: WinRenderable {
         return hwnd
     }
 
-    private func renderToolbarWithContent(hwnd: HWND, items: [AnyToolbarItem], context: RenderContext) -> HWND? {
+    private func renderToolbarWithContent(hwnd: HWND, items: [(index: Int, item: AnyToolbarItem)],
+                                          context: RenderContext) -> HWND? {
         guard !items.isEmpty else { return hwnd }
         registerStackClassIfNeeded(hInstance: context.hInstance)
 
@@ -7485,8 +7490,10 @@ extension ToolbarView: WinRenderable {
         let barH = px(28, for: context.parent)
         let itemGap = px(4, for: context.parent)
 
-        for item in items {
-            guard let itemHwnd = winRenderAnyView(item.wrapped, in: toolbarContext) else { continue }
+        for (index, item) in items {
+            guard let itemHwnd = withViewPathComponent(.child(1 + index), {
+                winRenderAnyView(item.wrapped, in: toolbarContext)
+            }) else { continue }
             var r = RECT()
             GetWindowRect(itemHwnd, &r)
             let w = r.right - r.left
@@ -7519,7 +7526,8 @@ extension ToolbarView: WinRenderable {
         return container
     }
 
-    private func renderToolbarItems(_ items: [AnyToolbarItem], into navCtx: Win32NavigationContext, context: RenderContext) {
+    private func renderToolbarItems(_ items: [(index: Int, item: AnyToolbarItem)], into navCtx: Win32NavigationContext,
+                                    context: RenderContext) {
         clearToolbarItems(from: navCtx.headerContainer)
         let headerContext = RenderContext(parent: navCtx.headerContainer, hInstance: context.hInstance)
         // Header geometry in points (the header itself is DPI-scaled): items
@@ -7529,8 +7537,10 @@ extension ToolbarView: WinRenderable {
         var leadingX = px(68, for: header)
         var trailingItems: [(hwnd: HWND, width: Int32)] = []
 
-        for item in items {
-            guard let itemHwnd = winRenderAnyView(item.wrapped, in: headerContext) else { continue }
+        for (index, item) in items {
+            guard let itemHwnd = withViewPathComponent(.child(1 + index), {
+                winRenderAnyView(item.wrapped, in: headerContext)
+            }) else { continue }
             SetPropW(itemHwnd, toolbarItemPropName, HANDLE(bitPattern: 1))
             var r = RECT()
             GetWindowRect(itemHwnd, &r)
