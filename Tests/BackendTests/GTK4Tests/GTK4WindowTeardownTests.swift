@@ -25,6 +25,7 @@ final class GTK4WindowTeardownTests: XCTestCase {
     func testPopoverInAPopover() throws { try check(.nestedPopover) }
     func testMenu() throws { try check(.menu) }
     func testPicker() throws { try check(.picker) }
+    func testContextMenu() throws { try check(.contextMenu) }
 
     /// `opened` in the window, a sheet, a sheet in a sheet and a cover, when
     /// the window goes, and when a rebuild takes the presenting view away.
@@ -42,7 +43,7 @@ final class GTK4WindowTeardownTests: XCTestCase {
                 let last = try XCTUnwrap(windows().last, name, line: line)
                 XCTAssertEqual(windows().count, place.sheets.count + 1, name, line: line)
                 try open(opened, in: last)
-                let popovers = all("GtkPopover", in: last).filter { gtk_widget_get_mapped($0) != 0 }
+                let popovers = all(opened == .contextMenu ? "GtkPopoverMenu" : "GtkPopover", in: last).filter { gtk_widget_get_mapped($0) != 0 }
                 XCTAssertEqual(popovers.count, opened == .nestedPopover ? 2 : 1, "\(name): not open", line: line)
                 XCTAssertEqual(log, [], name, line: line)
 
@@ -87,6 +88,7 @@ final class GTK4WindowTeardownTests: XCTestCase {
         case .popover, .blockedPopover, .nestedPopover: opened.flags.forEach(set)
         case .menu:
             gtk_menu_button_popup(OpaquePointer(try XCTUnwrap(all("GtkMenuButton", in: window).first)))
+        case .contextMenu: gtk_swift_popover_popup(try XCTUnwrap(all("GtkPopoverMenu", in: window).first))
         case .picker:
             let button = try XCTUnwrap(all("GtkDropDown", in: window).first.flatMap { all("GtkToggleButton", in: $0).first })
             gtk_toggle_button_set_active(UnsafeMutableRawPointer(button).assumingMemoryBound(to: GtkToggleButton.self), 1)
@@ -137,12 +139,12 @@ private func keep(_ name: String, _ binding: Binding<Bool>) {
 }
 
 private enum Opened {
-    case popover, blockedPopover, nestedPopover, menu, picker
+    case popover, blockedPopover, nestedPopover, menu, picker, contextMenu
     var flags: [String] {
         switch self {
         case .popover, .blockedPopover: ["popover"]
         case .nestedPopover: ["popover", "inner popover"]
-        case .menu, .picker: []
+        case .menu, .picker, .contextMenu: []
         }
     }
 }
@@ -211,6 +213,7 @@ private struct Content: View {
             case .popover: anchor.popover(isPresented: $isOpen) { Text("popover") }
             case .blockedPopover: anchor.popover(isPresented: $isOpen) { Text("popover").interactiveDismissDisabled() }
             case .nestedPopover: anchor.popover(isPresented: $isOpen) { InnerPopover() }
+            case .contextMenu: anchor.contextMenu { MenuItem("item") {} }
             case .menu: Menu("menu") { Button("item") {} }
             case .picker: Picker("picker", selection: $choice) { Text("one").tag(0); Text("two").tag(1) }
             }

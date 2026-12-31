@@ -608,7 +608,8 @@ private final class GTKAfterPaint {
 
     private func finish(fromTimeout: Bool) {
         guard let me = keepAlive else { return }
-        g_signal_handler_disconnect(clock, handler)
+        // A window that closed took its clock's handlers with it.
+        if g_signal_handler_is_connected(clock, handler) != 0 { g_signal_handler_disconnect(clock, handler) }
         // A timeout source that ran is removed by returning G_SOURCE_REMOVE.
         if !fromTimeout { g_source_remove(timeoutSource) }
         work()

@@ -2864,7 +2864,7 @@ extension ContextMenuView: GTKRendersChildrenUntracked, GTKRenderable, GTKDescri
 
         // Create popover menu from the model
         let popover = gtk_swift_popover_menu_new_from_model(menuModel)!
-        gtk_widget_set_parent(popover, widget)
+        gtkAttachPopover(popover, to: widget)
 
         // Attach action group to the content widget so menu items can resolve actions
         gtk_swift_widget_insert_action_group(widget, "menu", gpointer(actionGroup))
