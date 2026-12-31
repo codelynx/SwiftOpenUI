@@ -112,6 +112,7 @@ func win32HeightForWidth(_ hwnd: HWND, _ width: Int32, natural: Win32NaturalPair
         let n = host.childNaturalSize.map { (width: $0.width, height: $0.height) } ?? natural
         return win32HeightForWidth(child, width, natural: n)
     }
+    if let height = win32FlatButtonHeight(hwnd, width: width, natural: natural.height) { return height }
     switch hostedNodeKind(of: hwnd) {
     case .text:
         return textHeightForWidth(hwnd, width, natural: natural)
@@ -426,6 +427,7 @@ func win32MinWidth(_ hwnd: HWND, natural: Win32NaturalPair) -> Int32 {
         let n = host.childNaturalSize.map { (width: $0.width, height: $0.height) } ?? natural
         return min(win32MinWidth(child, natural: n), natural.width)
     }
+    if let width = win32FlatButtonMinWidth(hwnd, natural: natural.width) { return width }
     switch hostedNodeKind(of: hwnd) {
     case .text:
         return textMinWidth(hwnd, natural: natural)

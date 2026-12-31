@@ -240,6 +240,9 @@ void dwrite_TextFormat_SetTextAlignment(DWriteTextFormat format, int alignment);
     // alignment: 0 = leading, 1 = trailing, 2 = center
 void dwrite_TextFormat_SetParagraphAlignment(DWriteTextFormat format, int alignment);
     // alignment: 0 = near (top), 1 = far (bottom), 2 = center
+// singleLine 1: one line, cut short with an ellipsis where it doesn't fit.
+// 0: wraps at word boundaries, nothing cut (DirectWrite's default).
+void dwrite_TextFormat_SetSingleLine(DWriteFactory factory, DWriteTextFormat format, int singleLine);
 
 // TextLayout (for measuring text)
 HRESULT dwrite_CreateTextLayout(
