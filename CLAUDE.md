@@ -181,6 +181,7 @@ NavigationStack, NavigationLink, NavigationSplitView, NavigationPath, .navigatio
 | `docs/guides/getting-started.md` | Setup, build, run on all platforms |
 | `docs/guides/adding-a-backend.md` | How to implement a new backend |
 | `docs/guides/examples-plan.md` | Examples reorganization plan |
+| `docs/guides/agent-task-board.md` | Prompts that start each platform's agent; rules in `AGENTS.md`, "Task Board" |
 | `docs/guides/web-setup.md` | Web/Wasm build, Vite, screenshots, DOM mapping |
 | `docs/guides/android-setup.md` | Android cross-compilation setup |
 | `docs/architecture/rendering-backends.md` | Backend architecture, ViewHost patterns |
