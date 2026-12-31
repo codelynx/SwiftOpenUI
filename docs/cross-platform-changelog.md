@@ -45,7 +45,7 @@ backend.
   instead. GTK4 and Win32 now do. GTK4 is covered by
   `GTK4ToolbarPlacementTests`. The Win32 change wasn't compiled (no Windows
   host). Web filters by placement only; Android doesn't read it.
-- **Ping:** GTK4 contributor; the Win32 owner for its switch.
+- **Ping:** the GTK4 and Win32 workers; Win32 for its switch.
 
 ## 2026-12-31 — Coordinator — dialogs, sheets and lazy rows
 
