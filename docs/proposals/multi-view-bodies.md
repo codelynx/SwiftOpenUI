@@ -2,7 +2,7 @@
 
 > **Status: Accepted (2026-12-31)** by the project owner, all three decisions
 > as recommended. **Done:** core and all four backends, with lazy stacks and
-> grids on Web. **To do:** lazy rows on GTK4 and Win32 (Win32's `List`
+> grids on Web and GTK4. **To do:** lazy rows on Win32 (its `List`
 > included), then the modifiers that keep a list as one unit. See "For the
 > other backends" below. Affects core and every backend. Builds on
 > [modifier-distribution.md](modifier-distribution.md) (#5) and
@@ -198,7 +198,7 @@ in each backend.
 2. **Android** (coordinator): the smallest step, and the first real check.
    **Done.**
 3. **Web** (coordinator), **GTK4** (Linux agent) and **Win32** (Windows agent),
-   in parallel. **Done**, except lazy rows on GTK4 and Win32.
+   in parallel. **Done**, except lazy rows on Win32.
 4. **Modifiers that keep a list as one unit**, in core and every backend.
 
 Each backend tests the table above, the changing number of views, a stateful

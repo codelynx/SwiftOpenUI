@@ -178,7 +178,7 @@ The core library (`Sources/SwiftOpenUI/`) is platform-independent with zero plat
 | Platform | Prerequisites | Build | Test |
 |----------|--------------|-------|------|
 | macOS | Xcode CLI tools | `swift build` | `swift test` |
-| Linux | `libgtk-4-dev` | `swift build` | `swift test` |
+| Linux | `libgtk-4-dev` (GTK 4.12+) | `swift build` | `swift test` |
 | Windows | Swift toolchain | `swift build` | `swift test` |
 | Web | [swiftly](https://github.com/swiftlang/swiftly) + Wasm SDK | `./web/run.sh HelloWorld` | N/A |
 
