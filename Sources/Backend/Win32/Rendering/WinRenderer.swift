@@ -5858,8 +5858,18 @@ extension ProgressView: WinRenderable {
         }
         guard let hwnd = hwnd else { return nil }
         if let tint = getCurrentEnvironment().tint {
+            // COLORREF has no alpha: blend a translucent tint with the track,
+            // which an unthemed progress bar paints in COLOR_BTNFACE.
+            let track = GetSysColor(COLOR_BTNFACE)
+            func blend(_ channel: Double, over under: BYTE) -> BYTE {
+                BYTE(channel * 255 * tint.alpha + Double(under) * (1 - tint.alpha))
+            }
             win32_SetProgressBarColor(
-                hwnd, win32_RGB(BYTE(tint.red * 255), BYTE(tint.green * 255), BYTE(tint.blue * 255)))
+                hwnd,
+                win32_RGB(
+                    blend(tint.red, over: win32_GetRValue(track)),
+                    blend(tint.green, over: win32_GetGValue(track)),
+                    blend(tint.blue, over: win32_GetBValue(track))))
         }
         if let val = value {
             SendMessageW(hwnd, UINT(PBM_SETRANGE32), 0, 1000)

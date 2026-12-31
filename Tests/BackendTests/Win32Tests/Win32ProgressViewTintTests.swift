@@ -16,6 +16,36 @@ final class Win32ProgressViewTintTests: XCTestCase {
         XCTAssertEqual(barColor(of: bar), win32_RGB(255, 127, 0))
     }
 
+    func testATranslucentTintBlendsWithTheTrack() throws {
+        let window = try XCTUnwrap(makeWindow())
+        defer { DestroyWindow(window) }
+        let context = RenderContext(parent: window, hInstance: GetModuleHandleW(nil)!)
+        let track = GetSysColor(COLOR_BTNFACE)
+
+        let bar = try XCTUnwrap(
+            winRenderView(
+                ProgressView(value: 0.5).tint(Color(red: 1, green: 0, blue: 0, opacity: 0.5)), in: context))
+
+        XCTAssertEqual(
+            barColor(of: bar),
+            win32_RGB(
+                BYTE(127.5 + Double(win32_GetRValue(track)) * 0.5),
+                BYTE(Double(win32_GetGValue(track)) * 0.5),
+                BYTE(Double(win32_GetBValue(track)) * 0.5)))
+    }
+
+    func testAClearTintMatchesTheTrack() throws {
+        let window = try XCTUnwrap(makeWindow())
+        defer { DestroyWindow(window) }
+        let context = RenderContext(parent: window, hInstance: GetModuleHandleW(nil)!)
+
+        let bar = try XCTUnwrap(
+            winRenderView(
+                ProgressView(value: 0.5).tint(Color(red: 1, green: 0, blue: 0, opacity: 0)), in: context))
+
+        XCTAssertEqual(barColor(of: bar), GetSysColor(COLOR_BTNFACE))
+    }
+
     func testAnUntintedBarKeepsTheDefaultColor() throws {
         let window = try XCTUnwrap(makeWindow())
         defer { DestroyWindow(window) }

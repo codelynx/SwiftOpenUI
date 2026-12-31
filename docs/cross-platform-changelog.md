@@ -30,6 +30,8 @@ backend.
   controls ignore it, and an untinted bar renders as before. Web and Android
   do not read it yet. Win32 drops the visual style of a tinted bar, because a
   themed progress bar ignores `PBM_SETBARCOLOR`. `CWin32` now links `uxtheme`.
+  Win32 colors have no alpha, so a translucent tint is blended with the bar's
+  track color (`COLOR_BTNFACE`).
 - **Ping:** coordinator (core); Web and Android owners for adoption.
 - **Refs:** #564.
 
