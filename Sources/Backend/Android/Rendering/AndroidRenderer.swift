@@ -251,6 +251,7 @@ extension SwiftOpenUI.Divider: AndroidRenderable {
 extension SwiftOpenUI.Button: AndroidRenderable {
     public func androidCreateNode() -> RenderNode {
         let node = RenderNode(type: "button")
+        androidSetEnabled(node)
         // node.id is set by androidRenderView dispatch
         // Register action closure — id will be assigned after return
         // We need the id now, so read it from the current path stack
@@ -274,7 +275,7 @@ private func androidSetLabel<V: View>(_ label: V, of node: RenderNode) {
     }
 }
 
-private func androidRemoveLayout(_ node: RenderNode) {
+func androidRemoveLayout(_ node: RenderNode) {
     node.layout = nil
     node.children.forEach(androidRemoveLayout)
 }
@@ -282,6 +283,7 @@ private func androidRemoveLayout(_ node: RenderNode) {
 extension SwiftOpenUI.TextField: AndroidRenderable {
     public func androidCreateNode() -> RenderNode {
         let node = RenderNode(type: "textfield")
+        androidSetEnabled(node)
         node.props["placeholder"] = title
         node.props["text"] = text.wrappedValue
         let nodeId = androidCurrentNodeId()
@@ -293,6 +295,7 @@ extension SwiftOpenUI.TextField: AndroidRenderable {
 extension SecureField: AndroidRenderable {
     public func androidCreateNode() -> RenderNode {
         let node = RenderNode(type: "securefield")
+        androidSetEnabled(node)
         node.props["placeholder"] = placeholder
         node.props["text"] = text.wrappedValue
         let nodeId = androidCurrentNodeId()
@@ -304,6 +307,7 @@ extension SecureField: AndroidRenderable {
 extension TextEditor: AndroidRenderable {
     public func androidCreateNode() -> RenderNode {
         let node = RenderNode(type: "texteditor")
+        androidSetEnabled(node)
         node.props["text"] = text.wrappedValue
         let nodeId = androidCurrentNodeId()
         androidTextBindings[nodeId] = text
@@ -311,10 +315,10 @@ extension TextEditor: AndroidRenderable {
     }
 }
 
-// TODO: Support inherited environment .disabled()
 extension Toggle: AndroidRenderable {
     public func androidCreateNode() -> RenderNode {
         let node = RenderNode(type: "toggle")
+        androidSetEnabled(node)
         node.props["label"] = label
         node.props["isOn"] = isOn.wrappedValue ? "true" : "false"
         let nodeId = androidCurrentNodeId()
@@ -326,6 +330,7 @@ extension Toggle: AndroidRenderable {
 extension Slider: AndroidRenderable {
     public func androidCreateNode() -> RenderNode {
         let node = RenderNode(type: "slider")
+        androidSetEnabled(node)
         node.props["value"] = "\(value.wrappedValue)"
         node.props["min"] = "\(range.lowerBound)"
         node.props["max"] = "\(range.upperBound)"
@@ -882,6 +887,7 @@ extension NavigationStack: AndroidRenderable {
 extension NavigationLink: AndroidRenderable {
     public func androidCreateNode() -> RenderNode {
         let node = RenderNode(type: "navigationLink")
+        androidSetEnabled(node)
         node.props["title"] = title
         androidSetLabel(labelView, of: node)
 

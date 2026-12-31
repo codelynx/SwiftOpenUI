@@ -225,7 +225,7 @@ already registered". On x64 machines, use `bin64` and the
 
 ### Key Quirks
 
-- A modifier without a renderer (`.bold()`, `.overlay()`, `.cornerRadius()`, …) shows its content without the effect, and a view without one (`Label`, `Image`, `Picker`, …) shows its name, as `[Label]`; both ended the app before (#534). So `.hidden()` content is still seen, a `.disabled(true)` button still works, and `.fullScreenCover()` and `.popover()` never open
+- A modifier without a renderer (`.overlay()`, `.cornerRadius()`, `.shadow()`, …) shows its content without the effect, and a view without one (`Label`, `Image`, `Picker`, …) shows its name, as `[Label]`; both ended the app before (#534). So `.fullScreenCover()` and `.popover()` never open
 - Debug APK is ~77MB due to unstripped Swift runtime `.so` files
 - Theme: `Theme.Material.Light.NoActionBar` for clean rendering
 - `fitsSystemWindows=true` on ScrollView to avoid status bar overlap

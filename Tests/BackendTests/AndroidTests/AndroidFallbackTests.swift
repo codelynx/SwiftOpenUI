@@ -18,12 +18,10 @@ final class AndroidFallbackTests: XCTestCase {
 
     func testAModifierShowsItsContent() {
         let text = Text("a")
-        XCTAssertEqual(nodes(text.bold()), "a")
-        XCTAssertEqual(nodes(text.italic().fontWeight(.light).underline().strikethrough()), "a")
         XCTAssertEqual(nodes(text.cornerRadius(4).shadow(radius: 2).blur(radius: 1).rotationEffect(.degrees(4))), "a")
         XCTAssertEqual(nodes(text.overlay(Text("over"))), "a")
         XCTAssertEqual(nodes(text.lineLimit(1).lineSpacing(2).multilineTextAlignment(.center)), "a")
-        XCTAssertEqual(nodes(text.disabled(true).hidden().clipped().help("h").position(x: 1, y: 2)), "a")
+        XCTAssertEqual(nodes(text.clipped().help("h").position(x: 1, y: 2)), "a")
         XCTAssertEqual(nodes(text.onChange(of: 1) { _ in }.onSubmit { }.tag(1).keyboardShortcut(.defaultAction)), "a")
         XCTAssertEqual(nodes(text.popover(isPresented: .constant(true)) { Text("p") }), "a")
         XCTAssertEqual(nodes(text.fullScreenCover(isPresented: .constant(true)) { Text("c") }), "a")
@@ -34,7 +32,7 @@ final class AndroidFallbackTests: XCTestCase {
 
     func testOverAListAndInAContainer() {
         XCTAssertEqual(nodes(HStack { ForEach([1, 2], id: \.self) { Text("a\($0)") }.cornerRadius(4); Text("c") }), "hstack(a1 a2 c)")
-        XCTAssertEqual(nodes(VStack { Text("a").bold(); Text("b") }.disabled(true)), "vstack(a b)")
+        XCTAssertEqual(nodes(VStack { Text("a").lineLimit(1); Text("b") }.clipped()), "vstack(a b)")
     }
 
     func testAViewIsNamed() {
