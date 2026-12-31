@@ -180,7 +180,7 @@ class GTKNavigationContext {
 
         // Install new toolbar items into header bar
         for item in toolbarItems {
-            let itemWidget = widgetFromOpaque(gtkRenderAnyView(item.wrapped))
+            let itemWidget = widgetFromOpaque(gtkWithTextOnOneLine { gtkRenderAnyView(item.wrapped) })
             switch item.placement {
             case .leading:
                 gtk_header_bar_pack_start(headerBar, itemWidget)
@@ -670,7 +670,7 @@ extension NavigationStack: GTKRendersChildrenUntracked, GTKRenderable {
         var rootEntry = GTKNavigationEntry(title: title, name: "nav-root", widget: rootWidget)
         if !toolbarHidden {
         for item in toolbarItems {
-            let itemWidget = widgetFromOpaque(gtkRenderAnyView(item.wrapped))
+            let itemWidget = widgetFromOpaque(gtkWithTextOnOneLine { gtkRenderAnyView(item.wrapped) })
             switch item.placement {
             case .leading:
                 gtk_header_bar_pack_start(headerBarOp, itemWidget)
@@ -940,7 +940,7 @@ private func gtkInstallToolbar<V: View>(from view: V, on widget: UnsafeMutablePo
     let headerBarOp = OpaquePointer(headerBar)
     gtk_header_bar_set_title_widget(headerBarOp, gtk_label_new(""))
     for item in toolbarItems {
-        let itemWidget = widgetFromOpaque(gtkRenderAnyView(item.wrapped))
+        let itemWidget = widgetFromOpaque(gtkWithTextOnOneLine { gtkRenderAnyView(item.wrapped) })
         switch item.placement {
         case .leading:
             gtk_header_bar_pack_start(headerBarOp, itemWidget)

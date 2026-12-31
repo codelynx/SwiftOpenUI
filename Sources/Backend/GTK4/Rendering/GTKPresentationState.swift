@@ -67,6 +67,7 @@ final class GTKPresentedContent {
     private var contentEnvironment: EnvironmentValues {
         var result = environment
         if let dismiss { result.dismiss = dismiss }
+        result.gtkTextStaysOnOneLine = false
         if place != .popover { result.gtkShortcutScope = shortcutScope }
         return result
     }

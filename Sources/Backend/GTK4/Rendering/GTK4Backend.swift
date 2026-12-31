@@ -115,7 +115,13 @@ private let rootContentMeasureCallback: @convention(c) (
     minBase?.pointee = -1
     natBase?.pointee = -1
     guard let child = widget.flatMap({ gtk_widget_get_first_child($0) }) else { return }
-    gtk_widget_measure(child, orientation, forSize, minOut, natOut, nil, nil)
+    var size = forSize
+    if orientation == GTK_ORIENTATION_VERTICAL, size < 0 {
+        // The height for its natural width. A GtkGrid gives the one for its
+        // least width, more than it needs in the window.
+        gtk_widget_measure(child, GTK_ORIENTATION_HORIZONTAL, -1, nil, &size, nil, nil)
+    }
+    gtk_widget_measure(child, orientation, size, minOut, natOut, nil, nil)
 }
 
 private let rootContentAllocateCallback: @convention(c) (
