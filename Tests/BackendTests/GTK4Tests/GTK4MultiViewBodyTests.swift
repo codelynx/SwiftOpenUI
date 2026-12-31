@@ -467,7 +467,7 @@ final class GTK4MultiViewBodyTests: XCTestCase {
         guard gtk_is_initialized() != 0 else { throw XCTSkip("GTK could not initialize in this environment.") }
         let window = gtk_window_new()!
         gtk_window_set_default_size(windowPointer(window), 420, 320)
-        gtk_window_set_child(windowPointer(window), widgetFromOpaque(content))
+        setContent(widgetFromOpaque(content), of: window)
         gtk_window_present(windowPointer(window))
         spin()
         return window

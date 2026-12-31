@@ -190,7 +190,7 @@ final class GTK4PresentationFollowsPageTests: XCTestCase {
         (open, count, state, path, navigate, log) = (nil, nil, nil, nil, nil, [])
         let window = gtk_window_new()!
         gtk_window_set_default_size(windowPointer(window), 400, 300)
-        gtk_window_set_child(windowPointer(window), widgetFromOpaque(gtkRenderView(view)))
+        setContent(widgetFromOpaque(gtkRenderView(view)), of: window)
         gtk_window_present(windowPointer(window))
         settle()
         body(window)
