@@ -83,7 +83,96 @@ final class GTK4DialogButtonTests: XCTestCase {
         }
     }
 
+    /// The window's close button does what Escape does, and is there only if
+    /// that does something.
+    func testCloseButton() throws {
+        for kind in [Kind.alert, .dialog, .question] {
+            func shown(_ dialog: Widget) -> Bool { gtk_window_get_deletable(windowPointer(dialog)) != 0 }
+            func close(_ dialog: Widget) { gtk_window_close(windowPointer(dialog)); spin() }
+            /// The flag of the dialog, or of the sheet that asks.
+            func isPresented() -> Bool? { (kind == .question ? asking : open)?.wrappedValue }
+
+            try withDialog(kind, ["Go", "-No"]) { dialog in
+                XCTAssertTrue(shown(dialog), "\(kind)")
+                close(dialog)
+                XCTAssertFalse(windows().contains(dialog), "\(kind)")
+                XCTAssertEqual(log, ["No, true"], "\(kind)")
+                XCTAssertEqual(isPresented(), false, "\(kind)")
+                XCTAssertEqual(windows().count, kind == .question ? 1 : 0, "\(kind): the sheet")
+            }
+            // Only an OK button.
+            try withDialog(kind, []) { dialog in
+                XCTAssertFalse(shown(dialog), "\(kind)")
+                close(dialog)
+                XCTAssertTrue(windows().contains(dialog), "\(kind)")
+                XCTAssertEqual(isPresented(), true, "\(kind)")
+                // A cancel button comes, and goes.
+                written?.wrappedValue = ["Go", "-No"]
+                spin()
+                XCTAssertTrue(shown(dialog), "\(kind)")
+                written?.wrappedValue = []
+                spin()
+                XCTAssertFalse(shown(dialog), "\(kind)")
+                close(dialog)
+                XCTAssertTrue(windows().contains(dialog), "\(kind)")
+                XCTAssertEqual(log, [], "\(kind)")
+                // The app still closes it.
+                (kind == .question ? asking : open)?.wrappedValue = false
+                spin()
+                XCTAssertFalse(windows().contains(dialog), "\(kind): isPresented")
+            }
+            // Its own button does, too, and the app's window going.
+            try withDialog(kind, []) { dialog in
+                gtk_widget_activate(buttons(in: dialog)[0])
+                settleWindows(atLeast: 0.4)
+                XCTAssertEqual(windows(), [], "\(kind): OK")
+                XCTAssertEqual(isPresented(), false, "\(kind): OK")
+            }
+            try withDialog(kind, []) { _ in
+                closeAppWindow()
+                XCTAssertEqual(windows(), [], "\(kind): the app's window")
+                XCTAssertEqual(log, [], "\(kind)")
+            }
+        }
+    }
+
+    /// The sheet is closed from code while it asks: no button is pressed.
+    func testClosingTheSheetThatAsks() throws {
+        for given in [["Go", "-No"], []] {
+            try withDialog(.question, given) { _ in
+                open?.wrappedValue = false
+                spin()
+                XCTAssertEqual(windows(), [], "\(given)")
+                XCTAssertEqual(asking?.wrappedValue, false, "\(given)")
+                XCTAssertEqual(log, [], "\(given)")
+            }
+        }
+    }
+
+    /// The action closes the dialog itself.
+    func testCancelActionThatCloses() throws {
+        for kind in [Kind.alert, .dialog] {
+            try withDialog(kind, ["Go", "-Close"]) { dialog in
+                gtk_window_close(windowPointer(dialog))
+                spin()
+                XCTAssertEqual(windows(), [], "\(kind)")
+                XCTAssertEqual(open?.wrappedValue, false, "\(kind)")
+                XCTAssertEqual(log, ["Close, true"], "\(kind)")
+            }
+        }
+    }
+
     // MARK: - Helpers
+
+    /// As `presented`, with a sheet's question asked.
+    private func withDialog(_ kind: Kind, _ given: [String], line: UInt = #line, _ body: (Widget) throws -> Void) throws {
+        try presented(kind, given, line: line) { window in
+            guard kind == .question else { return try body(window) }
+            gtk_window_close(windowPointer(window))
+            spin()
+            try body(try XCTUnwrap(windows().first { $0 != window }, "didn't ask", line: line))
+        }
+    }
 
     private enum Effect: Equatable {
         /// Runs the button's action and closes the dialog.
@@ -111,19 +200,26 @@ final class GTK4DialogButtonTests: XCTestCase {
     }
 
     private func presented(_ kind: Kind, _ given: [String], line: UInt = #line, _ body: (Widget) throws -> Void) throws {
-        (open, written, log) = (nil, nil, [])
+        (open, asking, written, log) = (nil, nil, nil, [])
         let window = gtk_window_new()!
+        appWindow = window
         gtk_window_set_child(windowPointer(window), widgetFromOpaque(gtkRenderView(Presenter(kind: kind, given: given))))
         gtk_window_present(windowPointer(window))
         spin()
         open?.wrappedValue = true
         spin()
         defer {
-            gtk_window_destroy(windowPointer(window))
-            spin()
+            closeAppWindow()
             windows().forEach { gtk_window_destroy(windowPointer($0)) }
         }
         try body(try XCTUnwrap(windows().first, "nothing presented", line: line))
+    }
+
+    private var appWindow: Widget?
+    private func closeAppWindow() {
+        appWindow.map { gtk_window_destroy(windowPointer($0)) }
+        appWindow = nil
+        spin()
     }
 
     private func spin() { settleWindows(atLeast: 0.1) }
@@ -220,6 +316,7 @@ final class GTK4DialogButtonTests: XCTestCase {
 private typealias Widget = UnsafeMutablePointer<GtkWidget>
 
 nonisolated(unsafe) private var open: Binding<Bool>?
+nonisolated(unsafe) private var asking: Binding<Bool>?
 nonisolated(unsafe) private var written: Binding<[String]>?
 nonisolated(unsafe) private var log: [String] = []
 
@@ -242,12 +339,13 @@ private struct Presenter: View {
             let label = written.trimmingCharacters(in: CharacterSet(charactersIn: "!-"))
             return AlertButton(label, role: written.hasPrefix("!") ? .destructive : written.hasPrefix("-") ? .cancel : .default) {
                 log.append("\(label), \(open?.wrappedValue == true)")
+                if label == "Close" { open?.wrappedValue = false }
             }
         }
     }
 
     @SwiftOpenUI.ViewBuilder var body: some View {
-        let _ = { if gtkCurrentPassLifecycle()?.recorder.isInPass == true { (open, written) = ($isOpen, $given) } }()
+        let _ = { if gtkCurrentPassLifecycle()?.recorder.isInPass == true { (open, asking, written) = ($isOpen, $isAsking, $given) } }()
         switch kind {
         case .alert: Text("presenter").alert("Alert", isPresented: $isOpen, actions: actions, message: "message")
         case .dialog: Text("presenter").confirmationDialog("Dialog", isPresented: $isOpen, actions: actions)

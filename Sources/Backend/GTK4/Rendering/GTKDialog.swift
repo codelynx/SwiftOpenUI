@@ -45,6 +45,8 @@ final class GTKDialog {
     private var messageLabel: UnsafeMutablePointer<GtkWidget>?
     private var buttonBox: UnsafeMutablePointer<GtkWidget>?
     private var buttons: [UnsafeMutablePointer<GtkWidget>] = []
+    /// The window is closed from here, not by the user.
+    private var isClosing = false
 
     init(_ style: Style, _ content: Content,
          closed: @escaping () -> Void = {}, answered: @escaping (AlertButton) -> Void = { _ in }) {
@@ -134,8 +136,7 @@ final class GTKDialog {
         // The window has these, so they can't hold the dialog.
         gtkAttachPresentedWindowKeys(to: window, scope: nil, onEscape: { [weak self] in self?.escape() })
         connect(window, "close-request", unsafeBitCast({ (_: gpointer?, userData: gpointer?) -> gboolean in
-            Unmanaged<GTKDialog>.fromOpaque(userData!).takeUnretainedValue().dismissed()
-            return 0
+            Unmanaged<GTKDialog>.fromOpaque(userData!).takeUnretainedValue().closeRequested() ? 0 : 1
         } as @convention(c) (gpointer?, gpointer?) -> gboolean, to: GCallback.self))
         connect(window, "destroy", unsafeBitCast({ (_: gpointer?, userData: gpointer?) in
             Unmanaged<GTKDialog>.fromOpaque(userData!).takeUnretainedValue().windowDestroyed()
@@ -181,9 +182,11 @@ final class GTKDialog {
         }
     }
 
-    /// The button that Return presses.
+    /// The button that Return presses, and whether there is a close button:
+    /// it does what Escape does.
     private func showDefault() {
         guard let window else { return }
+        gtk_window_set_deletable(windowPointer(window), shown.cancelIndex == nil ? 0 : 1)
         gtk_window_set_default_widget(windowPointer(window), shown.defaultIndex.map { buttons[$0] })
     }
 
@@ -199,18 +202,43 @@ final class GTKDialog {
         }
     }
 
-    /// Run the button's action, then close the window with
-    /// `gtk_window_close`, not `gtk_window_destroy`: its `close-request`
-    /// handler resets `isPresented`, as a button dismisses an alert in
-    /// SwiftUI. If the action already closed the window, this does nothing.
-    private func clicked(_ widget: UnsafeMutablePointer<GtkWidget>) {
-        guard let window, let index = buttons.firstIndex(of: widget) else { return }
-        let button = shown.buttons[index]
-        g_object_ref(gpointer(window))
-        defer { g_object_unref(gpointer(window)) }
+    /// Close the window without pressing a button. With `gtk_window_close`,
+    /// not `gtk_window_destroy`: its `close-request` handler resets
+    /// `isPresented`.
+    func close() {
+        guard let window else { return }
+        isClosing = true
+        gtk_window_close(windowPointer(window))
+    }
+
+    /// Whether the window may close now. The user's close button, or Alt-F4,
+    /// presses the cancel button; without one, the dialog stays open.
+    private func closeRequested() -> Bool {
+        if !isClosing {
+            guard let window, let cancel = shown.cancelIndex else { return false }
+            // GTK goes on using the window, also if the action closes it.
+            g_object_ref(gpointer(window))
+            g_idle_add({ window in g_object_unref(window); return 0 }, gpointer(window))
+            press(shown.buttons[cancel])
+            guard self.window != nil else { return false }
+        }
+        dismissed()
+        return true
+    }
+
+    private func press(_ button: AlertButton) {
         button.action()
         answered(button)
-        gtk_window_close(windowPointer(window))
+    }
+
+    /// Run the button's action, then close the window, as a button dismisses
+    /// an alert in SwiftUI. If the action already closed it, that does nothing.
+    private func clicked(_ widget: UnsafeMutablePointer<GtkWidget>) {
+        guard let window, let index = buttons.firstIndex(of: widget) else { return }
+        g_object_ref(gpointer(window))
+        defer { g_object_unref(gpointer(window)) }
+        press(shown.buttons[index])
+        close()
     }
 
     /// Without a cancel button, the dialog waits for one of its buttons.

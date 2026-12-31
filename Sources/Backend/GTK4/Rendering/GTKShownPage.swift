@@ -134,10 +134,8 @@ extension GTKPresentationState {
                 // Its window holds it.
                 Unmanaged<SheetInfo>.fromOpaque(sheet).takeUnretainedValue().closeUntilShown()
             }
-            for key in ["swift-alert-window", "swift-dialog-window"] {
-                // As closed by the user: sets `isPresented`.
-                g_object_get_data(object, key).map { gtk_window_close($0.assumingMemoryBound(to: GtkWindow.self)) }
-            }
+            // Sets `isPresented`, but presses no button.
+            dialog?.close()
         }
     }
 }
