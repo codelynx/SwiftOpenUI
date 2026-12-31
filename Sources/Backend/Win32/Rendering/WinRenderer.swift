@@ -60,22 +60,16 @@ public func winRenderChildren<V: View>(_ view: V, in context: RenderContext) -> 
     if let multi = view as? WinMultiChildRenderable {
         return multi.winRenderChildren(in: context)
     }
-    // List content contributes its elements, a modifier over it its
-    // modified elements (#5), a GridRow outside a Grid its cells (#261).
-    // A real container (a stack, a Form) is one child, laid out by itself
-    // (#311).
-    if let elements = win32TrackOwnReads({ stackElements(of: view) }) {
+    // List content contributes its views, however its lists are nested,
+    // a modifier or a style over it its modified ones (#5, #503), a GridRow
+    // outside a Grid its cells (#261): `HStack { ForEach(items) { a; b } }`
+    // puts every a and b side by side, with the stack's spacing. A real
+    // container (a stack, a Form) is one child, laid out by itself (#311).
+    if let elements = win32TrackOwnReads({ layoutElements(of: view) }) {
         // Each child inside its path, so its identity survives an `if`
         // above it showing or hiding (#173).
-        return elements.flatMap { child -> [HWND] in
-            // A GridRow outside a Grid acts like a Group: its cells join
-            // this container, each at its own path (#261).
-            if isGridRow(child.view), let cells = win32TrackOwnReads({ stackElements(of: child.view) }) {
-                return cells.compactMap { cell in
-                    withViewPath(child.path + cell.path) { winRenderAnyView(cell.view, in: context) }
-                }
-            }
-            return withViewPath(child.path) { winRenderAnyView(child.view, in: context) }.map { [$0] } ?? []
+        return elements.compactMap { child in
+            withViewPath(child.path) { winRenderAnyView(child.view, in: context) }
         }
     }
     if let hwnd = winRenderView(view, in: context) {
@@ -7970,17 +7964,14 @@ private struct GridCellInfo {
 }
 
 /// Extract cells from a GridRow, unwrapping GridCellSpanView to get span metadata.
-/// A Grid's rows, each with its path: list content's elements, lists among
-/// them split too (a `ForEach` with two rows per element), else the content
-/// itself. A GridRow stays whole: its children are its cells. Any other view,
-/// even a stack with children of its own, is one row (#261).
+/// A Grid's rows, each with its path: list content's views, however its
+/// lists are nested or modified (a `ForEach` with two rows per element),
+/// else the content itself. A GridRow stays whole, modified too: its cells
+/// are `gridRowCells(of:)`. Any other view, even a stack with children of
+/// its own, is one row (#261).
 private func win32GridRows(of content: any View) -> [(path: ViewPath, view: any View)] {
-    func split(_ row: (path: ViewPath, view: any View)) -> [(path: ViewPath, view: any View)] {
-        guard !isGridRow(row.view), let elements = listElements(of: row.view) else { return [row] }
-        return elements.flatMap { split((row.path + $0.path, $0.view)) }
-    }
-    if isGridRow(content) { return [(ViewPath([.child(0)]), content)] }
-    return listElements(of: content)?.flatMap(split) ?? [(ViewPath([.child(0)]), content)]
+    if gridRowCells(of: content) != nil { return [(ViewPath([.child(0)]), content)] }
+    return layoutElements(of: content, keepingRows: true) ?? [(ViewPath([.child(0)]), content)]
 }
 
 /// Render a row's cells, each at its path, with its column span.
@@ -8052,12 +8043,14 @@ extension Grid: WinRendersChildrenUntracked, WinRenderable {
                 let elements = win32GridRows(of: content)
                 if useExplicitRows {
                     return elements.map { row in
-                        // A child that isn't a GridRow (a Divider, say) is
-                        // one cell spanning every column, as in SwiftUI.
-                        guard isGridRow(row.view) else {
+                        // A GridRow's cells: each view of its lists, with
+                        // its modifiers (#503). A child that isn't a GridRow
+                        // (a Divider, say) is one cell spanning every
+                        // column, as in SwiftUI.
+                        guard let cells = gridRowCells(of: row.view) else {
                             return (row.path, [(ViewPath([]), row.view)], true)
                         }
-                        return (row.path, identifiedChildren(of: row.view), false)
+                        return (row.path, cells, false)
                     }
                 }
                 return stride(from: 0, to: elements.count, by: columns).map { start in
