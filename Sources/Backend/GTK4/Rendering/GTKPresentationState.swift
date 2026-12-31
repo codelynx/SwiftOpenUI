@@ -67,8 +67,12 @@ final class GTKPresentedContent {
     private var contentEnvironment: EnvironmentValues {
         var result = environment
         if let dismiss { result.dismiss = dismiss }
+        if place != .popover { result.gtkShortcutScope = shortcutScope }
         return result
     }
+
+    /// This sheet's or cover's own scope for the shortcuts in it.
+    var shortcutScope: Int { Int(bitPattern: Unmanaged.passUnretained(self).toOpaque()) }
 
     /// Build the content, once.
     func makeWidget() -> UnsafeMutablePointer<GtkWidget> {
