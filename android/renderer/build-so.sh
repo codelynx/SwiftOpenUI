@@ -4,18 +4,17 @@
 #
 # Never changes the global toolchain selection (no `swiftly use`). It finds,
 # and prints before building:
-#   Swift SDK  $SWIFTOPENUI_ANDROID_SDK, else the Android SDK in `swift sdk list`
+#   Swift SDK  $SWIFTOPENUI_ANDROID_SDK (6.4 or later), else the 6.4.4 release
 #   toolchain  $SWIFTOPENUI_ANDROID_TOOLCHAIN (a swiftly toolchain name or a bin
 #              dir), else the installed swiftly toolchain matching the SDK's version
 #   NDK        $ANDROID_NDK_HOME or $ANDROID_NDK_ROOT, else the newest r27+ NDK
 #              under ~/Library/Android/sdk/ndk
-#   Xcode      $DEVELOPER_DIR if set; else, when xcode-select points at Xcode 27
-#              or later, the newest /Applications/Xcode*.app 26.x
 # See docs/guides/android-setup.md.
 set -e
 set -o pipefail
 cd "$(dirname "$0")/../.."
 
+DEFAULT_SDK=swift-6.4.4-RELEASE_android
 TRIPLE=aarch64-unknown-linux-android28
 JNILIBS="android/renderer/app/app/src/main/jniLibs/arm64-v8a"
 
@@ -23,45 +22,11 @@ fail() { echo "build-so.sh: error: $*" >&2; exit 1; }
 
 [[ -f ~/.swiftly/env.sh ]] && source ~/.swiftly/env.sh
 
-# --- Xcode: the 6.3 snapshot can't compile package manifests against Xcode 27's
-# SDK ("unknown argument: '-target-arch-variant'"), so use an Xcode 26.x.
-xcode_version() { /usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$1/Contents/Info.plist" 2>/dev/null; }
-if [[ -z "$DEVELOPER_DIR" ]]; then
-    selected=$(xcode-select -p 2>/dev/null || true)
-    selected_app=${selected%/Contents/Developer}
-    selected_version=$(xcode_version "$selected_app" || true)
-    if [[ -n "$selected_version" && ${selected_version%%.*} -ge 27 ]]; then
-        best=""
-        for app in /Applications/Xcode*.app(N); do
-            v=$(xcode_version "$app") || continue
-            [[ ${v%%.*} == 26 && -d "$app/Contents/Developer" ]] || continue
-            if [[ -z "$best" ]] || [[ $(printf '%s\n%s\n' "$best_version" "$v" | sort -V | tail -1) == "$v" ]]; then
-                best=$app; best_version=$v
-            fi
-        done
-        [[ -n "$best" ]] || fail "xcode-select points at Xcode $selected_version, which the Swift 6.3 snapshot can't build with, and no Xcode 26.x was found in /Applications. Install one, or set DEVELOPER_DIR=<Xcode 26.x>/Contents/Developer."
-        export DEVELOPER_DIR="$best/Contents/Developer"
-    fi
-else
-    v=$(xcode_version "${DEVELOPER_DIR%/Contents/Developer}" || true)
-    if [[ -n "$v" && ${v%%.*} -ge 27 ]]; then
-        echo "build-so.sh: warning: DEVELOPER_DIR is Xcode $v; the Swift 6.3 snapshot can't build with Xcode 27 or later. Unset it to use an Xcode 26.x." >&2
-    fi
-fi
-
 # --- Swift SDK
 command -v swift >/dev/null || fail "no swift on PATH (install swiftly: see docs/guides/android-setup.md)"
 installed_sdks=$(swift sdk list 2>/dev/null | grep '_android$' || true)
-if [[ -n "$SWIFTOPENUI_ANDROID_SDK" ]]; then
-    SDK=$SWIFTOPENUI_ANDROID_SDK
-    print -r -- "$installed_sdks" | grep -qx "$SDK" || fail "SWIFTOPENUI_ANDROID_SDK=$SDK is not installed. Installed Android SDKs: ${installed_sdks:-none}"
-else
-    [[ -n "$installed_sdks" ]] || fail "no Android Swift SDK installed (swift sdk list). See docs/guides/android-setup.md, step 3."
-    SDK=$(print -r -- "$installed_sdks" | sort -V | tail -1)
-fi
-if [[ $(print -r -- "$installed_sdks" | grep -c .) -gt 1 ]]; then
-    echo "build-so.sh: warning: several Android Swift SDKs are installed; the build selects by triple ($TRIPLE), so SwiftPM may use another one than $SDK. Remove the others (swift sdk remove) if it does." >&2
-fi
+SDK=${SWIFTOPENUI_ANDROID_SDK:-$DEFAULT_SDK}
+print -r -- "$installed_sdks" | grep -qx "$SDK" || fail "Swift SDK $SDK is not installed. Installed Android SDKs: ${installed_sdks:-none}. See docs/guides/android-setup.md, step 3."
 
 SDK_BUNDLE=""
 for dir in ~/Library/org.swift.swiftpm/swift-sdks ~/.swiftpm/swift-sdks; do
@@ -70,11 +35,12 @@ done
 [[ -n "$SDK_BUNDLE" ]] || fail "can't find the artifact bundle for $SDK"
 SWIFT_LIBS=$(dirname "$(find "$SDK_BUNDLE" -path '*/swift-aarch64/android/libswiftCore.so' | head -1)")
 [[ -f "$SWIFT_LIBS/libswiftCore.so" ]] || fail "no aarch64 Swift runtime (swift-aarch64/android/libswiftCore.so) in $SDK_BUNDLE"
+[[ -d "$SDK_BUNDLE/swift-android/ndk-sysroot" ]] || fail "$SDK isn't linked to the NDK yet. See docs/guides/android-setup.md, step 4."
 
 # --- Toolchain: the swiftly name of the SDK's Swift version.
-#   swift-6.3-DEVELOPMENT-SNAPSHOT-2026-03-05-a_android -> 6.3-snapshot-2026-03-05
+#   swift-6.4-DEVELOPMENT-SNAPSHOT-2026-08-05-a_android -> 6.4-snapshot-2026-08-05
 #   swift-DEVELOPMENT-SNAPSHOT-2026-03-05-a_android     -> main-snapshot-2026-03-05
-#   swift-6.3-RELEASE_android                           -> 6.3
+#   swift-6.4.4-RELEASE_android                         -> 6.4.4
 toolchain_for_sdk() {
     local v=${1#swift-}; v=${v%_android}
     if [[ $v =~ '^([0-9.]+)-DEVELOPMENT-SNAPSHOT-([0-9]{4}-[0-9]{2}-[0-9]{2})' ]]; then
@@ -141,13 +107,10 @@ else
 fi
 echo "  swift:         $(tswift --version 2>&1 | grep -m1 'Swift version' || echo '?')"
 echo "  NDK:           $NDK"
-echo "  DEVELOPER_DIR: ${DEVELOPER_DIR:-(xcode-select default: $(xcode-select -p 2>/dev/null))}"
 
-# Select the SDK by its target triple. With `--swift-sdk <SDK id> --triple
-# <triple>`, SwiftPM picks one of the bundle's triples instead (armv7 or
-# x86_64 on this SDK), and the build fails: "could not find module
-# 'Foundation' for target 'aarch64-unknown-linux-android'".
-BUILD_ARGS=(--swift-sdk "$TRIPLE" --product BackendAndroid -c release)
+# The SDK's name and the target: by target alone, the build fails when
+# several Android SDKs are installed. (Before 6.4, SwiftPM ignored --triple here.)
+BUILD_ARGS=(--swift-sdk "$SDK" --triple "$TRIPLE" --product BackendAndroid -c release)
 LOG=.build/build-so.log
 mkdir -p .build
 if ! tswift build "${BUILD_ARGS[@]}" > "$LOG" 2>&1; then
