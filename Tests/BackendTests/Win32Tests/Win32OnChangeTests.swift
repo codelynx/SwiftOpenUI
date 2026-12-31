@@ -167,6 +167,10 @@ final class Win32OnChangeTests: XCTestCase {
             Text("content").toolbar { ToolbarItem(placement: .leading) { a }; ToolbarItem { b } }
         }
         try assertApart("toolbar in a NavigationStack") { a, b in NavigationStack { a.toolbar { ToolbarItem { b } } } }
+        try assertApart("toolbar group") { a, b in Text("content").toolbar { ToolbarItemGroup { a; b } } }
+        try assertApart("toolbar group in a NavigationStack") { a, b in
+            NavigationStack { Text("content").toolbar { ToolbarItemGroup(placement: .cancellationAction) { a; b } } }
+        }
     }
 
     private func assertApart<V: View>(_ name: String, line: UInt = #line,
@@ -213,6 +217,10 @@ final class Win32OnChangeTests: XCTestCase {
             Text("content").toolbar { ToolbarItem(placement: .leading) { a }; ToolbarItem { b } }
         }
         try assertStateApart("toolbar in a NavigationStack") { a, b in NavigationStack { a.toolbar { ToolbarItem { b } } } }
+        try assertStateApart("toolbar group") { a, b in Text("content").toolbar { ToolbarItemGroup { a; b } } }
+        try assertStateApart("toolbar group in a NavigationStack") { a, b in
+            NavigationStack { Text("content").toolbar { ToolbarItemGroup(placement: .cancellationAction) { a; b } } }
+        }
         try assertStateApart("background view") { a, b in a.background { b } }
     }
 

@@ -2485,6 +2485,10 @@ extension FullScreenCoverView: GTKRendersChildrenUntracked, GTKRenderable {
             let coverWidget = shown.makeWidget()
 
             gtk_swift_window_set_child(window, coverWidget)
+            // A NavigationStack's header bar, as for a sheet.
+            if let titlebar = findTitlebar(in: coverWidget) {
+                gtk_window_set_titlebar(windowPointer(window), titlebar)
+            }
             gtk_swift_window_fullscreen(window)
 
             // Store the window on the anchor for programmatic dismissal
@@ -3103,7 +3107,24 @@ extension BlurView: GTKRendersChildrenUntracked, GTKRenderable {
 
 // MARK: - Style modifier GTK extensions
 
-extension ButtonStyleModifier: GTKRendersChildrenUntracked, GTKRenderable {
+extension ButtonStyleModifier: GTKRendersChildrenUntracked, GTKRenderable, GTKDescribable {
+    /// Described like `.accessibilityIdentifier`, so a button inside is kept
+    /// and refreshed in place while the style is unchanged: an opaque leaf
+    /// rebuilt it on every update, which lost a press or activation in
+    /// progress. A changed style plans an update, and the full rebuild
+    /// applies it. The content is described in the style's environment.
+    public func gtkDescribeNode() -> GTK4DescriptorNode {
+        let previous = getCurrentEnvironment()
+        var env = previous
+        env.buttonStyle = style
+        setCurrentEnvironment(env)
+        defer { setCurrentEnvironment(previous) }
+        return GTK4DescriptorNode(
+            kind: .widgetProperty, typeName: "ButtonStyleModifier",
+            props: .widgetProperty(GTK4WidgetPropertyDescriptor(value: .buttonStyle(style))),
+            children: [gtkDescribeView(content)])
+    }
+
     public func gtkCreateWidget() -> OpaquePointer {
         var env = getCurrentEnvironment()
         env.buttonStyle = style
@@ -3990,7 +4011,13 @@ private func gtkMakeSheetWindow(_ info: SheetInfo, over root: UnsafeMutablePoint
     gtk_window_set_title(dialogWin, "")
     gtk_window_set_default_size(dialogWin, 400, 300)
     gtk_window_set_transient_for(dialogWin, root)
-    gtk_window_set_child(dialogWin, info.content.makeWidget())
+    let content = info.content.makeWidget()
+    gtk_window_set_child(dialogWin, content)
+    // A NavigationStack's header bar, with its title and toolbar, as a main
+    // window has it. A rebuild of the content replaces it later (GTKViewHost).
+    if let titlebar = findTitlebar(in: content) {
+        gtk_window_set_titlebar(dialogWin, titlebar)
+    }
     // Dismissed by its own content while that was rendered.
     guard info.isCurrent else {
         gtk_window_destroy(dialogWin)

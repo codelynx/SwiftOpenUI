@@ -10,6 +10,26 @@ final class StateTests: XCTestCase {
         XCTAssertEqual(state.wrappedValue, 42)
     }
 
+    func testStateInitialValueLabel() {
+        let state = State(initialValue: "Lesson 1")
+        XCTAssertEqual(state.wrappedValue, "Lesson 1")
+        state.wrappedValue = "Lesson 2"
+        XCTAssertEqual(state.projectedValue.wrappedValue, "Lesson 2")
+    }
+
+    func testStateInitialValueFromAViewInitializer() {
+        struct Counter: View {
+            @State var count: Int
+            init(start: Int) { _count = State(initialValue: start) }
+            var body: some View { Text("\(count)") }
+        }
+
+        let counter = Counter(start: 7)
+
+        XCTAssertEqual(counter.count, 7)
+        XCTAssertEqual((counter.body as? Text)?.content, "7")
+    }
+
     func testStateSetValue() {
         let state = State<Int>(wrappedValue: 0)
         state.wrappedValue = 99

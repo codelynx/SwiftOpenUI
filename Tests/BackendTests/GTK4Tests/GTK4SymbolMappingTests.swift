@@ -22,6 +22,28 @@ final class GTK4SymbolMappingTests: XCTestCase {
         }
     }
 
+    /// The symbols iVocabulary uses that rendered as placeholders.
+    func testIVocabularySymbolsResolve() {
+        let names = [
+            "arrow.clockwise.circle", "book.closed", "book.closed.fill", "bookmark.fill", "camera.viewfinder",
+            "chart.bar.xaxis", "chart.pie", "circle", "clock.arrow.circlepath", "doc.zipper", "envelope",
+            "face.smiling", "figure.strengthtraining.functional", "hand.raised", "hand.thumbsdown",
+            "hand.thumbsup", "icloud.and.arrow.down", "keyboard", "lightswitch.on.square", "list.bullet",
+            "mic.circle.fill", "pause.fill", "photo", "photo.badge.exclamationmark", "play", "play.fill",
+            "play.rectangle", "play.slash", "plus.square.on.square", "rectangle.on.rectangle",
+            "speaker.slash", "speaker.wave.2", "speaker.wave.2.fill", "square.grid.2x2", "stop.circle.fill",
+            "stop.fill", "text.badge.plus", "text.book.closed", "wand.and.sparkles",
+        ]
+        for sfName in names {
+            let material = SFSymbolCompatibility.materialName(for: sfName)
+            XCTAssertNotNil(material, "\(sfName) has no Material mapping")
+            if let material {
+                XCTAssertNotNil(MaterialSymbolsCodepoints.codepoint(for: material),
+                                "\(material) missing from the Win32 codepoint table")
+            }
+        }
+    }
+
     func testEveryMappedMaterialNameHasACodepoint() {
         for (sfName, material) in SFSymbolCompatibility.map {
             XCTAssertNotNil(

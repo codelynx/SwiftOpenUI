@@ -955,6 +955,7 @@ extension FullScreenCoverView: WebRendersChildrenUntracked, WebRenderable {
             let binding = isPresented
             var env = getCurrentEnvironment()
             env.dismiss = DismissAction { binding.wrappedValue = false }
+            env.webSheetDismiss = nil
             let prevEnv = getCurrentEnvironment()
             setCurrentEnvironment(env)
             let coverChild = withViewPathComponent(.child(1)) { webRenderView(coverContent) }
@@ -1241,6 +1242,7 @@ extension PopoverView: WebRendersChildrenUntracked, WebRenderable {
             let binding = isPresented
             var env = getCurrentEnvironment()
             env.dismiss = DismissAction { binding.wrappedValue = false }
+            env.webSheetDismiss = nil
             let prevEnv = getCurrentEnvironment()
             setCurrentEnvironment(env)
             let popChild = withViewPathComponent(.child(1)) { webRenderView(popoverContent) }
@@ -3447,28 +3449,36 @@ extension Form: WebRendersChildrenUntracked, WebRenderable {
 }
 
 extension Section: WebRendersChildrenUntracked, WebRenderable {
+    /// [Header (a view, or text)] [Content] [Footer (a view, or text)], each
+    /// at a path of its own, as on GTK4: views of one type in them keep
+    /// their own state.
     public func webCreateElement() -> JSValue {
         let div = document.createElement("div")
         div.style = "display: flex; flex-direction: column; gap: 4px;"
 
-        if let headerText = header {
-            let h = document.createElement("h3")
-            h.textContent = .string(headerText)
-            h.style = "margin: 0; font-size: 14px; font-weight: 600; color: #888;"
-            _ = div.appendChild(h)
+        func append(_ tag: String, _ css: String, _ view: AnyView?, _ text: String?, at path: ViewPathComponent) {
+            guard view != nil || text != nil else { return }
+            let part = document.createElement(view == nil ? tag : "div")
+            part.style = .string("margin: 0; " + css + (view == nil ? "" : " display: flex; flex-direction: column; gap: 4px;"))
+            if let view {
+                withViewPathComponent(path) {
+                    webRenderChildren(view) { child in
+                        _ = part.appendChild(child)
+                    }
+                }
+            } else if let text {
+                part.textContent = .string(text)
+            }
+            _ = div.appendChild(part)
         }
 
-        webRenderChildren(content) { child in
-            _ = div.appendChild(child)
+        append("h3", "font-size: 14px; font-weight: 600; color: #888;", headerView, header, at: .child(0))
+        withViewPathComponent(.child(1)) {
+            webRenderChildren(content) { child in
+                _ = div.appendChild(child)
+            }
         }
-
-        if let footerText = footer {
-            let f = document.createElement("p")
-            f.textContent = .string(footerText)
-            f.style = "margin: 0; font-size: 12px; color: #666;"
-            _ = div.appendChild(f)
-        }
-
+        append("p", "font-size: 12px; color: #666;", footerView, footer, at: .child(2))
         return div
     }
 }
@@ -4560,14 +4570,16 @@ private extension EnvironmentValues {
 extension ConfirmationDialogView: WebRendersChildrenUntracked, WebRenderable {
     public func webCreateElement() -> JSValue {
         let child = webRenderView(content)
+        let isQuestion = participatesInDismissalInterception
+        let ask = { [isPresented] in isPresented.wrappedValue = true }
 
         if webTrackOwnReads({ isPresented.wrappedValue }) {
             let visibleTitle = titleVisibility == .hidden ? "" : title
 
-            // If this is a dismissal-interception dialog, wrap non-cancel
+            // If this is a sheet's dismissal question, wrap non-cancel
             // buttons to also dismiss the parent sheet after their action.
             let effectiveButtons: [AlertButton]
-            if participatesInDismissalInterception, let sheetDismiss = getCurrentEnvironment().webSheetDismiss {
+            if isQuestion, let sheetDismiss = getCurrentEnvironment().webSheetDismiss {
                 effectiveButtons = buttons.map { button in
                     if button.role == .cancel {
                         return button
@@ -4584,16 +4596,18 @@ extension ConfirmationDialogView: WebRendersChildrenUntracked, WebRenderable {
 
             let overlay = webCreateModalOverlay(
                 title: visibleTitle,
-                presented: isPresented,
+                close: { [isPresented] in isPresented.wrappedValue = false },
                 message: message.isEmpty ? nil : message,
                 buttons: DialogButtons(effectiveButtons, isConfirmationDialog: true)
             )
             let wrapper = document.createElement("div")
             _ = wrapper.appendChild(child)
             _ = wrapper.appendChild(overlay)
+            if isQuestion { webMarkDismissalQuestion(wrapper, ask: ask) }
             return wrapper
         }
 
+        if isQuestion { webMarkDismissalQuestion(child, ask: ask) }
         return child
     }
 }
@@ -4601,25 +4615,24 @@ extension ConfirmationDialogView: WebRendersChildrenUntracked, WebRenderable {
 // MARK: - Modal overlay helper
 
 /// Shared modal overlay used by ConfirmationDialog, .sheet(), and .alert().
-/// `onCloseIntercepted`: if non-nil, called instead of dismissing when the
-/// close button is clicked. Used for dismissal-confirmation interception.
+/// `close` runs for a sheet's close button and Escape, and after a dialog's
+/// button.
 private func webCreateModalOverlay(
     title: String,
-    presented: Binding<Bool>,
+    close: @escaping () -> Void,
     message: String? = nil,
     buttons dialogButtons: DialogButtons? = nil,
-    sheetContent: JSValue? = nil,
-    onCloseIntercepted: (() -> Void)? = nil
+    sheetContent: JSValue? = nil
 ) -> JSValue {
     func press(_ button: AlertButton) {
         button.action()
-        presented.wrappedValue = false
+        close()
     }
     // Escape does what the Close button or the cancel button does. A dialog
     // with no cancel button waits for one of its buttons.
     let onEscape: (() -> Void)?
     if sheetContent != nil {
-        onEscape = onCloseIntercepted ?? { presented.wrappedValue = false }
+        onEscape = close
     } else {
         onEscape = dialogButtons.flatMap { dialog in dialog.cancelIndex.map { cancel in { press(dialog.buttons[cancel]) } } }
     }
@@ -4664,12 +4677,7 @@ private func webCreateModalOverlay(
         _ = closeBtn.setAttribute(webModalCloseAttribute, "")
         closeBtn.style = "display: block; width: 100%; padding: 8px; margin-top: 12px; cursor: pointer; border: none; border-radius: 4px; font-size: 14px; background: #555; color: white;"
         let handler = webMakeClosure { _ in
-            if let intercept = onCloseIntercepted {
-                // Dismissal interception: show confirmation instead of closing
-                intercept()
-            } else {
-                presented.wrappedValue = false
-            }
+            close()
             return .undefined
         }
         closeBtn.onclick = .object(handler)
@@ -5148,31 +5156,24 @@ extension NavigationSplitView: WebRendersChildrenUntracked, WebRenderable {
 
 // MARK: - Phase C modifiers
 
-/// Find dismissal-confirmation config in a view tree.
-/// Walks through primitive wrappers (PaddedView, FrameView, etc.) by
-/// inspecting stored `content` fields via Mirror, since these have Body == Never.
-private func webFindDismissalConfig<V: View>(_ view: V) -> DismissalConfirmationConfiguration? {
-    if let provider = view as? DismissalConfirmationProvider {
-        return provider.dismissalConfirmationConfiguration
+/// A sheet's modal, with `content` rendered in it. Its close button, Escape
+/// and the content's `dismiss()` ask the content's
+/// `dismissalConfirmationDialog` first, if it has one by then.
+private func webMakeSheet(_ content: any View, close: @escaping () -> Void) -> JSValue {
+    final class Modal { var element: JSValue = .undefined }
+    let modal = Modal()
+    let askOrClose = {
+        if !webAskBeforeDismissing(modal.element) { close() }
     }
-    if V.Body.self != Never.self {
-        return webFindDismissalConfigAny(view.body)
-    }
-    // For primitive wrappers (Body == Never), check stored child views via reflection
-    let mirror = Mirror(reflecting: view)
-    for child in mirror.children {
-        if let childView = child.value as? any View {
-            if let config = webFindDismissalConfigAny(childView) {
-                return config
-            }
-        }
-    }
-    return nil
-}
-
-private func webFindDismissalConfigAny(_ view: any View) -> DismissalConfirmationConfiguration? {
-    func find<V: View>(_ v: V) -> DismissalConfirmationConfiguration? { webFindDismissalConfig(v) }
-    return find(view)
+    let previousEnv = getCurrentEnvironment()
+    var env = previousEnv
+    env.dismiss = DismissAction { askOrClose() }
+    env.webSheetDismiss = close
+    setCurrentEnvironment(env)
+    let contentEl = withViewPathComponent(.child(1)) { webRenderAnyView(content) }
+    setCurrentEnvironment(previousEnv)
+    modal.element = webCreateModalOverlay(title: "", close: askOrClose, sheetContent: contentEl)
+    return modal.element
 }
 
 extension SheetModifierView: WebRendersChildrenUntracked, WebRenderable {
@@ -5185,40 +5186,8 @@ extension SheetModifierView: WebRendersChildrenUntracked, WebRenderable {
             // Register this sheet as active for transition detection
             if let sheetKey { host?.currentSheetState[sheetKey] = onDismiss }
 
-            // Check for dismissal-confirmation interception in sheet content
-            let dismissalConfig = webTrackOwnReads { webFindDismissalConfig(sheetContent) }
-            let interceptor: (() -> Void)? = dismissalConfig.map { config in
-                { config.isPresented.wrappedValue = true }
-            }
-
-            // Inject dismiss environment action for sheet content:
-            // - with interception: sets shouldPresent = true
-            // - without: dismisses the sheet normally
-            let presentedBinding = isPresented
-            let sheetEl: JSValue
-            if dismissalConfig != nil {
-                let previousEnv = getCurrentEnvironment()
-                var env = previousEnv
-                env.dismiss = DismissAction { dismissalConfig!.isPresented.wrappedValue = true }
-                env.webSheetDismiss = { presentedBinding.wrappedValue = false }
-                setCurrentEnvironment(env)
-                sheetEl = withViewPathComponent(.child(1)) { webRenderView(sheetContent) }
-                setCurrentEnvironment(previousEnv)
-            } else {
-                let previousEnv = getCurrentEnvironment()
-                var env = previousEnv
-                env.dismiss = DismissAction { presentedBinding.wrappedValue = false }
-                setCurrentEnvironment(env)
-                sheetEl = withViewPathComponent(.child(1)) { webRenderView(sheetContent) }
-                setCurrentEnvironment(previousEnv)
-            }
-
-            let overlay = webCreateModalOverlay(
-                title: "",
-                presented: isPresented,
-                sheetContent: sheetEl,
-                onCloseIntercepted: interceptor
-            )
+            let binding = isPresented
+            let overlay = webMakeSheet(sheetContent) { binding.wrappedValue = false }
             let wrapper = document.createElement("div")
             _ = wrapper.appendChild(child)
             _ = wrapper.appendChild(overlay)
@@ -5241,44 +5210,8 @@ extension ItemSheetModifierView: WebRendersChildrenUntracked, WebRenderable {
             if let sheetKey { host?.currentSheetState[sheetKey] = onDismiss }
 
             let sheetContentView = webTrackOwnReads { sheetContent(currentItem) }
-
-            // Check for dismissal-confirmation interception in sheet content
-            let dismissalConfig = webTrackOwnReads { webFindDismissalConfig(sheetContentView) }
-            let interceptor: (() -> Void)? = dismissalConfig.map { config in
-                { config.isPresented.wrappedValue = true }
-            }
-
-            // Inject dismiss environment action for sheet content
-            let itemBinding = item
-            let sheetEl: JSValue
-            if let config = dismissalConfig {
-                let previousEnv = getCurrentEnvironment()
-                var env = previousEnv
-                env.dismiss = DismissAction { config.isPresented.wrappedValue = true }
-                env.webSheetDismiss = { itemBinding.wrappedValue = nil }
-                setCurrentEnvironment(env)
-                sheetEl = withViewPathComponent(.child(1)) { webRenderView(sheetContentView) }
-                setCurrentEnvironment(previousEnv)
-            } else {
-                let previousEnv = getCurrentEnvironment()
-                var env = previousEnv
-                env.dismiss = DismissAction { itemBinding.wrappedValue = nil }
-                setCurrentEnvironment(env)
-                sheetEl = withViewPathComponent(.child(1)) { webRenderView(sheetContentView) }
-                setCurrentEnvironment(previousEnv)
-            }
-
-            let overlay = webCreateModalOverlay(
-                title: "",
-                presented: Binding(
-                    get: { itemBinding.wrappedValue != nil },
-                    set: { newValue in
-                        if !newValue { itemBinding.wrappedValue = nil }
-                    }
-                ),
-                sheetContent: sheetEl,
-                onCloseIntercepted: interceptor
-            )
+            let binding = item
+            let overlay = webMakeSheet(sheetContentView) { binding.wrappedValue = nil }
             let wrapper = document.createElement("div")
             _ = wrapper.appendChild(child)
             _ = wrapper.appendChild(overlay)
@@ -5297,7 +5230,7 @@ extension AlertModifierView: WebRendersChildrenUntracked, WebRenderable {
         if webTrackOwnReads({ isPresented.wrappedValue }) {
             let overlay = webCreateModalOverlay(
                 title: title,
-                presented: isPresented,
+                close: { [isPresented] in isPresented.wrappedValue = false },
                 message: message,
                 buttons: DialogButtons(buttons, isConfirmationDialog: false)
             )

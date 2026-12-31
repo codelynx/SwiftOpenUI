@@ -58,11 +58,13 @@ public enum SFSymbolCompatibility {
         "chevron.up":             "expand_less",
 
         // MARK: Status / shapes
+        "circle":                 "radio_button_unchecked",
         "circle.dotted":          "radio_button_unchecked",
 
         // MARK: Arrows and motion
         "arrow.backward":         "arrow_back",
         "arrow.clockwise":        "refresh",
+        "arrow.clockwise.circle": "refresh",
         "arrow.counterclockwise": "undo",
         "arrow.down":             "arrow_downward",
         "arrow.forward":          "arrow_forward",
@@ -74,6 +76,7 @@ public enum SFSymbolCompatibility {
         "arrow.triangle.2.circlepath": "sync",
         "arrow.up":               "arrow_upward",
         "arrow.up.arrow.down":    "swap_vert",
+        "clock.arrow.circlepath": "history",
 
         // MARK: File / folder
         "doc":                    "description",
@@ -81,9 +84,12 @@ public enum SFSymbolCompatibility {
         "doc.on.doc":             "content_copy",
         "doc.text":               "description",
         "doc.text.magnifyingglass": "find_in_page",
+        "doc.zipper":             "folder_zip",
         "folder":                 "folder",
         "folder.badge.plus":      "create_new_folder",
         "folder.fill":            "folder",
+        "plus.square.on.square":  "library_add",
+        "rectangle.on.rectangle": "filter_none",
         "trash":                  "delete",
         "trash.fill":             "delete",
 
@@ -121,6 +127,8 @@ public enum SFSymbolCompatibility {
         "square.and.arrow.down":  "download",
         "square.and.arrow.up":    "share",
         "square.and.pencil":      "edit",
+        "text.badge.plus":        "playlist_add",
+        "wand.and.sparkles":      "auto_fix_high",
 
         // MARK: People / accounts
         "person":                 "person",
@@ -132,6 +140,7 @@ public enum SFSymbolCompatibility {
         "bell":                   "notifications",
         "bell.fill":              "notifications",
         "bookmark":               "bookmark",
+        "bookmark.fill":          "bookmark",
         "books.vertical":         "library_books",
         "books.vertical.fill":    "library_books",
         "building.2":             "apartment",
@@ -140,16 +149,26 @@ public enum SFSymbolCompatibility {
         "clock":                  "schedule",
         "ellipsis":               "more_horiz",
         "ellipsis.circle":        "more_horiz",
+        "envelope":               "mail",
         "eye":                    "visibility",
         "eye.slash":              "visibility_off",
+        "face.smiling":           "sentiment_satisfied",
+        "hand.raised":            "back_hand",
+        "hand.thumbsdown":        "thumb_down",
+        "hand.thumbsup":          "thumb_up",
         "heart":                  "favorite_border",
         "heart.fill":             "favorite",
         "house":                  "home",
         "house.fill":             "home",
+        "icloud.and.arrow.down":  "cloud_download",
+        "keyboard":               "keyboard",
+        "lightswitch.on.square":  "toggle_on",
         "link":                   "link",
+        "list.bullet":            "format_list_bulleted",
         "lock":                   "lock",
         "lock.fill":              "lock",
         "lock.open":              "lock_open",
+        "square.grid.2x2":        "grid_view",
         "star":                   "star_border",
         "star.fill":              "star",
         "tag":                    "label",
@@ -157,9 +176,31 @@ public enum SFSymbolCompatibility {
 
         // MARK: Devices / media
         "camera":                 "photo_camera",
+        "camera.viewfinder":      "document_scanner",
         "iphone.gen3":            "smartphone",
         "iphone.slash":           "no_sim",
+        "mic.circle.fill":        "mic",
+        "pause.fill":             "pause",
+        "photo":                  "image",
+        "photo.badge.exclamationmark": "broken_image",
+        "play":                   "play_arrow",
+        "play.fill":              "play_arrow",
+        "play.rectangle":         "smart_display",
+        "play.slash":             "play_disabled",
         "record.circle":          "fiber_manual_record",
+        "speaker.slash":          "volume_off",
+        "speaker.wave.2":         "volume_up",
+        "speaker.wave.2.fill":    "volume_up",
         "square.on.square":       "history",
+        "stop.circle.fill":       "stop_circle",
+        "stop.fill":              "stop",
+
+        // MARK: Learning / charts
+        "book.closed":            "book",
+        "book.closed.fill":       "book",
+        "chart.bar.xaxis":        "bar_chart",
+        "chart.pie":              "pie_chart",
+        "figure.strengthtraining.functional": "fitness_center",
+        "text.book.closed":       "menu_book",
     ]
 }
