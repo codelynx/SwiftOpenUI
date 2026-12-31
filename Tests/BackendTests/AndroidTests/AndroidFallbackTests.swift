@@ -68,13 +68,15 @@ final class AndroidFallbackTests: XCTestCase {
         XCTAssertEqual(nodes(ViewThatFits { Text("a"); Text("b") }), "a")
     }
 
-    /// Siblings keep ids of their own, which buttons' actions go by.
-    func testIdsAreUnique() {
+    /// Siblings keep ids of their own, which buttons' actions go by, and
+    /// Compose places them.
+    func testHorizontalGridCells() {
         let node = androidRenderView(LazyHGrid(rows: [GridItem(.flexible()), GridItem(.flexible())]) {
             ForEach(Array(1...4), id: \.self) { i in Button("b\(i)") { } }
         })
         let buttons = node.children.flatMap(\.children).map(\.id)
         XCTAssertEqual(buttons.count, 4)
         XCTAssertEqual(Set(buttons).count, 4)
+        XCTAssertTrue(node.children.flatMap(\.children).allSatisfy { $0.layout == nil })
     }
 }

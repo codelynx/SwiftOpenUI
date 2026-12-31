@@ -43,8 +43,9 @@ extension LazyVGrid: AndroidRenderable {
 extension LazyHGrid: AndroidRenderable {
     public func androidCreateNode() -> RenderNode {
         let rows = androidLineCount(gridItems)
-        let node = androidRenderView(VStack(spacing: 0) { androidLazyItems(items, contentBuilder) })
-        let cells = node.children
+        // A one-column grid: unlike a stack, it gives its cells no positions.
+        let node = androidRenderView(Grid(columns: 1) { androidLazyItems(items, contentBuilder) })
+        let cells = node.children.flatMap(\.children)
         let line = RenderNode(type: "grid")
         line.id = node.id
         let gap = resolveStackSpacing(spacing)
