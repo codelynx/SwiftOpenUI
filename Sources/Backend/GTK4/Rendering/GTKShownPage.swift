@@ -27,9 +27,9 @@ func gtkFollowShownPage(_ stack: UnsafeMutablePointer<GtkWidget>) {
                           nil, nil, GConnectFlags(rawValue: 0))
 }
 
-/// The widget of a presenting view, not held: a rebuild can make another. Not
-/// the anchor, which can be the container the tabs or pages are in.
-final class GTKPresenterWidget {
+/// A view's widget, not held: a rebuild can make another. For a presenting view,
+/// not its anchor, which can be the container the tabs or pages are in.
+final class GTKWeakWidget {
     private let ref = UnsafeMutablePointer<GWeakRef>.allocate(capacity: 1)
 
     init() { g_weak_ref_init(ref, nil) }
@@ -41,7 +41,8 @@ final class GTKPresenterWidget {
 
     func set(_ widget: UnsafeMutablePointer<GtkWidget>) { g_weak_ref_set(ref, gpointer(widget)) }
 
-    private func with<T>(_ body: (UnsafeMutablePointer<GtkWidget>) -> T?) -> T? {
+    /// Run `body` with the widget; nil if it's gone.
+    func with<T>(_ body: (UnsafeMutablePointer<GtkWidget>) -> T?) -> T? {
         guard let object = g_weak_ref_get(ref) else { return nil }
         defer { g_object_unref(object) }
         return body(object.assumingMemoryBound(to: GtkWidget.self))

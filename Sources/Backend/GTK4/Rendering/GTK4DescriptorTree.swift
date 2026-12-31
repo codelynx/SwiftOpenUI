@@ -52,6 +52,7 @@ public enum GTK4WidgetPropertyValue: Equatable {
     case accessibilityLabel(String)
     case accessibilityIdentifier(String)
     case layoutPriority(Double)
+    case interactiveDismissDisabled(Bool)
 }
 
 public struct GTK4WidgetPropertyDescriptor: Equatable {
