@@ -2524,10 +2524,6 @@ extension FullScreenCoverView: GTKRendersChildrenUntracked, GTKRenderable {
             let coverWidget = shown.makeWidget()
 
             gtk_swift_window_set_child(window, coverWidget)
-            // A NavigationStack's header bar, as for a sheet.
-            if let titlebar = findTitlebar(in: coverWidget) {
-                gtk_window_set_titlebar(windowPointer(window), titlebar)
-            }
             gtk_swift_window_fullscreen(window)
 
             // Store the window on the anchor for programmatic dismissal

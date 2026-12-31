@@ -38,7 +38,15 @@ final class GTK4PresentedNavigationTitlebarTests: XCTestCase {
         defer { closePresented(root); close(window) }
 
         let cover = try XCTUnwrap(presentedWindows(besides: root).first, "cover not presented")
-        let titlebar = try XCTUnwrap(gtk_window_get_titlebar(windowPointer(cover)), "the cover has no header bar")
+        // A full-screen window's title bar has no height: it's in the content.
+        XCTAssertNil(gtk_window_get_titlebar(windowPointer(cover)))
+        var bar: Widget?
+        // On Wayland GTK's own title bar is there too, hidden.
+        walk(cover) {
+            if String(cString: g_type_name(gtk_swift_get_widget_type($0))) == "GtkHeaderBar", gtk_widget_get_mapped($0) != 0 { bar = $0 }
+        }
+        let titlebar = try XCTUnwrap(bar, "the cover has no header bar")
+        XCTAssertGreaterThan(gtk_widget_get_height(titlebar), 20)
         XCTAssertEqual(Set(buttonLabels(in: titlebar)).intersection(["Cancel", "Save"]), ["Cancel", "Save"])
     }
 }

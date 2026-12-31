@@ -94,11 +94,18 @@ final class GTKPresentedContent {
         host.tracksOwnReads = true
         host.describeBody = { [self] in gtkDescribeAnyView(view) }
         // The content fills the window or popover, as if it were its child.
-        gtk_widget_set_layout_manager(
-            host.container, place == .popover ? gtk_swift_popover_content_layout_new() : gtk_bin_layout_new())
+        gtk_widget_set_layout_manager(host.container, gtk_bin_layout_new())
         host.join(presenter)
         self.host = host
-        return widgetFromOpaque(gtkBuildNewHost(host))
+        let content = widgetFromOpaque(gtkBuildNewHost(host))
+        guard place != .sheet else { return content }
+        // With the bar of a navigation stack in it; a sheet's is its window's.
+        let withBar = GTKContentBar.wrap(content)
+        guard place == .popover else { return withBar }
+        let box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0)!
+        gtk_widget_set_layout_manager(box, gtk_swift_popover_content_layout_new())
+        gtk_box_append(boxPointer(box), withBar)
+        return box
     }
 }
 
