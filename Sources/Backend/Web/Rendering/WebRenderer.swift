@@ -4769,7 +4769,7 @@ extension Grid: WebRendersChildrenUntracked, WebRenderable {
     /// cell: an explicit-row grid has as many columns as its widest row, an
     /// auto-wrap grid the `columns` it was given.
     var webStyle: String {
-        let count = useExplicitRows ? webGridColumnCount(rows: flattenChildren(content)) : columns
+        let count = useExplicitRows ? webGridColumnCount(rows: webGridRows(of: content).map(\.view)) : columns
         return webGridStyle(columns: count, hSpacing: hSpacing, vSpacing: vSpacing)
     }
 
@@ -4810,8 +4810,8 @@ extension Grid: WebRendersChildrenUntracked, WebRenderable {
             // Auto-wrap mode (SwiftOpenUI's `Grid(columns:)`): each column as
             // wide as its widest cell, as core's computeGridLayout sizes it.
             div.style = .string(webTrackOwnReads { webStyle })
-            webRenderChildren(content) { child in
-                _ = div.appendChild(child)
+            for (path, cell) in webTrackOwnReads({ webGridCells(of: content) }) {
+                _ = div.appendChild(withViewPath(path) { webRenderAnyView(cell) })
             }
         }
 
@@ -4819,17 +4819,32 @@ extension Grid: WebRendersChildrenUntracked, WebRenderable {
     }
 }
 
+/// `element`, or when it's list content (two views per `ForEach` element, an
+/// `if`), its elements instead, lists inside lists split too, each at its own
+/// path. A GridRow stays whole.
+private func webSplitGridElement(_ element: (path: ViewPath, view: any View)) -> [(path: ViewPath, view: any View)] {
+    guard let elements = webStyledListElements(of: element.view) ?? listElements(of: element.view) else {
+        return [element]
+    }
+    return elements.flatMap { webSplitGridElement((element.path + $0.path, $0.view)) }
+}
+
 /// An explicit-row Grid's rows, each with its path: list content's elements,
 /// else the content itself (a single GridRow is one row).
 func webGridRows(of content: any View) -> [(path: ViewPath, view: any View)] {
-    listElements(of: content) ?? [(ViewPath([.child(0)]), content)]
+    (listElements(of: content) ?? [(ViewPath([.child(0)]), content)]).flatMap(webSplitGridElement)
+}
+
+/// An auto-wrap Grid's cells, each with its path.
+func webGridCells(of content: any View) -> [(path: ViewPath, view: any View)] {
+    (webStackElements(of: content) ?? [(ViewPath([.child(0)]), content)]).flatMap(webSplitGridElement)
 }
 
 /// The cells of an explicit-row Grid's child, each with its path, when it's
 /// a GridRow; nil for any other child (a Divider, an HStack), which is one
 /// cell spanning every column (#261), not split into cells.
 func webGridRowCells(_ row: any View) -> [(path: ViewPath, view: any View)]? {
-    isGridRow(row) ? identifiedChildren(of: row) : nil
+    isGridRow(row) ? identifiedChildren(of: row).flatMap(webSplitGridElement) : nil
 }
 
 /// The `grid-column` of a Grid child that isn't a GridRow: every column.

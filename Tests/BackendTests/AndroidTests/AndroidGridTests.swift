@@ -53,6 +53,22 @@ final class AndroidGridTests: XCTestCase {
         XCTAssertEqual(node.children.map(texts), [["one", "row"]])
     }
 
+    /// Lists inside lists still make one row per GridRow, one cell per view.
+    func testNestedListsAreRowsAndCells() {
+        let rows = androidRenderView(Grid {
+            ForEach([1, 2, 3], id: \.self) { i in
+                GridRow { Text("a\(i)"); Text("b\(i)") }
+                if i == 1 { GridRow { Text("c"); Text("d") } }
+            }
+        })
+        XCTAssertEqual(rows.children.map(\.type), Array(repeating: "gridrow", count: 4))
+        XCTAssertEqual(rows.children.map(texts), [["a1", "b1"], ["c", "d"], ["a2", "b2"], ["a3", "b3"]])
+        let cells = androidRenderView(Grid {
+            GridRow { ForEach([1, 2], id: \.self) { i in Text("a\(i)"); if i == 1 { Text("b") } } }
+        })
+        XCTAssertEqual(cells.children.map(texts), [["a1", "b", "a2"]])
+    }
+
     /// `.gridCellColumns(k)` marks its content's node with the span.
     func testSpans() {
         let node = androidRenderView(Grid {
