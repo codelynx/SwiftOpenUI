@@ -7,6 +7,13 @@ import Foundation
 /// asks before it closes. It follows its presenting view: each rebuild of
 /// that view hands over the new text and buttons.
 ///
+/// On purpose, this goes further than SwiftUI. On macOS 27.3.1 an open alert
+/// or confirmation dialog takes new button labels and actions, but keeps the
+/// title and message it opened with; if a button is added or removed, it
+/// keeps the old buttons, labels and actions until the original set is back.
+/// Here everything follows, so the text always matches what a button does.
+/// (A sheet's question wasn't measured.)
+///
 /// Its window's signal handlers hold it, or what is about to make the window.
 final class GTKDialog {
     struct Content {
