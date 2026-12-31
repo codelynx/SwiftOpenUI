@@ -47,24 +47,18 @@ func win32Blend(_ color: COLORREF, strength: Float, over background: (Float, Flo
     return win32_RGB(mix(c & 0xFF, background.0), mix((c >> 8) & 0xFF, background.1), mix((c >> 16) & 0xFF, background.2))
 }
 
-/// The alpha of a bare shape in a borderless button's label: drawn as the
-/// label's text is. Set with the shape's window once it exists.
-final class Win32DimmedShape {
-    var hwnd: HWND?
-    /// Half, or a quarter when the button is disabled.
-    var alpha: Float {
-        guard let hwnd else { return win32BorderlessStrength(enabled: true) }
-        var window: HWND? = hwnd
-        while let w = window {
-            if win32IsBorderlessLabelButton(w) { return win32BorderlessStrength(enabled: IsWindowEnabled(w)) }
-            window = GetParent(w)
+/// The color a shape with no fill is drawn in, at paint time, from the
+/// windows above it (#610): the nearest `.foregroundColor`, else black. In a
+/// borderless button's label with no color, black dimmed as the label's text
+/// is (`dimmed`); a color set outside the button is at full strength.
+func win32BareShapeColor(_ hwnd: HWND) -> (r: Float, g: Float, b: Float, a: Float, dimmed: Bool) {
+    var window = GetParent(hwnd)
+    while let w = window {
+        if let c = win32ForegroundColor(of: w) { return (c.0, c.1, c.2, c.3, false) }
+        if win32IsDimmedLabelButton(w) {
+            return (0, 0, 0, win32BorderlessStrength(enabled: IsWindowEnabled(w)), true)
         }
-        return win32BorderlessStrength(enabled: true)
+        window = GetParent(w)
     }
-}
-
-/// A `Win32DimmedShape` when a shape is rendered in a borderless label
-/// with no color, else nil.
-func win32DimmedShape() -> Win32DimmedShape? {
-    getCurrentEnvironment().win32LabelDimmed ? Win32DimmedShape() : nil
+    return (0, 0, 0, 1, false)
 }

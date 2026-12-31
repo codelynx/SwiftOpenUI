@@ -2305,6 +2305,15 @@ func win32IsBorderlessLabelButton(_ hwnd: HWND) -> Bool {
         .takeUnretainedValue().borderless
 }
 
+/// Whether `hwnd` is a borderless button whose label is dimmed: it has no
+/// color set outside it.
+func win32IsDimmedLabelButton(_ hwnd: HWND) -> Bool {
+    var ref: DWORD_PTR = 0
+    guard GetWindowSubclass(hwnd, customButtonProc, 30, &ref), ref != 0 else { return false }
+    return Unmanaged<CustomButtonInfo>.fromOpaque(UnsafeMutableRawPointer(bitPattern: UInt(ref))!)
+        .takeUnretainedValue().dimmed
+}
+
 private let customButtonClassName: UnsafePointer<WCHAR> = {
     "SwiftUICustomButton".withCString(encodedAs: UTF16.self) { ptr in
         let len = wcslen(ptr) + 1
@@ -3356,6 +3365,7 @@ extension ForegroundColorView: WinRendersChildrenUntracked, WinRenderable {
         let colorRef = win32_RGB(r, g, b)
 
         let fgInfo = ForegroundColorInfo(child: child, colorRef: colorRef)
+        fgInfo.color = (Float(color.red), Float(color.green), Float(color.blue), Float(color.alpha))
         let infoPtr = Unmanaged.passRetained(fgInfo).toOpaque()
         configureForegroundColorChild(child)
         configureFlatButtonForegroundColor(child, r: color.red, g: color.green, b: color.blue)
@@ -3371,6 +3381,8 @@ extension ForegroundColorView: WinRendersChildrenUntracked, WinRenderable {
 class ForegroundColorInfo {
     let child: HWND
     let colorRef: COLORREF
+    /// The color as set (r, g, b, opacity): for shapes, which have alpha.
+    var color: (Float, Float, Float, Float) = (0, 0, 0, 1)
 
     init(child: HWND, colorRef: COLORREF) {
         self.child = child
@@ -3384,6 +3396,14 @@ private func getWindowClassName(_ hwnd: HWND) -> String {
     let length = GetClassNameW(hwnd, buffer, 64)
     guard length > 0 else { return "" }
     return String(decodingCString: buffer, as: UTF16.self)
+}
+
+/// The color a `.foregroundColor` container sets, nil if `hwnd` isn't one.
+func win32ForegroundColor(of hwnd: HWND) -> (Float, Float, Float, Float)? {
+    var ref: DWORD_PTR = 0
+    guard GetWindowSubclass(hwnd, foregroundColorProc, 10, &ref), ref != 0 else { return nil }
+    return Unmanaged<ForegroundColorInfo>.fromOpaque(UnsafeMutableRawPointer(bitPattern: UInt(ref))!)
+        .takeUnretainedValue().color
 }
 
 /// Set foreground text color on D2D flat buttons (recursively).
@@ -12213,26 +12233,27 @@ private func d2dStrokePath(_ path: Path, rt: D2DRenderTarget, brush: D2DBrush,
     Unmanaged<D2DCanvasContext>.fromOpaque(ctxPtr).release()
 }
 
-// Bare shapes — filled with foreground color (default black)
+// Bare shapes — filled with the foreground color (default black)
 
-/// A shape with no fill: black, or in a borderless button's label with no
-/// color, dimmed as the label's text is (Win32BorderlessButton.swift).
+/// A shape with no fill: the nearest `.foregroundColor` above it, else
+/// black, looked up when it paints (win32BareShapeColor).
 private func createBareShape(_ makePath: @escaping (CGRect) -> Path, context: RenderContext) -> HWND? {
-    let dimmed = win32DimmedShape()
+    final class WindowBox { var hwnd: HWND? }
+    let box = WindowBox()
     let hwnd = createShapeSurface(draw: { rt, brush, w, h in
         let path = makePath(CGRect(x: 0, y: 0, width: CGFloat(w), height: CGFloat(h)))
-        d2dFillPath(path, rt: rt, brush: brush, r: 0, g: 0, b: 0, a: dimmed?.alpha ?? 1)
+        let c = box.hwnd.map(win32BareShapeColor) ?? (r: 0, g: 0, b: 0, a: 1, dimmed: false)
+        d2dFillPath(path, rt: rt, brush: brush, r: c.r, g: c.g, b: c.b, a: c.a)
     }, context: context)
-    if let hwnd, let dimmed {
-        dimmed.hwnd = hwnd
-        // Unretained: the draw closure, freed with the window, holds it.
-        SetPropW(hwnd, dimmedShapePropName, HANDLE(Unmanaged.passUnretained(dimmed).toOpaque()))
+    if let hwnd {
+        box.hwnd = hwnd
+        SetPropW(hwnd, bareShapePropName, HANDLE(bitPattern: 1))
     }
     return hwnd
 }
 
-private let dimmedShapePropName: UnsafePointer<WCHAR> = {
-    "SwiftUIDimmedShape".withCString(encodedAs: UTF16.self) { ptr in
+private let bareShapePropName: UnsafePointer<WCHAR> = {
+    "SwiftUIBareShape".withCString(encodedAs: UTF16.self) { ptr in
         let len = wcslen(ptr) + 1
         let buf = UnsafeMutablePointer<WCHAR>.allocate(capacity: len)
         buf.initialize(from: ptr, count: len)
@@ -12240,11 +12261,20 @@ private let dimmedShapePropName: UnsafePointer<WCHAR> = {
     }
 }()
 
-/// The alpha a bare shape is filled with now: 1, or dimmed in a borderless
-/// label. Nil if `hwnd` isn't a bare shape in one. For tests.
+/// The color a bare shape is filled with now (r, g, b, alpha), nil if
+/// `hwnd` isn't a bare shape. For tests.
+func win32BareShapeFill(_ hwnd: HWND) -> (Float, Float, Float, Float)? {
+    guard GetPropW(hwnd, bareShapePropName) != nil else { return nil }
+    let c = win32BareShapeColor(hwnd)
+    return (c.r, c.g, c.b, c.a)
+}
+
+/// The alpha a bare shape is filled with in a borderless label with no
+/// color, nil if `hwnd` isn't a bare shape in one. For tests.
 func win32DimmedShapeAlpha(_ hwnd: HWND) -> Float? {
-    guard let raw = GetPropW(hwnd, dimmedShapePropName) else { return nil }
-    return Unmanaged<Win32DimmedShape>.fromOpaque(UnsafeMutableRawPointer(raw)).takeUnretainedValue().alpha
+    guard GetPropW(hwnd, bareShapePropName) != nil else { return nil }
+    let c = win32BareShapeColor(hwnd)
+    return c.dimmed ? c.a : nil
 }
 
 extension Circle: WinRenderable {
