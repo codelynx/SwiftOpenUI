@@ -1,5 +1,6 @@
 import XCTest
 import Foundation
+import Observation
 import SwiftOpenUI
 @testable import BackendGTK4
 import CGTK
@@ -101,10 +102,17 @@ final class GTK4OnChangeTests: XCTestCase {
         try assertApart("background") { a, b in a.background { b } }
         try assertApart("Section header") { a, b in Section(content: { a }, header: { b }) }
         try assertApart("safeAreaInset") { a, b in a.safeAreaInset(edge: .bottom) { b } }
-        try assertApart("DisclosureGroup") { a, b in DisclosureGroup("d", isExpanded: .constant(true)) { a; b } }
+        try assertApart("DisclosureGroup") { a, b in DisclosureGroup("d", isExpanded: alwaysOpen) { a; b } }
         try assertApart("Button labels") { a, b in VStack { Button(action: {}) { a }; Button(action: {}) { b } } }
         try assertApart("AnyView") { a, b in VStack { AnyView(a); AnyView(b) } }
-        // Not GeometryReader: its content is built outside its host's pass.
+        try assertApart("GeometryReader") { a, b in GeometryReader { _ in VStack { a; b } } }
+        try assertApart("GeometryReader siblings") { a, b in
+            HStack { GeometryReader { _ in a }; GeometryReader { _ in b } }
+        }
+        try assertApart("Menu") { a, b in Menu(content: { b }, label: { a }) }
+        try assertApart("DisclosureGroup label") { a, b in
+            DisclosureGroup(isExpanded: true, content: { b }, label: { a })
+        }
         try assertApart("split view") { a, b in NavigationSplitView { a } detail: { b } }
         try assertApart("TabView") { a, b in TabView { Tab("a") { VStack { a; b } } } }
         try assertApart("NavigationStack") { a, b in NavigationStack { VStack { a; b } } }
@@ -131,11 +139,24 @@ final class GTK4OnChangeTests: XCTestCase {
         try assertStateApart("three columns") { a, b in
             NavigationSplitView { Text("s") } content: { a } detail: { b }
         }
+        try assertStateApart("Menu") { a, b in Menu(content: { b }, label: { a }) }
+        try assertStateApart("DisclosureGroup label") { a, b in
+            DisclosureGroup(isExpanded: true, content: { b }, label: { a })
+        }
+        try assertStateApart("Section header") { a, b in Section(content: { a }, header: { b }) }
+        try assertStateApart("GeometryReader") { a, b in GeometryReader { _ in VStack { a; b } } }
+        try assertStateApart("GeometryReader siblings") { a, b in
+            HStack { GeometryReader { _ in a }; GeometryReader { _ in b } }
+        }
+        try assertStateApart("popover") { a, b in a.popover(isPresented: alwaysOpen) { b } }
+        try assertStateApart("fullScreenCover") { a, b in a.fullScreenCover(isPresented: alwaysOpen) { b } }
+        try assertStateApart("sheet") { a, b in a.sheet(isPresented: alwaysOpen) { b } }
     }
 
     private func assertStateApart<V: View>(_ name: String, line: UInt = #line,
                                            @ViewBuilder _ wrap: @escaping (Watcher, Watcher) -> V) throws {
-        states = [:]
+        fired = []; states = [:]
+        clearOnChangeState()
         try show(StatePair(wrap: wrap))
         set("a.watched", 2)
         set("b.watched", 51)
@@ -146,6 +167,68 @@ final class GTK4OnChangeTests: XCTestCase {
         XCTAssertEqual(fired, [], name, line: line)
     }
 
+    /// Content that stays open while its presenter rebuilds doesn't disappear.
+    func testOpenContentDoesNotDisappear() throws {
+        try assertNothingDisappears("popover") { a, b in a.popover(isPresented: alwaysOpen) { b } }
+        try assertNothingDisappears("fullScreenCover") { a, b in a.fullScreenCover(isPresented: alwaysOpen) { b } }
+        try assertNothingDisappears("sheet") { a, b in a.sheet(isPresented: alwaysOpen) { b } }
+        try assertNothingDisappears("GeometryReader") { a, b in GeometryReader { _ in VStack { a; b } } }
+    }
+
+    private func assertNothingDisappears<V: View>(_ name: String, line: UInt = #line,
+                                                  @ViewBuilder _ wrap: @escaping (Appearing, Appearing) -> V) throws {
+        fired = []; states = [:]; appearances = []
+        try show(Presenting(content: wrap(Appearing(name: "a"), Appearing(name: "b"))))
+        XCTAssertEqual(appearances.sorted(), ["a on", "b on"], name, line: line)
+        set("pair.other", 1)
+        set("pair.other", 2)
+        XCTAssertEqual(appearances.sorted(), ["a on", "b on"], "\(name): after rebuilds", line: line)
+    }
+
+    /// A GeometryReader's content follows what it reads itself: its parent's
+    /// state, a model, and the environment around it.
+    func testGeometryReaderContentFollowsWhatItReads() throws {
+        let model = Counter()
+        let window = try show(ReadingInGeometry(model: model).environment(\.testLimit, 7))
+        XCTAssertEqual(texts(in: window), ["n 0", "model 0", "limit 7", "sized"])
+        for n in 1...3 {
+            set("geometry.n", n)
+            XCTAssertEqual(texts(in: window), ["n \(n)", "model \(n - 1)", "limit 7", "sized"])
+            model.value = n
+            spin()
+            XCTAssertEqual(texts(in: window), ["n \(n)", "model \(n)", "limit 7", "sized"])
+        }
+    }
+
+    /// A new size builds the content again, for that size, with its state.
+    func testGeometryReaderKeepsStateAcrossSizes() throws {
+        let window = try show(Resizing())
+        set("a.watched", 2)
+        fired = []
+        let first = geometryWidth
+        XCTAssertGreaterThan(first, 1)
+        gtk_window_set_default_size(windowPointer(window), 700, 500)
+        let limit = Date().addingTimeInterval(5)
+        while geometryWidth == first, Date() < limit { spin(0.02) }
+        spin()
+        XCTAssertGreaterThan(geometryWidth, first)
+        XCTAssertEqual(states["a.watched"]?.wrappedValue, 2)
+        XCTAssertEqual(fired, [])
+        let builds = geometryBuilds
+        spin(0.3)
+        XCTAssertEqual(geometryBuilds, builds, "keeps building at one size")
+    }
+
+    private func texts(in widget: UnsafeMutablePointer<GtkWidget>) -> [String] {
+        var found: [String] = []
+        if gtk_swift_is_label(widget) != 0, let text = gtk_label_get_text(OpaquePointer(widget)) {
+            found.append(String(cString: text))
+        }
+        var child = gtk_widget_get_first_child(widget)
+        while let c = child { found += texts(in: c); child = gtk_widget_get_next_sibling(c) }
+        return found
+    }
+
     /// An action that changes state settles.
     func testActionChangingStateSettles() throws {
         try show(LoopParent())
@@ -154,9 +237,11 @@ final class GTK4OnChangeTests: XCTestCase {
         XCTAssertEqual(loops, 0, "actions run with nothing watched changed")
     }
 
-    private func show<V: View>(_ view: V) throws {
+    @discardableResult
+    private func show<V: View>(_ view: V) throws -> UnsafeMutablePointer<GtkWidget> {
         guard gtk_is_initialized() != 0 else { throw XCTSkip("GTK could not initialize in this environment.") }
         let window = gtk_window_new()!
+        gtk_window_set_default_size(windowPointer(window), 300, 300)
         gtk_window_set_child(windowPointer(window), widgetFromOpaque(gtkRenderView(view)))
         gtk_window_present(windowPointer(window))
         addTeardownBlock { gtk_window_destroy(windowPointer(window)) }
@@ -164,6 +249,7 @@ final class GTK4OnChangeTests: XCTestCase {
         XCTAssertEqual(fired, [], "fired on the first build")
         XCTAssertEqual(loops, 0, "fired on the first build")
         fired = []
+        return window
     }
 
     private func set(_ name: String, _ value: Int) {
@@ -178,6 +264,7 @@ final class GTK4OnChangeTests: XCTestCase {
     }
 }
 
+private let alwaysOpen = Binding<Bool>(get: { true }, set: { _ in })
 nonisolated(unsafe) private var fired: [String] = []
 nonisolated(unsafe) private var states: [String: Binding<Int>] = [:]
 nonisolated(unsafe) private var loops = 0
@@ -285,5 +372,70 @@ private struct StatePair<V: View>: View {
     var body: some View {
         expose("pair.other", $other)
         return VStack { ForEach(0..<other) { Text("row \($0)") }; wrap(Watcher(name: "a", start: 1), Watcher(name: "b", start: 50)) }
+    }
+}
+
+nonisolated(unsafe) private var appearances: [String] = []
+nonisolated(unsafe) private var geometryWidth = 0.0
+nonisolated(unsafe) private var geometryBuilds = 0
+
+@Observable private final class Counter: @unchecked Sendable { var value = 0 }
+
+private struct Appearing: View {
+    let name: String
+    @SwiftOpenUI.State private var unused = 0
+    var body: some View {
+        let name = name
+        return Text(name).onAppear { appearances.append("\(name) on") }.onDisappear { appearances.append("\(name) off") }
+    }
+}
+
+private struct Presenting<V: View>: View {
+    let content: V
+    @SwiftOpenUI.State private var other = 0
+    var body: some View {
+        expose("pair.other", $other)
+        return VStack { ForEach(0..<other) { Text("row \($0)") }; content }
+    }
+}
+
+private struct ReadingInGeometry: View {
+    let model: Counter
+    @SwiftOpenUI.State private var n = 0
+    @SwiftOpenUI.State private var unrelated = 0
+    var body: some View {
+        expose("geometry.n", $n)
+        // Read by the body itself, so its inputs are known without `n`.
+        _ = unrelated
+        return GeometryReader { geometry in
+            VStack {
+                Text("n \(n)")
+                Text("model \(model.value)")
+                LimitText()
+                Text(geometry.size.width > 1 ? "sized" : "unsized")
+            }
+        }
+    }
+}
+
+private struct TestLimitKey: EnvironmentKey { static let defaultValue = 0 }
+extension EnvironmentValues {
+    fileprivate var testLimit: Int {
+        get { self[TestLimitKey.self] }
+        set { self[TestLimitKey.self] = newValue }
+    }
+}
+
+private struct LimitText: View {
+    @SwiftOpenUI.Environment(\.testLimit) private var limit
+    var body: some View { Text("limit \(limit)") }
+}
+
+private struct Resizing: View {
+    var body: some View {
+        GeometryReader { geometry in
+            let _ = (geometryWidth = geometry.size.width, geometryBuilds += 1)
+            Watcher(name: "a", start: 1)
+        }
     }
 }
