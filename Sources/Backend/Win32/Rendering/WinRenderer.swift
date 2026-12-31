@@ -5915,9 +5915,37 @@ private let sheetInfoPropName: UnsafePointer<WCHAR> = {
     }
 }()
 
+/// The sheet opened last in `root`'s window, if it's still open. Each
+/// `.sheet` tracks its own (`Win32SheetSlot`); this is for the tests, and for
+/// a sheet modifier rendered outside any host's pass.
 func win32ActiveSheetWindow(for root: HWND) -> HWND? {
-    guard let existing = GetPropW(root, sheetPropName) else { return nil }
-    return HWND(bitPattern: Int(bitPattern: existing))
+    guard let existing = GetPropW(root, sheetPropName),
+          let sheet = HWND(bitPattern: Int(bitPattern: existing)), IsWindow(sheet) else { return nil }
+    return sheet
+}
+
+/// The sheet one `.sheet` modifier presented, kept by that view's identity
+/// in its host's pass (#467). Every sheet modifier in a window used to share
+/// one slot on the root window, so one closed, replaced or blocked another's
+/// sheet, and took over its onDismiss.
+private final class Win32SheetSlot {
+    var window: HWND?
+    var open: HWND? {
+        guard let window, IsWindow(window), GetPropW(window, sheetInfoPropName) != nil else { return nil }
+        return window
+    }
+}
+
+/// The slot of the sheet modifier of `type` being rendered, or nil outside a
+/// host's pass.
+private func win32SheetSlot(_ type: Any.Type) -> Win32SheetSlot? {
+    guard let lifecycle = win32CurrentPassLifecycle(), let identity = lifecycle.recorder.record(type) else {
+        return nil
+    }
+    if let slot = lifecycle.restorable.value(Win32SheetSlot.self, for: identity) { return slot }
+    let slot = Win32SheetSlot()
+    lifecycle.restorable.set(slot, for: identity)
+    return slot
 }
 
 private func win32SheetDismissInfo(for sheet: HWND) -> SheetDismissInfo? {
@@ -6010,9 +6038,11 @@ private func win32PresentSheet<Sheet: View>(
     sheet: Sheet,
     root: HWND,
     hInstance: HINSTANCE,
-    dismissInfo: SheetDismissInfo
+    dismissInfo: SheetDismissInfo,
+    slot: Win32SheetSlot?
 ) {
-    guard win32ActiveSheetWindow(for: root) == nil else { return }
+    // Without a slot (outside a host's pass), one sheet per window as before.
+    if slot == nil, win32ActiveSheetWindow(for: root) != nil { return }
 
     registerStackClassIfNeeded(hInstance: hInstance)
     let sheetHwnd = CreateWindowExW(
@@ -6025,6 +6055,7 @@ private func win32PresentSheet<Sheet: View>(
 
     guard let sheetHwnd else { return }
 
+    slot?.window = sheetHwnd
     SetPropW(root, sheetPropName, HANDLE(bitPattern: Int(bitPattern: sheetHwnd)))
 
     // Detect dismissal-confirmation config from sheet content before rendering.
@@ -6078,7 +6109,8 @@ extension SheetModifierView: WinRenderable {
         else { return nil }
 
         let root = findRootWindow(from: context.parent)
-        let existingSheet = win32ActiveSheetWindow(for: root)
+        let slot = win32SheetSlot(Self.self)
+        let existingSheet = slot.map(\.open) ?? win32ActiveSheetWindow(for: root)
         win32RefreshSheetOnDismiss(for: existingSheet, onDismiss: onDismiss)
 
         if isPresented.wrappedValue, existingSheet != nil {
@@ -6096,7 +6128,8 @@ extension SheetModifierView: WinRenderable {
                     sheet: sheetContent,
                     root: root,
                     hInstance: context.hInstance,
-                    dismissInfo: dismissInfo
+                    dismissInfo: dismissInfo,
+                    slot: slot
                 )
             }
         } else if !isPresented.wrappedValue, let existing = existingSheet {
@@ -6158,7 +6191,10 @@ private let sheetDismissProc: SUBCLASSPROC = { (hwnd, uMsg, wParam, lParam, uIdS
                 UnsafeMutableRawPointer(bitPattern: UInt(dwRefData))!
             )
             let val = info.takeUnretainedValue()
-            RemovePropW(val.root, sheetPropName)
+            if let last = GetPropW(val.root, sheetPropName),
+               HWND(bitPattern: Int(bitPattern: last)) == hwnd {
+                RemovePropW(val.root, sheetPropName)
+            }
             RemovePropW(hwnd, sheetInfoPropName)
             if !val.isReplacing {
                 val.dismissOnce()
@@ -6180,7 +6216,8 @@ extension ItemSheetModifierView: WinRenderable {
         else { return nil }
 
         let root = findRootWindow(from: context.parent)
-        let existingSheet = win32ActiveSheetWindow(for: root)
+        let slot = win32SheetSlot(Self.self)
+        let existingSheet = slot.map(\.open) ?? win32ActiveSheetWindow(for: root)
         win32RefreshSheetOnDismiss(for: existingSheet, onDismiss: onDismiss)
 
         if let item = item.wrappedValue {
@@ -6207,7 +6244,8 @@ extension ItemSheetModifierView: WinRenderable {
                     sheet: sheet,
                     root: root,
                     hInstance: context.hInstance,
-                    dismissInfo: dismissInfo
+                    dismissInfo: dismissInfo,
+                    slot: slot
                 )
             }
         } else if let existingSheet {
