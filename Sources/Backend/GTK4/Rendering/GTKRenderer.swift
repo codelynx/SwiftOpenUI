@@ -7286,9 +7286,9 @@ private class GeometryReaderContext {
     }
 }
 
-/// A context and host for the content of `view`, at the current path. Its views
-/// keep their state and appearance across new sizes and the parent's
-/// rebuilds, and its own reads are the parent's too (`readsOwner`).
+/// A context and host for the content of `view`, at the current path. Its
+/// views keep their state and appearance across new sizes and the parent's
+/// rebuilds.
 private func gtkMakeGeometryHost<Content: View>(
     for view: GeometryReader<Content>
 ) -> (GeometryReaderContext, GTKViewHost) {
@@ -7312,7 +7312,7 @@ private func gtkMakeGeometryHost<Content: View>(
     }, lifecycle: lifecycle)
     host.tracksOwnReads = true
     host.describeBody = { gtkDescribeView(content()) }
-    host.readsOwner = GTKViewHost.getCurrentRebuilding()
+    host.joinHostAround()
     context.host = host
     return (context, host)
 }
@@ -8457,6 +8457,7 @@ private func gtkRenderStatefulView<V: View>(_ view: V) -> OpaquePointer {
     host.holdsState = gtkViewHoldsState(view)
 
     installState(view, host: host)
+    host.joinHostAround()
     return gtkBuildNewHost(host)
 }
 
@@ -8467,13 +8468,8 @@ private func gtkBuildNewHost(_ host: GTKViewHost) -> OpaquePointer {
     beginDependencyTracking()
     let widget = host.buildBodyWithTracking()
     if let tracking = endDependencyTracking() {
-        host.setReads(tracking.readSet, tracking.snapshots)
-        if host.readsOwner != nil {
-            // Built in its owner's pass, which is still recording its reads.
-            for snapshot in tracking.snapshots {
-                if let storage = snapshot.storage { recordDependencyRead(storage) }
-            }
-        }
+        host.lastReadSet = tracking.readSet
+        host.lastInputSnapshot = tracking.snapshots
     }
     GTKViewHost.setCurrentRebuilding(previousHost)
 
