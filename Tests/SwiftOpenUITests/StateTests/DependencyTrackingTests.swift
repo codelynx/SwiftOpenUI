@@ -97,8 +97,7 @@ final class DependencyTrackingTests: XCTestCase {
 
         readPublished.setObserver(token: ObjectIdentifier(host)) { [weak host] in
             guard let host = host else { return }
-            if let trackingHost = host as? DependencyTrackingHost,
-               let readSet = trackingHost.lastReadSet,
+            if let readSet = host.lastReadSet,
                !isDependency(readPublished, in: readSet) {
                 return
             }
@@ -106,8 +105,7 @@ final class DependencyTrackingTests: XCTestCase {
         }
         unreadPublished.setObserver(token: ObjectIdentifier(host)) { [weak host] in
             guard let host = host else { return }
-            if let trackingHost = host as? DependencyTrackingHost,
-               let readSet = trackingHost.lastReadSet,
+            if let readSet = host.lastReadSet,
                !isDependency(unreadPublished, in: readSet) {
                 return
             }
@@ -130,8 +128,7 @@ final class DependencyTrackingTests: XCTestCase {
 
         readPublished.setObserver(token: ObjectIdentifier(host)) { [weak host] in
             guard let host = host else { return }
-            if let trackingHost = host as? DependencyTrackingHost,
-               let readSet = trackingHost.lastReadSet,
+            if let readSet = host.lastReadSet,
                !isDependency(readPublished, in: readSet) {
                 return
             }

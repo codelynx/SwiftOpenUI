@@ -128,7 +128,7 @@ final class ViewAppearanceTests: XCTestCase {
     func testCancelledPassFiresNothing() {
         pass(build { tracked("a") })
         recorder.beginPass()
-        withViewPathComponent(.child(7)) {
+        withViewPathComponent(.child(7)) { () -> Void in
             tracker.registerAppear({ [unowned self] in log.append("never") }, for: recorder.record(Text.self))
         }
         recorder.cancelPass()
