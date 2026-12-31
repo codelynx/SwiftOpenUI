@@ -5857,6 +5857,10 @@ extension ProgressView: WinRenderable {
                 0, 0, px(200, for: context.parent), px(20, for: context.parent), context.parent, nil, context.hInstance, nil)
         }
         guard let hwnd = hwnd else { return nil }
+        if let tint = getCurrentEnvironment().tint {
+            win32_SetProgressBarColor(
+                hwnd, win32_RGB(BYTE(tint.red * 255), BYTE(tint.green * 255), BYTE(tint.blue * 255)))
+        }
         if let val = value {
             SendMessageW(hwnd, UINT(PBM_SETRANGE32), 0, 1000)
             SendMessageW(hwnd, UINT(PBM_SETPOS), WPARAM(Int32((val / total) * 1000)), 0)

@@ -4280,6 +4280,14 @@ extension ProgressView: GTKRenderable {
             gtk_progress_bar_set_fraction(OpaquePointer(bar), max(0, min(1, value / total)))
         }
         // TODO: indeterminate mode (pulse) when value is nil
+        if let tint = getCurrentEnvironment().tint {
+            let color = "rgba(\(Int(tint.red * 255)), \(Int(tint.green * 255)), \(Int(tint.blue * 255)), \(tint.alpha))"
+            applyCSSToWidget(
+                bar,
+                properties: "background-color: \(color); background-image: none; border-color: \(color);",
+                descendant: " > trough > progress"
+            )
+        }
         gtk_widget_set_hexpand(bar, 1)
         guard let title else { return opaqueFromWidget(bar) }
         // Titled form (ProgressView("Loading…")): label above the indicator,
