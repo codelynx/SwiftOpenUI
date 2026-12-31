@@ -239,13 +239,92 @@ final class GTK4TextWrapTests: XCTestCase {
         XCTAssertEqual(gtk_label_get_justify(OpaquePointer(labels(asWidget(window))[0])), GTK_JUSTIFY_RIGHT)
     }
 
-    /// A button drawn as one keeps its title on one line; a plain one is laid
-    /// out as its label.
+    /// Where the "…" goes says nothing about the number of lines.
+    func testTruncationModeAlone() throws {
+        for mode in [TruncationMode.head, .middle, .tail] {
+            let line = try text("The", in: show(Text(long).truncationMode(mode).frame(width: 200)))
+            XCTAssertGreaterThan(line.lines, 2, "\(mode)"); XCTAssertFalse(line.ellipsized, "\(mode)")
+            let cut = try text("The", in: show(Text(long).lineLimit(2).truncationMode(mode).frame(width: 200)))
+            XCTAssertEqual(cut.lines, 2, "\(mode)"); XCTAssertTrue(cut.ellipsized, "\(mode)")
+        }
+        XCTAssertEqual(try text("The", in: show(Text(long).truncationMode(.tail).lineLimit(1))).lines, 1)
+        XCTAssertEqual(try text("Short", in: show(Text("Short").truncationMode(.tail))).lines, 1)
+    }
+
+    /// In a frame with a height: the lines that fit, with "…" if some are missing.
+    func testFramesWithAHeight() throws {
+        let long = self.long + " " + self.long
+        func check(_ name: String, _ lines: ClosedRange<Int>, _ height: Int, cut: Bool = true, _ view: some View,
+                   line: UInt = #line) throws {
+            let result = try text("The", in: show(view), line: line)
+            XCTAssertTrue(lines.contains(result.lines), "\(name): \(result)", line: line)
+            XCTAssertEqual(result.ellipsized, cut, "\(name): \(result)", line: line)
+            if cut { XCTAssertLessThanOrEqual(result.height, height, "\(name): \(result)", line: line) }
+        }
+        try check("one", 1...1, 30, Text(long).frame(width: 200, height: 30))
+        try check("three", 3...3, 60, Text(long).frame(width: 200, height: 60))
+        try check("all", 5...8, 300, cut: false, Text(long).frame(width: 200, height: 300))
+        try check("less than a line", 1...1, 19, Text(long).frame(width: 200, height: 10))
+        try check("height only", 1...1, 30, Text(long).frame(height: 30))
+        try check("greatest height", 1...1, 30, Text(long).frame(maxHeight: 30))
+        try check("any width", 1...1, 30, Text(long).frame(maxWidth: .infinity, maxHeight: 30))
+        try check("padded", 1...1, 30, Text(long).padding(8).frame(width: 200, height: 40))
+        try check("frame in a frame", 1...1, 30, Text(long).frame(width: 200).frame(height: 30))
+        try check("limit", 2...2, 60, Text(long).lineLimit(2).frame(width: 200, height: 60))
+        try check("limit outside", 2...2, 60, Text(long).frame(width: 200, height: 60).lineLimit(2))
+        try check("no limit outside", 3...3, 60, Text(long).frame(width: 200, height: 60).lineLimit(nil))
+        try check("mode", 3...3, 60, Text(long).truncationMode(.middle).frame(width: 200, height: 60))
+        try check("mode outside", 3...3, 60, Text(long).frame(width: 200, height: 60).truncationMode(.head))
+        try check("font", 1...1, 60, Text(long).font(.largeTitle).frame(width: 200, height: 60))
+        try check("font outside", 1...1, 60, Text(long).frame(width: 200, height: 60).font(.largeTitle))
+        try check("small font outside", 4...5, 60, Text(long + long).frame(width: 200, height: 60).font(.caption2))
+        try check("fixed size", 5...8, 300, cut: false,
+                  Text(long).fixedSize(horizontal: false, vertical: true).frame(width: 200, height: 30))
+        let short = try text("Short", in: show(Text("Short").frame(width: 200, height: 30)))
+        XCTAssertEqual(short.lines, 1); XCTAssertFalse(short.ellipsized); XCTAssertLessThan(short.width, 60)
+    }
+
+    /// A text that could be shortened is as wide as it always was.
+    func testShortTextsKeepTheirWidth() throws {
+        func width(_ view: some View) throws -> Line { try text("0", in: show(view)) }
+        let plain = try width(Text("0"))
+        let framed = try width(Text("0").frame(width: 24, height: 24))
+        XCTAssertEqual(framed.width, plain.width)
+        XCTAssertFalse(framed.ellipsized)
+        XCTAssertEqual(Double(framed.x) + Double(framed.width) / 2, 150, accuracy: 1)
+        for button in [AnyView(Button("0") {}), AnyView(Button { } label: { Text("0").padding(4) })] {
+            for style in [ButtonStyleType.automatic, .bordered, .borderedProminent] {
+                let window = show(HStack { button; Text("after") }.buttonStyle(style))
+                let title = try text("0", in: window), after = try text("after", in: window)
+                XCTAssertFalse(title.ellipsized, "\(style)")
+                // GTK's least width of a button, and its padding.
+                XCTAssertLessThan(after.x - title.x - title.width, 30, "\(style)")
+                XCTAssertLessThanOrEqual(title.width, 18, "\(style)")
+            }
+        }
+    }
+
+    /// A button drawn as one keeps its title on one line, shortened to the
+    /// width it is offered; a plain one is laid out as its label.
     func testButtonsAndTitleBars() throws {
-        XCTAssertEqual(try text("The", in: show(Button(long) {}), clipped: true).lines, 1)
-        XCTAssertEqual(try text("The", in: show(Button { } label: { Text(long).padding(4) }), clipped: true).lines, 1)
-        XCTAssertGreaterThan(try text("The", in: show(
-            Button { } label: { Text(long).padding(4) }.buttonStyle(.plain))).lines, 1)
+        for style in [ButtonStyleType.automatic, .bordered, .borderedProminent] {
+            for button in [AnyView(Button(long) {}), AnyView(Button { } label: { Text(long).padding(4) })] {
+                for view in [AnyView(button), AnyView(button.frame(width: 200)),
+                             AnyView(HStack { Text("Short"); button }), AnyView(List { button })] {
+                    let window = show(view.buttonStyle(style))
+                    let line = try text("The", in: window)
+                    XCTAssertEqual(line.lines, 1, "\(style)"); XCTAssertTrue(line.ellipsized, "\(style): \(line)")
+                    XCTAssertGreaterThan(line.width, 100, "\(style): \(line)")
+                    XCTAssertEqual(gtk_widget_get_width(gtk_window_get_child(window)), 300, "\(style)")
+                }
+            }
+            XCTAssertFalse(try text("OK", in: show(HStack { Text(long); Button("OK") {} }.buttonStyle(style))).ellipsized)
+            XCTAssertFalse(try text("The", in: show(Button(long) {}.buttonStyle(style), width: 1200)).ellipsized)
+        }
+        for button in [AnyView(Button(long) {}), AnyView(Button { } label: { Text(long).padding(4) })] {
+            let line = try text("The", in: show(button.buttonStyle(.plain)))
+            XCTAssertGreaterThan(line.lines, 1); XCTAssertFalse(line.ellipsized)
+        }
 
         let widget = widgetFromOpaque(gtkRenderView(NavigationStack {
             Text(long).toolbar { ToolbarItem { Text("Item " + self.long) } }

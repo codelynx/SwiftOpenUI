@@ -228,7 +228,21 @@ private func gtkWrap(_ label: UnsafeMutablePointer<GtkWidget>) {
     gtk_label_set_natural_wrap_mode(label, GTK_NATURAL_WRAP_NONE)
 }
 
+/// How a Text's label takes its lines where `environment` holds.
+private func gtkSetTextLines(of label: UnsafeMutablePointer<GtkWidget>, _ environment: EnvironmentValues) {
+    if !environment.gtkTextStaysOnOneLine {
+        gtkWrap(label)
+    } else if environment.gtkTextIsShortened {
+        gtk_label_set_ellipsize(OpaquePointer(label), PANGO_ELLIPSIZE_END)
+        gtkLayOutShortenedText(label)
+    }
+}
+
 private struct GTKTextStaysOnOneLineKey: EnvironmentKey {
+    static let defaultValue = false
+}
+
+private struct GTKTextIsShortenedKey: EnvironmentKey {
     static let defaultValue = false
 }
 
@@ -239,13 +253,22 @@ extension EnvironmentValues {
         get { self[GTKTextStaysOnOneLineKey.self] }
         set { self[GTKTextStaysOnOneLineKey.self] = newValue }
     }
+
+    /// Whether that line is shortened, with "…", where the whole doesn't fit:
+    /// in a button drawn as one.
+    var gtkTextIsShortened: Bool {
+        get { self[GTKTextIsShortenedKey.self] }
+        set { self[GTKTextIsShortenedKey.self] = newValue }
+    }
 }
 
-/// Render `body` with its Texts on one line each, or not.
-func gtkWithTextOnOneLine<R>(_ oneLine: Bool = true, _ body: () -> R) -> R {
+/// Render `body` with its Texts on one line each, or not; shortened where
+/// that doesn't fit, or not.
+func gtkWithTextOnOneLine<R>(_ oneLine: Bool = true, shortened: Bool = false, _ body: () -> R) -> R {
     let previous = getCurrentEnvironment()
     var environment = previous
     environment.gtkTextStaysOnOneLine = oneLine
+    environment.gtkTextIsShortened = shortened
     setCurrentEnvironment(environment)
     defer { setCurrentEnvironment(previous) }
     return body()
@@ -256,7 +279,7 @@ extension Text: GTKRendersChildrenUntracked, GTKRenderable, GTKDescribable {
         let label = gtk_label_new(content)!
         gtk_swift_label_set_xalign(label, 0)
         gtk_swift_label_set_yalign(label, 0.5)
-        if !getCurrentEnvironment().gtkTextStaysOnOneLine { gtkWrap(label) }
+        gtkSetTextLines(of: label, getCurrentEnvironment())
         // SwiftUI Text wraps to intrinsic size — prevent GTK expansion.
         gtk_widget_set_hexpand(label, 0)
         gtk_widget_set_vexpand(label, 0)
@@ -624,14 +647,25 @@ extension Button: GTKRendersChildrenUntracked, GTKRenderable, GTKDescribable {
         // wants full width — it then falls back to fixed/centered placement.
         var childWantsHExpand = false
 
+        // A plain button's title wraps, as any Text. Another's stays on one
+        // line, with "…" if it doesn't fit; in a title bar it is whole.
+        let environment = getCurrentEnvironment()
+        let oneLine = environment.buttonStyle != .plain
+        let shortened = !environment.gtkTextStaysOnOneLine
+
         if let textLabel = label as? Text {
             // Simple text label — use native label button
             button = gtk_button_new_with_label(textLabel.content)!
+            let title = gtk_button_get_child(UnsafeMutableRawPointer(button).assumingMemoryBound(to: GtkButton.self))!
+            gtkWithTextOnOneLine(oneLine || !shortened, shortened: shortened) {
+                gtkSetTextLines(of: title, getCurrentEnvironment())
+            }
         } else {
             // Custom label view — render it and set as button child
             button = gtk_button_new()!
-            let oneLine = getCurrentEnvironment().buttonStyle != .plain
-            let childWidget = widgetFromOpaque(gtkWithTextOnOneLine(oneLine) { gtkRenderView(label) })
+            let childWidget = widgetFromOpaque(gtkWithTextOnOneLine(oneLine || !shortened, shortened: shortened) {
+                gtkRenderView(label)
+            })
             childWantsHExpand = gtk_widget_get_hexpand(childWidget) != 0
             let btnPtr = UnsafeMutableRawPointer(button).assumingMemoryBound(to: GtkButton.self)
             gtk_button_set_child(btnPtr, childWidget)
@@ -1394,6 +1428,7 @@ extension FrameView: GTKRendersChildrenUntracked, GTKRenderable, GTKDescribable 
 
     public func gtkCreateWidget() -> OpaquePointer {
         let child = widgetFromOpaque(gtkRenderView(content))
+        gtkFitText(of: child, to: height ?? maxHeight)
         let widget = gtkFrameWidget(around: child)
         // A frame sets its own size, so only the content's priority passes
         // through it to a stack (#142).
@@ -2402,6 +2437,10 @@ extension TruncationModeView: GTKRendersChildrenUntracked, GTKRenderable {
             case .head:   gtk_label_set_ellipsize(labelOp, PANGO_ELLIPSIZE_START)
             case .tail:   gtk_label_set_ellipsize(labelOp, PANGO_ELLIPSIZE_END)
             case .middle: gtk_label_set_ellipsize(labelOp, PANGO_ELLIPSIZE_MIDDLE)
+            }
+            // It says where the "…" goes, not that there is only one line.
+            if gtk_label_get_wrap(labelOp) != 0, gtk_label_get_lines(labelOp) < 0 {
+                gtk_label_set_lines(labelOp, gtkAnyNumberOfLines)
             }
         }
         return opaqueFromWidget(widget)

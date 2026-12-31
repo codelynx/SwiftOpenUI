@@ -1410,6 +1410,24 @@ gtk_swift_get_active_window(void) {
     return gtk_application_get_active_window(GTK_APPLICATION(app));
 }
 
+// A widget's own layout, for one that has a layout manager on top of it.
+static inline GtkSizeRequestMode
+gtk_swift_class_request_mode(GtkWidget *widget) {
+    return GTK_WIDGET_GET_CLASS(widget)->get_request_mode(widget);
+}
+
+static inline void
+gtk_swift_class_measure(GtkWidget *widget, GtkOrientation orientation, int for_size,
+                        int *minimum, int *natural, int *minimum_baseline, int *natural_baseline) {
+    GTK_WIDGET_GET_CLASS(widget)->measure(widget, orientation, for_size, minimum, natural,
+                                          minimum_baseline, natural_baseline);
+}
+
+static inline void
+gtk_swift_class_allocate(GtkWidget *widget, int width, int height, int baseline) {
+    GTK_WIDGET_GET_CLASS(widget)->size_allocate(widget, width, height, baseline);
+}
+
 /// Return the process default GApplication cast to GtkApplication, or NULL if
 /// there is no default application or it is not a GtkApplication. Used to
 /// parent an imperatively-opened standalone window (via
