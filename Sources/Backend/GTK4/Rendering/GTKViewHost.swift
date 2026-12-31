@@ -1234,7 +1234,9 @@ public class GTKViewHost: AnyViewHost, DependencyTrackingHost {
         // A nested view that owns @State is described from a fresh copy, so
         // the pass applies only if it changes nothing inside one (#263): an
         // unrelated stateful sibling describes the same every time and
-        // doesn't cancel the drag. These still take the full rebuild during
+        // doesn't cancel the drag. A menu's items and actions, and a button's
+        // label with a host of its own, can also wait for the drag to end
+        // (`isEnoughOnlyDuringDrag`). These still take the full rebuild during
         // a drag, and cancel it:
         // - a change inside a view with its own @State (a value its parent
         //   passes in, a canvas there, which redraws on every pass), including
@@ -1269,7 +1271,7 @@ public class GTKViewHost: AnyViewHost, DependencyTrackingHost {
                 : gtkRefreshNativeSlots(
                     from: currentChild, descriptorRoot: newIdentified, executorRoot: retainedExecutor)
 
-            if gtkCanApplyTextColorHostMutation(plan: plan),
+            if gtkCanApplyTextColorHostMutation(plan: plan, duringDrag: duringDrag),
                !duringDrag || gtkPlanLeavesStatefulViewsAlone(plan) {
                 let action = gtkExecuteDescriptorPlan(
                     old: oldExecutor,

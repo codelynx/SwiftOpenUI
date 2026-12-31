@@ -566,6 +566,7 @@ extension Button: GTKRendersChildrenUntracked, GTKRenderable, GTKDescribable {
         var omittedLabel: [String] = []
         var skipsLabelWidgets = title != nil
         var labelHostedKinds: [GTK4HostedNodeKind] = []
+        var labelHasHost = false
         if title == nil {
             // A label that isn't completely described can't be updated in
             // place. Its structure and described values are compared instead:
@@ -573,22 +574,33 @@ extension Button: GTKRendersChildrenUntracked, GTKRenderable, GTKDescribable {
             // its action refreshed. Parts described only by structure (an icon)
             // stay as they are. Its canvas payloads are dropped with it, as they
             // must match descriptors.
-            let described = gtkDescribeCapturingCanvasPayloads { gtkDescribeView(label) }.descriptor
+            // A view in the label with a host of its own is described from a
+            // copy, which is good enough only during a drag, as for such a
+            // view beside the button.
+            let (described, payloads) = gtkDescribeCapturingCanvasPayloads { gtkDescribeView(label) }
+            let hostTypes = gtkHostTypes(in: described)
+            labelHasHost = !hostTypes.isEmpty && !gtkHostedKinds(of: described).isEmpty
             if described.isComplete {
                 children = [described]
+            } else if labelHasHost {
+                children = [described]
+                omittedLabel = hostTypes.map { "host \($0)" }
+                payloads.forEach(gtkCollectCanvasPayload)
             } else {
                 omittedLabel = gtkStructure(of: described)
                 skipsLabelWidgets = gtkLabelIsComparedByValue(described)
                 labelHostedKinds = gtkHostedKinds(of: described)
             }
         }
-        return GTK4DescriptorNode(
+        var node = GTK4DescriptorNode(
             kind: .button, typeName: "Button",
             props: .button(GTK4ButtonDescriptor(
                 title: title, omittedLabel: omittedLabel,
                 skipsLabelWidgets: skipsLabelWidgets, labelHostedKinds: labelHostedKinds,
                 action: action)),
             children: children)
+        node.isEnoughOnlyDuringDrag = labelHasHost
+        return node
     }
 
     public func gtkCreateWidget() -> OpaquePointer {
@@ -2836,7 +2848,15 @@ extension FixedSizeView: GTKRendersChildrenUntracked, GTKRenderable {
 
 // MARK: - contextMenu GTK extension
 
-extension ContextMenuView: GTKRendersChildrenUntracked, GTKRenderable {
+extension ContextMenuView: GTKRendersChildrenUntracked, GTKRenderable, GTKDescribable {
+    public func gtkDescribeNode() -> GTK4DescriptorNode {
+        // Without the menu's items: it can't be opened during a drag.
+        var node = GTK4DescriptorNode(kind: .composite, typeName: "ContextMenuView",
+                                      children: [gtkDescribeView(content)])
+        node.isEnoughOnlyDuringDrag = true
+        return node
+    }
+
     public func gtkCreateWidget() -> OpaquePointer {
         let widget = widgetFromOpaque(gtkRenderView(content))
 
@@ -7646,7 +7666,15 @@ private class MenuActionBox {
     var actions: [ClosureBox] = []
 }
 
-extension Menu: GTKRendersChildrenUntracked, GTKRenderable {
+extension Menu: GTKRendersChildrenUntracked, GTKRenderable, GTKDescribable {
+    public func gtkDescribeNode() -> GTK4DescriptorNode {
+        // In the order of the widgets: the button's label, then its popover.
+        var node = GTK4DescriptorNode(kind: .composite, typeName: "Menu",
+                                      children: [gtkDescribeView(label), gtkDescribeView(content)])
+        node.isEnoughOnlyDuringDrag = true
+        return node
+    }
+
     public func gtkCreateWidget() -> OpaquePointer {
         let button = gtk_menu_button_new()!
 
