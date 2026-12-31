@@ -32,6 +32,9 @@ android {
     buildFeatures {
         compose = true
     }
+
+    // The Material Symbols fonts that Image(systemName:) draws with.
+    sourceSets["main"].assets.srcDir("../../../../Sources/SwiftOpenUISymbols/Resources")
 }
 
 dependencies {

@@ -36,8 +36,7 @@ final class AndroidFallbackTests: XCTestCase {
     }
 
     func testAViewIsNamed() {
-        XCTAssertEqual(nodes(VStack { Label("l", systemImage: "star"); Text("b") }), "vstack([Label] b)")
-        XCTAssertEqual(nodes(Image(systemName: "star")), "[Image]")
+        XCTAssertEqual(nodes(VStack { TabView { Tab("t") { Text("t") } }; Text("b") }), "vstack([TabView] b)")
         XCTAssertEqual(nodes(LinearGradient(colors: [.red], startPoint: .top, endPoint: .bottom)), "[LinearGradient]")
         XCTAssertEqual(nodes(GeometryReader { _ in Text("a") }), "[GeometryReader]")
     }
