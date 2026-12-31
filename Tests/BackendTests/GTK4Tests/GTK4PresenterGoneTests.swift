@@ -109,8 +109,8 @@ final class GTK4PresenterGoneTests: XCTestCase {
 
     private func assertClosesInner(outer: Kind) {
         for inner in Kind.allCases {
-            for byUser in [false, true] {
-                let name = "\(inner) in \(outer), by \(byUser ? "the user" : "the binding")"
+            for closing in Closing.allCases {
+                let name = "\(inner) in \(outer), by \(closing)"
                 flags = [:]
                 log = []
                 let window = show(Outer(kind: outer, inner: inner))
@@ -119,17 +119,42 @@ final class GTK4PresenterGoneTests: XCTestCase {
                 XCTAssertEqual(first.count, 1, name)
                 set("inner", true)
                 XCTAssertEqual(open().count, 2, name)
-                if byUser {
+                switch closing {
+                case .user:
                     first.first.map { gtk_window_close(windowPointer($0)) }
                     spin()
-                } else {
-                    set("outer", false)
+                case .binding: set("outer", false)
+                case .presenterGone: set("shown", false)
                 }
                 XCTAssertEqual(open().count, 0, name)
-                XCTAssertEqual(flags["outer"]?.wrappedValue, false, name)
-                XCTAssertEqual(log.sorted(), inner.hasOnDismiss ? ["dismiss A", "dismiss S"] : ["dismiss A"], name)
+                XCTAssertEqual(flags["outer"]?.wrappedValue, closing == .presenterGone, name)
+                // The inner one's first, as in SwiftUI, and both before
+                // anything disappears.
+                XCTAssertEqual(log, inner.hasOnDismiss ? ["dismiss S", "dismiss A", "disappear"] : ["dismiss A", "disappear"], name)
                 close(window)
             }
+        }
+    }
+
+    /// Any number of them, also from a lazy row: innermost first.
+    func testDismissesFromTheInside() {
+        for closing in Closing.allCases {
+            flags = [:]
+            log = []
+            let window = show(Nested(level: 0))
+            for level in 0..<4 { set("level \(level)", true) }
+            XCTAssertEqual(open().count, 4, "\(closing)")
+            switch closing {
+            case .user:
+                open().first { gtk_window_get_transient_for(windowPointer($0)) == windowPointer(window) }
+                    .map { gtk_window_close(windowPointer($0)) }
+                spin()
+            case .binding: set("level 0", false)
+            case .presenterGone: gtk_window_set_child(windowPointer(window), nil); spin()
+            }
+            XCTAssertEqual(open().count, 0, "\(closing)")
+            XCTAssertEqual(log, ["dismiss 3", "dismiss 2", "dismiss 1", "dismiss 0"], "\(closing)")
+            close(window)
         }
     }
 
@@ -204,6 +229,8 @@ private enum Kind: CaseIterable {
     var hasOnDismiss: Bool { self != .alert && self != .dialog }
 }
 
+private enum Closing: CaseIterable { case user, binding, presenterGone }
+
 private struct Item: Identifiable { let id = 1 }
 
 nonisolated(unsafe) private var flags: [String: Binding<Bool>] = [:]
@@ -275,9 +302,11 @@ private struct Outer: View {
     let kind: Kind
     let inner: Kind
     @SwiftOpenUI.State private var open = false
+    @SwiftOpenUI.State private var shown = true
     var body: some View {
         flags["outer"] = $open
-        return content
+        flags["shown"] = $shown
+        return VStack { if shown { content } }
     }
 
     @SwiftOpenUI.ViewBuilder
@@ -300,8 +329,29 @@ private struct Inner: View {
     var body: some View {
         flags["inner"] = $open
         return VStack {
-            Text("shown")
+            Text("shown").onDisappear { log.append("disappear") }
             Presenter(kind: kind, open: $open)
+        }
+    }
+}
+
+private struct Nested: View {
+    let level: Int
+    @SwiftOpenUI.State private var open = false
+    var body: some View {
+        if gtkCurrentPassLifecycle()?.recorder.isInPass == true { flags["level \(level)"] = $open }
+        return VStack {
+            if level == 1 {
+                LazyVStack(Array(0..<2)) { i in if i == 0 { presenter } else { Text("row") } }
+            } else {
+                presenter
+            }
+        }
+    }
+
+    private var presenter: some View {
+        Text(level == 0 ? "presenter" : "shown").sheet(isPresented: $open, onDismiss: { log.append("dismiss \(level)") }) {
+            AnyView(level < 3 ? AnyView(Nested(level: level + 1)) : AnyView(Text("shown")))
         }
     }
 }

@@ -2368,6 +2368,7 @@ extension FullScreenCoverView: GTKRendersChildrenUntracked, GTKRenderable {
             let closeBox = Unmanaged.passRetained(ClosureBox {
                 presentation.resetBinding?()
                 g_object_set_data(presentation.object, "swift-fullscreen-window", nil)
+                presentation.content?.closePresentations()
                 presentation.onDismiss?()
             }).toOpaque()
             g_signal_connect_data(
@@ -2391,6 +2392,7 @@ extension FullScreenCoverView: GTKRendersChildrenUntracked, GTKRenderable {
             // Programmatic dismissal: destroy the fullscreen window
             if let raw = g_object_get_data(gobject, "swift-fullscreen-window") {
                 let window = raw.assumingMemoryBound(to: GtkWidget.self)
+                presentation.content?.closePresentations()
                 gtk_swift_window_destroy(window)
                 g_object_set_data(gobject, "swift-fullscreen-window", nil)
                 onDismiss?()
@@ -3695,6 +3697,7 @@ private final class SheetInfo {
             g_object_set_data(presentation.object, key, nil)
         }
         presentation.resetBinding?()
+        content.closePresentations()
         presentation.onDismiss?()
     }
 
@@ -3807,6 +3810,7 @@ extension SheetModifierView: GTKRendersChildrenUntracked, GTKRenderable {
             if let dialogPtr = g_object_get_data(gobject, "swift-sheet-window") {
                 let dialog = dialogPtr.assumingMemoryBound(to: GtkWindow.self)
                 g_object_set_data(gobject, "swift-sheet-window", nil)
+                presentation.content?.closePresentations()
                 gtkDestroySheetWindow(dialog)
                 onDismiss?()
             }
@@ -3848,6 +3852,7 @@ extension ItemSheetModifierView: GTKRendersChildrenUntracked, GTKRenderable {
             if let dialogPtr = g_object_get_data(gobject, "swift-sheet-window") {
                 let dialog = dialogPtr.assumingMemoryBound(to: GtkWindow.self)
                 g_object_set_data(gobject, "swift-sheet-window", nil)
+                presentation.content?.closePresentations()
                 gtkDestroySheetWindow(dialog)
                 onDismiss?()
             }
