@@ -12,7 +12,7 @@ enum AndroidSpacingRole: Equatable {
     /// A Text.
     case text
     /// A wrapper that keeps its content's edge: `.frame`, `.background`,
-    /// `.border`, `.foregroundColor`, `.font`.
+    /// `.border`, `.foregroundColor`, `.font`, a text style, `.hidden`.
     case content
     case vStack
     case hStack
@@ -30,7 +30,7 @@ func androidSpacingRole(_ node: RenderNode) -> AndroidSpacingRole {
     if node.props[androidSpacingContentProp] != nil { return .content }
     switch node.type {
     case "text": return .text
-    case "frame", "backgroundColor", "border", "foregroundColor", "font": return .content
+    case "frame", "backgroundColor", "border", "foregroundColor", "font", "textStyle", "hidden": return .content
     case "vstack": return .vStack
     case "hstack": return .hStack
     case "spacer": return .spacer
