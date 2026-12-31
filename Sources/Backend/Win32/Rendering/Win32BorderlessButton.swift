@@ -71,6 +71,16 @@ func win32BareShapeColor(_ hwnd: HWND) -> (r: Float, g: Float, b: Float, a: Floa
     return (0, 0, 0, 1, false)
 }
 
+/// The color the nearest `.foregroundColor` above `hwnd` sets, nil if none.
+func win32NearestForegroundColor(of hwnd: HWND) -> (Float, Float, Float, Float)? {
+    var window = win32ParentForColor(of: hwnd)
+    while let w = window {
+        if let c = win32ForegroundColor(of: w) { return c }
+        window = win32ParentForColor(of: w)
+    }
+    return nil
+}
+
 /// The window whose color `hwnd` takes: its parent, or for a lifted layer,
 /// its placeholder.
 private func win32ParentForColor(of hwnd: HWND) -> HWND? {
