@@ -1115,8 +1115,8 @@ private func winWasKept(_ window: HWND?, in parent: HWND) -> Bool {
 }
 
 /// An Edit control's selection. Asked with two DWORD pointers: EM_GETSEL's
-/// return value packs both positions in 16 bits each, and is -1 when one is
-/// past 65,535.
+/// return value packs both positions in 16 bits each, so a position past
+/// 65,535 wraps.
 func win32EditSelection(_ edit: HWND) -> (start: Int, end: Int) {
     var start: DWORD = 0
     var end: DWORD = 0
