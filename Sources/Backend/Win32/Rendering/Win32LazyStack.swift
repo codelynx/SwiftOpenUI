@@ -1079,8 +1079,8 @@ final class Win32LazyStackState: Win32ViewportObserver {
         // row's id (the first of the rows a row's views were split into is
         // found by the whole row's id), and for a ForEach beside other
         // views, in a path ending in the element's id. Unwrapped in any
-        // order they are nested: a split row in a section is a section item
-        // around a split row around a path.
+        // order they are nested: a split row in a section is a split row
+        // around a section item around a path.
         return paths.firstIndex { path in
             guard path.components.count == 1, case .element(var element) = path.components[0] else { return false }
             while true {

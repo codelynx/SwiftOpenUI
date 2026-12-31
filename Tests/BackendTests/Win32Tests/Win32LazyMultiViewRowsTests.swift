@@ -274,7 +274,7 @@ final class Win32LazyMultiViewRowsTests: XCTestCase {
     }
 
     /// The same in a Section, beside another view: the row's id is then a
-    /// section item's id around a split row's id around a path ending in
+    /// split row's id around a section item's id around a path ending in
     /// the element's id. In a List and in a LazyVStack; and a ForEach of
     /// one-view rows beside a view in a Section, whose ids are section
     /// items around paths.
