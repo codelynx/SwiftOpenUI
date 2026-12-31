@@ -1,3 +1,4 @@
+import Foundation
 import SwiftOpenUI
 import CGTK
 
@@ -186,7 +187,9 @@ private func gtkSameChildren(_ a: Any, _ b: Any) -> Bool {
 private func gtkIsSame(_ a: Any, _ b: Any) -> Bool {
     let type = type(of: a)
     guard type == Swift.type(of: b) else { return false }
-    // Before `==`: two models may be equal, but only one is observed.
+    // Key paths are the only objects compared by value: two models may be
+    // equal, but only one is observed.
+    if let a = a as? AnyKeyPath, let b = b as? AnyKeyPath { return a == b }
     if type is AnyClass { return a as AnyObject === b as AnyObject }
     if let a = a as? AnyStateStorageProvider, let b = b as? AnyStateStorageProvider {
         guard let object = a.anyStorage as? GTKObjectInput else { return true }
@@ -198,17 +201,87 @@ private func gtkIsSame(_ a: Any, _ b: Any) -> Bool {
         guard let a, let b else { return false }
         return Mirror(reflecting: a).children.first?.label == "injectedObject" || gtkSameChildren(a, b)
     }
-    if let a = a as? any Equatable {
+    // An app's own `==`, description or mirror isn't used: it may leave out
+    // something that the view shows, as an `==` by id does.
+    if let a = a as? any GTKPlainValue {
         func equals<T: Equatable>(_ a: T) -> Bool { (b as? T) == a }
         return equals(a)
     }
-    switch Mirror(reflecting: a).displayStyle {
-    case .collection, .optional: return gtkSameChildren(a, b)
-    case .struct, .tuple: return !(a is CustomReflectable) && gtkSameChildren(a, b)
-    case .enum:
-        guard !(a is CustomReflectable), gtkSameChildren(a, b) else { return false }
-        return !Mirror(reflecting: a).children.isEmpty || "\(a)" == "\(b)"
+    if let a = a as? GTKCollectionInput { return a.gtkHasSameElements(as: b) }
+    if a is CustomReflectable { return false }
+    let mirror = Mirror(reflecting: a)
+    switch mirror.displayStyle {
+    case .tuple: return gtkSameChildren(a, b)
+    case .struct, .enum:
+        // Without members to compare, such as an enum's case without a value.
+        if mirror.children.isEmpty, Mirror(reflecting: b).children.isEmpty { return gtkHaveSameBytes(a, b) }
+        return gtkSameChildren(a, b)
     default: return false
+    }
+}
+
+/// Whether two values of one type are the same bit by bit.
+private func gtkHaveSameBytes(_ a: Any, _ b: Any) -> Bool {
+    func compare<T>(_ a: T) -> Bool {
+        guard let b = b as? T else { return false }
+        return withUnsafeBytes(of: a) { a in withUnsafeBytes(of: b) { a.elementsEqual($0) } }
+    }
+    return _openExistential(a, do: compare)
+}
+
+/// Values whose `==` compares all there is to see.
+private protocol GTKPlainValue: Equatable {}
+extension Bool: GTKPlainValue {}
+extension Int: GTKPlainValue {}
+extension Int8: GTKPlainValue {}
+extension Int16: GTKPlainValue {}
+extension Int32: GTKPlainValue {}
+extension Int64: GTKPlainValue {}
+extension UInt: GTKPlainValue {}
+extension UInt8: GTKPlainValue {}
+extension UInt16: GTKPlainValue {}
+extension UInt32: GTKPlainValue {}
+extension UInt64: GTKPlainValue {}
+extension Float: GTKPlainValue {}
+extension Double: GTKPlainValue {}
+extension CGFloat: GTKPlainValue {}
+extension String: GTKPlainValue {}
+extension Substring: GTKPlainValue {}
+extension Character: GTKPlainValue {}
+extension Date: GTKPlainValue {}
+extension UUID: GTKPlainValue {}
+extension URL: GTKPlainValue {}
+extension Data: GTKPlainValue {}
+extension Decimal: GTKPlainValue {}
+
+private protocol GTKCollectionInput { func gtkHasSameElements(as other: Any) -> Bool }
+extension Optional: GTKCollectionInput {
+    fileprivate func gtkHasSameElements(as other: Any) -> Bool {
+        guard let other = other as? Self else { return false }
+        switch (self, other) {
+        case (nil, nil): return true
+        case let (a?, b?): return gtkIsSame(a, b)
+        default: return false
+        }
+    }
+}
+extension Array: GTKCollectionInput {
+    fileprivate func gtkHasSameElements(as other: Any) -> Bool {
+        guard let other = other as? Self, count == other.count else { return false }
+        return zip(self, other).allSatisfy { gtkIsSame($0, $1) }
+    }
+}
+// An element or key is found by its own `==`, so only plain ones are known
+// to be the same.
+extension Set: GTKCollectionInput {
+    fileprivate func gtkHasSameElements(as other: Any) -> Bool {
+        Element.self is any GTKPlainValue.Type && other as? Self == self
+    }
+}
+extension Dictionary: GTKCollectionInput {
+    fileprivate func gtkHasSameElements(as other: Any) -> Bool {
+        guard Key.self is any GTKPlainValue.Type, let other = other as? Self, count == other.count else { return false }
+        return allSatisfy { key, value in other[key].map { gtkIsSame(value, $0) } ?? false }
     }
 }
 

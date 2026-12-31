@@ -244,6 +244,30 @@ final class GTK4MultiViewBodyTests: XCTestCase {
         XCTAssertNotNil(places(in: window)["4 of 3"], "\(places(in: window).keys)")
     }
 
+    /// An app's `==` may leave out what the view shows: a new title for the
+    /// same id is a new input, as in SwiftUI.
+    func testInputsThatAreEqualButNotTheSame() throws {
+        func check<T>(_ name: String, _ make: @escaping (ById) -> T, _ title: @escaping (T) -> String,
+                      line: UInt = #line) throws {
+            setUp()
+            let window = try show(ParentOfItem(make: make, title: title))
+            defer { gtk_window_destroy(windowPointer(window)) }
+            set("own", 5)
+            XCTAssertEqual(Set(places(in: window).keys), ["title 0", "own 5", "c"], name, line: line)
+            for version in [1, 2] {
+                set("version", version)
+                XCTAssertEqual(Set(places(in: window).keys), ["title \(version)", "own 5", "c"], name, line: line)
+            }
+        }
+        try check("a struct", { $0 }, { $0.title })
+        try check("a struct of numbers", { NumbersById(id: 1, version: Int($0.title.dropFirst(6))!) }, { "title \($0.version)" })
+        try check("in an array", { [$0] }, { $0[0].title })
+        try check("in an optional", { Optional($0) }, { $0!.title })
+        try check("in an enum", { Holder.item($0) }, { if case .item(let item) = $0 { item.title } else { "" } })
+        try check("in a dictionary", { ["k": $0] }, { $0["k"]!.title })
+        try check("in a set", { Set([$0]) }, { $0.first!.title })
+    }
+
     func testComparingInputs() {
         struct Plain { let a: Int; let b: [String]; let c: (Int, String?) }
         struct Input<T>: View { let value: T; @SwiftOpenUI.State var own = 0; var body: some View { Text("") } }
@@ -256,6 +280,33 @@ final class GTK4MultiViewBodyTests: XCTestCase {
         XCTAssertTrue(same(Kind.one, .one))
         XCTAssertFalse(same(Kind.one, .two))
         XCTAssertFalse(same(Kind.other(Plain(a: 1, b: [], c: (1, nil))), .other(Plain(a: 2, b: [], c: (1, nil)))))
+        let old = ById(id: 1, title: "old"), new = ById(id: 1, title: "new")
+        XCTAssertEqual(old, new)
+        XCTAssertTrue(same(old, old))
+        XCTAssertFalse(same(old, new))
+        XCTAssertFalse(same(NumbersById(id: 1, version: 1), NumbersById(id: 1, version: 2)))
+        XCTAssertFalse(same([old], [new]))
+        XCTAssertFalse(same(Optional(old), new))
+        XCTAssertFalse(same(Holder.item(old), .item(new)))
+        XCTAssertFalse(same(["k": old], ["k": new]))
+        XCTAssertFalse(same(Set([old]), [new]))
+        XCTAssertFalse(same(AlwaysEqual.one, .two))
+        XCTAssertTrue(same(AlwaysEqual.one, .one))
+        XCTAssertFalse(same(HidesItsMembers(title: "old"), HidesItsMembers(title: "new")))
+        XCTAssertTrue(same(["x": [1, 2]], ["x": [1, 2]]))
+        XCTAssertFalse(same(["x": [1, 2]], ["x": [1, 3]]))
+        XCTAssertFalse(same(["x": 1], ["y": 1]))
+        XCTAssertTrue(same(Set([1, 2, 3]), [3, 2, 1]))
+        XCTAssertFalse(same(Set([1, 2]), [1, 3]))
+        XCTAssertFalse(same(Optional(1), nil))
+        XCTAssertFalse(same(nil, Optional(1)))
+        XCTAssertTrue(same(Int?.none, nil))
+        let day = Date(), id = UUID()
+        XCTAssertTrue(same(day, day))
+        XCTAssertFalse(same(day, day.addingTimeInterval(1)))
+        XCTAssertTrue(same(id, id))
+        XCTAssertFalse(same(id, UUID()))
+        XCTAssertFalse(same(URL(string: "a:b"), URL(string: "a:c")))
         XCTAssertTrue(same(model, model))
         XCTAssertFalse(same(model, Published1()))
         XCTAssertFalse(same({ 1 }, { 1 }))
@@ -564,6 +615,52 @@ private struct Adder: View {
     @ViewBuilder var body: some View {
         Text("total \(total)")
         Button("add") { total += step; presses += 1 }
+    }
+}
+
+/// Equal when the ids are.
+private struct ById: Hashable {
+    let id: Int
+    let title: String
+    static func == (a: ById, b: ById) -> Bool { a.id == b.id }
+    func hash(into hasher: inout Hasher) { hasher.combine(id) }
+}
+private struct NumbersById: Equatable {
+    let id: Int
+    let version: Int
+    static func == (a: NumbersById, b: NumbersById) -> Bool { a.id == b.id }
+}
+private enum Holder: Equatable { case none, item(ById) }
+private enum AlwaysEqual: Equatable, CustomStringConvertible {
+    case one, two
+    static func == (a: AlwaysEqual, b: AlwaysEqual) -> Bool { true }
+    var description: String { "same" }
+}
+private struct HidesItsMembers: Equatable, CustomReflectable {
+    let title: String
+    static func == (a: HidesItsMembers, b: HidesItsMembers) -> Bool { true }
+    var customMirror: Mirror { Mirror(self, children: []) }
+}
+
+private struct ParentOfItem<T>: View {
+    let make: (ById) -> T
+    let title: (T) -> String
+    @SwiftOpenUI.State private var version = 0
+    init(make: @escaping (ById) -> T, title: @escaping (T) -> String) { (self.make, self.title) = (make, title) }
+    var body: some View {
+        keep("version", $version)
+        shownTitle = { ($0 as? T).map(title) ?? "" }
+        return HStack { ShowsItem(value: make(ById(id: 1, title: "title \(version)"))); Text("c") }
+    }
+}
+nonisolated(unsafe) private var shownTitle: (Any) -> String = { _ in "" }
+private struct ShowsItem<T>: View {
+    let value: T
+    @SwiftOpenUI.State private var own = 0
+    @ViewBuilder var body: some View {
+        let _ = keep("own", $own)
+        Text(shownTitle(value))
+        Text("own \(own)")
     }
 }
 
