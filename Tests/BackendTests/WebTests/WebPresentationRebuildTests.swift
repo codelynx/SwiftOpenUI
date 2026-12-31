@@ -68,6 +68,60 @@ final class WebPresentationRebuildTests: XCTestCase {
         XCTAssertTrue(webDismissedSheets(previous: [a: nil], current: [:]).isEmpty)
     }
 
+    // MARK: - The presenting view goes away
+
+    private struct Presenter: View { var body: some View { Text("") } }
+
+    /// One pass of `lifecycle`: `build`, then its actions run.
+    private func build(_ lifecycle: WebLifecycle, _ build: () -> Void) {
+        lifecycle.beginPass()
+        build()
+        lifecycle.commit(lifecycle.recorder.endPass()).run()
+    }
+
+    /// A stateful view that presents a sheet and is removed: onDismiss runs,
+    /// once. A parent's rebuild that only builds it again doesn't run it.
+    func testOnDismissRunsOnceWhenThePresenterGoes() {
+        var calls: [String] = []
+        let parent = WebLifecycle()
+        func child() {
+            let child = parent.adoptChild(Presenter())!
+            build(child) { child.presentedSheets = ["sheet": { calls.append("dismiss") }] }
+        }
+        build(parent, child)
+        build(parent, child)
+        XCTAssertEqual(calls, [])
+        build(parent) {}
+        XCTAssertEqual(calls, ["dismiss"])
+        build(parent) {}
+        _ = parent.teardown()
+        XCTAssertEqual(calls, ["dismiss"])
+    }
+
+    /// Sheet B opened by a stateful view in sheet A, and A closes: both
+    /// onDismiss run, B's first, then onDisappear, as in SwiftUI.
+    func testClosingASheetDismissesTheOnesInsideFirst() {
+        var calls: [String] = []
+        let parent = WebLifecycle()
+        build(parent) {
+            parent.presentedSheets = ["a": { calls.append("a") }]
+            let inA = parent.adoptChild(Presenter())!
+            build(inA) {
+                inA.presentedSheets = ["b": { calls.append("b") }]
+                inA.appearance.registerDisappear({ calls.append("disappear") }, for: inA.recorder.record(Text.self))
+                let inB = inA.adoptChild(Presenter())!
+                build(inB) { inB.presentedSheets = ["c": { calls.append("c") }, "none": nil] }
+            }
+        }
+        build(parent) {}
+        XCTAssertEqual(calls, ["c", "b", "a", "disappear"])
+    }
+
+    func testModalsDoNotInheritWhatHidesTheirPresenter() {
+        XCTAssertTrue(webModalCSS.contains("visibility: visible;"))
+        XCTAssertTrue(webModalCSS.contains("pointer-events: auto;"))
+    }
+
     /// A popover's click listener: a click inside does nothing, one
     /// outside dismisses, and a listener whose popover left the page (a
     /// rebuild replaced it) stops without touching isPresented.

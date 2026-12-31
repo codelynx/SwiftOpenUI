@@ -24,6 +24,8 @@ final class WebLifecycle {
     /// their onDismiss. Kept here so a dismissal is seen when the parent's
     /// rebuild that closed the sheet also replaced this host.
     var presentedSheets: [AnyHashable: (() -> Void)?] = [:]
+    /// Those of the build before the pass in progress.
+    private var previousSheets: [AnyHashable: (() -> Void)?] = [:]
     /// Lifecycles of the stateful children rendered in this host's passes.
     var children: [ViewIdentity: WebLifecycle] = [:]
 
@@ -80,9 +82,18 @@ final class WebLifecycle {
         if let previous, previous.value != value { action(previous.value, value) }
     }
 
+    /// Start a pass: the sheets it presents register again.
+    func beginPass() {
+        previousSheets = presentedSheets
+        presentedSheets = [:]
+        recorder.beginPass()
+    }
+
     /// Finish a pass: this host's actions, plus every view of a stateful
-    /// child that went away.
+    /// child that went away. The onDismiss of the sheets that closed come
+    /// first, an inner sheet's before the one it was in, as in SwiftUI.
     func commit(_ result: ViewPassResult) -> ViewAppearanceActions {
+        var dismissed: [() -> Void] = []
         var actions = appearance.commit(result)
         restorable.commit(result)
         // Two children claimed one identity: neither restores next time.
@@ -92,15 +103,30 @@ final class WebLifecycle {
         }
         for identity in result.disappeared {
             if let gone = children.removeValue(forKey: identity) {
+                dismissed += gone.endPresentations()
                 actions.disappear += gone.teardown().disappear
             }
         }
+        dismissed += webDismissedSheets(previous: previousSheets, current: presentedSheets)
+        previousSheets = [:]
+        actions.disappear = dismissed + actions.disappear
         return actions
     }
 
-    /// Everything in this host and its stateful children disappears.
+    /// The onDismiss of everything still presented here and in the stateful
+    /// children, innermost first. Each is returned once.
+    func endPresentations() -> [() -> Void] {
+        let own = presentedSheets.values.compactMap { $0 }
+        presentedSheets = [:]
+        return children.values.flatMap { $0.endPresentations() } + own
+    }
+
+    /// Everything in this host and its stateful children disappears, and
+    /// what they present closes.
     func teardown() -> ViewAppearanceActions {
+        let dismissed = endPresentations()
         var actions = appearance.teardown()
+        actions.disappear = dismissed + actions.disappear
         restorable.removeAll()
         for child in children.values {
             actions.disappear += child.teardown().disappear
@@ -421,7 +447,7 @@ public class WebViewHost: AnyViewHost, DependencyTrackingHost {
     /// their identity and lifecycle actions with this host.
     func beginPass() {
         WebViewHost.building.append(self)
-        lifecycle.recorder.beginPass()
+        lifecycle.beginPass()
     }
 
     /// Finish the pass once the body's DOM is built and attached; its
@@ -537,9 +563,6 @@ public class WebViewHost: AnyViewHost, DependencyTrackingHost {
         clear()
         releaseOwnedChildren()
 
-        // Prepare sheet transition tracking for this render pass
-        let previousSheetState = currentSheetState
-        currentSheetState = [:]
         sheetCounter = 0
 
         // Remove old children
@@ -579,6 +602,9 @@ public class WebViewHost: AnyViewHost, DependencyTrackingHost {
         // them, as the focused input was in view). A ScrollViewReader
         // scrollTo made while building runs a frame later, so it wins.
         webApplyScrollRestores()
+
+        // Before focus: opening a modal moves focus into it.
+        webShowModals()
 
         // --- Focus: restore input state after new DOM is in place ---
         // suppressFocus was consumed before Phase 7 early return (same
@@ -648,12 +674,6 @@ public class WebViewHost: AnyViewHost, DependencyTrackingHost {
                     _ = JSObject.global.requestAnimationFrame!(callback)
                 }
             }
-        }
-
-        // Detect sheet transitions: fire onDismiss for sheets that were
-        // presenting last render but are not presenting now.
-        for dismiss in webDismissedSheets(previous: previousSheetState, current: currentSheetState) {
-            dismiss()
         }
 
         // Capture descriptor state for next rebuild's narrow mutation path
@@ -1139,9 +1159,6 @@ private func webBuildHost(_ host: WebViewHost, parent: WebViewHost?) -> JSValue 
     return WebViewHost.withHost(host) {
         let previousEnv = getCurrentEnvironment()
         host.capturedEnvironment = previousEnv
-        // A host this one replaces may have had sheets open.
-        let previousSheets = host.currentSheetState
-        host.currentSheetState = [:]
         // ID registry not cleared — global, overwrite + liveness handles stale entries
         beginDependencyTracking()
         host.beginPass()
@@ -1159,10 +1176,6 @@ private func webBuildHost(_ host: WebViewHost, parent: WebViewHost?) -> JSValue 
         _ = host.container.appendChild(element)
         webAdoptFlexRoot(host.container, child: element)
         host.endPass()
-        // On the next frame: the parent is still building.
-        var dismissals = ViewAppearanceActions()
-        dismissals.disappear = webDismissedSheets(previous: previousSheets, current: host.currentSheetState)
-        webRunAppearanceActionsNextFrame(dismissals)
 
         // Capture initial descriptor state for narrow mutation path
         /* Temporarily disabled to isolate OOM
