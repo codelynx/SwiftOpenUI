@@ -228,6 +228,9 @@ final class Win32OnChangeTests: XCTestCase {
 
     private func assertNothingDisappears<V: View>(_ name: String, line: UInt = #line,
                                                   @ViewBuilder _ wrap: @escaping (Appearing, Appearing) -> V) throws {
+        // The last case's presentation: its content, with a host of its own,
+        // disappears when it closes.
+        closePresentations()
         fired = []; states = [:]; appearances = []
         try show(Presenting(content: wrap(Appearing(name: "a"), Appearing(name: "b"))))
         XCTAssertEqual(appearances.sorted(), ["a on", "b on"], name, line: line)

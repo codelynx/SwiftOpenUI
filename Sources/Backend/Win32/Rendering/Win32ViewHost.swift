@@ -246,6 +246,11 @@ func win32TrackOwnReads<T>(_ work: () -> T) -> T {
 /// wrap every binding read and every call to a closure from the app.
 protocol WinRendersChildrenUntracked {}
 
+/// A host, not kept alive.
+struct Win32WeakHost {
+    weak var host: Win32ViewHost?
+}
+
 public class Win32ViewHost: AnyViewHost, DependencyTrackingHost {
     /// Hosts whose body is being built, innermost last.
     private(set) static var rendering: [Win32ViewHost] = []
@@ -339,6 +344,10 @@ public class Win32ViewHost: AnyViewHost, DependencyTrackingHost {
     /// Set by `scheduleFullRebuild()`: the next rebuild re-runs the body
     /// even though no tracked storage changed.
     private var fullRebuildRequested = false
+    /// Set by `contentReplaced(environment:)`: the next rebuild re-runs the
+    /// body, though no state it read changed. The narrow text/color path
+    /// may still apply it.
+    private var isContentReplaced = false
     private var interactiveUpdateDepth = 0
     private var rebuildDeferredDuringInteraction = false
 
@@ -433,6 +442,51 @@ public class Win32ViewHost: AnyViewHost, DependencyTrackingHost {
     func scheduleFullRebuild() {
         lock.lock()
         fullRebuildRequested = true
+        lock.unlock()
+        scheduleRebuild()
+    }
+
+    /// The host whose view presents this host's content (an open sheet's,
+    /// cover's or popover's), which this host joins (`presentedHosts`).
+    weak var presenter: Win32ViewHost? {
+        didSet { presenter?.join(self) }
+    }
+
+    /// The hosts of what this host's views present. A @State write rebuilds
+    /// only the host that owns the state, and the content may read that
+    /// state through a binding, which this host's own build may not even
+    /// re-run (the narrow path): each rebuild asks them to rebuild too, and
+    /// one whose inputs changed does.
+    private var presentedHosts: [Win32WeakHost] = []
+
+    private func join(_ host: Win32ViewHost) {
+        guard host !== self else { return }
+        presentedHosts.removeAll { $0.host == nil || $0.host === host }
+        presentedHosts.append(Win32WeakHost(host: host))
+    }
+
+    /// Rebuild the hosts of what this host's views present whose inputs
+    /// changed, if they read any.
+    private func rebuildChangedPresentedHosts() {
+        presentedHosts.removeAll { $0.host == nil }
+        for host in presentedHosts.compactMap(\.host) {
+            if let snapshot = host.lastInputSnapshot, !snapshot.isEmpty, !inputsUnchanged(snapshot: snapshot) {
+                host.scheduleRebuild()
+            }
+        }
+    }
+
+    /// What the body shows was replaced from outside (an open sheet's
+    /// content, by its presenting view's rebuild): rebuild with
+    /// `environment`, though no state the body read changed. In place if
+    /// that's enough, keeping the content's focus and edits.
+    func contentReplaced(environment: EnvironmentValues) {
+        capturedEnvironment = environment
+        // The objects the last body read may have been replaced too; those
+        // from outside the body are in `environment`.
+        capturedInjectedObjects = [:]
+        lock.lock()
+        isContentReplaced = true
         lock.unlock()
         scheduleRebuild()
     }
@@ -660,7 +714,13 @@ public class Win32ViewHost: AnyViewHost, DependencyTrackingHost {
         observationDidFire = false
         let forceFull = fullRebuildRequested
         fullRebuildRequested = false
+        let hasNewContent = isContentReplaced
+        isContentReplaced = false
         lock.unlock()
+
+        // Before anything may return: what its views present may read what
+        // changed, though this host's body doesn't.
+        rebuildChangedPresentedHosts()
 
         // Phase 7: skip rebuild entirely if no tracked inputs changed.
         // This avoids body evaluation, HWND destruction, and repainting
@@ -673,7 +733,7 @@ public class Win32ViewHost: AnyViewHost, DependencyTrackingHost {
         // tracks @State / @Published generations, so it can't detect
         // @Observable mutations and would wrongly report "unchanged"
         // here, leaving observation dead.
-        if !fromObservation, !forceFull,
+        if !fromObservation, !forceFull, !hasNewContent,
            let snapshot = lastInputSnapshot,
            inputsUnchanged(snapshot: snapshot) {
             return
@@ -735,6 +795,7 @@ public class Win32ViewHost: AnyViewHost, DependencyTrackingHost {
             rebuildDeferredDuringInteraction = true
             if fromObservation { observationDidFire = true }
             if forceFull { fullRebuildRequested = true }
+            if hasNewContent { isContentReplaced = true }
             lock.unlock()
             return
         }

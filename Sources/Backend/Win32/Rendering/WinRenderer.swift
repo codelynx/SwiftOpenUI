@@ -6099,39 +6099,29 @@ private func win32PresentSheet<Sheet: View>(
         DWORD_PTR(UInt(bitPattern: infoPtr))
     )
 
-    // Detect dismissal-confirmation config from sheet content before rendering.
-    // This is snapshotted once at sheet creation and not refreshed while the sheet
-    // remains open, matching the current Win32 sheet-rendering model (sheets are
-    // rendered once, not re-rendered on content changes).
-    let dismissalConfig = win32ExtractDismissalConfirmationConfiguration(from: sheet)
-    dismissInfo.dismissalConfig = dismissalConfig
-
     let sheetContext = RenderContext(parent: sheetHwnd, hInstance: hInstance)
-    let previousEnv = getCurrentEnvironment()
-    var env = previousEnv
-    if let config = dismissalConfig {
-        // Override dismiss to intercept: show confirmation instead of closing
-        env.dismiss = DismissAction {
+    let content = Win32PresentedContent(sheet)
+    content.dismiss = DismissAction { [weak dismissInfo] in
+        if let config = dismissInfo?.dismissalConfig {
+            // Intercepted: ask instead of closing.
             config.isPresented.wrappedValue = true
+        } else {
+            DestroyWindow(sheetHwnd)
         }
-    } else {
-        env.dismiss = DismissAction { DestroyWindow(sheetHwnd) }
     }
-    setCurrentEnvironment(env)
-    if let sheetChild = winRenderView(sheet, in: sheetContext) {
-        var rect = RECT()
-        GetClientRect(sheetHwnd, &rect)
-        SetWindowPos(
-            sheetChild,
-            nil,
-            0,
-            0,
-            rect.right,
-            rect.bottom,
-            UINT(SWP_NOZORDER)
-        )
-    }
-    setCurrentEnvironment(previousEnv)
+    dismissInfo.content = content
+    let sheetChild = content.makeWindow(in: sheetContext)
+    var rect = RECT()
+    GetClientRect(sheetHwnd, &rect)
+    SetWindowPos(sheetChild, nil, 0, 0, rect.right, rect.bottom, UINT(SWP_NOZORDER))
+}
+
+/// An open sheet's presenting view was rebuilt: the sheet shows its new
+/// content, and closes with its new binding and confirmation.
+private func win32UpdateOpenSheet(_ sheet: HWND, with view: any View, dismiss: @escaping () -> Void) {
+    guard let info = win32SheetDismissInfo(for: sheet) else { return }
+    info.dismiss = dismiss
+    info.content?.update(view)
 }
 
 extension SheetModifierView: WinRenderable {
@@ -6145,9 +6135,12 @@ extension SheetModifierView: WinRenderable {
         let existingSheet = slot.map(\.open) ?? win32ActiveSheetWindow(for: root)
         win32RefreshSheetOnDismiss(for: existingSheet, onDismiss: onDismiss)
 
-        if isPresented.wrappedValue, existingSheet != nil {
-            // Its content stays, so its views haven't disappeared.
-            win32PinKeptChild(1)
+        if isPresented.wrappedValue, let existingSheet {
+            // Only this modifier's own: outside a pass it may be another's.
+            if slot != nil {
+                let binding = isPresented
+                win32UpdateOpenSheet(existingSheet, with: sheetContent, dismiss: { binding.wrappedValue = false })
+            }
         } else if isPresented.wrappedValue {
             let binding = isPresented
             let dismissInfo = SheetDismissInfo(
@@ -6155,7 +6148,7 @@ extension SheetModifierView: WinRenderable {
                 dismiss: { binding.wrappedValue = false },
                 onDismiss: onDismiss
             )
-            withViewPathComponent(.child(1)) {
+            do {
                 win32PresentSheet(
                     sheet: sheetContent,
                     root: root,
@@ -6175,13 +6168,21 @@ extension SheetModifierView: WinRenderable {
 }
 
 private class SheetDismissInfo {
-    let dismiss: () -> Void
+    /// Sets the presenting view's binding: its last rebuild's.
+    var dismiss: () -> Void
+    /// What the sheet shows; its window holds it.
+    weak var content: Win32PresentedContent?
     var onDismiss: (() -> Void)?
     let root: HWND
     var presentedItemID: AnyHashable?
     var dismissed = false
     var isReplacing = false
-    var dismissalConfig: DismissalConfirmationConfiguration?
+    /// The content's dismissal confirmation, looked up when the sheet is
+    /// asked to close: the content of now, which follows its presenting
+    /// view. Not on each update, which would evaluate its bodies again.
+    var dismissalConfig: DismissalConfirmationConfiguration? {
+        content.flatMap { win32ExtractDismissalConfirmationConfiguration(from: $0.view) }
+    }
     /// The slot that holds this sheet, cleared when the sheet is destroyed.
     weak var slot: Win32SheetSlot?
     /// Its presenting view went: onDismiss runs, the binding stays.
@@ -6263,7 +6264,11 @@ extension ItemSheetModifierView: WinRenderable {
             if let existingSheet,
                let dismissInfo = win32SheetDismissInfo(for: existingSheet) {
                 if dismissInfo.presentedItemID == currentItemID {
-                    win32PinKeptChild(1)
+                    if slot != nil {
+                        let binding = self.item
+                        win32UpdateOpenSheet(existingSheet, with: sheetContent(item),
+                                             dismiss: { binding.wrappedValue = nil })
+                    }
                     return hwnd
                 }
                 dismissInfo.prepareForReplacement()
@@ -6277,7 +6282,7 @@ extension ItemSheetModifierView: WinRenderable {
             )
             dismissInfo.presentedItemID = currentItemID
             let sheet = sheetContent(item)
-            withViewPathComponent(.child(1)) {
+            do {
                 win32PresentSheet(
                     sheet: sheet,
                     root: root,
@@ -10063,7 +10068,10 @@ private func win32CoverSlot(_ type: Any.Type) -> Win32CoverSlot? {
 }
 
 private class FullScreenCoverDismissInfo {
-    let dismiss: () -> Void
+    /// Sets the presenting view's binding: its last rebuild's.
+    var dismiss: () -> Void
+    /// What the cover shows; its window holds it.
+    weak var content: Win32PresentedContent?
     var onDismiss: (() -> Void)?
     let root: HWND
     let popupHwnd: UnsafeMutablePointer<HWND?>
@@ -10176,8 +10184,16 @@ extension FullScreenCoverView: WinRenderable {
         if isPresented.wrappedValue {
             // Duplicate prevention: skip if cover already open. Its content
             // stays, so its views haven't disappeared.
-            if existingCover != nil {
-                win32PinKeptChild(1)
+            if let existingCover {
+                // Only this modifier's own: outside a pass it may be another's.
+                if slot != nil, let handle = GetPropW(existingCover, fullScreenCoverInfoPropName),
+                   let raw = UnsafeMutableRawPointer(bitPattern: Int(bitPattern: handle)) {
+                    let info = Unmanaged<FullScreenCoverDismissInfo>.fromOpaque(raw).takeUnretainedValue()
+                    let binding = isPresented
+                    info.dismiss = { binding.wrappedValue = false }
+                    info.onDismiss = onDismiss
+                    info.content?.update(coverContent)
+                }
                 return anchor
             }
 
@@ -10223,22 +10239,18 @@ extension FullScreenCoverView: WinRenderable {
                 )
                 dismissInfo.keyboardHook = hook
 
-                // Inject dismiss action into environment
-                var env = getCurrentEnvironment()
-                env.dismiss = DismissAction {
-                    dismissInfo.dismissOnce()
+                // The content, with a host of its own that follows this view.
+                let content = Win32PresentedContent(coverContent)
+                content.dismiss = DismissAction { [weak dismissInfo] in
+                    dismissInfo?.dismissOnce()
                     if IsWindow(popup) {
                         DestroyWindow(popup)
                     }
                 }
-                let prevEnv = getCurrentEnvironment()
-                setCurrentEnvironment(env)
+                dismissInfo.content = content
                 let childCtx = RenderContext(parent: popup, hInstance: context.hInstance)
-                if let child = withViewPathComponent(.child(1), { winRenderView(coverContent, in: childCtx) }) {
-                    SetWindowPos(child, nil, 0, 0, screenW, screenH,
-                                 UINT(SWP_NOZORDER))
-                }
-                setCurrentEnvironment(prevEnv)
+                let child = content.makeWindow(in: childCtx)
+                SetWindowPos(child, nil, 0, 0, screenW, screenH, UINT(SWP_NOZORDER))
 
                 // Bring to front
                 SetForegroundWindow(popup)
@@ -10561,6 +10573,8 @@ private class PopoverState {
     var anchor: HWND?
     /// Nil once the popup is destroyed.
     var popoverWindow: HWND?
+    /// What the popover shows; its window holds it.
+    weak var content: Win32PresentedContent?
     init(_ binding: Binding<Bool>, anchor: HWND? = nil) {
         self.binding = binding
         self.anchor = anchor
@@ -10575,15 +10589,6 @@ private let popoverPropName: UnsafePointer<WCHAR> = {
         return UnsafePointer(buf)
     }
 }()
-
-/// Keep the identities of the view at `.child(index)` here, though this pass
-/// doesn't render it: an open popover's or cover's content, which stays while
-/// its presenter rebuilds. Its views haven't disappeared (#478).
-private func win32PinKeptChild(_ index: Int) {
-    withViewPathComponent(.child(index)) {
-        win32CurrentPassLifecycle()?.recorder.pinSubtree(currentViewPath)
-    }
-}
 
 extension PopoverView: WinRenderable {
     public func winCreateWidget(in context: RenderContext) -> HWND? {
@@ -10613,7 +10618,7 @@ extension PopoverView: WinRenderable {
                 shown.binding = isPresented
                 shown.anchor = anchor
                 SetPropW(anchor, popoverPropName, popup)
-                win32PinKeptChild(1)
+                shown.content?.update(popoverContent)
                 return anchor
             }
             // Guard against duplicate popups on rebuild
@@ -10639,12 +10644,13 @@ extension PopoverView: WinRenderable {
             )
 
             if let popup {
+                // The content, with a host of its own that follows this view.
                 let childCtx = RenderContext(parent: popup, hInstance: context.hInstance)
-                if let child = withViewPathComponent(.child(1), { winRenderView(popoverContent, in: childCtx) }) {
-                    SetWindowPos(child, nil, inset, inset,
-                                 popupW - 2 * inset, popupH - 2 * inset,
-                                 UINT(SWP_NOZORDER))
-                }
+                let content = Win32PresentedContent(popoverContent)
+                let child = content.makeWindow(in: childCtx)
+                SetWindowPos(child, nil, inset, inset,
+                             popupW - 2 * inset, popupH - 2 * inset,
+                             UINT(SWP_NOZORDER))
 
                 // Store popup HWND on anchor for programmatic dismiss
                 SetPropW(anchor, popoverPropName, popup)
@@ -10652,6 +10658,7 @@ extension PopoverView: WinRenderable {
                 // Close popover on deactivation
                 let state = PopoverState(isPresented, anchor: anchor)
                 state.popoverWindow = popup
+                state.content = content
                 if let (store, identity) = kept { store.set(state, for: identity) }
                 let statePtr = Unmanaged.passRetained(state).toOpaque()
                 SetWindowSubclass(popup, popoverDismissProc, popoverSubclassID,
