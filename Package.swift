@@ -384,7 +384,7 @@ targets += [
 
 #if os(macOS)
 let deps: [Package.Dependency] = [
-    // 0.64 needs Swift tools 6.3: the Wasm build uses Swift 6.3.3, and a macOS
+    // 0.64 needs Swift tools 6.3: the Wasm build uses Swift 6.4.4, and a macOS
     // build an Xcode whose Swift is 6.3 or later (26.6: 6.3.3, 27: 6.4.2).
     // 0.47's JavaScriptEventLoop doesn't compile on 6.3 (#200).
     .package(url: "https://github.com/swiftwasm/JavaScriptKit.git", .upToNextMinor(from: "0.64.0")),

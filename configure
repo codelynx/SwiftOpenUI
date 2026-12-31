@@ -6,10 +6,10 @@ set -euo pipefail
 
 # The Wasm toolchain and SDK. Swift 6.3 or later is needed: on 6.2.x,
 # JavaScriptKit's executor can't run Task.sleep or @MainActor jobs (#200).
-SWIFT_VERSION="6.3.3"
+SWIFT_VERSION="6.4.4"
 WASM_SDK_URL="https://download.swift.org/swift-${SWIFT_VERSION}-release/wasm-sdk/swift-${SWIFT_VERSION}-RELEASE/swift-${SWIFT_VERSION}-RELEASE_wasm.artifactbundle.tar.gz"
 # SHA-256 of the archive, whose .sig verifies with swift.org's release key.
-WASM_SDK_CHECKSUM="cabfa08b73bb8ac783927ecd15fa386e99d0c139c5f232445067bcf58379cae7"
+WASM_SDK_CHECKSUM="01e9c7af493f398d545050d5279901fff0fd9f3d0bd2fb345fd5ea862063a734"
 WASM_SDK_NAME="swift-${SWIFT_VERSION}-RELEASE_wasm"
 SWIFTLY_HOME="${SWIFTLY_HOME_DIR:-$HOME/.swiftly}"
 
@@ -75,8 +75,8 @@ fi
 # --------------------------------------------------------------------------
 # 2. Check / install open-source Swift toolchain
 # --------------------------------------------------------------------------
-# Xcode's Swift:  "Apple Swift version 6.3.3 (swiftlang-6.3.3.1.3 clang-...)"
-# Open-source:    "Apple Swift version 6.3.3 (swift-6.3.3-RELEASE)"
+# Xcode's Swift:  "Apple Swift version 6.4.2 (swiftlang-6.4.2.1.9 clang-...)"
+# Open-source:    "Apple Swift version 6.4.4 (swift-6.4.4-RELEASE)"
 # Only the open-source toolchain has the Wasm backend.
 if ! swiftly list 2>/dev/null | grep -q "Swift $SWIFT_VERSION"; then
     info "Installing open-source Swift $SWIFT_VERSION via swiftly..."
@@ -124,12 +124,6 @@ if echo "$WASM_OUTPUT" | grep -q "complete!"; then
 else
     warn "Wasm build failed:"
     echo "$WASM_OUTPUT" | grep -E "error:" | sort -u | cut -c1-160 | head -5
-    if echo "$WASM_OUTPUT" | grep -q "target-arch-variant"; then
-        echo ""
-        warn "Swift $SWIFT_VERSION cannot use this Xcode's macOS SDK."
-        echo "    Point DEVELOPER_DIR at an older Xcode for Wasm builds, e.g.:"
-        echo "    DEVELOPER_DIR=/Applications/Xcode-26.6.0.app/Contents/Developer ./configure"
-    fi
 fi
 
 # --------------------------------------------------------------------------
