@@ -136,18 +136,43 @@ final class Win32TaskDialogTests: XCTestCase {
         super.tearDown()
     }
 
-    // MARK: The Escape table
+    // MARK: The buttons, Escape and Return
 
-    func testWhichDialogsEscapeCloses() {
-        let plain = AlertButton("Plain"), ok = AlertButton("OK")
-        let destructive = AlertButton("Delete", role: .destructive), cancel = AlertButton("Cancel", role: .cancel)
-        XCTAssertTrue(win32DialogAllowsCancel([plain, cancel], isAlert: true), "alert with a cancel button")
-        XCTAssertTrue(win32DialogAllowsCancel([cancel], isAlert: true), "alert with only a cancel button")
-        XCTAssertFalse(win32DialogAllowsCancel([plain], isAlert: true), "alert with one plain button")
-        XCTAssertFalse(win32DialogAllowsCancel([ok], isAlert: true), "alert with only OK")
-        XCTAssertTrue(win32DialogAllowsCancel([plain, destructive], isAlert: true), "plain and destructive")
-        XCTAssertTrue(win32DialogAllowsCancel([plain], isAlert: false), "confirmation dialog without cancel")
-        XCTAssertTrue(win32DialogAllowsCancel([plain, cancel], isAlert: false), "confirmation dialog with cancel")
+    /// As SwiftUI on macOS builds a dialog (measured): a Cancel button is
+    /// added when there is none and it's a confirmation dialog or has a
+    /// destructive button; Escape closes it only with a Cancel button;
+    /// Return presses the first plain button, none with a destructive one
+    /// (the Cancel, since a task dialog always has a default).
+    func testTheButtonsEscapeAndReturn() {
+        func build(_ labels: [String], alert: Bool) -> (labels: [String], escape: Bool, returnPresses: String?) {
+            let buttons = labels.map { label -> AlertButton in
+                switch label {
+                case "Delete": return AlertButton(label, role: .destructive)
+                case "Cancel": return AlertButton(label, role: .cancel)
+                default: return AlertButton(label)
+                }
+            }
+            let request = Win32DialogRequest(title: "t", message: "", buttons: buttons, isAlert: alert)
+            return (request.buttons.map(\.label), request.allowsCancel, request.defaultIndex.map { request.buttons[$0].label })
+        }
+        let cases: [([String], Bool, [String], Bool, String?)] = [
+            (["A", "B"], true, ["A", "B"], false, "A"),
+            (["Delete"], true, ["Delete", "Cancel"], true, "Cancel"),
+            (["Delete", "Go"], true, ["Delete", "Go", "Cancel"], true, "Cancel"),
+            (["Go"], false, ["Go", "Cancel"], true, "Go"),
+            (["Delete", "Cancel"], true, ["Delete", "Cancel"], true, "Cancel"),
+            (["Go", "Cancel"], true, ["Go", "Cancel"], true, "Go"),
+            (["OK"], true, ["OK"], false, "OK"),
+            ([], true, ["OK"], false, "OK"),
+            (["Cancel"], true, ["Cancel"], true, "Cancel"),
+        ]
+        for (given, alert, labels, escape, returnPresses) in cases {
+            let built = build(given, alert: alert)
+            let name = "\(alert ? "alert" : "dialog") \(given)"
+            XCTAssertEqual(built.labels, labels, "\(name): buttons")
+            XCTAssertEqual(built.escape, escape, "\(name): Escape")
+            XCTAssertEqual(built.returnPresses, returnPresses, "\(name): Return")
+        }
     }
 
     // MARK: Alerts
@@ -184,7 +209,8 @@ final class Win32TaskDialogTests: XCTestCase {
         XCTAssertEqual(p.isOpen.wrappedValue, false)
     }
 
-    func testEscapeOnAnAlertWithoutCancelRunsNothing() throws {
+    /// [Keep, Delete] gets a Cancel with no action, which Escape presses.
+    func testEscapeOnAnAlertWithADestructiveButtonRunsNothing() throws {
         let p = Probe()
         win32DialogTestHook = { _ in nil }
         _ = try XCTUnwrap(winRenderView(AlertPresenter(probe: p, buttons: [
@@ -249,7 +275,7 @@ final class Win32TaskDialogTests: XCTestCase {
         SetTimer(nil, 0, 200, dialogTimerProc)
         let chosen = win32RunDialog(root: testWindow, Win32DialogRequest(
             title: "Delete it?", message: "", buttons: [AlertButton("Delete"), AlertButton("Cancel", role: .cancel)],
-            allowsCancel: true))
+            isAlert: true))
         XCTAssertEqual(dialogSeen.first, true, "no task dialog opened")
         XCTAssertNil(chosen, "Escape didn't close it as no button")
     }
@@ -260,7 +286,7 @@ final class Win32TaskDialogTests: XCTestCase {
         dialogSteps = [pressEscape, { click($0, id: 100) }]
         SetTimer(nil, 0, 200, dialogTimerProc)
         let chosen = win32RunDialog(root: testWindow, Win32DialogRequest(
-            title: "Saved", message: "", buttons: [AlertButton("OK")], allowsCancel: false))
+            title: "Saved", message: "", buttons: [AlertButton("OK")], isAlert: true))
         XCTAssertEqual(dialogSeen.prefix(2), [true, true], "it closed on Escape")
         XCTAssertEqual(chosen, 0)
     }
@@ -290,13 +316,39 @@ final class Win32TaskDialogTests: XCTestCase {
         SetTimer(nil, 0, 200, dialogTimerProc)
         let chosen = win32RunDialog(root: testWindow, Win32DialogRequest(
             title: "Close?", message: "Unsaved changes.",
-            buttons: [AlertButton("Cancel", role: .cancel), AlertButton("Save"), AlertButton("Discard", role: .destructive)],
-            allowsCancel: true))
+            buttons: [AlertButton("Cancel", role: .cancel), AlertButton("Save & Quit"), AlertButton("Discard", role: .destructive)],
+            isAlert: true))
         XCTAssertEqual(chosen, 1, "the second button pressed")
         // DirectUI task dialogs draw their buttons without windows; check
         // the labels only when they are windows.
         if !labels.isEmpty {
-            XCTAssertEqual(labels.filter { ["Cancel", "Save", "Discard"].contains($0) }, ["Save", "Discard", "Cancel"])
+            // "&" doubled, so it shows instead of underlining the next letter.
+            XCTAssertEqual(labels.filter { ["Cancel", "Save && Quit", "Discard"].contains($0) }, ["Save && Quit", "Discard", "Cancel"])
+        }
+    }
+}
+
+extension Win32TaskDialogTests {
+    /// Return presses the default: the Cancel with a destructive button,
+    /// else the first plain one.
+    func testReturnInARealTaskDialog() throws {
+        _ = testContext()
+        for (buttons, expected) in [
+            ([AlertButton("Delete", role: .destructive), AlertButton("Cancel", role: .cancel)], "Cancel"),
+            ([AlertButton("Go"), AlertButton("Cancel", role: .cancel)], "Go"),
+        ] {
+            dialogSteps = [{ dialog in
+                let focus = GetFocus() ?? dialog
+                PostMessageW(focus, UINT(WM_KEYDOWN), WPARAM(VK_RETURN), 1)
+                PostMessageW(focus, UINT(WM_KEYUP), WPARAM(VK_RETURN), LPARAM(bitPattern: 0xC000_0001))
+            }]
+            SetTimer(nil, 0, 200, dialogTimerProc)
+            let request = Win32DialogRequest(title: "Sure?", message: "", buttons: buttons, isAlert: true)
+            let chosen = win32RunDialog(root: testWindow, request)
+            XCTAssertEqual(chosen.map { request.buttons[$0].label }, expected, "\(buttons.map(\.label))")
+            XCTAssertFalse(dialogEnded, "Return didn't close it")
+            dialogEnded = false
+            dialogSeen = []
         }
     }
 }
