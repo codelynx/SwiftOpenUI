@@ -3,11 +3,6 @@ import XCTest
 
 final class ScrollViewReaderTests: XCTestCase {
 
-    override func setUp() {
-        super.setUp()
-        clearViewIDRegistry()
-    }
-
     // MARK: - IdView
 
     func testIdViewWrapsContent() {
@@ -19,33 +14,6 @@ final class ScrollViewReaderTests: XCTestCase {
     func testIdViewStringID() {
         let view = Text("Hello").id("item-1")
         XCTAssertEqual(view.id, "item-1")
-    }
-
-    // MARK: - ID Registry
-
-    func testRegisterAndLookup() {
-        registerViewID(42, element: "test-widget")
-        let found = lookupViewID(42) as? String
-        XCTAssertEqual(found, "test-widget")
-    }
-
-    func testLookupMissReturnsNil() {
-        let found = lookupViewID(99)
-        XCTAssertNil(found)
-    }
-
-    func testClearRegistryRemovesAll() {
-        registerViewID(1, element: "a")
-        registerViewID(2, element: "b")
-        clearViewIDRegistry()
-        XCTAssertNil(lookupViewID(1))
-        XCTAssertNil(lookupViewID(2))
-    }
-
-    func testRegisterOverwritesPrevious() {
-        registerViewID(1, element: "old")
-        registerViewID(1, element: "new")
-        XCTAssertEqual(lookupViewID(1) as? String, "new")
     }
 
     // MARK: - UnitPoint

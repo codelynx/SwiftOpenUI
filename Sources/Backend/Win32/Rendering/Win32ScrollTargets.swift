@@ -7,8 +7,7 @@ import SwiftOpenUI
 // nested in it included: never a view outside it, or in a sheet opened from
 // it (another top-level window). The first match in the content wins. A
 // target is a view rendered with `.id(_:)`, or a `ForEach` row by its
-// element's id. The core registry (`registerViewID`) is one for the whole
-// app, where the last view drawn with an id wins, so Win32 doesn't use it.
+// element's id.
 
 /// A window's scroll target ids live in this table, under a token kept in a
 /// property of the window: a property goes with its window, so a reused
