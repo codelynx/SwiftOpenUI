@@ -208,6 +208,32 @@ final class Win32ViewLabelOneLineTests: XCTestCase {
         XCTAssertLessThanOrEqual(height(label), 2 * line + 4)
     }
 
+    /// .lineLimit(1) in the label is a title too: cut short with "…".
+    func testALineLimitOfOneIsATitle() throws {
+        let root = try show(VStack {
+            Button {} label: { HStack { Text(long).lineLimit(1) } }.buttonStyle(.bordered)
+        }, width: 200, height: 400)
+        let label = try text(long, in: root)
+        XCTAssertLessThanOrEqual(width(label), 200)
+        XCTAssertTrue(win32TitleTextShown(label).hasSuffix("…"))
+    }
+
+    /// A text with a line break keeps its lines; a plain button in a
+    /// bordered label decides for its own texts, which wrap.
+    func testALineBreakAndANestedButton() throws {
+        let line = try lineHeight()
+        let root = try show(VStack {
+            Button {} label: { HStack { Text("One\nTwo") } }.buttonStyle(.bordered)
+            Button {} label: {
+                HStack { Button {} label: { HStack { Text(long) } }.buttonStyle(.plain) }
+            }.buttonStyle(.bordered)
+        }, width: 200, height: 400)
+        let twoLines = try text("One\nTwo", in: root)
+        XCTAssertFalse(win32IsTitleText(twoLines), "a text with a line break is a title")
+        XCTAssertGreaterThan(height(twoLines), line)
+        XCTAssertFalse(win32IsTitleText(try text(long, in: root)), "the outer button marked the inner one's text")
+    }
+
     /// A text outside a button still wraps.
     func testATextOutsideAButtonWraps() throws {
         let line = try lineHeight()

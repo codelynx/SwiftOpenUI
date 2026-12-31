@@ -2097,9 +2097,11 @@ func createCustomLabelButton<Label: View>(label: Label, action: @escaping () -> 
     // List row (#626, #616). A .lineLimit in the label wins.
     let wraps = style.win32IsBare || (isLink && win32IsInListRow(container))
     if !wraps, let child = childHwnd {
-        for text in findAllStaticLabels(in: child) where hostedNodeKind(of: text) == .text {
-            win32MarkTitleText(text)
+        let isButton: (HWND) -> Bool = {
+            win32CustomLabelButtonChildNatural($0) != nil || win32FlatButtonTitleColor($0) != nil
         }
+        if hostedNodeKind(of: child) == .text { win32MarkTitleTexts(in: container, isButton: isButton) }
+        else { win32MarkTitleTexts(in: child, isButton: isButton) }
     }
 
     // Size the container to fit the label + button padding

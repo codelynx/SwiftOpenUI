@@ -63,9 +63,30 @@ func win32MarkTitleText(_ label: HWND) {
     SetPropW(label, titleTextPropName, HANDLE(bitPattern: 1))
 }
 
-/// Whether `label` is drawn as a title: on one line, with "…".
+/// Whether `label` is drawn as a title: on one line, with "…". A
+/// `.lineLimit` of more than one line wins; one line is a title.
 func win32IsTitleText(_ label: HWND) -> Bool {
-    GetPropW(label, titleTextPropName) != nil && win32LineLimit(label) == nil
+    guard GetPropW(label, titleTextPropName) != nil else { return false }
+    let limit = win32LineLimit(label)
+    return limit == nil || limit == 1
+}
+
+/// Mark the texts of a one-line button label as titles: not one with a
+/// line break of its own (it keeps its lines), and not those of another
+/// button in the label, which decides for its own.
+func win32MarkTitleTexts(in hwnd: HWND, isButton: (HWND) -> Bool) {
+    var child = GetWindow(hwnd, UINT(GW_CHILD))
+    while let c = child {
+        if hostedNodeKind(of: c) == .text {
+            let length = GetWindowTextLengthW(c)
+            var buffer = [WCHAR](repeating: 0, count: Int(length) + 1)
+            GetWindowTextW(c, &buffer, length + 1)
+            if !buffer.contains(10) && !buffer.contains(13) { win32MarkTitleText(c) }
+        } else if !isButton(c) {
+            win32MarkTitleTexts(in: c, isButton: isButton)
+        }
+        child = GetWindow(c, UINT(GW_HWNDNEXT))
+    }
 }
 
 /// `text` as a title shows it `width` px wide in `hdc`'s font: whole if it
@@ -111,6 +132,12 @@ private func paintTitleLabel(_ label: HWND) {
     var ps = PAINTSTRUCT()
     guard let hdc = BeginPaint(label, &ps) else { return }
     defer { EndPaint(label, &ps) }
+    paintTitleLabel(label, into: hdc)
+}
+
+/// Paint a title text into `hdc`: also for WM_PRINTCLIENT, so a snapshot
+/// (`.shadow`, `.blur`) shows the "…".
+private func paintTitleLabel(_ label: HWND, into hdc: HDC) {
     var rect = RECT()
     GetClientRect(label, &rect)
     let brush = SendMessageW(GetParent(label), UINT(WM_CTLCOLORSTATIC),
@@ -434,6 +461,10 @@ private let textWrapProc: SUBCLASSPROC = { hwnd, uMsg, wParam, lParam, _, _ in
     } else if uMsg == UINT(WM_PAINT), let hwnd, win32IsTitleText(hwnd) {
         // A Static clips a line that doesn't fit; a title ends with "…".
         paintTitleLabel(hwnd)
+        return 0
+    } else if uMsg == UINT(WM_PRINTCLIENT), let hwnd, win32IsTitleText(hwnd),
+              let hdc = HDC(bitPattern: Int(bitPattern: UInt(wParam))) {
+        paintTitleLabel(hwnd, into: hdc)
         return 0
     } else if uMsg == UINT(WM_PAINT), let hwnd, win32LineSpacing(hwnd) > 0,
               win32_GetWindowLongPtrW(hwnd, GWL_STYLE) & LONG_PTR(SS_CENTERIMAGE) == 0 {
