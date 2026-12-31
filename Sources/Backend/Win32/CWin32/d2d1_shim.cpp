@@ -327,6 +327,19 @@ void dwrite_TextFormat_SetParagraphAlignment(DWriteTextFormat format, int alignm
     AS_TEXT_FORMAT(format)->SetParagraphAlignment(a);
 }
 
+void dwrite_TextFormat_SetSingleLine(DWriteFactory factory, DWriteTextFormat format, int singleLine) {
+    IDWriteTextFormat *fmt = AS_TEXT_FORMAT(format);
+    DWRITE_TRIMMING trimming = {};
+    trimming.granularity = singleLine ? DWRITE_TRIMMING_GRANULARITY_CHARACTER : DWRITE_TRIMMING_GRANULARITY_NONE;
+    IDWriteInlineObject *sign = nullptr;
+    if (singleLine && factory) {
+        AS_DWRITE_FACTORY(factory)->CreateEllipsisTrimmingSign(fmt, &sign);
+    }
+    fmt->SetWordWrapping(singleLine ? DWRITE_WORD_WRAPPING_NO_WRAP : DWRITE_WORD_WRAPPING_WRAP);
+    fmt->SetTrimming(&trimming, sign);   // the format keeps its own reference
+    if (sign) sign->Release();
+}
+
 HRESULT dwrite_CreateTextLayout(
     DWriteFactory factory,
     const WCHAR *text,

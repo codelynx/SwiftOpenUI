@@ -92,8 +92,8 @@ final class Win32NegativeMouseTests: XCTestCase {
     /// Saving the input state of an Edit whose caret is past 65,535: EM_GETSEL's
     /// packed return value wrapped it (70,000 was saved as 4,464).
     func testSavingTheSelectionOfALongText() throws {
-        // Created empty: the long text is set once the limit allows it.
-        var text = ""
+        // Created with the long text, which #547 made fail.
+        var text = String(repeating: "a", count: 70_000)
         let binding = Binding(get: { text }, set: { text = $0 })
         let root = try XCTUnwrap(winRenderView(TextField("long", text: binding), in: testContext()))
         let edit = try XCTUnwrap(([root] + descendants(of: root)).first { hwnd in
@@ -101,12 +101,46 @@ final class Win32NegativeMouseTests: XCTestCase {
             GetClassNameW(hwnd, &name, 32)
             return String(decodingCString: name, as: UTF16.self).lowercased() == "edit"
         })
-        SendMessageW(edit, UINT(EM_SETLIMITTEXT), 0, 0)
-        let long: [WCHAR] = Array(String(repeating: "a", count: 70_000).utf16) + [0]
-        _ = long.withUnsafeBufferPointer { SetWindowTextW(edit, $0.baseAddress!) }
+        XCTAssertEqual(GetWindowTextLengthW(edit), 70_000)
         SendMessageW(edit, UINT(EM_SETSEL), 70_000, 70_000)
         let snapshot = saveInputState(in: testWindow)
         let saved = try XCTUnwrap(snapshot.editStates.first { $0.window == edit })
         XCTAssertEqual([saved.selStart, saved.selEnd], [70_000, 70_000])
+        _ = text
+    }
+
+    /// A TextField, SecureField or TextEditor created with a text longer
+    /// than 65,535 characters is drawn with all of it (#547), and the user
+    /// can type past 30,000 characters.
+    func testTextFieldsWithVeryLongText() throws {
+        var wrong: [String] = []
+        for n in [65_535, 65_536, 70_000] {
+            let text = String(repeating: "x", count: n)
+            let views: [(String, AnyView)] = [
+                ("TextField", AnyView(TextField("t", text: .constant(text)))),
+                ("SecureField", AnyView(SecureField("t", text: .constant(text)))),
+                ("TextEditor", AnyView(TextEditor(text: .constant(text)))),
+            ]
+            for (name, view) in views {
+                guard let root = winRenderView(view, in: testContext()) else {
+                    wrong.append("\(name) \(n): not created")
+                    continue
+                }
+                defer { DestroyWindow(root) }
+                guard let edit = ([root] + descendants(of: root)).first(where: { hwnd in
+                    var buffer = [WCHAR](repeating: 0, count: 32)
+                    GetClassNameW(hwnd, &buffer, 32)
+                    return String(decodingCString: buffer, as: UTF16.self).lowercased() == "edit"
+                }) else {
+                    wrong.append("\(name) \(n): no Edit")
+                    continue
+                }
+                if GetWindowTextLengthW(edit) != n { wrong.append("\(name) \(n): \(GetWindowTextLengthW(edit)) characters") }
+                if SendMessageW(edit, UINT(EM_GETLIMITTEXT), 0, 0) <= 70_000 {
+                    wrong.append("\(name) \(n): limit \(SendMessageW(edit, UINT(EM_GETLIMITTEXT), 0, 0))")
+                }
+            }
+        }
+        XCTAssertEqual(wrong, [], wrong.joined(separator: "\n"))
     }
 }

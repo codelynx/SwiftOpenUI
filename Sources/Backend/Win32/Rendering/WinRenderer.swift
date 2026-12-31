@@ -359,6 +359,22 @@ private class TextFieldState {
     init(handler: SubclassHandler) { self.handler = handler }
 }
 
+/// A new Edit control showing `text` (#547). The text is set once the control
+/// exists: a window's initial title can't be longer than 65,535 characters,
+/// and creating one with a longer title fails. Its limit is raised first, to
+/// the most an Edit holds: the default 30,000 stopped the user typing past
+/// it, and SwiftUI's text fields have no limit.
+func win32CreateEdit(text: String, style: DWORD, width: Int32, height: Int32,
+                     in context: RenderContext) -> HWND? {
+    guard let hwnd = win32_CreateChildWindow(win32_WC_EDIT(), nil, style, 0, 0, width, height,
+                                             context.parent, nil, context.hInstance) else { return nil }
+    SendMessageW(hwnd, UINT(EM_SETLIMITTEXT), 0, 0)
+    if !text.isEmpty {
+        _ = text.withCString(encodedAs: UTF16.self) { SetWindowTextW(hwnd, $0) }
+    }
+    return hwnd
+}
+
 extension TextField: WinRenderable {
     public func winCreateWidget(in context: RenderContext) -> HWND? {
         let currentText = text.wrappedValue
@@ -367,17 +383,10 @@ extension TextField: WinRenderable {
         let tfStyle = getCurrentEnvironment().textFieldStyle
         let borderStyle: Int32 = (tfStyle == .plain) ? 0 : WS_BORDER
 
-        let hwnd = currentText.withCString(encodedAs: UTF16.self) { wstr in
-            win32_CreateChildWindow(
-                win32_WC_EDIT(),
-                wstr,
-                DWORD(ES_AUTOHSCROLL | borderStyle | WS_TABSTOP),
-                0, 0, max(measured.width + px(16, for: context.parent), px(150, for: context.parent)), measured.height + px(8, for: context.parent),
-                context.parent,
-                nil,
-                context.hInstance
-            )
-        }
+        let hwnd = win32CreateEdit(
+            text: currentText, style: DWORD(ES_AUTOHSCROLL | borderStyle | WS_TABSTOP),
+            width: max(measured.width + px(16, for: context.parent), px(150, for: context.parent)),
+            height: measured.height + px(8, for: context.parent), in: context)
 
         guard let hwnd = hwnd else { return nil }
         // Focus and selection find it again by identity (#291).
@@ -1822,10 +1831,21 @@ class FlatButtonState {
         }
         d2d1_SolidColorBrush_SetColor(brush, tr, tg, tb, 1)
         let dpiScale = Float(dpiScaleFactor(for: hwnd))
-        if let fmt = customTextFormat ?? D2DRenderer.shared.textFormat(fontSize: Float(defaultBodyFontSize) * dpiScale) {
+        if let fmt = titleFormat() {
             dwrite_TextFormat_SetTextAlignment(fmt, 2) // center
-            D2DRenderer.shared.drawText(title, target: rt, format: fmt,
-                                         brush: brush, x: 0, y: 0, width: w, height: h)
+            // As in SwiftUI: a bordered button keeps its title on one line,
+            // cut short with "…"; a plain one wraps it, and is as tall as
+            // its lines (win32FlatButtonHeight).
+            if buttonStyle == .plain {
+                D2DRenderer.shared.drawText(title, target: rt, format: fmt,
+                                             brush: brush, x: 0, y: 0, width: w, height: h)
+            } else {
+                let box = singleLineTitleBox(width: w, format: fmt)
+                D2DRenderer.shared.setSingleLine(fmt, true)
+                D2DRenderer.shared.drawText(box.text, target: rt, format: fmt,
+                                             brush: brush, x: box.x, y: 0, width: box.width, height: h)
+                D2DRenderer.shared.setSingleLine(fmt, false)
+            }
             dwrite_TextFormat_SetTextAlignment(fmt, 0) // restore to leading
         }
 
@@ -2052,6 +2072,67 @@ func createCustomLabelButton<Label: View>(label: Label, action: @escaping () -> 
     SetWindowSubclass(container, customButtonProc, 30, DWORD_PTR(UInt(bitPattern: infoPtr)))
 
     return container
+}
+
+extension FlatButtonState {
+    /// What a bordered button draws as its one-line title, `width` wide,
+    /// and where:
+    /// - the whole title, centered, when it fits with 6pt on each side;
+    /// - if not, the title cut short with "…" inside the button's 12pt
+    ///   padding, in a box never narrower than "…" itself;
+    /// - "…" alone when that box can't hold the first character and "…":
+    ///   DirectWrite keeps the first character, which would spill out.
+    /// Matches SwiftUI on macOS: "+" is whole down to 20pt; "OK" is whole at
+    /// 40pt and "…" at 28pt and 24pt.
+    func singleLineTitleBox(width w: Float, format: DWriteTextFormat) -> (x: Float, width: Float, text: String) {
+        let measure = { (s: String) in D2DRenderer.shared.measureText(s, format: format).0 }
+        if measure(title) + 2 * Float(pxExact(6, for: hwnd)) <= w { return (0, w, title) }
+        let boxWidth = max(w - 2 * Float(px(12, for: hwnd)), measure("…"))
+        let x = (w - boxWidth) / 2
+        guard let first = title.first, measure(title) > boxWidth else { return (x, boxWidth, title) }
+        return (x, boxWidth, measure(String(first) + "…") > boxWidth ? "…" : title)
+    }
+
+    /// The format the title is drawn with.
+    func titleFormat() -> DWriteTextFormat? {
+        customTextFormat ?? D2DRenderer.shared.textFormat(
+            fontSize: Float(defaultBodyFontSize) * Float(dpiScaleFactor(for: hwnd)))
+    }
+}
+
+/// Where a bordered flat button draws its title at its current width, and
+/// the title's whole width: nil if `hwnd` isn't one. For tests.
+func win32FlatButtonTitleBox(_ hwnd: HWND) -> (x: Float, width: Float, text: String, titleWidth: Float)? {
+    guard let state = flatButtonState(hwnd), state.buttonStyle != .plain, let fmt = state.titleFormat() else { return nil }
+    var r = RECT()
+    GetClientRect(hwnd, &r)
+    let box = state.singleLineTitleBox(width: Float(r.right), format: fmt)
+    return (box.x, box.width, box.text, D2DRenderer.shared.measureText(state.title, format: fmt).0)
+}
+
+/// A flat button's height at `width`, nil if `hwnd` isn't one. A plain
+/// button wraps its title (as in SwiftUI), so it grows by the lines it
+/// adds; a bordered one keeps one line.
+func win32FlatButtonHeight(_ hwnd: HWND, width: Int32, natural: Int32) -> Int32? {
+    guard let state = flatButtonState(hwnd) else { return nil }
+    guard state.buttonStyle == .plain, let fmt = state.titleFormat() else { return natural }
+    let oneLine = D2DRenderer.shared.measureText(state.title, format: fmt).1
+    let wrapped = D2DRenderer.shared.measureText(state.title, format: fmt, maxWidth: Float(max(1, width))).1
+    return natural + Int32(max(0, wrapped - oneLine))
+}
+
+/// A flat button's narrowest width, nil if `hwnd` isn't one: a bordered
+/// button can shrink to its padding and "…"; a plain one to its longest
+/// word.
+func win32FlatButtonMinWidth(_ hwnd: HWND, natural: Int32) -> Int32? {
+    guard let state = flatButtonState(hwnd), let fmt = state.titleFormat() else { return nil }
+    if state.buttonStyle == .plain {
+        let longest = state.title.split(whereSeparator: \.isWhitespace)
+            .map { D2DRenderer.shared.measureText(String($0), format: fmt).0 }.max() ?? 0
+        return min(natural, Int32(longest.rounded(.up)) + 1)
+    }
+    let ellipsis = D2DRenderer.shared.measureText("…", format: fmt).0
+    return min(natural, Int32(ellipsis.rounded(.up)) + 2 * px(12, for: hwnd))
 }
 
 private func flatButtonState(_ hwnd: HWND) -> FlatButtonState? {
@@ -5660,14 +5741,10 @@ extension SecureField: WinRenderable {
         let tfStyle = getCurrentEnvironment().textFieldStyle
         let borderStyle: Int32 = (tfStyle == .plain) ? 0 : WS_BORDER
 
-        let hwnd = currentText.withCString(encodedAs: UTF16.self) { wstr in
-            win32_CreateChildWindow(
-                win32_WC_EDIT(), wstr,
-                DWORD(ES_PASSWORD | ES_AUTOHSCROLL | borderStyle | WS_TABSTOP),
-                0, 0, max(measured.width + px(16, for: context.parent), px(150, for: context.parent)), measured.height + px(8, for: context.parent),
-                context.parent, nil, context.hInstance
-            )
-        }
+        let hwnd = win32CreateEdit(
+            text: currentText, style: DWORD(ES_PASSWORD | ES_AUTOHSCROLL | borderStyle | WS_TABSTOP),
+            width: max(measured.width + px(16, for: context.parent), px(150, for: context.parent)),
+            height: measured.height + px(8, for: context.parent), in: context)
 
         guard let hwnd = hwnd else { return nil }
         // Focus and selection find it again by identity (#291).
@@ -5715,14 +5792,10 @@ extension TextEditor: WinRenderable {
         let tfStyle = getCurrentEnvironment().textFieldStyle
         let borderStyle: Int32 = (tfStyle == .plain) ? 0 : WS_BORDER
 
-        let hwnd = currentText.withCString(encodedAs: UTF16.self) { wstr in
-            win32_CreateChildWindow(
-                win32_WC_EDIT(), wstr,
-                DWORD(ES_MULTILINE | ES_WANTRETURN | ES_AUTOVSCROLL | borderStyle | WS_VSCROLL | WS_TABSTOP),
-                0, 0, px(200, for: context.parent), px(100, for: context.parent),
-                context.parent, nil, context.hInstance
-            )
-        }
+        let hwnd = win32CreateEdit(
+            text: currentText,
+            style: DWORD(ES_MULTILINE | ES_WANTRETURN | ES_AUTOVSCROLL | borderStyle | WS_VSCROLL | WS_TABSTOP),
+            width: px(200, for: context.parent), height: px(100, for: context.parent), in: context)
 
         guard let hwnd = hwnd else { return nil }
         // Focus and selection find it again by identity (#291).
@@ -7442,7 +7515,9 @@ extension ToolbarConfigurationView: WinRendersChildrenUntracked, WinRenderable {
 /// Its items and configuration are resolved in the host's body.
 extension ToolbarView: WinRendersChildrenUntracked, WinRenderable {
     public func winCreateWidget(in context: RenderContext) -> HWND? {
-        guard let hwnd = winRenderView(content, in: context) else { return nil }
+        // The content and each item at paths of their own (#478): views of
+        // one type in them keep their own state.
+        guard let hwnd = withViewPathComponent(.child(0), { winRenderView(content, in: context) }) else { return nil }
 
         // Prefer the merged configuration carried by ToolbarView itself.
         // Fall back to legacy wrapper discovery so older nested shapes still work.
@@ -7462,9 +7537,11 @@ extension ToolbarView: WinRendersChildrenUntracked, WinRenderable {
 
         // Filter out removed placements
         let removedPlacements = config?.removedPlacements ?? []
-        let filteredItems = removedPlacements.isEmpty
-            ? toolbarItems
-            : toolbarItems.filter { !removedPlacements.contains($0.placement) }
+        // Each with its index among all the items, which gives its path: one
+        // removed doesn't move the others.
+        let filteredItems = toolbarItems.enumerated()
+            .filter { !removedPlacements.contains($0.element.placement) }
+            .map { (index: $0.offset, item: $0.element) }
 
         // Extract toolbar items and render them into the navigation header.
         // If we're inside a NavigationStack, add buttons to the header bar.
@@ -7479,7 +7556,8 @@ extension ToolbarView: WinRendersChildrenUntracked, WinRenderable {
         return hwnd
     }
 
-    private func renderToolbarWithContent(hwnd: HWND, items: [AnyToolbarItem], context: RenderContext) -> HWND? {
+    private func renderToolbarWithContent(hwnd: HWND, items: [(index: Int, item: AnyToolbarItem)],
+                                          context: RenderContext) -> HWND? {
         guard !items.isEmpty else { return hwnd }
         registerStackClassIfNeeded(hInstance: context.hInstance)
 
@@ -7498,8 +7576,10 @@ extension ToolbarView: WinRendersChildrenUntracked, WinRenderable {
         let barH = px(28, for: context.parent)
         let itemGap = px(4, for: context.parent)
 
-        for item in items {
-            guard let itemHwnd = winRenderAnyView(item.wrapped, in: toolbarContext) else { continue }
+        for (index, item) in items {
+            guard let itemHwnd = withViewPathComponent(.child(1 + index), {
+                winRenderAnyView(item.wrapped, in: toolbarContext)
+            }) else { continue }
             var r = RECT()
             GetWindowRect(itemHwnd, &r)
             let w = r.right - r.left
@@ -7532,7 +7612,8 @@ extension ToolbarView: WinRendersChildrenUntracked, WinRenderable {
         return container
     }
 
-    private func renderToolbarItems(_ items: [AnyToolbarItem], into navCtx: Win32NavigationContext, context: RenderContext) {
+    private func renderToolbarItems(_ items: [(index: Int, item: AnyToolbarItem)], into navCtx: Win32NavigationContext,
+                                    context: RenderContext) {
         clearToolbarItems(from: navCtx.headerContainer)
         let headerContext = RenderContext(parent: navCtx.headerContainer, hInstance: context.hInstance)
         // Header geometry in points (the header itself is DPI-scaled): items
@@ -7542,8 +7623,10 @@ extension ToolbarView: WinRendersChildrenUntracked, WinRenderable {
         var leadingX = px(68, for: header)
         var trailingItems: [(hwnd: HWND, width: Int32)] = []
 
-        for item in items {
-            guard let itemHwnd = winRenderAnyView(item.wrapped, in: headerContext) else { continue }
+        for (index, item) in items {
+            guard let itemHwnd = withViewPathComponent(.child(1 + index), {
+                winRenderAnyView(item.wrapped, in: headerContext)
+            }) else { continue }
             SetPropW(itemHwnd, toolbarItemPropName, HANDLE(bitPattern: 1))
             var r = RECT()
             GetWindowRect(itemHwnd, &r)
