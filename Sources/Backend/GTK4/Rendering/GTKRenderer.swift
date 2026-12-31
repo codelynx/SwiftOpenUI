@@ -2640,7 +2640,10 @@ extension IdView: GTKRendersChildrenUntracked, GTKRenderable {
 extension ScrollViewReader: GTKRendersChildrenUntracked, GTKRenderable {
     public func gtkCreateWidget() -> OpaquePointer {
         var proxy = ScrollViewProxy()
+        let content = GTKWeakWidget()
         proxy.scrollToAction = { anyID, anchor in
+            // A row of a lazy stack or grid: it may have no widget yet.
+            if content.with({ GTKLazyScrollTarget.scroll(to: anyID, in: $0) }) == true { return }
             guard let widget = lookupViewID(anyID) as? UnsafeMutablePointer<GtkWidget> else { return }
             // Verify the widget is still alive before operating on it
             guard gtk_swift_is_widget(widget) != 0 else { return }
@@ -2660,7 +2663,9 @@ extension ScrollViewReader: GTKRendersChildrenUntracked, GTKRenderable {
                 parent = gtk_widget_get_parent(p)
             }
         }
-        return gtkRenderView(gtkTrackOwnReads { content(proxy) })
+        let widget = gtkRenderView(gtkTrackOwnReads { self.content(proxy) })
+        content.set(widgetFromOpaque(widget))
+        return widget
     }
 }
 
@@ -6038,16 +6043,17 @@ private class LazyListContext {
     let itemCount: Int
     let renderItem: (Int) -> UnsafeMutablePointer<GtkWidget>
     let layout: GTKLazyStackLayout
+    /// What `scrollTo` finds each row by; none for a `List`.
+    let scrollIDs: [AnyHashable?]
 
-    init<Data, Content: View>(items: [Data], contentBuilder: @escaping (Data) -> Content,
-                              layout: GTKLazyStackLayout) {
-        let paths = gtkLazyRowPaths(items)
-        let renderContext = GTKDeferredRenderContext(rowPaths: paths)
-        self.itemCount = items.count
+    init(items: GTKLazyItems, layout: GTKLazyStackLayout) {
+        let renderContext = GTKDeferredRenderContext(rowPaths: items.paths)
+        self.itemCount = items.paths.count
+        self.scrollIDs = items.scrollIDs
         self.layout = layout
         // A row rendered again in place (#218) comes through here too.
         self.renderItem = { index in
-            let row = renderContext.render(row: index, at: paths[index]) { gtkRenderView(gtkTrackOwnReads { contentBuilder(items[index]) }) }
+            let row = renderContext.render(row: index, at: items.paths[index]) { items.render(index) }
             layout.place(row)
             return row
         }
@@ -6057,6 +6063,7 @@ private class LazyListContext {
         let paths = rows.map(\.path)
         let renderContext = GTKDeferredRenderContext(rowPaths: paths)
         self.itemCount = rows.count
+        self.scrollIDs = []
         self.layout = .none
         self.renderItem = { index in renderContext.render(row: index, at: paths[index], rows[index].build) }
     }
@@ -6077,7 +6084,7 @@ private func gtkCreateLazyListWidget<Data, Content: View>(
     layout: GTKLazyStackLayout
 ) -> OpaquePointer {
     gtkCreateLazyListWidget(
-        context: LazyListContext(items: items, contentBuilder: contentBuilder, layout: layout),
+        context: LazyListContext(items: GTKLazyItems(items, contentBuilder), layout: layout),
         orientation: orientation,
         style: .transparent
     )
@@ -6116,6 +6123,9 @@ private func gtkCreateLazyListWidget(
 
     let listView = gtk_swift_list_view_new(noSelection, factory)!
     gtk_swift_orientable_set_orientation(listView, orientation)
+    GTKLazyScrollTarget.mark(listView, ids: context.scrollIDs) {
+        gtk_list_view_scroll_to(OpaquePointer($0), guint($1), GTK_LIST_SCROLL_NONE, nil)
+    }
 
     let scrolled = gtk_scrolled_window_new()!
     gtk_scrolled_window_set_policy(OpaquePointer(scrolled),
@@ -6590,14 +6600,12 @@ private class LazyGridContext {
     let renderItem: (Int) -> UnsafeMutablePointer<GtkWidget>
     let layout: GTKLazyGridLayout
 
-    init<Data, Content: View>(items: [Data], contentBuilder: @escaping (Data) -> Content,
-                              layout: GTKLazyGridLayout) {
-        let paths = gtkLazyRowPaths(items)
-        let renderContext = GTKDeferredRenderContext(rowPaths: paths)
-        self.itemCount = items.count
+    init(items: GTKLazyItems, layout: GTKLazyGridLayout) {
+        let renderContext = GTKDeferredRenderContext(rowPaths: items.paths)
+        self.itemCount = items.paths.count
         self.layout = layout
         self.renderItem = { index in
-            renderContext.render(row: index, at: paths[index]) { gtkRenderView(gtkTrackOwnReads { contentBuilder(items[index]) }) }
+            renderContext.render(row: index, at: items.paths[index]) { items.render(index) }
         }
     }
 }
@@ -6611,8 +6619,9 @@ private func gtkCreateLazyGridWidget<Data, Content: View>(
     spacing: Int,
     orientation: GtkOrientation
 ) -> OpaquePointer {
+    let items = GTKLazyItems(items, contentBuilder)
     let stringList = gtk_swift_string_list_new()!
-    for i in 0..<items.count {
+    for i in items.paths.indices {
         gtk_swift_string_list_append(stringList, "\(i)")
     }
 
@@ -6623,7 +6632,7 @@ private func gtkCreateLazyGridWidget<Data, Content: View>(
     // GridItem sizes, spacing and alignment (#296): see GTKLazyGridLayout.
     let layout = GTKLazyGridLayout(gridItems: gridItems, gridPosition: gridPosition, spacing: spacing,
                                    horizontal: orientation == GTK_ORIENTATION_HORIZONTAL)
-    let context = LazyGridContext(items: items, contentBuilder: contentBuilder, layout: layout)
+    let context = LazyGridContext(items: items, layout: layout)
     let contextPtr = Unmanaged.passRetained(context).toOpaque()
     g_object_set_data_full(
         factory.assumingMemoryBound(to: GObject.self),
@@ -6644,6 +6653,9 @@ private func gtkCreateLazyGridWidget<Data, Content: View>(
 
     let gridView = gtk_swift_grid_view_new(noSelection, factory)!
     gtk_swift_orientable_set_orientation(gridView, orientation)
+    GTKLazyScrollTarget.mark(gridView, ids: items.scrollIDs) {
+        gtk_grid_view_scroll_to(OpaquePointer($0), guint($1), GTK_LIST_SCROLL_NONE, nil)
+    }
 
     gtk_swift_grid_view_set_min_columns(gridView, guint(configuration.minColumns))
     gtk_swift_grid_view_set_max_columns(gridView, guint(configuration.maxColumns))
