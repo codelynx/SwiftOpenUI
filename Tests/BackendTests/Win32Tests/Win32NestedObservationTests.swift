@@ -327,6 +327,13 @@ private func presentedTexts() -> [String] {
     return result
 }
 
+/// A path with `n` in it, or empty for 0.
+private func pathOf(_ n: Int) -> NavigationPath {
+    var path = NavigationPath()
+    if n > 0 { path.append(n) }
+    return path
+}
+
 // MARK: - Tests
 
 @available(macOS 14.0, iOS 17.0, *)
@@ -726,6 +733,114 @@ final class Win32NestedObservationTests: XCTestCase {
         }
         assertObserversStayFlat("sheet(item:) anchor", restructures: true) {
             $0.sheet(item: Binding<MeterItem?>(get: { nil }, set: { _ in })) { Text("item \($0.id)") }
+        }
+    }
+
+    // MARK: - The other containers tracked whole (#472)
+
+    // Each one, measured before it was marked: one more live scope per
+    // parent rebuild, and a change only the child read rebuilt the parent
+    // (2 -> 8 parent bodies).
+
+    func testTheOtherContainersKeepAChildsChangeToTheChild() {
+        assertChangeStaysInChild("Button label") { child in Button(action: {}) { child } }
+        // Not NavigationStack: it finds its title in its root's body, a
+        // child host's included, so what that body reads is the stack's
+        // read too (a root whose .navigationTitle reads its own state must
+        // update the title).
+        assertChangeStaysInChild("navigationTitle") { $0.navigationTitle("t") }
+        assertChangeStaysInChild("navigationDestination") { $0.navigationDestination(for: Int.self) { Text("\($0)") } }
+        assertChangeStaysInChild("NavigationSplitView sidebar") { child in NavigationSplitView { child } detail: { Text("d") } }
+        assertChangeStaysInChild("NavigationSplitView detail") { child in NavigationSplitView { Text("s") } detail: { child } }
+        assertChangeStaysInChild("navigationSplitViewColumnWidth") { child in NavigationSplitView { child.navigationSplitViewColumnWidth(150) } detail: { Text("d") } }
+        assertChangeStaysInChild("onTapGesture") { $0.onTapGesture {} }
+        assertChangeStaysInChild("onLongPressGesture") { $0.onLongPressGesture {} }
+        assertChangeStaysInChild("contextMenu") { $0.contextMenu { MenuItem("x") {} } }
+        assertChangeStaysInChild("onExitCommand") { $0.onExitCommand {} }
+        assertChangeStaysInChild("onSubmit") { $0.onSubmit {} }
+        assertChangeStaysInChild("keyboardShortcut") { $0.keyboardShortcut("k") }
+        assertChangeStaysInChild("popover anchor") { $0.popover(isPresented: .constant(false)) { Text("p") } }
+        assertChangeStaysInChild("fullScreenCover anchor") { $0.fullScreenCover(isPresented: .constant(false)) { Text("p") } }
+        assertChangeStaysInChild("alert anchor") { $0.alert("a", isPresented: .constant(false), actions: []) }
+        assertChangeStaysInChild("confirmationDialog anchor") { $0.confirmationDialog("c", isPresented: .constant(false), actions: []) }
+        assertChangeStaysInChild("searchable") { $0.searchable(text: .constant("")) }
+        assertChangeStaysInChild("toolbar") { $0.toolbar { ToolbarItem { Text("t") } } }
+    }
+
+    func testParentRebuildsDoNotAddObserversInTheOtherContainers() {
+        assertObserversStayFlat("Button label", restructures: true) { child in Button(action: {}) { child } }
+        assertObserversStayFlat("NavigationStack", restructures: true) { child in NavigationStack { child } }
+        assertObserversStayFlat("NavigationLink label", restructures: true) { child in NavigationStack { NavigationLink(value: 1) { child } } }
+        assertObserversStayFlat("navigationTitle", restructures: true) { $0.navigationTitle("t") }
+        assertObserversStayFlat("navigationDestination", restructures: true) { $0.navigationDestination(for: Int.self) { Text("\($0)") } }
+        assertObserversStayFlat("NavigationSplitView sidebar", restructures: true) { child in NavigationSplitView { child } detail: { Text("d") } }
+        assertObserversStayFlat("NavigationSplitView detail", restructures: true) { child in NavigationSplitView { Text("s") } detail: { child } }
+        assertObserversStayFlat("navigationSplitViewColumnWidth", restructures: true) { child in NavigationSplitView { child.navigationSplitViewColumnWidth(150) } detail: { Text("d") } }
+        assertObserversStayFlat("onTapGesture", restructures: true) { $0.onTapGesture {} }
+        assertObserversStayFlat("onLongPressGesture", restructures: true) { $0.onLongPressGesture {} }
+        assertObserversStayFlat("contextMenu", restructures: true) { $0.contextMenu { MenuItem("x") {} } }
+        assertObserversStayFlat("onExitCommand", restructures: true) { $0.onExitCommand {} }
+        assertObserversStayFlat("onSubmit", restructures: true) { $0.onSubmit {} }
+        assertObserversStayFlat("keyboardShortcut", restructures: true) { $0.keyboardShortcut("k") }
+        assertObserversStayFlat("popover anchor", restructures: true) { $0.popover(isPresented: .constant(false)) { Text("p") } }
+        assertObserversStayFlat("fullScreenCover anchor", restructures: true) { $0.fullScreenCover(isPresented: .constant(false)) { Text("p") } }
+        assertObserversStayFlat("alert anchor", restructures: true) { $0.alert("a", isPresented: .constant(false), actions: []) }
+        assertObserversStayFlat("confirmationDialog anchor", restructures: true) { $0.confirmationDialog("c", isPresented: .constant(false), actions: []) }
+        assertObserversStayFlat("searchable", restructures: true) { $0.searchable(text: .constant("")) }
+        assertObserversStayFlat("toolbar", restructures: true) { $0.toolbar { ToolbarItem { Text("t") } } }
+    }
+
+    func testTheOtherContainersStillUpdateForTheirOwnReads() {
+        assertOwnReadUpdates("Button label", shows: "button 5") { meter in
+            // A custom label (a Text alone is a native button's title).
+            Button(action: {}) { VStack { Text("button \(meter.value)") } }
+        }
+        assertOwnReadUpdates("NavigationStack title", shows: "nav 5") { meter in
+            NavigationStack { Text("root").navigationTitle("nav \(meter.value)") }
+        }
+        assertOwnReadUpdates("NavigationStack path", shows: "page 5") { meter in
+            NavigationStack(path: Binding(get: { pathOf(meter.value) }, set: { _ in })) {
+                Text("root").navigationDestination(for: Int.self) { Text("page \($0)") }
+            }
+        }
+        assertOwnReadUpdates("navigationDestination, a page pushed again", shows: "dest 5") { meter in
+            NavigationStack(path: .constant(pathOf(1))) {
+                Text("root").navigationDestination(for: Int.self) { _ in Text("dest \(meter.value)") }
+            }
+        }
+        assertOwnReadUpdates("searchable text", shows: "query 5") { meter in
+            Text("content").searchable(text: Binding(get: { "query \(meter.value)" }, set: { _ in }))
+        }
+        assertOwnReadUpdates("popover isPresented", shows: "popover", presented: true) { meter in
+            Text("anchor").popover(isPresented: Binding(get: { meter.value > 0 }, set: { _ in })) { Text("popover") }
+        }
+        assertOwnReadUpdates("fullScreenCover isPresented", shows: "cover", presented: true) { meter in
+            Text("anchor").fullScreenCover(isPresented: Binding(get: { meter.value > 0 }, set: { _ in })) { Text("cover") }
+        }
+    }
+
+    /// An alert or confirmation dialog asks when its binding becomes true.
+    func testDialogsStillShowForTheirOwnReads() {
+        defer { win32DialogTestHook = nil }
+        for kind in ["alert", "confirmationDialog"] {
+            for nested in [false, true] {
+                var asked: [String] = []
+                win32DialogTestHook = { asked.append($0.title); return nil }
+                let meter = Meter()
+                let wrap: (Meter) -> AnyView = { meter in
+                    let shown = Binding(get: { meter.value > 0 }, set: { _ in })
+                    return kind == "alert"
+                        ? AnyView(Text("anchor").alert("asked \(kind)", isPresented: shown, actions: []))
+                        : AnyView(Text("anchor").confirmationDialog("asked \(kind)", isPresented: shown, actions: []))
+                }
+                let root = nested ? render(OwnReadsInAChild(meter: meter, wrap: wrap)) : render(OwnReads(meter: meter, wrap: wrap))
+                XCTAssertEqual(asked, [], "\(kind), nested \(nested)")
+                meter.value = 5
+                pump()
+                XCTAssertEqual(asked.first, "asked \(kind)", "\(kind), nested \(nested): not asked")
+                DestroyWindow(root)
+                pump()
+            }
         }
     }
 }
