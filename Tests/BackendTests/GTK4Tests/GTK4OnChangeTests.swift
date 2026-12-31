@@ -190,13 +190,15 @@ final class GTK4OnChangeTests: XCTestCase {
     func testGeometryReaderContentFollowsWhatItReads() throws {
         let model = Counter()
         let window = try show(ReadingInGeometry(model: model).environment(\.testLimit, 7))
-        XCTAssertEqual(texts(in: window), ["n 0", "model 0", "limit 7", "sized"])
+        // Not the window's title, a label inside it on Wayland.
+        let content = try XCTUnwrap(gtk_window_get_child(windowPointer(window)))
+        XCTAssertEqual(texts(in: content), ["n 0", "model 0", "limit 7", "sized"])
         for n in 1...3 {
             set("geometry.n", n)
-            XCTAssertEqual(texts(in: window), ["n \(n)", "model \(n - 1)", "limit 7", "sized"])
+            XCTAssertEqual(texts(in: content), ["n \(n)", "model \(n - 1)", "limit 7", "sized"])
             model.value = n
             spin()
-            XCTAssertEqual(texts(in: window), ["n \(n)", "model \(n)", "limit 7", "sized"])
+            XCTAssertEqual(texts(in: content), ["n \(n)", "model \(n)", "limit 7", "sized"])
         }
     }
 
