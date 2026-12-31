@@ -19,6 +19,22 @@ public struct AndroidBackend: RenderBackend {
 /// Cleared at the start of each render pass, populated during rendering.
 public var androidButtonActions: [Int64: () -> Void] = [:]
 
+/// Wraps an action Kotlin calls after rendering has restored the ambient
+/// environment, so an `@Environment` value it reads (`dismiss`, `navigate`,
+/// an injected object) is the one its view was rendered with. See
+/// docs/architecture/deferred-callback-environment-binding.md.
+func androidBindingRenderEnvironment<each Argument>(
+    _ action: @escaping (repeat each Argument) -> Void
+) -> (repeat each Argument) -> Void {
+    let renderEnvironment = getCurrentEnvironment()
+    return { (argument: repeat each Argument) in
+        let ambient = getCurrentEnvironment()
+        setCurrentEnvironment(renderEnvironment)
+        defer { setCurrentEnvironment(ambient) }
+        action(repeat each argument)
+    }
+}
+
 /// Maps stable node IDs (Int64) to text field bindings.
 /// Cleared at the start of each render pass, populated during rendering.
 public var androidTextBindings: [Int64: Binding<String>] = [:]
