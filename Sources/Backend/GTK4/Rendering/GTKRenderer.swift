@@ -5511,7 +5511,7 @@ extension Grid: GTKRendersChildrenUntracked, GTKRenderable {
         // Rendered once, whichever layout they get: a second rendering would
         // claim the same identities, and the cells would lose their state.
         let rows = useExplicitRows ? gtkCollectGridRows(content) : []
-        let children = useExplicitRows ? [] : gtkRenderChildren(content).map(widgetFromOpaque)
+        let children = useExplicitRows ? [] : gtkRenderGridCells(content).map(widgetFromOpaque)
         if useExplicitRows {
             if gtkCanUseSharedExplicitGridLayout(rows) {
                 return gtkRenderSharedExplicitGrid(
@@ -5692,11 +5692,87 @@ private struct GTKGridCell {
 /// itself. A GridRow stays whole, its children are its cells; any other
 /// view, even a stack with children of its own, is one row (#261).
 private func gtkGridRows(of content: any View) -> [(path: ViewPath, view: any View)] {
-    func split(_ row: (path: ViewPath, view: any View)) -> [(path: ViewPath, view: any View)] {
-        guard let elements = listElements(of: row.view) else { return [row] }
-        return elements.flatMap { split((row.path + $0.path, $0.view)) }
+    gtkGridElements(of: content) ?? [(ViewPath([.child(0)]), content)]
+}
+
+/// The views in list content (a `ForEach`, an `if`, a `Group`, or a style
+/// over one), lists inside lists split too, each at its own path; nil when
+/// `view` isn't list content. `looseRows`: a GridRow counts as a list.
+private func gtkGridElements(
+    of view: any View, looseRows: Bool = false
+) -> [(path: ViewPath, view: any View)]? {
+    let elements: [(path: ViewPath, view: any View)]
+    if let style = view as? any GTKGridDistributableStyle {
+        guard let styled = gtkGridElements(of: style.gtkStyledContent, looseRows: looseRows) else { return nil }
+        return styled.map { ($0.path, style.gtkStyled($0.view)) }
+    } else if let list = looseRows ? stackElements(of: view) : listElements(of: view) {
+        elements = list
+    } else {
+        return nil
     }
-    return listElements(of: content)?.flatMap(split) ?? [(ViewPath([.child(0)]), content)]
+    return elements.flatMap { element in
+        gtkGridElements(of: element.view, looseRows: looseRows)?
+            .map { (element.path + $0.path, $0.view) } ?? [element]
+    }
+}
+
+/// The cells of an auto-wrap Grid (`Grid(columns:)`), rendered in order: one
+/// per view, however its lists are nested. A GridRow makes no row here, so
+/// its cells join the others.
+private func gtkRenderGridCells<V: View>(_ content: V) -> [OpaquePointer] {
+    guard let cells = gtkTrackOwnReads({ gtkGridElements(of: content, looseRows: true) }) else {
+        return [gtkRenderView(content)]
+    }
+    return cells.map { cell in withViewPath(cell.path) { gtkRenderAnyView(cell.view) } }
+}
+
+/// A style modifier that, over list content in a Grid, applies to each view:
+/// `Group { a; b }.bold()` is two cells. Core leaves these on the list as one
+/// unit (docs/proposals/modifier-distribution.md), which would be one cell.
+private protocol GTKGridDistributableStyle {
+    var gtkStyledContent: any View { get }
+    /// This modifier, with the same parameters, around `child`.
+    func gtkStyled(_ child: any View) -> any View
+}
+
+extension ForegroundColorView: GTKGridDistributableStyle {
+    fileprivate var gtkStyledContent: any View { content }
+    fileprivate func gtkStyled(_ child: any View) -> any View {
+        func wrap<C: View>(_ c: C) -> any View { c.foregroundColor(color) }
+        return wrap(child)
+    }
+}
+
+extension FontModifiedView: GTKGridDistributableStyle {
+    fileprivate var gtkStyledContent: any View { content }
+    fileprivate func gtkStyled(_ child: any View) -> any View {
+        func wrap<C: View>(_ c: C) -> any View { c.font(font) }
+        return wrap(child)
+    }
+}
+
+extension BoldView: GTKGridDistributableStyle {
+    fileprivate var gtkStyledContent: any View { content }
+    fileprivate func gtkStyled(_ child: any View) -> any View {
+        func wrap<C: View>(_ c: C) -> any View { c.bold() }
+        return wrap(child)
+    }
+}
+
+extension ItalicView: GTKGridDistributableStyle {
+    fileprivate var gtkStyledContent: any View { content }
+    fileprivate func gtkStyled(_ child: any View) -> any View {
+        func wrap<C: View>(_ c: C) -> any View { c.italic() }
+        return wrap(child)
+    }
+}
+
+extension FontWeightView: GTKGridDistributableStyle {
+    fileprivate var gtkStyledContent: any View { content }
+    fileprivate func gtkStyled(_ child: any View) -> any View {
+        func wrap<C: View>(_ c: C) -> any View { c.fontWeight(weight) }
+        return wrap(child)
+    }
 }
 
 /// Walk the content view tree and extract GridRow children with their cell spans.
@@ -5739,7 +5815,12 @@ private func gtkCollectGridRows<V: View>(_ view: V) -> [[GTKGridCell]] {
 /// Try to extract cells from a GridRow view.
 private func gtkExtractRowCells(_ view: any View) -> [GTKGridCell]? {
     guard isGridRow(view) else { return nil }
-    return gtkTrackOwnReads { identifiedChildren(of: view) }.map { path, child in
+    // One cell per view: lists among the children are split.
+    return gtkTrackOwnReads {
+        identifiedChildren(of: view).flatMap { child in
+            gtkGridElements(of: child.view)?.map { (child.path + $0.path, $0.view) } ?? [child]
+        }
+    }.map { path, child in
         withViewPath(path) { gtkMakeCell(from: child) }
     }
 }
