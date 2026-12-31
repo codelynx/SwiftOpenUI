@@ -6098,36 +6098,24 @@ struct Win32DialogRequest {
     let title: String
     /// Below it; may be empty.
     let message: String
-    /// Shown with the cancel one last.
+    /// In the order shown, the cancel one last.
     let buttons: [AlertButton]
     /// Escape and the close button close it.
     let allowsCancel: Bool
     /// The button Return presses.
     let defaultIndex: Int?
 
-    /// A dialog's buttons as SwiftUI on macOS builds them (measured):
-    /// - without any button there is only OK, also in a confirmation dialog;
-    /// - a Cancel button with no action is added when there is no cancel
-    ///   button and it's a confirmation dialog or has a destructive button;
-    /// - the cancel button is last (`win32RunDialog` puts it there);
-    /// - Escape presses the cancel button; without one the dialog stays;
-    /// - Return presses the first button that isn't the cancel one, unless
-    ///   that one is destructive: then nothing, and since a task dialog
-    ///   always has a default, the Cancel.
-    /// (Core's DialogButtons will hold these rules.)
+    /// A dialog's buttons as SwiftUI on macOS builds them, by core's
+    /// DialogButtons: shown in this order, Escape closes it only when there
+    /// is a cancel button, and Return presses `defaultIndex`. When Return
+    /// presses nothing, a task dialog still needs a default: the Cancel.
     init(title: String, message: String, buttons given: [AlertButton], isAlert: Bool) {
-        var buttons = given.isEmpty ? [AlertButton("OK")] : given
-        if !given.isEmpty, !buttons.contains(where: { $0.role == .cancel }),
-           !isAlert || buttons.contains(where: { $0.role == .destructive }) {
-            buttons.append(AlertButton("Cancel", role: .cancel))
-        }
-        let cancel = buttons.firstIndex { $0.role == .cancel }
-        let first = buttons.firstIndex { $0.role != .cancel }
+        let built = DialogButtons(given, isConfirmationDialog: !isAlert)
         self.title = title
         self.message = message
-        self.buttons = buttons
-        allowsCancel = cancel != nil
-        defaultIndex = first.flatMap { buttons[$0].role == .destructive ? nil : $0 } ?? cancel
+        buttons = built.buttons
+        allowsCancel = built.cancelIndex != nil
+        defaultIndex = built.defaultIndex ?? built.cancelIndex
     }
 }
 
@@ -6140,10 +6128,7 @@ var win32DialogTestHook: ((Win32DialogRequest) -> Int?)?
 func win32RunDialog(root: HWND, _ request: Win32DialogRequest) -> Int? {
     if let hook = win32DialogTestHook { return hook(request) }
     let buttons = request.buttons
-    // Windows puts the cancel button last; the first other one is the
-    // Return button.
-    let order = buttons.indices.filter { buttons[$0].role != .cancel }
-        + buttons.indices.filter { buttons[$0].role == .cancel }
+    let order = Array(buttons.indices)
     let firstID: Int32 = 100
     let defaultID = request.defaultIndex.map { firstID + Int32($0) } ?? 0
     func wide(_ text: String) -> UnsafeMutablePointer<WCHAR> {
@@ -8429,7 +8414,7 @@ private func winExtractColumnWidthProvider(from view: Any, depth: Int = 0) -> Na
 }
 
 /// State for a NavigationSplitView container HWND.
-private class SplitViewState {
+final class SplitViewState {
     var sidebarHwnd: HWND?
     var contentHwnd: HWND?   // nil in 2-column mode
     var detailHwnd: HWND?
@@ -8570,6 +8555,14 @@ private class SplitViewState {
             contentWidth = max(contentMinWidth, min(contentMaxWidth, contentWidth))
         }
     }
+}
+
+/// A NavigationSplitView container's state, or nil if `hwnd` isn't one.
+func win32SplitViewState(of hwnd: HWND) -> SplitViewState? {
+    var ref: DWORD_PTR = 0
+    guard GetWindowSubclass(hwnd, splitViewLayoutProc, 50, &ref), ref != 0 else { return nil }
+    return Unmanaged<SplitViewState>.fromOpaque(UnsafeMutableRawPointer(bitPattern: UInt(ref))!)
+        .takeUnretainedValue()
 }
 
 /// Subclass proc for NavigationSplitView container — handles resize, divider drag, and message forwarding.

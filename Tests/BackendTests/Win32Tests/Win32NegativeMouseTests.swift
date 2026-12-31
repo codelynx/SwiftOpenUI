@@ -70,21 +70,43 @@ final class Win32NegativeMouseTests: XCTestCase {
         XCTAssertEqual(value, 0, accuracy: 0.001)
     }
 
-    /// A split view's divider dragged left of the window stays at its minimum,
-    /// not at a huge width.
+    /// A split view's divider pressed and dragged out left of the window
+    /// leaves the sidebar at its minimum width, not at a huge one.
     func testASplitViewDividerDraggedOutLeft() throws {
         let root = try XCTUnwrap(winRenderView(NavigationSplitView {
             Text("sidebar")
         } detail: {
             Text("detail")
-        }, in: testContext()))
-        for hwnd in [root] + descendants(of: root) {
-            SendMessageW(hwnd, UINT(WM_MOUSEMOVE), WPARAM(MK_LBUTTON), mouseLParam(-20, -20))
-            SendMessageW(hwnd, UINT(WM_LBUTTONDOWN), WPARAM(MK_LBUTTON), mouseLParam(-20, -20))
-            SendMessageW(hwnd, UINT(WM_LBUTTONUP), 0, mouseLParam(-20, -20))
-        }
-        var rect = RECT()
-        GetWindowRect(root, &rect)
-        XCTAssertLessThan(rect.right - rect.left, 5000, "a negative x read as a huge width")
+        }.frame(width: 500, height: 300), in: testContext()))
+        let split = try XCTUnwrap(([root] + descendants(of: root)).first { win32SplitViewState(of: $0) != nil },
+                                  "no split view")
+        let state = try XCTUnwrap(win32SplitViewState(of: split))
+        let divider = Int16(state.layoutSidebarW + state.dividerWidth / 2)
+        SendMessageW(split, UINT(WM_LBUTTONDOWN), WPARAM(MK_LBUTTON), mouseLParam(divider, 10))
+        XCTAssertGreaterThan(state.draggingDivider, 0, "the press missed the divider at \(divider)")
+        SendMessageW(split, UINT(WM_MOUSEMOVE), WPARAM(MK_LBUTTON), mouseLParam(-20, 10))
+        SendMessageW(split, UINT(WM_LBUTTONUP), 0, mouseLParam(-20, 10))
+        XCTAssertEqual(state.sidebarWidth, state.sidebarMinWidth, "a negative x read as a huge width")
+    }
+
+    /// Saving the input state of an Edit whose caret is past 65,535: EM_GETSEL
+    /// returns -1 there, which trapped.
+    func testSavingTheSelectionOfALongText() throws {
+        // Created empty: the long text is set once the limit allows it.
+        var text = ""
+        let binding = Binding(get: { text }, set: { text = $0 })
+        let root = try XCTUnwrap(winRenderView(TextField("long", text: binding), in: testContext()))
+        let edit = try XCTUnwrap(([root] + descendants(of: root)).first { hwnd in
+            var name = [WCHAR](repeating: 0, count: 32)
+            GetClassNameW(hwnd, &name, 32)
+            return String(decodingCString: name, as: UTF16.self).lowercased() == "edit"
+        })
+        SendMessageW(edit, UINT(EM_SETLIMITTEXT), 0, 0)
+        let long: [WCHAR] = Array(String(repeating: "a", count: 70_000).utf16) + [0]
+        _ = long.withUnsafeBufferPointer { SetWindowTextW(edit, $0.baseAddress!) }
+        SendMessageW(edit, UINT(EM_SETSEL), 70_000, 70_000)
+        let snapshot = saveInputState(in: testWindow)
+        let saved = try XCTUnwrap(snapshot.editStates.first { $0.window == edit })
+        XCTAssertEqual([saved.selStart, saved.selEnd], [70_000, 70_000])
     }
 }

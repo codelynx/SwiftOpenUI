@@ -1114,6 +1114,21 @@ private func winWasKept(_ window: HWND?, in parent: HWND) -> Bool {
     return IsWindow(window) && IsChild(parent, window)
 }
 
+/// An Edit control's selection. Asked with two DWORD pointers: EM_GETSEL's
+/// return value packs both positions in 16 bits each, and is -1 when one is
+/// past 65,535.
+func win32EditSelection(_ edit: HWND) -> (start: Int, end: Int) {
+    var start: DWORD = 0
+    var end: DWORD = 0
+    withUnsafeMutablePointer(to: &start) { startPtr in
+        withUnsafeMutablePointer(to: &end) { endPtr in
+            _ = SendMessageW(edit, UINT(EM_GETSEL), WPARAM(UInt(bitPattern: startPtr)),
+                             LPARAM(Int(bitPattern: endPtr)))
+        }
+    }
+    return (Int(start), Int(end))
+}
+
 struct InputStateSnapshot {
     let focus: FocusSnapshot
     let editStates: [EditControlSnapshot]
@@ -1129,9 +1144,7 @@ func saveInputState(in container: HWND) -> InputStateSnapshot {
         var selStart: Int = 0
         var selEnd: Int = 0
         if className == "Edit" {
-            let sel = SendMessageW(focused, UINT(EM_GETSEL), 0, 0)
-            selStart = Int(win32_LOWORD(DWORD_PTR(sel)))
-            selEnd = Int(win32_HIWORD(DWORD_PTR(sel)))
+            (selStart, selEnd) = win32EditSelection(focused)
         }
         var snapshot = FocusSnapshot(className: className, classIndex: classIndex,
                                      selStart: selStart, selEnd: selEnd, hasFocus: true)
@@ -1152,9 +1165,7 @@ func saveInputState(in container: HWND) -> InputStateSnapshot {
 
     var editStates: [EditControlSnapshot] = []
     for (i, edit) in editControls.enumerated() {
-        let sel = SendMessageW(edit, UINT(EM_GETSEL), 0, 0)
-        let selStart = Int(win32_LOWORD(DWORD_PTR(sel)))
-        let selEnd = Int(win32_HIWORD(DWORD_PTR(sel)))
+        let (selStart, selEnd) = win32EditSelection(edit)
         editStates.append(EditControlSnapshot(index: i, selStart: selStart, selEnd: selEnd,
                                               window: edit, key: win32InputKey(of: edit)))
     }
