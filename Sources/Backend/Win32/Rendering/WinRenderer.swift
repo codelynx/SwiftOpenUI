@@ -3339,9 +3339,11 @@ extension BackgroundView: WinRendersChildrenUntracked, WinRenderable {
 
         // Background first so it sits behind the content (Win32 places each
         // newly created child at the top of the Z-order).
-        let bgHwnd = winRenderView(background, in: childContext)
+        // Each child at its own path (#478).
+        let bgHwnd = withViewPathComponent(.child(1)) { winRenderView(background, in: childContext) }
 
-        guard let child = winRenderView(content, in: childContext) else { return container }
+        guard let child = withViewPathComponent(.child(0), { winRenderView(content, in: childContext) })
+        else { return container }
 
         var childRect = RECT()
         GetWindowRect(child, &childRect)
@@ -6071,25 +6073,32 @@ private func win32PresentSheet<Sheet: View>(
 
 extension SheetModifierView: WinRenderable {
     public func winCreateWidget(in context: RenderContext) -> HWND? {
-        guard let hwnd = winRenderView(content, in: context) else { return nil }
+        // The anchor and the sheet's content at paths of their own (#478).
+        guard let hwnd = withViewPathComponent(.child(0), { winRenderView(content, in: context) })
+        else { return nil }
 
         let root = findRootWindow(from: context.parent)
         let existingSheet = win32ActiveSheetWindow(for: root)
         win32RefreshSheetOnDismiss(for: existingSheet, onDismiss: onDismiss)
 
-        if isPresented.wrappedValue && existingSheet == nil {
+        if isPresented.wrappedValue, existingSheet != nil {
+            // Its content stays, so its views haven't disappeared.
+            win32PinKeptChild(1)
+        } else if isPresented.wrappedValue {
             let binding = isPresented
             let dismissInfo = SheetDismissInfo(
                 root: root,
                 dismiss: { binding.wrappedValue = false },
                 onDismiss: onDismiss
             )
-            win32PresentSheet(
-                sheet: sheetContent,
-                root: root,
-                hInstance: context.hInstance,
-                dismissInfo: dismissInfo
-            )
+            withViewPathComponent(.child(1)) {
+                win32PresentSheet(
+                    sheet: sheetContent,
+                    root: root,
+                    hInstance: context.hInstance,
+                    dismissInfo: dismissInfo
+                )
+            }
         } else if !isPresented.wrappedValue, let existing = existingSheet {
             // Programmatic dismiss: isPresented set to false while sheet is open
             DestroyWindow(existing)
@@ -6166,7 +6175,9 @@ private let sheetDismissProc: SUBCLASSPROC = { (hwnd, uMsg, wParam, lParam, uIdS
 
 extension ItemSheetModifierView: WinRenderable {
     public func winCreateWidget(in context: RenderContext) -> HWND? {
-        guard let hwnd = winRenderView(content, in: context) else { return nil }
+        // The anchor and the sheet's content at paths of their own (#478).
+        guard let hwnd = withViewPathComponent(.child(0), { winRenderView(content, in: context) })
+        else { return nil }
 
         let root = findRootWindow(from: context.parent)
         let existingSheet = win32ActiveSheetWindow(for: root)
@@ -6177,6 +6188,7 @@ extension ItemSheetModifierView: WinRenderable {
             if let existingSheet,
                let dismissInfo = win32SheetDismissInfo(for: existingSheet) {
                 if dismissInfo.presentedItemID == currentItemID {
+                    win32PinKeptChild(1)
                     return hwnd
                 }
                 dismissInfo.prepareForReplacement()
@@ -6189,12 +6201,15 @@ extension ItemSheetModifierView: WinRenderable {
                 onDismiss: onDismiss
             )
             dismissInfo.presentedItemID = currentItemID
-            win32PresentSheet(
-                sheet: sheetContent(item),
-                root: root,
-                hInstance: context.hInstance,
-                dismissInfo: dismissInfo
-            )
+            let sheet = sheetContent(item)
+            withViewPathComponent(.child(1)) {
+                win32PresentSheet(
+                    sheet: sheet,
+                    root: root,
+                    hInstance: context.hInstance,
+                    dismissInfo: dismissInfo
+                )
+            }
         } else if let existingSheet {
             DestroyWindow(existingSheet)
         }
@@ -6239,7 +6254,10 @@ extension OverlayView: WinRenderable {
         )!
 
         let childContext = RenderContext(parent: container, hInstance: context.hInstance)
-        guard let contentHwnd = winRenderView(content, in: childContext) else { return container }
+        // Each child at its own path, so two of one type keep their state
+        // apart (#478).
+        guard let contentHwnd = withViewPathComponent(.child(0), { winRenderView(content, in: childContext) })
+        else { return container }
 
         // Size container from content's natural size (not overlay)
         var contentRect = RECT()
@@ -6254,7 +6272,7 @@ extension OverlayView: WinRenderable {
         propagateExpandFlags(from: contentHwnd, to: container)
 
         // Render overlay on top, positioned by alignment.
-        if let overlayHwnd = winRenderView(overlay, in: childContext) {
+        if let overlayHwnd = withViewPathComponent(.child(1), { winRenderView(overlay, in: childContext) }) {
             var overlayRect = RECT()
             GetWindowRect(overlayHwnd, &overlayRect)
             let naturalW = overlayRect.right - overlayRect.left
@@ -7590,7 +7608,8 @@ extension DisclosureGroup: WinRenderable {
             let labelContext = RenderContext(parent: container, hInstance: context.hInstance)
             var labelW: Int32 = 0
             var labelH: Int32 = arrowH
-            let labelHwnd = winRenderAnyView(labelView, in: labelContext)
+            // The label and the content at paths of their own (#478).
+            let labelHwnd = withViewPathComponent(.child(0)) { winRenderAnyView(labelView, in: labelContext) }
             if let labelHwnd {
                 var lr = RECT()
                 GetWindowRect(labelHwnd, &lr)
@@ -7638,7 +7657,9 @@ extension DisclosureGroup: WinRenderable {
         var totalH = headerH + px(4, for: context.parent)
         if expanded {
             let childContext = RenderContext(parent: container, hInstance: context.hInstance)
-            if let childHwnd = winRenderView(content, in: childContext) {
+            if let childHwnd = withViewPathComponent(.child(labelView == nil ? 0 : 1), {
+                winRenderView(content, in: childContext)
+            }) {
                 var r = RECT()
                 GetWindowRect(childHwnd, &r)
                 let ch = r.bottom - r.top
@@ -7892,7 +7913,7 @@ private func extractGridCells(from view: any View, in context: RenderContext) ->
     let cellViews = getCells(view)
 
     var cells: [GridCellInfo] = []
-    for cellView in cellViews {
+    for (cellIndex, cellView) in cellViews.enumerated() {
         func renderCell<C: View>(_ c: C) {
             // Check if the cell has a column span via GridCellSpanView
             let span: Int
@@ -7922,7 +7943,8 @@ private func extractGridCells(from view: any View, in context: RenderContext) ->
                 ))
             }
         }
-        renderCell(cellView)
+        // Each cell at its own path (#478).
+        withViewPathComponent(.child(cellIndex)) { renderCell(cellView) }
     }
     return cells
 }
@@ -7949,6 +7971,8 @@ extension Grid: WinRenderable {
         // computeExplicitGridLayout do. Auto-wrap used to lay out each row on
         // its own, so its columns didn't line up across rows.
         var contentChildren: [any View] = []
+        // Each row's path: a ForEach element's, or its index (#478).
+        var contentPaths: [ViewPath]?
         if useExplicitRows, isGridRow(content) {
             // A single GridRow is one row. It's a MultiChildView too, so
             // splitting it would make each of its cells a row of its own
@@ -7958,6 +7982,7 @@ extension Grid: WinRenderable {
             // List content (a modifier over it too, #5): one row or cell per
             // element. A real container is one row or cell (#311).
             contentChildren = elements.map(\.view)
+            contentPaths = elements.map(\.path)
         } else {
             contentChildren = [content]
         }
@@ -7980,10 +8005,12 @@ extension Grid: WinRenderable {
             // SwiftUI. It's one cell, even if it has children of its own.
             var fullWidthRows: [Int] = []
 
-            for child in rowChildren {
+            for (rowIndex, child) in rowChildren.enumerated() {
                 let isFullWidth = useExplicitRows && !isGridRow(child)
-                let cells = extractGridCells(from: isFullWidth ? ViewList([child]) : child,
-                                             in: childContext)
+                let rowPath = useExplicitRows ? contentPaths?[rowIndex] : nil
+                let cells = withViewPath(rowPath ?? ViewPath([.child(rowIndex)])) {
+                    extractGridCells(from: isFullWidth ? ViewList([child]) : child, in: childContext)
+                }
                 if isFullWidth {
                     fullWidthRows.append(allRowCells.count)
                 } else {
@@ -8415,9 +8442,11 @@ extension NavigationSplitView: WinRenderable {
         let childContext = RenderContext(parent: container, hInstance: context.hInstance)
 
         // Render columns
-        let sidebarHwnd = winRenderView(sidebar, in: childContext)
-        let contentHwnd = hasContentColumn ? winRenderView(content, in: childContext) : nil
-        let detailHwnd = winRenderView(detail, in: childContext)
+        // Each column at its own path (#478).
+        let sidebarHwnd = withViewPathComponent(.child(0)) { winRenderView(sidebar, in: childContext) }
+        let contentHwnd = hasContentColumn
+            ? withViewPathComponent(.child(1)) { winRenderView(content, in: childContext) } : nil
+        let detailHwnd = withViewPathComponent(.child(2)) { winRenderView(detail, in: childContext) }
 
         // Extract column width constraints from modifier chain
         let sidebarProvider = winExtractColumnWidthProvider(from: sidebar)
@@ -10017,14 +10046,20 @@ private let fullScreenCoverProc: SUBCLASSPROC = { (hwnd, uMsg, wParam, lParam, u
 
 extension FullScreenCoverView: WinRenderable {
     public func winCreateWidget(in context: RenderContext) -> HWND? {
-        guard let anchor = winRenderView(content, in: context) else { return nil }
+        // The anchor and the content at paths of their own (#478).
+        guard let anchor = withViewPathComponent(.child(0), { winRenderView(content, in: context) })
+        else { return nil }
 
         let root = findRootWindow(from: anchor)
         let existingCover = win32ActiveFullScreenCover(for: root)
 
         if isPresented.wrappedValue {
-            // Duplicate prevention: skip if cover already open
-            if existingCover != nil { return anchor }
+            // Duplicate prevention: skip if cover already open. Its content
+            // stays, so its views haven't disappeared.
+            if existingCover != nil {
+                win32PinKeptChild(1)
+                return anchor
+            }
 
             // Get screen dimensions for fullscreen
             let screenW = GetSystemMetrics(SM_CXSCREEN)
@@ -10077,7 +10112,7 @@ extension FullScreenCoverView: WinRenderable {
                 let prevEnv = getCurrentEnvironment()
                 setCurrentEnvironment(env)
                 let childCtx = RenderContext(parent: popup, hInstance: context.hInstance)
-                if let child = winRenderView(coverContent, in: childCtx) {
+                if let child = withViewPathComponent(.child(1), { winRenderView(coverContent, in: childCtx) }) {
                     SetWindowPos(child, nil, 0, 0, screenW, screenH,
                                  UINT(SWP_NOZORDER))
                 }
@@ -10419,6 +10454,15 @@ private let popoverPropName: UnsafePointer<WCHAR> = {
     }
 }()
 
+/// Keep the identities of the view at `.child(index)` here, though this pass
+/// doesn't render it: an open popover's or cover's content, which stays while
+/// its presenter rebuilds. Its views haven't disappeared (#478).
+private func win32PinKeptChild(_ index: Int) {
+    withViewPathComponent(.child(index)) {
+        win32CurrentPassLifecycle()?.recorder.pinSubtree(currentViewPath)
+    }
+}
+
 extension PopoverView: WinRenderable {
     public func winCreateWidget(in context: RenderContext) -> HWND? {
         // The open popover is kept by identity in the host's pass, not on the
@@ -10430,7 +10474,9 @@ extension PopoverView: WinRenderable {
            let identity = lifecycle.recorder.record(Self.self) {
             kept = (lifecycle.restorable, identity)
         }
-        guard let anchor = winRenderView(content, in: context) else { return nil }
+        // The anchor and the content at paths of their own (#478).
+        guard let anchor = withViewPathComponent(.child(0), { winRenderView(content, in: context) })
+        else { return nil }
 
         var shown: PopoverState?
         if let (store, identity) = kept,
@@ -10445,6 +10491,7 @@ extension PopoverView: WinRenderable {
                 shown.binding = isPresented
                 shown.anchor = anchor
                 SetPropW(anchor, popoverPropName, popup)
+                win32PinKeptChild(1)
                 return anchor
             }
             // Guard against duplicate popups on rebuild
@@ -10471,7 +10518,7 @@ extension PopoverView: WinRenderable {
 
             if let popup {
                 let childCtx = RenderContext(parent: popup, hInstance: context.hInstance)
-                if let child = winRenderView(popoverContent, in: childCtx) {
+                if let child = withViewPathComponent(.child(1), { winRenderView(popoverContent, in: childCtx) }) {
                     SetWindowPos(child, nil, inset, inset,
                                  popupW - 2 * inset, popupH - 2 * inset,
                                  UINT(SWP_NOZORDER))
@@ -10686,16 +10733,40 @@ private func winBuildContextMenu(_ hmenu: HMENU, elements: [MenuElement],
 
 // MARK: - onChange Win32 extension
 
+/// A view's value at its last build, for `.onChange`.
+private struct Win32OnChangePrevious<V> { let value: V }
+
+/// Run `action` with the old value if `value` changed since this view's last
+/// build (#478). The old value is kept by the view's identity in its host's
+/// pass, so a child rebuilding alone, or a view appearing before it, is
+/// never compared with another view's value. Outside a pass, the shared
+/// call-order list as before.
+private func win32FireOnChange<V: Equatable>(_ type: Any.Type, _ value: V, _ action: (V, V) -> Void) {
+    guard let lifecycle = win32CurrentPassLifecycle(), let identity = lifecycle.recorder.record(type) else {
+        return win32TrackOwnReads { _ = onChangeCheckAndFireTwoArg(value: value, action: action) }
+    }
+    // Two views claiming one identity can't be told apart: compare neither.
+    let previous = lifecycle.recorder.timesRecorded(identity) == 1
+        ? lifecycle.restorable.value(Win32OnChangePrevious<V>.self, for: identity) : nil
+    lifecycle.restorable.set(Win32OnChangePrevious(value: value), for: identity)
+    // A view built only to be measured (a TabView's hidden page) runs no
+    // actions.
+    guard win32AppearanceSuppression == 0 else { return }
+    win32TrackOwnReads {
+        if let previous, previous.value != value { action(previous.value, value) }
+    }
+}
+
 extension OnChangeView: WinRendersChildrenUntracked, WinRenderable {
     public func winCreateWidget(in context: RenderContext) -> HWND? {
-        win32TrackOwnReads { onChangeCheckAndFire(value: value, action: action) }
+        win32FireOnChange(Self.self, value) { _, new in action(new) }
         return winRenderView(content, in: context)
     }
 }
 
 extension OnChangeTwoArgView: WinRendersChildrenUntracked, WinRenderable {
     public func winCreateWidget(in context: RenderContext) -> HWND? {
-        win32TrackOwnReads { onChangeCheckAndFireTwoArg(value: value, action: action) }
+        win32FireOnChange(Self.self, value, action)
         return winRenderView(content, in: context)
     }
 }
@@ -12175,8 +12246,10 @@ extension SafeAreaInsetView: WinRenderable {
 
         let childContext = RenderContext(parent: container, hInstance: context.hInstance)
 
-        guard let contentHwnd = winRenderView(content, in: childContext) else { return container }
-        guard let insetHwnd = winRenderView(inset, in: childContext) else {
+        // Each child at its own path (#478).
+        guard let contentHwnd = withViewPathComponent(.child(0), { winRenderView(content, in: childContext) })
+        else { return container }
+        guard let insetHwnd = withViewPathComponent(.child(1), { winRenderView(inset, in: childContext) }) else {
             var r = RECT()
             GetWindowRect(contentHwnd, &r)
             SetWindowPos(container, nil, 0, 0, r.right - r.left, r.bottom - r.top,
