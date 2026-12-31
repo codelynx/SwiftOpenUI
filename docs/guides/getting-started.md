@@ -61,7 +61,7 @@ SwiftOpenUI uses GTK4 for native Linux rendering. Tested on Ubuntu 22.04+ and De
 
    Or download from [swift.org/download](https://www.swift.org/download/).
 
-2. **GTK4 development libraries**
+2. **GTK4 development libraries**, 4.12 or later (Ubuntu 24.04 has 4.14)
 
    Ubuntu / Debian:
    ```bash

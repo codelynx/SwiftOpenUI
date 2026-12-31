@@ -64,7 +64,7 @@ example-runner behavior, not a global framework rule.
 ## Linux (GTK4)
 
 - Backend: `BackendGTK4` → renders to GtkWidgets
-- Requires: `libgtk-4-dev` (`sudo apt install libgtk-4-dev`)
+- Requires: GTK 4.12 or later, `libgtk-4-dev` (`sudo apt install libgtk-4-dev`)
 - CSS styling via `CSSHelper` for fonts, colors, borders
 - Thread-local environment via `pthread_key_t`
 - GLib flag constants are spelled as raw values (`GApplicationFlags(rawValue: 0)`,
