@@ -4843,8 +4843,7 @@ extension ScrollView: GTKRendersChildrenUntracked, GTKRenderable, GTKDescribable
         }
         gtk_scrolled_window_set_child(scrolledOp, child)
         if scrollsList {
-            gtkShowRowsAfterJumps(lazyAxis == .horizontal
-                ? gtk_scrolled_window_get_hadjustment(scrolledOp) : gtk_scrolled_window_get_vadjustment(scrolledOp))
+            gtkKeepListAtItsOffset(child, lazyAxis == .horizontal ? GTK_ORIENTATION_HORIZONTAL : GTK_ORIENTATION_VERTICAL)
         }
         // Scrolled sideways, text stays on one line, however wide.
         if axes.contains(.horizontal), let viewport = gtk_scrolled_window_get_child(scrolledOp) {
@@ -6368,9 +6367,7 @@ private func gtkCreateLazyListWidget(
     gtk_scrolled_window_set_policy(OpaquePointer(scrolled),
         GTK_POLICY_AUTOMATIC, GTK_POLICY_AUTOMATIC)
     gtk_scrolled_window_set_child(OpaquePointer(scrolled), listView)
-    gtkShowRowsAfterJumps(orientation == GTK_ORIENTATION_HORIZONTAL
-        ? gtk_scrolled_window_get_hadjustment(OpaquePointer(scrolled))
-        : gtk_scrolled_window_get_vadjustment(OpaquePointer(scrolled)))
+    gtkKeepListAtItsOffset(listView, orientation)
     gtk_widget_set_vexpand(scrolled, 1)
     gtk_widget_set_hexpand(scrolled, 1)
 
@@ -6789,7 +6786,7 @@ private func gtkCreateLazyTreeWidget(_ context: LazyTreeContext) -> OpaquePointe
     gtk_scrolled_window_set_policy(OpaquePointer(scrolled),
         GTK_POLICY_AUTOMATIC, GTK_POLICY_AUTOMATIC)
     gtk_scrolled_window_set_child(OpaquePointer(scrolled), listView)
-    gtkShowRowsAfterJumps(gtk_scrolled_window_get_vadjustment(OpaquePointer(scrolled)))
+    gtkKeepListAtItsOffset(listView, GTK_ORIENTATION_VERTICAL)
     gtk_widget_set_vexpand(scrolled, 1)
     gtk_widget_set_hexpand(scrolled, 1)
     applyCSSToWidget(scrolled, properties: "background-color: transparent;")

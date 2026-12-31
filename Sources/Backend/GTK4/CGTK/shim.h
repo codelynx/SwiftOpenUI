@@ -774,6 +774,13 @@ gtk_swift_adjustment_value_changed(GtkAdjustment *adjustment) {
     g_signal_emit_by_name(adjustment, "value-changed");
 }
 
+// Whether a handler of `instance` with this data is connected and not blocked.
+static inline gboolean
+gtk_swift_signal_is_heard(gpointer instance, gpointer data) {
+    return g_signal_handler_find(instance, G_SIGNAL_MATCH_DATA | G_SIGNAL_MATCH_UNBLOCKED,
+                                 0, 0, NULL, NULL, data) != 0;
+}
+
 // Allocate a child at a fractional (x, y), as GtkFixed does.
 static inline void
 gtk_swift_allocate_child_at(GtkWidget *child, double x, double y,

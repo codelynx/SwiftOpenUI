@@ -72,31 +72,101 @@ func gtkLazyListInScrollView(
     return GTKLazySlice.box(list, horizontal: horizontal)
 }
 
-/// Make a list view whose offset is `adjustment` show the rows it jumps to.
-///
-/// The first time a GtkListView or GtkGridView (4.22) is scrolled past the
-/// rows it has built, it builds none there and stays empty: a click far down
-/// the scrollbar, for example. Told of the same offset again, it does. Call
-/// this after the list has the adjustment: its own handler must run first.
-func gtkShowRowsAfterJumps(_ adjustment: UnsafeMutablePointer<GtkAdjustment>?) {
-    guard let adjustment else { return }
-    let changed: @convention(c) (gpointer?, gpointer?) -> Void = { adjustment, data in
-        let last = Unmanaged<GTKLastOffset>.fromOpaque(data!).takeUnretainedValue()
-        let adjustment = adjustment!.assumingMemoryBound(to: GtkAdjustment.self)
-        let value = gtk_adjustment_get_value(adjustment)
-        let jumped = abs(value - last.value) > gtk_adjustment_get_page_size(adjustment)
-        last.value = value
-        if jumped { gtk_swift_adjustment_value_changed(adjustment) }
-    }
-    g_signal_connect_data(gpointer(adjustment), "value-changed", unsafeBitCast(changed, to: GCallback.self),
-                          Unmanaged.passRetained(GTKLastOffset(gtk_adjustment_get_value(adjustment))).toOpaque(),
-                          { data, _ in Unmanaged<GTKLastOffset>.fromOpaque(data!).release() },
-                          GConnectFlags(rawValue: 0))
+/// Have `list`, a GtkListView or GtkGridView, go where its offset along
+/// `orientation` is set to. Two bugs of GTK (seen in 4.14 and 4.22) are in the
+/// way; both are mended by giving it the offset again after a layout, before
+/// that is drawn:
+/// - The first time it is scrolled past the rows it has built, it can build
+///   none there and stay empty: a click far down the scrollbar, for example.
+/// - It looks up the row at an offset in the last layout. A GtkGridView can
+///   find one there that has no place yet, mostly if the offset is set several
+///   times before the next layout, and jump to it: back to the end, for example.
+/// Call this once the list has its adjustments: its handler must run first.
+/// `isWhole`: all of the range is the list's, which may turn out longer.
+func gtkKeepListAtItsOffset(
+    _ list: UnsafeMutablePointer<GtkWidget>, _ orientation: GtkOrientation, isWhole: Bool = true
+) {
+    let scrollable = OpaquePointer(list)
+    guard let adjustment = orientation == GTK_ORIENTATION_HORIZONTAL
+        ? gtk_scrollable_get_hadjustment(scrollable) : gtk_scrollable_get_vadjustment(scrollable) else { return }
+    let offset = GTKListOffset(list: list, adjustment: adjustment, isWhole: isWhole)
+    g_signal_connect_data(gpointer(adjustment), "value-changed", unsafeBitCast({ _, data in
+        Unmanaged<GTKListOffset>.fromOpaque(data!).takeUnretainedValue().changed()
+    } as @convention(c) (gpointer?, gpointer?) -> Void, to: GCallback.self), Unmanaged.passRetained(offset).toOpaque(),
+    { data, _ in Unmanaged<GTKListOffset>.fromOpaque(data!).release() }, GConnectFlags(rawValue: 0))
 }
 
-private final class GTKLastOffset {
-    var value: Double
-    init(_ value: Double) { self.value = value }
+/// Owned by its handler on the adjustment.
+private final class GTKListOffset {
+    private let list: UnsafeMutablePointer<GtkWidget>
+    private let adjustment: UnsafeMutablePointer<GtkAdjustment>
+    private let isWhole: Bool
+    private var last: Double
+    /// Since the last layout: the offset last asked for and the greatest one
+    /// then, how often it was asked for, and whether it went past a page.
+    private var wanted = (value: 0.0, greatest: 0.0)
+    private var changes = 0
+    private var jumped = false
+    /// The frame clock's "layout" handler, while an offset is asked for.
+    private var clock: gpointer?
+    private var handler: gulong = 0
+
+    init(list: UnsafeMutablePointer<GtkWidget>, adjustment: UnsafeMutablePointer<GtkAdjustment>, isWhole: Bool) {
+        (self.list, self.adjustment, self.isWhole) = (list, adjustment, isWhole)
+        last = gtk_adjustment_get_value(adjustment)
+    }
+
+    deinit { stopWaiting() }
+
+    private var page: Double { gtk_adjustment_get_page_size(adjustment) }
+    private var greatest: Double { max(0, gtk_adjustment_get_upper(adjustment) - page) }
+
+    /// Whether the list listens to its offset. It does not while it sets the
+    /// offset itself, nor once it is gone.
+    private var listListens: Bool {
+        gtk_swift_signal_is_heard(gpointer(adjustment), gpointer(list)) != 0
+    }
+
+    func changed() {
+        let value = gtk_adjustment_get_value(adjustment)
+        defer { last = value }
+        guard listListens else { return }
+        wanted = (value, greatest)
+        changes += 1
+        jumped = jumped || abs(value - last) > page
+        guard handler == 0, changes > 1 || jumped, gtk_widget_get_mapped(list) != 0,
+              let frameClock = gtk_widget_get_frame_clock(list) else { return }
+        clock = gpointer(frameClock)
+        g_object_ref(clock)
+        handler = g_signal_connect_data(clock, "layout", unsafeBitCast({ _, data in
+            Unmanaged<GTKListOffset>.fromOpaque(data!).takeUnretainedValue().laidOut()
+        } as @convention(c) (gpointer?, gpointer?) -> Void, to: GCallback.self),
+            Unmanaged.passUnretained(self).toOpaque(), nil, GConnectFlags(rawValue: 1)) // G_CONNECT_AFTER
+        gtk_widget_queue_allocate(list)
+    }
+
+    private func stopWaiting() {
+        guard handler != 0, let clock else { return }
+        g_signal_handler_disconnect(clock, handler)
+        g_object_unref(clock)
+        (self.clock, handler) = (nil, 0)
+    }
+
+    private func laidOut() {
+        let jumped = self.jumped
+        stopWaiting()
+        (changes, self.jumped) = (0, false)
+        guard listListens else { return }
+        // Rows it has now measured move the offset, but not by much; the end
+        // stays the end.
+        var target = min(wanted.value, greatest)
+        if isWhole, wanted.greatest > 0 { target = wanted.value / wanted.greatest * greatest }
+        if abs(gtk_adjustment_get_value(adjustment) - target) > page {
+            gtk_adjustment_set_value(adjustment, target)
+        } else if jumped {
+            gtk_swift_adjustment_value_changed(adjustment)
+        }
+    }
 }
 
 /// The box of a lazy list deeper in a ScrollView.
@@ -180,7 +250,7 @@ final class GTKLazySlice {
             { widget, width, height, _ in GTKLazySlice.of(widget)?.allocate(Int(width), Int(height)) })!)
 
         let me = Unmanaged.passUnretained(self).toOpaque()
-        gtkShowRowsAfterJumps(inner)
+        gtkKeepListAtItsOffset(list, axis, isWhole: false)
         // The keyboard focus moved to a row out of view, for example.
         g_signal_connect_data(gpointer(inner), "value-changed", unsafeBitCast({ _, data in
             Unmanaged<GTKLazySlice>.fromOpaque(data!).takeUnretainedValue().listScrolled()

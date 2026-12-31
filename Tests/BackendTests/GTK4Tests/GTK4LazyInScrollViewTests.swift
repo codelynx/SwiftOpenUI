@@ -144,6 +144,29 @@ final class GTK4LazyInScrollViewTests: XCTestCase {
         }
     }
 
+    /// Several offsets before one layout, as on a busy machine. GTK alone went
+    /// back to the end for some heights of the rows.
+    func testSeveralOffsetsBeforeALayout() {
+        for height in 14..<46 {
+            let cells = LazyVGrid(columns: 2, data: Array(0..<500)) { Text("row \($0)").frame(height: CGFloat(height)) }
+            for (name, view) in [("grid", AnyView(ScrollView { cells })),
+                                 ("below a header", AnyView(ScrollView { VStack { Text("header"); cells } }))] {
+                let window = show(view)
+                scroll(window, to: .infinity)
+                XCTAssertEqual(visible(in: window).last?.text, "row 499", "\(name), \(height)")
+                var offset = offsetOfOutermost(window)
+                while offset > 0 {
+                    offset = max(0, offset - max(200, offset / 2))
+                    setOffset(window, offset)
+                }
+                settleWindows(atLeast: 0.06)
+                XCTAssertEqual(offsetOfOutermost(window), 0, "\(name), \(height)")
+                XCTAssertEqual(visible(in: window).first?.text, name == "grid" ? "row 0" : "header", "\(name), \(height)")
+                tearDown()
+            }
+        }
+    }
+
     /// The box of a list is as long as its rows really are.
     func testNoSpaceIsLeftAfterRowsThatWrap() throws {
         for (name, view) in [("stack", AnyView(ScrollView { VStack { wrapping(6); Text("footer") } })),
@@ -328,6 +351,20 @@ final class GTK4LazyInScrollViewTests: XCTestCase {
 
     /// Scroll the window's outermost ScrollView.
     private func scroll(_ window: UnsafeMutablePointer<GtkWindow>, to offset: Double) {
+        setOffset(window, offset)
+        settleWindows(atLeast: 0.06)
+    }
+
+    private func setOffset(_ window: UnsafeMutablePointer<GtkWindow>, _ offset: Double) {
+        let adjustment = outermost(window)
+        gtk_adjustment_set_value(adjustment, min(offset, gtk_adjustment_get_upper(adjustment)))
+    }
+
+    private func offsetOfOutermost(_ window: UnsafeMutablePointer<GtkWindow>) -> Double {
+        gtk_adjustment_get_value(outermost(window))
+    }
+
+    private func outermost(_ window: UnsafeMutablePointer<GtkWindow>) -> UnsafeMutablePointer<GtkAdjustment> {
         func find(_ widget: UnsafeMutablePointer<GtkWidget>) -> UnsafeMutablePointer<GtkWidget>? {
             if String(cString: g_type_name(gtk_swift_get_widget_type(widget))) == "GtkScrolledWindow" { return widget }
             var child = gtk_widget_get_first_child(widget)
@@ -337,9 +374,7 @@ final class GTK4LazyInScrollViewTests: XCTestCase {
             }
             return nil
         }
-        let adjustment = gtk_scrolled_window_get_vadjustment(OpaquePointer(find(gtk_window_get_child(window)!)!))!
-        gtk_adjustment_set_value(adjustment, min(offset, gtk_adjustment_get_upper(adjustment)))
-        settleWindows(atLeast: 0.06)
+        return gtk_scrolled_window_get_vadjustment(OpaquePointer(find(gtk_window_get_child(window)!)!))!
     }
 
     /// No row on another, and none missing between two.
