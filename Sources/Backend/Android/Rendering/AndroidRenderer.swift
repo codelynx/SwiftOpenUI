@@ -1113,21 +1113,31 @@ extension ClipShapeView: AndroidRenderable {
     }
 }
 
+/// A tap or long press goes on its content's node, as `count:id` or
+/// `seconds:id`, so that the content lays out as without it. The id is the
+/// gesture's own: a button in there keeps its action. Of two alike, the
+/// inner one wins, as in SwiftUI. `.disabled` turns them off.
 extension TapGestureView: AndroidRenderable {
     public func androidCreateNode() -> RenderNode {
+        let id = androidCurrentNodeId()
         let node = androidRenderView(content)
-        node.props["onTap"] = "true"
-        node.props["tapCount"] = "\(count)"
-        androidButtonActions[node.id] = androidBindingRenderEnvironment(action)
+        let taps = node.props["taps"].map { $0.split(separator: ",").map(String.init) } ?? []
+        if getCurrentEnvironment().isEnabled, !taps.contains(where: { $0.hasPrefix("\(count):") }) {
+            node.props["taps"] = (taps + ["\(count):\(id)"]).joined(separator: ",")
+            androidButtonActions[id] = androidBindingRenderEnvironment(action)
+        }
         return node
     }
 }
 
 extension LongPressGestureView: AndroidRenderable {
     public func androidCreateNode() -> RenderNode {
+        let id = androidCurrentNodeId()
         let node = androidRenderView(content)
-        node.props["onLongPress"] = "true"
-        androidButtonActions[node.id] = androidBindingRenderEnvironment(action)
+        if getCurrentEnvironment().isEnabled, node.props["longPress"] == nil {
+            node.props["longPress"] = "\(minimumDuration):\(id)"
+            androidButtonActions[id] = androidBindingRenderEnvironment(action)
+        }
         return node
     }
 }

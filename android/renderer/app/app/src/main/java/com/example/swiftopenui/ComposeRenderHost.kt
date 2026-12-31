@@ -23,7 +23,10 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.draw.alpha
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
@@ -104,11 +107,12 @@ object ComposeRenderHost {
         val hasDrag = props.optString("onDrag", "") == "true" && nodeId != 0L
         val dragModifier = if (hasDrag) {
             Modifier.pointerInput(nodeId) {
-                var startX = 0f; var startY = 0f
+                var startX = 0f; var startY = 0f; var lastX = 0f; var lastY = 0f
                 detectDragGestures(
-                    onDragStart = { offset -> startX = offset.x; startY = offset.y },
+                    onDragStart = { offset -> startX = offset.x; startY = offset.y; lastX = startX; lastY = startY },
                     onDrag = { change, _ ->
                         change.consume()
+                        lastX = change.position.x; lastY = change.position.y
                         val d = density
                         val nj = onDragEvent?.invoke(nodeId, 0,
                             (startX / d).toDouble(), (startY / d).toDouble(),
@@ -116,14 +120,18 @@ object ComposeRenderHost {
                         if (nj != null) onNewJson(nj)
                     },
                     onDragEnd = {
-                        // onEnded with last known position (approximate)
-                        onDragEvent?.invoke(nodeId, 1,
+                        val nj = onDragEvent?.invoke(nodeId, 1,
                             (startX / density).toDouble(), (startY / density).toDouble(),
-                            (startX / density).toDouble(), (startY / density).toDouble())
+                            (lastX / density).toDouble(), (lastY / density).toDouble())
+                        if (nj != null) onNewJson(nj)
                     }
                 )
             }
         } else Modifier
+
+        val tapModifier = tapModifier(props) { id ->
+            onButtonClick?.invoke(id)?.let(onNewJson)
+        }
 
         // Layout handling (Swift-driven absolute positioning). A child of a
         // row Swift laid out is sized and placed by RenderSwiftRow instead,
@@ -147,7 +155,7 @@ object ComposeRenderHost {
             }
         }
 
-        Box(modifier = dragModifier.then(layoutModifier)) {
+        Box(modifier = layoutModifier.then(dragModifier).then(tapModifier)) {
             CompositionLocalProvider(LocalSwiftRowChild provides false) {
             when (type) {
                 "window" -> {
@@ -1023,6 +1031,53 @@ object ComposeRenderHost {
             layout(content.width, content.height) {}
         }) {
             if (children.length() > 0) RenderNode(children.getJSONObject(0), onNewJson)
+        }
+    }
+
+    /** `.onTapGesture` and `.onLongPressGesture`: `run` gets the id of the
+     *  one that happened. What a view inside took, a button say, doesn't
+     *  count. A tap waits for the next one only if more are asked for. */
+    @Composable
+    private fun tapModifier(props: JSONObject, run: (Long) -> Unit): Modifier {
+        val tapsProp = props.optString("taps", "")
+        val longPressProp = props.optString("longPress", "")
+        val currentRun by rememberUpdatedState(run)
+        if (tapsProp.isEmpty() && longPressProp.isEmpty()) return Modifier
+        return Modifier.pointerInput(tapsProp, longPressProp) {
+            val taps = tapsProp.split(",").filter { it.isNotEmpty() }
+                .associate { it.substringBefore(":").toInt() to it.substringAfter(":").toLong() }
+            val mostTaps = taps.keys.maxOrNull() ?: 0
+            val holdMillis = (longPressProp.substringBefore(":").toDoubleOrNull() ?: 0.0) * 1000
+            awaitEachGesture {
+                awaitFirstDown().consume()
+                var count = 0
+                while (true) {
+                    var held = false
+                    val up = if (longPressProp.isNotEmpty() && count == 0) {
+                        held = true
+                        withTimeoutOrNull(holdMillis.toLong()) { waitForUpOrCancellation().also { held = false } }
+                    } else {
+                        waitForUpOrCancellation()
+                    }
+                    if (held) {
+                        currentRun(longPressProp.substringAfter(":").toLong())
+                        // Its end is not a tap of a view around.
+                        waitForUpOrCancellation()?.consume()
+                        break
+                    }
+                    if (up == null || mostTaps == 0) break
+                    up.consume()
+                    count += 1
+                    val next = if (count < mostTaps) {
+                        withTimeoutOrNull(viewConfiguration.doubleTapTimeoutMillis) { awaitFirstDown() }
+                    } else null
+                    if (next == null) {
+                        taps[count]?.let { currentRun(it) }
+                        break
+                    }
+                    next.consume()
+                }
+            }
         }
     }
 

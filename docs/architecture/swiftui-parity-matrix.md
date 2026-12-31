@@ -88,8 +88,8 @@ Last updated: 2026-12-30
 | .scaleEffect() | Y | Y | Y | ~ | Y | Y | Win32: scales content drawn on a D2D surface (Text, Color, shapes, and `.padding`/`.background`/`.foregroundColor`/`.font`/`.opacity` over them) with a transform about the center, keeping the unscaled size in layout and drawing past it through a lifted layer (docs/proposals/win32-visual-overflow.md); native controls (with layered child windows) stay live in a nearly invisible window and are drawn scaled from `WM_PRINT` snapshots, clicks on the drawing reaching them |
 | .animation() | Y | Y | Y | ~ | Y | Y | GTK4: CSS transitions + descriptors; Win32: `.offset`, and `.opacity`/`.scaleEffect`/`.rotationEffect`/`.blur` radius on content drawn with Direct2D, animating from the value they had in the last pass, a stack of opacity/scale/rotation animating as one; Web: CSS transition with two-phase rebuild; Android: JSON node |
 | .imageScale() | Y | Y | Y | Y | - | - | Win32: sizes symbol images, Material Symbols glyphs and stock icons alike (small < medium < large). Small and large are 0.8 and 1.3 of medium (16 / 20 / 26), close to SwiftUI's 0.79 / 1.28 (#428). Core: a `View` modifier setting `\.imageScale` for the images below, as in SwiftUI; an image's own `.imageScale` wins |
-| .onTapGesture() | Y | Y | Y | Y | Y | - | count parameter. Android: the action never runs, as Compose doesn't handle it yet |
-| .onLongPressGesture() | Y | Y | Y | Y | Y | - | minimumDuration. Android: the action never runs, as Compose doesn't handle it yet |
+| .onTapGesture() | Y | Y | Y | Y | Y | Y | count parameter. Android: a single tap waits for a second one only if a double tap is asked for |
+| .onLongPressGesture() | Y | Y | Y | Y | Y | Y | minimumDuration |
 | .onDrag() | Y | Y | Y | Y | Y | Y | minimumDistance filtering |
 | .disabled() | Y | Y | Y | Y | ~ | Y | Batch A on GTK/Win32/Web: inherited `isEnabled` environment; main interactive controls disabled. Web fallback: priority controls covered, but non-priority controls like Link/Menu remain enabled. Android: buttons, links, fields, toggles and sliders |
 | .environmentObject() | Y | Y | Y | Y | Y | Y | |
