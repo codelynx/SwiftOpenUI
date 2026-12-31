@@ -145,10 +145,8 @@ public func androidRenderView<V: View>(_ view: V) -> RenderNode {
 
     // Composite view: restore its @State / @StateObject before recursing
     // into body, so nested stateful views keep their state across rebuilds.
-    if V.Body.self != Never.self {
-        androidAdoptState(view)
-    }
-
+    guard V.Body.self != Never.self else { return androidFallbackNode(view) }
+    androidAdoptState(view)
     return androidRenderView(view.body)
 }
 
