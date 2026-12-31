@@ -130,7 +130,7 @@ var win32SplitViewCount = 0
 /// restored by identity and wired to the host being built, which a change
 /// rebuilds, and its reads that host's. Nil for a view Win32 draws itself,
 /// and outside a host's build, where the view keeps a host of its own.
-private func win32Body(of view: any View) -> (any View)? {
+func win32Body(of view: any View) -> (any View)? {
     func body<V: View>(_ view: V) -> (any View)? {
         // The host whose full rebuild renders this again: the one being
         // built, or a lazy row's or tab page's owner when the row is built
@@ -8031,6 +8031,7 @@ private let datePickerNotifyProc: SUBCLASSPROC = { (hwnd, uMsg, wParam, lParam, 
 
 extension LazyVStack: WinRendersChildrenUntracked, WinRenderable {
     public func winCreateWidget(in context: RenderContext) -> HWND? {
+        let items = win32ShownLazyItems(self.items)
         // In a vertical ScrollView: virtualized, rows built as they scroll
         // into view (#287).
         if let lazy = winCreateVirtualizedLazyVStack(items: items, contentBuilder: contentBuilder,
@@ -8048,6 +8049,7 @@ extension LazyVStack: WinRendersChildrenUntracked, WinRenderable {
 
 extension LazyHStack: WinRendersChildrenUntracked, WinRenderable {
     public func winCreateWidget(in context: RenderContext) -> HWND? {
+        let items = win32ShownLazyItems(self.items)
         // In a horizontal ScrollView: virtualized, items built as they
         // scroll into view (#287).
         if let lazy = winCreateVirtualizedLazyHStack(items: items, contentBuilder: contentBuilder,
@@ -8362,6 +8364,7 @@ extension LazyVGrid: WinRendersChildrenUntracked, WinRenderable {
     /// Columns from the GridItems across the grid's width (#296). In a
     /// vertical ScrollView, lines are built as they scroll into view (#287).
     public func winCreateWidget(in context: RenderContext) -> HWND? {
+        let items = win32ShownLazyItems(self.items)
         if let lazy = winCreateVirtualizedLazyVGrid(
             items: items, contentBuilder: contentBuilder, columns: gridItems,
             defaultAlignment: win32GridAlignment(alignment), spacing: spacing, in: context) {
@@ -8378,6 +8381,7 @@ extension LazyHGrid: WinRendersChildrenUntracked, WinRenderable {
     /// a time (#296). In a horizontal ScrollView, columns are built as they
     /// scroll into view (#287).
     public func winCreateWidget(in context: RenderContext) -> HWND? {
+        let items = win32ShownLazyItems(self.items)
         if let lazy = winCreateVirtualizedLazyHGrid(
             items: items, contentBuilder: contentBuilder, rows: gridItems,
             defaultAlignment: win32GridAlignment(alignment), spacing: spacing, in: context) {
