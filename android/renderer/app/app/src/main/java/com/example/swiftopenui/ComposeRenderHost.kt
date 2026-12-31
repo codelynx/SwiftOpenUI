@@ -190,7 +190,7 @@ object ComposeRenderHost {
                 "offset" -> RenderOffset(props, children, onNewJson)
                 "scaleEffect" -> RenderScale(props, children, onNewJson)
                 "navigationStack" -> RenderNavigationStack(props, children, onNewJson)
-                "navigationLink" -> RenderNavigationLink(nodeId, props, onNewJson)
+                "navigationLink" -> RenderNavigationLink(nodeId, props, children, onNewJson)
                 else -> Text("[$type]")
             }
             }
@@ -437,8 +437,39 @@ object ComposeRenderHost {
             }
         }) {
             // One line, ending in "…" when the button is squeezed (#248).
-            Text(props.optString("label", "Button"), maxLines = 1, overflow = TextOverflow.Ellipsis)
+            RenderButtonLabel(props, children, maxLines = 1, onNewJson)
         }
+    }
+
+    /** The label of a button or link: Swift sends plain text as `label`, any
+     *  other view as the only child. */
+    @Composable
+    private fun RenderButtonLabel(props: JSONObject, children: JSONArray, maxLines: Int, onNewJson: (String) -> Unit) {
+        val view = children.optJSONObject(0)
+        if (view == null) {
+            Text(props.optString("label", ""), maxLines = maxLines, overflow = TextOverflow.Ellipsis)
+        } else {
+            // Texts in it look like a plain label, in the button's color.
+            CompositionLocalProvider(
+                LocalContentColor provides androidx.compose.material3.LocalContentColor.current,
+                LocalTextStyle provides androidx.compose.material3.LocalTextStyle.current
+            ) {
+                // Stacks fill the width they're offered; a label keeps its own.
+                Box(if (fillsWidth(view)) Modifier else Modifier.width(IntrinsicSize.Max)) {
+                    RenderNode(view, onNewJson)
+                }
+            }
+        }
+    }
+
+    /** Whether a view has something in it that takes all the width offered.
+     *  Such a view must not be asked for its own width: a List can't tell. */
+    private fun fillsWidth(node: JSONObject): Boolean {
+        val type = node.optString("type", "")
+        if (type in expandingRowChildTypes) return true
+        if (type == "frame" && (node.optJSONObject("props")?.optDouble("width", -1.0) ?: -1.0) > 0) return false
+        val children = node.optJSONArray("children") ?: return false
+        return (0 until children.length()).any { fillsWidth(children.getJSONObject(it)) }
     }
 
     @Composable
@@ -1035,17 +1066,14 @@ object ComposeRenderHost {
     }
 
     @Composable
-    private fun RenderNavigationLink(nodeId: Long, props: JSONObject, onNewJson: (String) -> Unit) {
-        val label = props.optString("label", "Link")
+    private fun RenderNavigationLink(nodeId: Long, props: JSONObject, children: JSONArray, onNewJson: (String) -> Unit) {
         Button(onClick = {
-            // Navigation links use static destinations in the current architecture.
-            // Programmatic path-based navigation requires JNI bridge (future work).
             if (nodeId != 0L) {
                 val newJson = onButtonClick?.invoke(nodeId)
                 if (newJson != null) onNewJson(newJson)
             }
         }) {
-            Text(label)
+            RenderButtonLabel(props, children, maxLines = Int.MAX_VALUE, onNewJson)
         }
     }
 
