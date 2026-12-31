@@ -683,12 +683,22 @@ private final class AppearanceActionsBox {
 struct GTKObservationScope {
     fileprivate static var current: (owner: GTKViewHost?, isOpen: Bool) = (nil, false)
 
-    /// How many tracking scopes, of any host, are open on the stack now. A
-    /// scope opened inside another (a child host in a Button's label) must
-    /// not read its build token: Swift would add that read to the scopes
-    /// around it, and the child's next build, which changes the token,
-    /// would rebuild every host around it.
+    /// How many tracking scopes, of any host, are open on the stack now.
+    /// A host built inside another's scope (in a Button's label) opens none
+    /// of its own (#472): the scope around it gets its reads anyway, and a
+    /// scope there couldn't be ended without rebuilding the hosts around it,
+    /// as Swift would add its build token's read to theirs. When it rebuilds
+    /// alone, it isn't inside one, and tracks itself.
     fileprivate static var openScopes = 0
+
+    #if DEBUG
+    /// Scopes opened and not ended, for the tests: each is an observer on
+    /// every property it read. Swift calls `onChange` once, as a scope ends.
+    static var liveScopes: Int { liveLock.withLock { live } }
+    private static let liveLock = NSLock()
+    nonisolated(unsafe) private static var live = 0
+    fileprivate static func countLive(_ change: Int) { liveLock.withLock { live += change } }
+    #endif
 
     /// Run `work`, whose own reads are `owner`'s, starting with no scope
     /// open; with no owner, nobody's.
@@ -702,8 +712,7 @@ struct GTKObservationScope {
 
 #if canImport(Observation)
 /// Ends observation scopes, which Swift only does when something they read
-/// changes: each scope reads the token, and `endScopes` changes it. A scope
-/// inside another one doesn't (`GTKObservationScope.openScopes`).
+/// changes: each scope reads the token, and `endScopes` changes it.
 private final class GTKBuildToken: Observable, @unchecked Sendable {
     private let registrar = ObservationRegistrar()
     private let lock = NSLock()
@@ -814,15 +823,10 @@ public class GTKViewHost: AnyViewHost, DependencyTrackingHost {
     var tracksOwnReads = false
 
     #if canImport(Observation)
-    /// Read in every scope this host opens, unless it's inside another one,
-    /// and changed by each new build, which ends the scopes of the build
-    /// before it.
+    /// Read in every scope this host opens, and changed by each new build,
+    /// which ends the scopes of the build before it, and when the host goes.
     private let buildToken = GTKBuildToken()
     #endif
-    /// Counts this host's builds. A scope the token doesn't end remembers
-    /// the build that opened it, and is ignored after the next one began.
-    /// Guarded by `lock`.
-    private var buildGeneration = 0
 
     /// Install the captured ancestor environment plus every injected
     /// object body read during its last render. Called at each
@@ -886,6 +890,11 @@ public class GTKViewHost: AnyViewHost, DependencyTrackingHost {
         isContainerAlive = false
         scheduled = false
         lock.unlock()
+        #if canImport(Observation)
+        // Nothing will rebuild this host, so nothing else ends its scopes:
+        // they'd stay on the model until what they read changes (#472).
+        buildToken.endScopes()
+        #endif
     }
 
     /// False once the host's container is destroyed.
@@ -1005,9 +1014,6 @@ public class GTKViewHost: AnyViewHost, DependencyTrackingHost {
         // `endEnvironmentReadTracking()` after body evaluates.
         beginEnvironmentReadTracking()
 
-        lock.lock()
-        buildGeneration += 1
-        lock.unlock()
         #if canImport(Observation)
         // A change ends only the scopes that read it. End the others of the
         // last build too: they'd pile up on the model with every rebuild,
@@ -1090,26 +1096,27 @@ public class GTKViewHost: AnyViewHost, DependencyTrackingHost {
     }
 
     /// Run `work` with its @Observable reads tracked; a change to any of them
-    /// schedules an observation-triggered rebuild of this host.
+    /// schedules an observation-triggered rebuild of this host. Inside
+    /// another scope, that one tracks them (`GTKObservationScope.openScopes`).
     fileprivate func withObservationRebuild<T>(_ work: () -> T) -> T {
         #if canImport(Observation)
         if #available(macOS 14.0, iOS 17.0, *) {
+            guard GTKObservationScope.openScopes == 0 else { return work() }
             let token = buildToken
-            lock.lock()
-            let generation = buildGeneration
-            lock.unlock()
+            #if DEBUG
+            GTKObservationScope.countLive(1)
+            #endif
             return withObservationTracking {
-                if GTKObservationScope.openScopes == 0 { token.track() }
+                token.track()
                 GTKObservationScope.openScopes += 1
                 defer { GTKObservationScope.openScopes -= 1 }
                 return work()
             } onChange: { [weak self] in
+                #if DEBUG
+                GTKObservationScope.countLive(-1)
+                #endif
                 guard let self, !token.isEndingScopes else { return }
                 self.lock.lock()
-                guard generation == self.buildGeneration else {
-                    self.lock.unlock()
-                    return
-                }
                 self.observationDidFire = true
                 self.lock.unlock()
                 self.scheduleRebuild()
