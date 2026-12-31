@@ -273,12 +273,14 @@ extension EnvironmentValues {
 
     /// For content shown elsewhere than the view that opens it: a page, a
     /// sheet, a window. It isn't scrolled by the List or ScrollView that view
-    /// is in (#558), nor in its List's row or its toolbar.
+    /// is in (#558), nor in its List's row, its toolbar or its button. A
+    /// color set around that view doesn't reach its texts.
     var gtkShownElsewhere: EnvironmentValues {
         var result = self
         (result.gtkScrollAxes, result.gtkListIsScrollViewsContent) = ([], false)
         result.gtkTextStaysOnOneLine = false
         result.gtkIsInListRow = false
+        (result.gtkForegroundColor, result.gtkBorderlessLabelIsEnabled) = (nil, nil)
         return result
     }
 }
@@ -683,9 +685,10 @@ extension Button: GTKRendersChildrenUntracked, GTKRenderable, GTKDescribable {
         // wants full width — it then falls back to fixed/centered placement.
         var childWantsHExpand = false
 
-        // A plain button's title wraps, as any Text. Another's stays on one
+        // A plain or borderless button's title wraps, as any Text. Another's stays on one
         // line, with "…" if it doesn't fit; in a title bar it is whole.
-        let wraps = getCurrentEnvironment().buttonStyle == .plain
+        let buttonStyleType = getCurrentEnvironment().buttonStyle
+        let wraps = buttonStyleType.gtkIsBare
 
         if let textLabel = label as? Text {
             // Simple text label — use native label button
@@ -693,28 +696,32 @@ extension Button: GTKRendersChildrenUntracked, GTKRenderable, GTKDescribable {
         } else {
             // Custom label view — render it and set as button child
             button = gtk_button_new()!
-            let childWidget = widgetFromOpaque(gtkRenderingTitle(wraps: wraps) { gtkRenderView(label) })
+            let childWidget = widgetFromOpaque(gtkRenderingTitle(wraps: wraps) { gtkRenderButtonLabel(label) })
             childWantsHExpand = gtk_widget_get_hexpand(childWidget) != 0
             let btnPtr = UnsafeMutableRawPointer(button).assumingMemoryBound(to: GtkButton.self)
             gtk_button_set_child(btnPtr, childWidget)
             // Remove GTK default button border/padding so custom-styled
-            // labels (with .background/.frame) render cleanly.
-            applyCSSToWidget(button, properties: """
-                border: none;
-                outline: none;
-                padding: 0;
-                min-height: 0;
-                min-width: 0;
-                """)
+            // labels (with .background/.frame) render cleanly. A borderless
+            // one keeps the outline, which shows the focus.
+            if buttonStyleType != .borderless {
+                applyCSSToWidget(button, properties: """
+                    border: none;
+                    outline: none;
+                    padding: 0;
+                    min-height: 0;
+                    min-width: 0;
+                    """)
+            }
         }
 
         gtk_widget_set_hexpand(button, childWantsHExpand ? 1 : 0)
         gtk_widget_set_halign(button, childWantsHExpand ? GTK_ALIGN_FILL : GTK_ALIGN_START)
 
         // Apply button style from environment
-        let buttonStyleType = getCurrentEnvironment().buttonStyle
         switch buttonStyleType {
-        case .plain, .borderless:
+        case .borderless:
+            gtkMakeBorderless(button)
+        case .plain:
             applyCSSToWidget(button, properties: """
                 border: none; background: none; padding: 0;
                 min-height: 0; min-width: 0;
@@ -2174,7 +2181,12 @@ extension ForegroundColorView: GTKRendersChildrenUntracked, GTKRenderable, GTKDe
     public func gtkCreateWidget() -> OpaquePointer {
         let prev = _gtkCurrentForegroundColor
         gtkSetCurrentForegroundColor(color)
+        let environment = getCurrentEnvironment()
+        var colored = environment
+        colored.gtkForegroundColor = color
+        setCurrentEnvironment(colored)
         let widget = widgetFromOpaque(gtkRenderView(content))
+        setCurrentEnvironment(environment)
         gtkSetCurrentForegroundColor(prev)
         applyCSSToWidget(widget, properties: "color: \(color.hex);")
         return opaqueFromWidget(widget)
@@ -5544,7 +5556,7 @@ extension DisabledView: GTKRendersChildrenUntracked, GTKRenderable, GTKDescribab
 }
 
 /// Apply GTK sensitivity from the current environment's isEnabled state.
-private func gtkApplyEnabledState(to widget: UnsafeMutablePointer<GtkWidget>) {
+func gtkApplyEnabledState(to widget: UnsafeMutablePointer<GtkWidget>) {
     let env = getCurrentEnvironment()
     if !env.isEnabled {
         gtk_widget_set_sensitive(widget, 0)
@@ -7730,7 +7742,9 @@ extension Menu: GTKRendersChildrenUntracked, GTKRenderable, GTKDescribable {
         // (Buttons), so their actions + env capture already work via the
         // normal Button render path.
         let popover = gtk_popover_new()!
-        let contentWidget = widgetFromOpaque(withViewPathComponent(.child(1)) { gtkRenderView(content) })
+        let contentWidget = widgetFromOpaque(withViewPathComponent(.child(1)) {
+            gtkWithoutColorAround { gtkRenderView(content) }
+        })
         gtk_swift_popover_set_child(popover, contentWidget)
         gtk_swift_menu_button_set_popover(button, popover)
 
@@ -8186,6 +8200,8 @@ private class ShapeDrawBox {
     enum Mode {
         case fill(r: Double, g: Double, b: Double, a: Double)
         case stroke(r: Double, g: Double, b: Double, a: Double, style: StrokeStyle)
+        /// Filled with the text color where it is.
+        case textColor
     }
     let pathGenerator: (CGRect) -> Path
     let mode: Mode
@@ -8239,6 +8255,8 @@ private func gtkCreateShapeWidget(box: ShapeDrawBox) -> OpaquePointer {
             switch box.mode {
             case .fill(let r, let g, let b, let a):
                 context.fill(path, with: .color(Color(red: r, green: g, blue: b, opacity: a)))
+            case .textColor:
+                if let widget { context.fill(path, with: .color(gtkTextColor(at: widget))) }
             case .stroke(let r, let g, let b, let a, let style):
                 context.stroke(path, with: .color(Color(red: r, green: g, blue: b, opacity: a)), style: style)
             }
@@ -8324,12 +8342,14 @@ private let shapeOutsetAllocateCallback: @convention(c) (
 }
 
 /// Render a bare shape (no .fill() or .stroke()) filled with the current
-/// foreground color (default black).
+/// foreground color (default black); in a borderless button's label with its
+/// text color, dimmed or set.
 private func gtkRenderBareShape<S: Shape>(_ shape: S) -> OpaquePointer {
     let fg = gtkGetCurrentForegroundColor()
+    let isInLabel = getCurrentEnvironment().gtkBorderlessLabelIsEnabled != nil
     let box = ShapeDrawBox(
         pathGenerator: { rect in shape.path(in: rect) },
-        mode: .fill(r: fg.red, g: fg.green, b: fg.blue, a: fg.alpha))
+        mode: isInLabel ? .textColor : .fill(r: fg.red, g: fg.green, b: fg.blue, a: fg.alpha))
     return gtkCreateShapeWidget(box: box)
 }
 
