@@ -4501,10 +4501,16 @@ private func webSearchFieldPlacementString(_ placement: SearchFieldPlacement) ->
     }
 }
 
-/// When a confirmation dialog is the dismissal-interception UI for a sheet,
-/// this holds the parent sheet's dismiss closure. Non-cancel buttons call it
-/// after running their action to complete the sheet teardown.
-private var _webInterceptedSheetDismiss: (() -> Void)? = nil
+/// Closes the sheet around a `dismissalConfirmationDialog`, for its buttons.
+/// In the environment, which a view in the sheet keeps when it updates alone.
+private struct WebSheetDismissKey: EnvironmentKey { static var defaultValue: (() -> Void)? { nil } }
+
+private extension EnvironmentValues {
+    var webSheetDismiss: (() -> Void)? {
+        get { self[WebSheetDismissKey.self] }
+        set { self[WebSheetDismissKey.self] = newValue }
+    }
+}
 
 extension ConfirmationDialogView: WebRendersChildrenUntracked, WebRenderable {
     public func webCreateElement() -> JSValue {
@@ -4516,7 +4522,7 @@ extension ConfirmationDialogView: WebRendersChildrenUntracked, WebRenderable {
             // If this is a dismissal-interception dialog, wrap non-cancel
             // buttons to also dismiss the parent sheet after their action.
             let effectiveButtons: [AlertButton]
-            if participatesInDismissalInterception, let sheetDismiss = _webInterceptedSheetDismiss {
+            if participatesInDismissalInterception, let sheetDismiss = getCurrentEnvironment().webSheetDismiss {
                 effectiveButtons = buttons.map { button in
                     if button.role == .cancel {
                         return button
@@ -4535,7 +4541,7 @@ extension ConfirmationDialogView: WebRendersChildrenUntracked, WebRenderable {
                 title: visibleTitle,
                 presented: isPresented,
                 message: message.isEmpty ? nil : message,
-                buttons: effectiveButtons
+                buttons: DialogButtons(effectiveButtons, isConfirmationDialog: true)
             )
             let wrapper = document.createElement("div")
             _ = wrapper.appendChild(child)
@@ -4556,24 +4562,38 @@ private func webCreateModalOverlay(
     title: String,
     presented: Binding<Bool>,
     message: String? = nil,
-    buttons: [AlertButton] = [],
+    buttons dialogButtons: DialogButtons? = nil,
     sheetContent: JSValue? = nil,
     onCloseIntercepted: (() -> Void)? = nil
 ) -> JSValue {
-    // Escape does what the Close button or the cancel button does. An alert
+    func press(_ button: AlertButton) {
+        button.action()
+        presented.wrappedValue = false
+    }
+    // Escape does what the Close button or the cancel button does. A dialog
     // with no cancel button waits for one of its buttons.
-    let cancel = buttons.first { $0.role == .cancel }
     let onEscape: (() -> Void)?
     if sheetContent != nil {
         onEscape = onCloseIntercepted ?? { presented.wrappedValue = false }
-    } else if cancel != nil || buttons.isEmpty {
-        onEscape = { cancel?.action(); presented.wrappedValue = false }
     } else {
-        onEscape = nil
+        onEscape = dialogButtons.flatMap { dialog in dialog.cancelIndex.map { cancel in { press(dialog.buttons[cancel]) } } }
     }
     let overlay = webMakeModal(
         css: "background: rgba(0,0,0,0.4); display: flex; align-items: center; justify-content: center;",
         onEscape: onEscape)
+    if let dialogButtons, let index = dialogButtons.defaultIndex {
+        // Return, unless a button has the focus. Not while it's held down
+        // from opening the dialog.
+        _ = overlay.addEventListener("keydown", webMakeClosure { args in
+            let event = args[0]
+            guard event.key.string == "Enter", event.repeat.boolean != true, event.target == overlay else {
+                return .undefined
+            }
+            _ = event.preventDefault()
+            press(dialogButtons.buttons[index])
+            return .undefined
+        })
+    }
 
     let dialog = document.createElement("div")
     dialog.style = "background: #2a2a2a; border-radius: 8px; padding: 20px; min-width: 280px; max-width: 480px; color: white;"
@@ -4611,7 +4631,7 @@ private func webCreateModalOverlay(
         _ = dialog.appendChild(closeBtn)
     }
 
-    for button in buttons {
+    for button in dialogButtons?.buttons ?? [] {
         let btn = document.createElement("button")
         btn.textContent = .string(button.label)
         var btnStyle = "display: block; width: 100%; padding: 8px; margin-top: 4px; cursor: pointer; border: none; border-radius: 4px; font-size: 14px;"
@@ -4622,13 +4642,10 @@ private func webCreateModalOverlay(
         }
         btn.style = .string(btnStyle)
 
-        let action = button.action
-        let handler = webMakeClosure { _ in
-            action()
-            presented.wrappedValue = false
+        btn.onclick = .object(webMakeClosure { _ in
+            press(button)
             return .undefined
-        }
-        btn.onclick = .object(handler)
+        })
         _ = dialog.appendChild(btn)
     }
 
@@ -5134,12 +5151,9 @@ extension SheetModifierView: WebRendersChildrenUntracked, WebRenderable {
                 let previousEnv = getCurrentEnvironment()
                 var env = previousEnv
                 env.dismiss = DismissAction { dismissalConfig!.isPresented.wrappedValue = true }
+                env.webSheetDismiss = { presentedBinding.wrappedValue = false }
                 setCurrentEnvironment(env)
-                // Set intercepted sheet dismiss so confirmation buttons can close the sheet
-                let previousInterceptedDismiss = _webInterceptedSheetDismiss
-                _webInterceptedSheetDismiss = { presentedBinding.wrappedValue = false }
                 sheetEl = withViewPathComponent(.child(1)) { webRenderView(sheetContent) }
-                _webInterceptedSheetDismiss = previousInterceptedDismiss
                 setCurrentEnvironment(previousEnv)
             } else {
                 let previousEnv = getCurrentEnvironment()
@@ -5192,12 +5206,9 @@ extension ItemSheetModifierView: WebRendersChildrenUntracked, WebRenderable {
                 let previousEnv = getCurrentEnvironment()
                 var env = previousEnv
                 env.dismiss = DismissAction { config.isPresented.wrappedValue = true }
+                env.webSheetDismiss = { itemBinding.wrappedValue = nil }
                 setCurrentEnvironment(env)
-                // Set intercepted sheet dismiss so confirmation buttons can close the sheet
-                let previousInterceptedDismiss = _webInterceptedSheetDismiss
-                _webInterceptedSheetDismiss = { itemBinding.wrappedValue = nil }
                 sheetEl = withViewPathComponent(.child(1)) { webRenderView(sheetContentView) }
-                _webInterceptedSheetDismiss = previousInterceptedDismiss
                 setCurrentEnvironment(previousEnv)
             } else {
                 let previousEnv = getCurrentEnvironment()
@@ -5239,7 +5250,7 @@ extension AlertModifierView: WebRendersChildrenUntracked, WebRenderable {
                 title: title,
                 presented: isPresented,
                 message: message,
-                buttons: buttons
+                buttons: DialogButtons(buttons, isConfirmationDialog: false)
             )
             let wrapper = document.createElement("div")
             _ = wrapper.appendChild(child)
