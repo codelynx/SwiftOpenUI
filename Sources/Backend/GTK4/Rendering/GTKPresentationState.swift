@@ -14,6 +14,28 @@ import Foundation
 // presentation. The object is now kept by the presenting view's identity in
 // the innermost pass, so the rebuilt view finds its presentation open.
 
+/// Marks the window in which a sheet asks whether to close.
+let gtkDismissalConfirmationKey = "swift-dismissal-confirmation"
+
+/// Destroy a sheet's window, first closing the question it may be asking
+/// (`dismissalConfirmationDialog`), which has nothing left to confirm.
+/// Closing it, not destroying it, resets its `shouldPresent`.
+func gtkDestroySheetWindow(_ sheet: UnsafeMutablePointer<GtkWindow>) {
+    var questions: [UnsafeMutablePointer<GtkWindow>] = []
+    let toplevels = gtk_window_get_toplevels()
+    for i in 0..<g_list_model_get_n_items(toplevels) {
+        guard let item = g_list_model_get_item(toplevels, i) else { continue }
+        let window = item.assumingMemoryBound(to: GtkWindow.self)
+        if gtk_window_get_transient_for(window) == sheet,
+           g_object_get_data(item.assumingMemoryBound(to: GObject.self), gtkDismissalConfirmationKey) != nil {
+            questions.append(window)
+        }
+        g_object_unref(item)
+    }
+    questions.forEach { gtk_window_close($0) }
+    gtk_window_destroy(sheet)
+}
+
 /// The object a presentation keeps its open state on. Closures that clear
 /// that state hold this, so it outlives the view.
 final class GTKPresentationState {
@@ -24,6 +46,58 @@ final class GTKPresentationState {
     /// The open popover, held while it has no widget: the one it was on
     /// went, and the rebuilt view's hasn't been rendered yet.
     fileprivate(set) var parkedPopover: UnsafeMutablePointer<GtkWidget>?
+    /// The app's `onDismiss` for the open sheet or cover, for when its
+    /// presenting view goes.
+    var onDismiss: (() -> Void)?
+
+    /// Keep `window`, now open, under `key`, until it is dismissed or
+    /// destroyed: one destroyed by something else mustn't be used again, as
+    /// another window can get its address.
+    func setWindow(_ window: UnsafeMutableRawPointer, key: String) {
+        g_object_set_data(object, key, window)
+        let box = Unmanaged.passRetained(ClosureBox { [weak self] in
+            guard let self, g_object_get_data(self.object, key) == window else { return }
+            g_object_set_data(self.object, key, nil)
+        }).toOpaque()
+        g_signal_connect_data(
+            window, "destroy",
+            unsafeBitCast({ (_: gpointer?, userData: gpointer?) in
+                Unmanaged<ClosureBox>.fromOpaque(userData!).takeUnretainedValue().closure()
+            } as @convention(c) (gpointer?, gpointer?) -> Void, to: GCallback.self),
+            box,
+            { (userData: gpointer?, _: UnsafeMutablePointer<GClosure>?) in
+                Unmanaged<ClosureBox>.fromOpaque(userData!).release()
+            },
+            GConnectFlags(rawValue: 0))
+    }
+
+    /// The presenting view went: close what it has open, from the main loop
+    /// (a pass or a widget's destruction may be in progress). The app's
+    /// `isPresented` isn't changed, so a view that comes back presents
+    /// again. An open popover isn't closed here: it goes with its widget.
+    func presenterGone() {
+        let keys = ["swift-sheet-active", "swift-alert-active", "swift-dialog-active", "swift-fullscreen-window"]
+        guard keys.contains(where: { g_object_get_data(object, $0) != nil }) else { return }
+        g_idle_add({ userData -> gboolean in
+            Unmanaged<GTKPresentationState>.fromOpaque(userData!).takeRetainedValue().closeWindows()
+            return 0 // G_SOURCE_REMOVE
+        }, Unmanaged.passRetained(self).toOpaque())
+    }
+
+    private func closeWindows() {
+        // Not open any more: a window not made yet isn't made.
+        for key in ["swift-sheet-active", "swift-sheet-item-id", "swift-alert-active", "swift-dialog-active"] {
+            g_object_set_data(object, key, nil)
+        }
+        // Closed by the user or the app meanwhile: no window here.
+        for key in ["swift-sheet-window", "swift-fullscreen-window", "swift-alert-window", "swift-dialog-window"] {
+            guard let window = g_object_get_data(object, key) else { continue }
+            g_object_set_data(object, key, nil)
+            gtkDestroySheetWindow(window.assumingMemoryBound(to: GtkWindow.self))
+            if key == "swift-sheet-window" || key == "swift-fullscreen-window" { onDismiss?() }
+        }
+        onDismiss = nil
+    }
 
     /// Take `popover` off its widget, which is going, and hold it.
     fileprivate func park(_ popover: UnsafeMutablePointer<GtkWidget>) {
@@ -66,9 +140,8 @@ func gtkPresentationState(_ type: Any.Type, anchor: UnsafeMutablePointer<GtkWidg
           let identity = lifecycle.recorder.record(type) else {
         return GTKPresentationState(widget: anchor)
     }
-    let store = lifecycle.restorable
-    let state = store.value(GTKPresentationState.self, for: identity) ?? GTKPresentationState()
-    store.set(state, for: identity)
+    let state = lifecycle.presentations[identity] ?? GTKPresentationState()
+    lifecycle.presentations[identity] = state
     // Where to find it from the anchor (not owned): for inspection.
     g_object_set_data(UnsafeMutableRawPointer(anchor).assumingMemoryBound(to: GObject.self),
                       gtkPresentationStateKey, gpointer(state.object))
