@@ -848,6 +848,8 @@ object ComposeRenderHost {
         precision: Boolean,
         onNewJson: (String) -> Unit
     ) {
+        // Titles on one line can end in "…"; a link's in a List row wraps.
+        val oneLineTypes = if (LocalInListRow.current) setOf("button") else setOf("button", "navigationLink")
         Layout(
             content = {
                 CompositionLocalProvider(LocalSwiftRowChild provides precision) {
@@ -883,7 +885,7 @@ object ComposeRenderHost {
                 val childProps = child.optJSONObject("props") ?: JSONObject()
                 RowChildSpec(
                     ideal = if (fits) swiftWidths[i] else ownWidths[i],
-                    min = if (type == "button" && childProps.optString("buttonStyle", "") !in setOf("plain", "borderless")) 58.dp.roundToPx() else measurable.minIntrinsicWidth(maxHeight),
+                    min = if (type in oneLineTypes && childProps.optString("buttonStyle", "") !in setOf("plain", "borderless")) 58.dp.roundToPx() else measurable.minIntrinsicWidth(maxHeight),
                     priority = childProps.optString("layoutPriority", "0").toDoubleOrNull() ?: 0.0,
                     fixed = type == "divider" || childProps.optString("fixedSize", "").contains("h")
                 )

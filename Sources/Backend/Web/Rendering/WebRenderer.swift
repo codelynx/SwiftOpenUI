@@ -2051,7 +2051,7 @@ extension NavigationLink: WebRendersChildrenUntracked, WebRenderable {
         // A value-based link pushes its value, resolved through
         // .navigationDestination(for:), as GTK does.
         if case let .pushValue(value) = webNavigationLinkAction(pushValue: pushValue) {
-            return webStyledButton(labelView, isTitle: !label.isEmpty, isLink: true) { [weak capturedCtx] in
+            return webStyledButton(labelView) { [weak capturedCtx] in
                 capturedCtx?.pushValue(value)
             }
         }
@@ -2060,7 +2060,7 @@ extension NavigationLink: WebRendersChildrenUntracked, WebRenderable {
         // stack keeps it (#193).
         let destination = self.destination
         let linkTitle = self.title, linkLabel = self.label
-        return webStyledButton(labelView, isTitle: !label.isEmpty, isLink: true) { [weak capturedCtx] in
+        return webStyledButton(labelView) { [weak capturedCtx] in
             guard let ctx = capturedCtx else { return }
             ctx.pushRemembered(.destination(make: { ctx in
                 let prevCtx = _webCurrentNavContext
@@ -2299,12 +2299,9 @@ let webTextColorProperty = "--text-color"
 
 extension SwiftOpenUI.Button: WebRendersChildrenUntracked, WebRenderable {
     public func webCreateElement() -> JSValue {
-        webStyledButton(label, isTitle: label is Text) { self.action() }
+        webStyledButton(label) { self.action() }
     }
 }
-
-/// Set on a button whose title stays on one line, cut short with "…".
-let webOneLineTitleClass = "swiftopenui-one-line"
 
 /// The look of a button that the environment's style and `.disabled` give.
 func webButtonCSS(_ style: ButtonStyleType, disabled: Bool) -> String {
@@ -2325,27 +2322,15 @@ func webButtonCSS(_ style: ButtonStyleType, disabled: Bool) -> String {
         look = "padding: 6px 12px; border: none; background: none; color: inherit;"
     }
     let fade = style == .borderless ? "" : " opacity: \(disabled ? 0.4 : 1.0);"
-    return look + " cursor: \(disabled ? "default" : "pointer"); font: inherit; align-items: center; justify-content: center;" + fade
+    return look + " cursor: \(disabled ? "default" : "pointer"); font: inherit; display: flex; align-items: center; justify-content: center;" + fade
 }
 
-/// Whether a long title wraps in a button of this style, as in SwiftUI.
-func webTitleWraps(_ style: ButtonStyleType) -> Bool { style == .plain || style == .borderless }
-
 /// A `<button>` in the environment's style, for a Button or a NavigationLink.
-/// `isTitle`: the label is just a text. A link's title wraps in a List row in
-/// every style (`isLink`).
-private func webStyledButton<Label: View>(_ label: Label, isTitle: Bool, isLink: Bool = false,
-                                          action: @escaping () -> Void) -> JSValue {
+private func webStyledButton<Label: View>(_ label: Label, action: @escaping () -> Void) -> JSValue {
     let button = document.createElement("button")
-    let style = getCurrentEnvironment().buttonStyle, disabled = webIsDisabled()
-    button.style = .string(webButtonCSS(style, disabled: disabled))
+    let disabled = webIsDisabled()
+    button.style = .string(webButtonCSS(getCurrentEnvironment().buttonStyle, disabled: disabled))
     if disabled { button.disabled = .boolean(true) }
-    if isTitle && !webTitleWraps(style) {
-        webEnsureOneLineTitleStyles()
-        button.className = .string(webOneLineTitleClass + (isLink ? " swiftopenui-link" : ""))
-    } else {
-        _ = button.style.setProperty("display", "flex")
-    }
     _ = button.appendChild(webRenderView(label))
     let handler = webMakeClosure { _ in
         action()
@@ -2353,23 +2338,6 @@ private func webStyledButton<Label: View>(_ label: Label, isTitle: Bool, isLink:
     }
     button.onclick = .object(handler)
     return button
-}
-
-private var _webOneLineTitleStylesInjected = false
-
-/// The grid lets the title, and so the stacks around the button, get narrower
-/// than its unbroken line.
-private func webEnsureOneLineTitleStyles() {
-    guard !_webOneLineTitleStylesInjected else { return }
-    _webOneLineTitleStylesInjected = true
-    let style = document.createElement("style")
-    let row = ".swiftopenui-list-row .\(webOneLineTitleClass).swiftopenui-link"
-    style.textContent = .string("""
-        .\(webOneLineTitleClass) { display: grid; grid-template-columns: minmax(0, max-content); white-space: nowrap; min-width: 0; }
-        .\(webOneLineTitleClass) > * { overflow: hidden; text-overflow: ellipsis; }
-        \(row) { white-space: normal; }
-        """)
-    _ = document.head.appendChild(style)
 }
 
 extension SwiftOpenUI.Color: WebRendersChildrenUntracked, WebRenderable, WebDescribable {
