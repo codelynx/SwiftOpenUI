@@ -126,16 +126,16 @@ final class GTK4AlertButtonDismissTests: XCTestCase {
         XCTAssertNil(toplevel("item 1"))
         XCTAssertNotNil(toplevel("item 2"))
         XCTAssertEqual(probe.dismissals, 0)
-        // Changed while open: the open sheet is replaced.
+        // Changed while open: the open sheet shows it (GTK4ItemSheetTests).
         probe.item.wrappedValue = SheetItem(id: 3)
         spin()
         XCTAssertEqual(presentations(in: root).count, 1)
         XCTAssertNotNil(toplevel("item 3"))
-        XCTAssertEqual(probe.dismissals, 1)
+        XCTAssertEqual(probe.dismissals, 0)
         probe.item.wrappedValue = nil
         spin()
         XCTAssertEqual(presentations(in: root).count, 0)
-        XCTAssertEqual(probe.dismissals, 2)
+        XCTAssertEqual(probe.dismissals, 1)
     }
 
     // MARK: - dismiss() in a sheet

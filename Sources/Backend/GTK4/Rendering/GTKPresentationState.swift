@@ -184,7 +184,7 @@ final class GTKPresentationState {
 
     private func closeWindows() {
         // Not open any more: a window not made yet isn't made.
-        for key in ["swift-sheet-active", "swift-sheet-item-id", "swift-alert-active", "swift-dialog-active"] {
+        for key in ["swift-sheet-active", "swift-alert-active", "swift-dialog-active"] {
             g_object_set_data(object, key, nil)
         }
         // Closed by the user or the app meanwhile: no window here.
