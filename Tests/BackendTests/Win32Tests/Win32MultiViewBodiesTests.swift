@@ -284,6 +284,64 @@ final class Win32MultiViewBodiesTests: XCTestCase {
         XCTAssertEqual(p.bodies, 1)
     }
 
+    /// A lazy row built when it scrolls in is split as the first rows are,
+    /// keeps its state when it scrolls away and back, and updates.
+    func testALazyRowBuiltLaterIsSplit() throws {
+        let p = Probe()
+        let root = try show(LazyRows(probe: p))
+        let scroll = try XCTUnwrap(([root] + descendants(of: root)).first { className(of: $0) == "SwiftUIScrollView" })
+        func page(_ code: Int32, times: Int) {
+            for _ in 0..<times { SendMessageW(scroll, UINT(WM_VSCROLL), WPARAM(code), 0); pump(20) }
+            pump()
+        }
+        func rowLayout(_ id: Int) -> String? {
+            let found = labels(["a\(id)", "b\(id)", "c\(id)"], in: root)
+            guard found.count == 3, let a = found["a\(id)"], let b = found["b\(id)"], let c = found["c\(id)"] else { return nil }
+            return a.right <= b.left && b.right <= c.left && a.top == c.top ? "side by side" : "stacked"
+        }
+        XCTAssertEqual(rowLayout(0), "side by side", "the first row")
+        page(SB_PAGEDOWN, times: 30)
+        // Rows far below the first screen, built on scroll.
+        let built = texts(in: root).filter { $0.hasPrefix("a") }.compactMap { Int($0.dropFirst()) }
+        let later = try XCTUnwrap(built.filter { $0 > 20 && labels(["c\($0)"], in: root).count == 1 }.min(), "no later row built")
+        XCTAssertEqual(rowLayout(later), "side by side", "row \(later), built on scroll")
+        p.counts[later]?.wrappedValue = 5
+        pump()
+        XCTAssertTrue(texts(in: root).contains("n\(later) = 5"), "row \(later) didn't update")
+        page(SB_PAGEUP, times: 60)
+        page(SB_PAGEDOWN, times: 30)
+        XCTAssertTrue(texts(in: root).contains("n\(later) = 5"), "row \(later) lost its state")
+        XCTAssertEqual(rowLayout(later), "side by side")
+    }
+
+    /// A tab picked after launch is split, and its split views update.
+    func testATabPickedLaterIsSplit() throws {
+        let p = Probe()
+        let root = try show(TabView {
+            Tab("One") { Text("first") }
+            Tab("Two") { HStack { SplitCounter(id: 1, probe: p); Text("c") } }
+        })
+        let two = try XCTUnwrap(descendants(of: root).first { windowText(of: $0) == "Two" && className(of: $0).lowercased() == "button" })
+        XCTAssertTrue(dispatchCommand(wParam: WPARAM(GetDlgCtrlID(two))))
+        pump()
+        let found = labels(["split 1 = 0", "second 1", "c"], in: root)
+        XCTAssertEqual(found.count, 3, "\(texts(in: root))")
+        XCTAssertEqual(Set(found.values.map(\.top)).count, 1, "not side by side: \(found)")
+        p.counts[1]?.wrappedValue = 3
+        pump()
+        XCTAssertTrue(texts(in: root).contains("split 1 = 3"), "\(texts(in: root))")
+        XCTAssertEqual(Set(labels(["split 1 = 3", "second 1", "c"], in: root).values.map(\.top)).count, 1)
+    }
+
+    /// A modifier over a custom view rendered on its own applies to each
+    /// view: Two().padding(10) as a window's root pads a and b apart.
+    func testAModifiedCustomViewOnItsOwnIsSplit() throws {
+        let root = try show(Two().padding(10))
+        let found = labels(["a", "b"], in: root)
+        let a = try XCTUnwrap(found["a"]), b = try XCTUnwrap(found["b"])
+        XCTAssertEqual(b.top - a.bottom, 20, "not padded each: a \(a.top)...\(a.bottom), b \(b.top)...\(b.bottom)")
+    }
+
     /// In a window whose root has no state, a split view's change shows.
     func testASplitViewUnderARootWithoutState() throws {
         let p = Probe()
@@ -397,5 +455,28 @@ private struct StatelessRoot: View {
     let probe: Probe
     var body: some View {
         HStack { SplitCounter(id: 1, probe: probe); Text("c") }
+    }
+}
+
+private struct LazyRow: View {
+    let id: Int
+    let probe: Probe
+    @State var n = 0
+    var body: some View {
+        let _ = { probe.counts[id] = $n }()
+        Text("a\(id)")
+        Text("b\(id)")
+        Text("n\(id) = \(n)")
+    }
+}
+
+private struct LazyRows: View {
+    let probe: Probe
+    var body: some View {
+        ScrollView(.vertical) {
+            LazyVStack {
+                ForEach(0..<200, id: \.self) { i in HStack { LazyRow(id: i, probe: probe); Text("c\(i)") } }
+            }
+        }
     }
 }
