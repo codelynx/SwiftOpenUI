@@ -61,6 +61,9 @@ final class GTKPresentedContent {
         }
     }
 
+    /// Close what is open inside, now: before what shows this content.
+    func closePresentations() { host?.lifecycle.closePresentations() }
+
     private var contentEnvironment: EnvironmentValues {
         var result = environment
         if let dismiss { result.dismiss = dismiss }
@@ -182,7 +185,10 @@ final class GTKPresentationState {
         }, Unmanaged.passRetained(self).toOpaque())
     }
 
-    private func closeWindows() {
+    /// Close what is open, now, but first what is open inside it: the inner
+    /// sheet's `onDismiss` runs before the outer one's, as in SwiftUI.
+    func closeWindows() {
+        content?.closePresentations()
         // Not open any more: a window not made yet isn't made.
         for key in ["swift-sheet-active", "swift-alert-active", "swift-dialog-active"] {
             g_object_set_data(object, key, nil)
