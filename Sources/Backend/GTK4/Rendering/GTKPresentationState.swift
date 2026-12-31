@@ -384,7 +384,9 @@ private final class GTKPopupOnMap {
         // its widget still on screen: show it.
         guard g_object_get_data(state.object, "swift-popover-widget") == UnsafeMutableRawPointer(popover),
               let parent = gtk_widget_get_parent(popover), gtk_widget_get_mapped(parent) != 0 else { return }
+        GTKPopoverDismissal.of(popover)?.update()
         gtk_swift_popover_popup(popover)
+        GTKPopoverDismissal.of(popover)?.focusContent()
         // At the size of its content now, if that changed while it was hidden.
         gtk_widget_queue_resize(popover)
         gtk_popover_present(UnsafeMutableRawPointer(popover).assumingMemoryBound(to: GtkPopover.self))

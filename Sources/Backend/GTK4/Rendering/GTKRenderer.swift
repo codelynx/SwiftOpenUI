@@ -2379,8 +2379,11 @@ extension FullScreenCoverView: GTKRendersChildrenUntracked, GTKRenderable {
             }).toOpaque()
             g_signal_connect_data(
                 gpointer(window), "close-request",
-                unsafeBitCast({ (_: gpointer?, ud: gpointer?) -> gboolean in
+                unsafeBitCast({ (window: gpointer?, ud: gpointer?) -> gboolean in
                     guard let ud = ud else { return 0 }
+                    if gtkInteractiveDismissDisabled(in: gtk_window_get_child(window!.assumingMemoryBound(to: GtkWindow.self))) {
+                        return 1
+                    }
                     Unmanaged<ClosureBox>.fromOpaque(ud).takeUnretainedValue().closure()
                     return 0
                 } as @convention(c) (gpointer?, gpointer?) -> gboolean,
@@ -2698,6 +2701,8 @@ extension PopoverView: GTKRendersChildrenUntracked, GTKRenderable {
             presentation.content = shown
             gtk_swift_popover_set_child(popover, shown.makeWidget())
             gtkAttachPopover(popover, to: anchor, state: presentation)
+            GTKPopoverDismissal.attach(to: popover, state: presentation,
+                                       shortcutScope: getCurrentEnvironment().gtkShortcutScope)
 
             // Store the popover widget so a rebuild with isPresented=false
             // can find and dismiss it programmatically.
@@ -3641,21 +3646,9 @@ private final class GTKDismissalQuestion {
         }
     }
 
-    /// The first one in `widget`, outermost first. Not in an open popover:
-    /// its question isn't the sheet's.
+    /// The first one in `widget`.
     static func find(in widget: UnsafeMutablePointer<GtkWidget>) -> GTKDismissalQuestion? {
-        if let raw = g_object_get_data(UnsafeMutableRawPointer(widget).assumingMemoryBound(to: GObject.self), key) {
-            return Unmanaged<GTKDismissalQuestion>.fromOpaque(raw).takeUnretainedValue()
-        }
-        var child = gtk_widget_get_first_child(widget)
-        while let c = child {
-            if g_type_check_instance_is_a(UnsafeMutableRawPointer(c).assumingMemoryBound(to: GTypeInstance.self),
-                                          gtk_popover_get_type()) == 0, let found = find(in: c) {
-                return found
-            }
-            child = gtk_widget_get_next_sibling(c)
-        }
-        return nil
+        gtkFirstData(key, in: widget).map { Unmanaged<GTKDismissalQuestion>.fromOpaque($0).takeUnretainedValue() }
     }
 }
 
@@ -3813,6 +3806,11 @@ private func gtkMakeSheetWindow(_ info: SheetInfo, over root: UnsafeMutablePoint
         "close-request",
         unsafeBitCast({ (window: gpointer?, userData: gpointer?) -> gboolean in
             let info = Unmanaged<SheetInfo>.fromOpaque(userData!).takeUnretainedValue()
+            // The user's close button or Escape: the app's ways don't close
+            // the window through here.
+            if gtkInteractiveDismissDisabled(in: gtk_window_get_child(window!.assumingMemoryBound(to: GtkWindow.self))) {
+                return 1
+            }
             // Asked: the window stays open until there is an answer.
             if info.askBeforeClosing(window!.assumingMemoryBound(to: GtkWindow.self)) { return 1 }
             info.dismissed()
@@ -5052,7 +5050,8 @@ func gtkListRowBuilders<V: View>(_ view: V) -> [GTKListRow] {
     if view is EmptyView { return [] }
     if let wrapper = view as? GTKWrapperView { return builders(wrapper.gtkWrappedView) }
     // Before modifiers: a custom one is a custom view, whose body runs once.
-    if V.Body.self != Never.self {
+    // Not a style with a body for backends that don't draw it.
+    if V.Body.self != Never.self, !(view is any _DistributableStyleView) {
         guard gtkIsList(view), let body = gtkTrackOwnReads({ gtkBody(of: view) }) else {
             return [GTKListRow(path: .root) { view }]
         }
