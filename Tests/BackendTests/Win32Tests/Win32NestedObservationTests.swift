@@ -1,4 +1,4 @@
-import XCTest
+﻿import XCTest
 @testable import SwiftOpenUI
 @testable import BackendWin32
 import WinSDK
@@ -159,8 +159,20 @@ private struct SwitchingParent: View {
     }
 }
 
-/// The child inside a primitive that isn't marked (a ScrollView): still
-/// correct, though the parent then rebuilds with it.
+/// A primitive that isn't marked: it renders its content tracked whole, as
+/// any primitive not yet checked does. For the tests, so they don't depend
+/// on which of the real ones are marked.
+private struct UnmarkedBox<Content: View>: View, WinRenderable {
+    let content: Content
+    init(@ViewBuilder content: () -> Content) { self.content = content() }
+    var body: Never { fatalError("UnmarkedBox is a primitive view") }
+    func winCreateWidget(in context: RenderContext) -> HWND? {
+        winRenderView(content, in: context)
+    }
+}
+
+/// The child inside a primitive that isn't marked: still correct, though
+/// the parent then rebuilds with it.
 @available(macOS 14.0, iOS 17.0, *)
 private struct ScrollParent: View {
     let meter: Meter
@@ -168,7 +180,7 @@ private struct ScrollParent: View {
     @State private var unused = 0
     var body: some View {
         counts.parent += 1
-        return ScrollView {
+        return UnmarkedBox {
             MeterChild(meter: meter, counts: counts)
         }
     }
@@ -198,7 +210,7 @@ private struct ScrollStateParent: View {
         counts.parent += 1
         return VStack {
             Text("parent \(meter.value)")
-            ScrollView {
+            UnmarkedBox {
                 StatefulChild(probe: probe)
             }
         }
@@ -232,6 +244,33 @@ private struct ProbeParent<W: View>: View {
             if restructures && count % 2 == 1 { Text("odd") }
             wrap(ProbeChild(meter: meter))
         }
+    }
+}
+
+/// A parent that counts its bodies, with a `MeterChild` in `wrap`.
+@available(macOS 14.0, iOS 17.0, *)
+private struct WrapParent<W: View>: View {
+    let meter: Meter
+    let counts: Counts
+    let wrap: (MeterChild) -> W
+    @State private var unused = 0
+    var body: some View {
+        counts.parent += 1
+        return VStack {
+            Text("parent")
+            wrap(MeterChild(meter: meter, counts: counts))
+        }
+    }
+}
+
+/// A parent that reads the model only in a ForEach's content, in `wrap`.
+@available(macOS 14.0, iOS 17.0, *)
+private struct ForEachReadParent<W: View>: View {
+    let meter: Meter
+    let wrap: (ForEach<Int, Int, Text>) -> W
+    @State private var unused = 0
+    var body: some View {
+        wrap(ForEach([0], id: \.self) { _ in Text("read \(meter.value)") })
     }
 }
 
@@ -376,5 +415,76 @@ final class Win32NestedObservationTests: XCTestCase {
     func testParentRebuildsDoNotAddObservers() {
         assertObserversStayFlat("VStack, text update") { $0 }
         assertObserversStayFlat("VStack, full rebuild", restructures: true) { $0 }
+    }
+
+    // MARK: - Marked containers (#463)
+
+    /// A change only the child reads updates the child, and leaves the
+    /// parent's body alone.
+    private func assertChangeStaysInChild<W: View>(_ name: String, line: UInt = #line,
+                                                   _ wrap: @escaping (MeterChild) -> W) {
+        let meter = Meter()
+        let counts = Counts()
+        let root = render(WrapParent(meter: meter, counts: counts, wrap: wrap))
+        defer { DestroyWindow(root) }
+        XCTAssertTrue(texts(in: root).contains("child 0"), "\(name): \(texts(in: root))", line: line)
+        let parentBodies = counts.parent
+        for n in 1...3 {
+            meter.value = n
+            pump()
+        }
+        XCTAssertTrue(texts(in: root).contains("child 3"), "\(name): stale \(texts(in: root))", line: line)
+        XCTAssertEqual(counts.parent, parentBodies, "\(name): the parent rebuilt", line: line)
+    }
+
+    /// A read in a ForEach's content inside the container still updates
+    /// the parent.
+    private func assertForEachReadUpdates<W: View>(_ name: String, line: UInt = #line,
+                                                   _ wrap: @escaping (ForEach<Int, Int, Text>) -> W) {
+        let meter = Meter()
+        let root = render(ForEachReadParent(meter: meter, wrap: wrap))
+        defer { DestroyWindow(root) }
+        XCTAssertTrue(texts(in: root).contains("read 0"), "\(name): \(texts(in: root))", line: line)
+        meter.value = 5
+        pump()
+        XCTAssertTrue(texts(in: root).contains("read 5"), "\(name): stale \(texts(in: root))", line: line)
+    }
+
+    func testPassThroughContainersKeepAChildsChangeToTheChild() {
+        assertChangeStaysInChild("overlay content") { $0.overlay { Text("over") } }
+        assertChangeStaysInChild("overlay") { child in Text("base").overlay { child } }
+        assertChangeStaysInChild("Section") { child in Section { child } }
+        assertChangeStaysInChild("Form") { child in Form { child } }
+        assertChangeStaysInChild("safeAreaPadding") { $0.safeAreaPadding() }
+        assertChangeStaysInChild("safeAreaInset content") { $0.safeAreaInset(edge: .bottom) { Text("inset") } }
+        assertChangeStaysInChild("safeAreaInset") { child in Text("x").safeAreaInset(edge: .bottom) { child } }
+        assertChangeStaysInChild("ignoresSafeArea") { $0.ignoresSafeArea() }
+        assertChangeStaysInChild("aspectRatio") { $0.aspectRatio(2, contentMode: .fit) }
+        assertChangeStaysInChild("position") { $0.position(x: 40, y: 10) }
+        assertChangeStaysInChild("clipShape") { $0.clipShape(Circle()) }
+        assertChangeStaysInChild("shadow") { $0.shadow(radius: 3) }
+        assertChangeStaysInChild("rotationEffect") { $0.rotationEffect(.degrees(10)) }
+        assertChangeStaysInChild("blur") { $0.blur(radius: 2) }
+        assertChangeStaysInChild("animation") { $0.animation(.default, value: 0) }
+        assertChangeStaysInChild("help") { $0.help("tip") }
+        assertChangeStaysInChild("labelsHidden") { $0.labelsHidden() }
+        assertChangeStaysInChild("textSelection") { $0.textSelection(.enabled) }
+        assertChangeStaysInChild("lineLimit") { $0.lineLimit(1) }
+        assertChangeStaysInChild("truncationMode") { $0.truncationMode(.middle) }
+        assertChangeStaysInChild("lineSpacing") { $0.lineSpacing(2) }
+        assertChangeStaysInChild("multilineTextAlignment") { $0.multilineTextAlignment(.center) }
+        assertChangeStaysInChild("buttonStyle") { $0.buttonStyle(.bordered) }
+        assertChangeStaysInChild("toggleStyle") { $0.toggleStyle(.switch) }
+        assertChangeStaysInChild("textFieldStyle") { $0.textFieldStyle(.roundedBorder) }
+        assertChangeStaysInChild("Grid, GridRow") { child in Grid { GridRow { child; Text("cell") } } }
+        assertChangeStaysInChild("Grid, gridCellColumns") { child in Grid { GridRow { child.gridCellColumns(2) } } }
+        assertChangeStaysInChild("Grid, auto rows") { child in Grid { child } }
+    }
+
+    func testForEachContentInAPassThroughContainerIsTheParentsRead() {
+        assertForEachReadUpdates("Grid") { content in Grid { content } }
+        assertForEachReadUpdates("Grid, GridRow") { content in Grid { GridRow { content } } }
+        assertForEachReadUpdates("Section") { content in Section { content } }
+        assertForEachReadUpdates("overlay") { content in Text("base").overlay { VStack { content } } }
     }
 }
