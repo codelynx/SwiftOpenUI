@@ -161,7 +161,7 @@ private func presented<V: View>(_ view: V) throws -> (Widget, Widget) {
     let content = widgetFromOpaque(gtkRenderView(view))
     let window = gtk_window_new()!
     gtk_window_set_default_size(windowPointer(window), 400, 300)
-    gtk_window_set_child(windowPointer(window), content)
+    setContent(content, of: window)
     gtk_window_present(windowPointer(window))
     var iterations = 0
     while gtk_widget_get_width(content) == 0, iterations < 1000 {

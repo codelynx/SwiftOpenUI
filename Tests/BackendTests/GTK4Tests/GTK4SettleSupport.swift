@@ -1,6 +1,7 @@
 import Foundation
 import CGTK
 import CGTKBridge
+@testable import BackendGTK4
 
 /// Runs the main loop for `seconds`, then on until the windows have caught
 /// up: nothing left to run (rebuilds and `onAppear` are idle callbacks), and
@@ -44,4 +45,12 @@ private func frameCounts() -> [OpaquePointer: gint64] {
         counts[clock] = gdk_frame_clock_get_frame_counter(clock)
     }
     return counts
+}
+
+/// Put `content` in `window` as an app's window has it: with the title bar of
+/// a navigation stack in it. GTK warns when a window on screen gets its first
+/// one, as it did when the stack was rebuilt.
+func setContent(_ content: UnsafeMutablePointer<GtkWidget>, of window: UnsafeMutablePointer<GtkWidget>) {
+    if let titlebar = findTitlebar(in: content) { gtk_window_set_titlebar(windowPointer(window), titlebar) }
+    gtk_window_set_child(windowPointer(window), content)
 }

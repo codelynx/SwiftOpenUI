@@ -3077,10 +3077,16 @@ extension LongPressGestureView: GTKRendersChildrenUntracked, GTKRenderable {
         gtkMarkInteractive(widget)  // see TapGestureView note
         let gesture = gtk_gesture_long_press_new()!
 
-        // Set delay threshold
-        g_object_set_double(gpointer(gesture), "delay-factor", minimumDuration / 0.5)
-
         let boundAction = bindActionToCurrentEnvironment(action)
+        // GTK's own delay is 0.5 s, times a factor from 0.5 to 2.
+        let factor = minimumDuration / 0.5
+        guard (0.5...2).contains(factor) else {
+            GTKLongPressTimer(seconds: minimumDuration, action: boundAction).attach(to: gesture)
+            gtk_swift_add_gesture(widget, gesture)
+            return opaqueFromWidget(widget)
+        }
+        g_object_set_double(gpointer(gesture), "delay-factor", factor)
+
         let box = Unmanaged.passRetained(ClosureBox(boundAction)).toOpaque()
         g_signal_connect_data(
             gpointer(gesture),
@@ -3098,6 +3104,72 @@ extension LongPressGestureView: GTKRendersChildrenUntracked, GTKRenderable {
 
         gtk_swift_add_gesture(widget, gesture)
         return opaqueFromWidget(widget)
+    }
+}
+
+/// Times a long press that GTK can't: shorter than 0.25 s or longer than 1 s.
+/// As in GTK's, letting go or moving too far ends it.
+private final class GTKLongPressTimer {
+    private let milliseconds: guint
+    private let action: () -> Void
+    private var source: guint = 0
+    /// Where the press began.
+    private var origin = (x: 0.0, y: 0.0)
+
+    init(seconds: Double, action: @escaping () -> Void) {
+        milliseconds = guint((min(max(seconds, 0), 1_000_000) * 1000).rounded())
+        self.action = action
+    }
+
+    deinit { stop() }
+
+    /// The gesture's handlers hold the timer.
+    func attach(to gesture: OpaquePointer) {
+        typealias Handler = @convention(c) (gpointer?, gpointer?, gpointer?) -> Void
+        let begin: Handler = { gesture, sequence, timer in
+            Unmanaged<GTKLongPressTimer>.fromOpaque(timer!).takeUnretainedValue()
+                .start(at: GTKLongPressTimer.point(of: gesture, sequence))
+        }
+        let update: Handler = { gesture, sequence, timer in
+            Unmanaged<GTKLongPressTimer>.fromOpaque(timer!).takeUnretainedValue()
+                .moved(to: GTKLongPressTimer.point(of: gesture, sequence),
+                       in: gtk_event_controller_get_widget(OpaquePointer(gesture!)))
+        }
+        let end: Handler = { _, _, timer in
+            Unmanaged<GTKLongPressTimer>.fromOpaque(timer!).takeUnretainedValue().stop()
+        }
+        for (signal, handler) in [("begin", begin), ("update", update), ("end", end), ("cancel", end)] {
+            g_signal_connect_data(gpointer(gesture), signal, unsafeBitCast(handler, to: GCallback.self),
+                                  Unmanaged.passRetained(self).toOpaque(),
+                                  { timer, _ in Unmanaged<GTKLongPressTimer>.fromOpaque(timer!).release() },
+                                  GConnectFlags(rawValue: 0))
+        }
+    }
+
+    private static func point(of gesture: gpointer?, _ sequence: gpointer?) -> (x: Double, y: Double) {
+        var x = 0.0, y = 0.0
+        gtk_gesture_get_point(OpaquePointer(gesture!), sequence.map { OpaquePointer($0) }, &x, &y)
+        return (x, y)
+    }
+
+    private func moved(to point: (x: Double, y: Double), in widget: UnsafeMutablePointer<GtkWidget>?) {
+        if gtk_drag_check_threshold(widget, gint(origin.x), gint(origin.y), gint(point.x), gint(point.y)) != 0 { stop() }
+    }
+
+    private func start(at point: (x: Double, y: Double)) {
+        stop()
+        origin = point
+        source = g_timeout_add(milliseconds, { timer in
+            let timer = Unmanaged<GTKLongPressTimer>.fromOpaque(timer!).takeUnretainedValue()
+            timer.source = 0
+            timer.action()
+            return 0 // G_SOURCE_REMOVE
+        }, Unmanaged.passUnretained(self).toOpaque())
+    }
+
+    private func stop() {
+        if source != 0 { g_source_remove(source) }
+        source = 0
     }
 }
 
