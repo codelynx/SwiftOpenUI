@@ -21,6 +21,15 @@ backend.
 
 ---
 
+## 2026-12-31 — Coordinator — the view id registry is gone (#599)
+
+- **Shared surface (core, `Views/ScrollViewReader.swift`):** `registerViewID`,
+  `lookupViewID` and `clearViewIDRegistry` are removed. They kept one table for
+  the whole app, so a `ScrollViewProxy` could reach views outside its reader.
+- **Impact:** none for apps that use `scrollTo`. Every backend now looks for ids
+  in the reader's own content. A new backend should do the same.
+- **Ping:** the GTK4 and Win32 workers, only to know.
+
 ## 2026-12-31 — Coordinator — the `.borderless` button style (#583)
 
 - **Shared surface (core):** `ButtonStyleType` gains `.borderless`: no border,
