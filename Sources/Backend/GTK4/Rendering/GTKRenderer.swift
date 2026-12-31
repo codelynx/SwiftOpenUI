@@ -2485,6 +2485,10 @@ extension FullScreenCoverView: GTKRendersChildrenUntracked, GTKRenderable {
             let coverWidget = shown.makeWidget()
 
             gtk_swift_window_set_child(window, coverWidget)
+            // A NavigationStack's header bar, as for a sheet.
+            if let titlebar = findTitlebar(in: coverWidget) {
+                gtk_window_set_titlebar(windowPointer(window), titlebar)
+            }
             gtk_swift_window_fullscreen(window)
 
             // Store the window on the anchor for programmatic dismissal
@@ -3990,7 +3994,13 @@ private func gtkMakeSheetWindow(_ info: SheetInfo, over root: UnsafeMutablePoint
     gtk_window_set_title(dialogWin, "")
     gtk_window_set_default_size(dialogWin, 400, 300)
     gtk_window_set_transient_for(dialogWin, root)
-    gtk_window_set_child(dialogWin, info.content.makeWidget())
+    let content = info.content.makeWidget()
+    gtk_window_set_child(dialogWin, content)
+    // A NavigationStack's header bar, with its title and toolbar, as a main
+    // window has it. A rebuild of the content replaces it later (GTKViewHost).
+    if let titlebar = findTitlebar(in: content) {
+        gtk_window_set_titlebar(dialogWin, titlebar)
+    }
     // Dismissed by its own content while that was rendered.
     guard info.isCurrent else {
         gtk_window_destroy(dialogWin)
