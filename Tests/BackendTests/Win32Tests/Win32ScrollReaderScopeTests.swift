@@ -278,6 +278,51 @@ final class Win32ScrollReaderScopeTests: XCTestCase {
         }
     }
 
+    /// The id table forgets a window when it is destroyed: closing a list
+    /// of many marked rows brings it back to its earlier size, and so does
+    /// rebuilding it.
+    func testTheIDTableForgetsDestroyedWindows() throws {
+        pump()
+        let before = win32ScrollTargetCount
+        let p = Probe()
+        let root = try show(Rebuilding(probe: p, lazy: false, count: 500))
+        XCTAssertGreaterThanOrEqual(win32ScrollTargetCount, before + 500, "the rows weren't marked")
+        let shown = win32ScrollTargetCount
+        p.generation?.wrappedValue = 1
+        pump()
+        XCTAssertNotNil(top(of: "b 0", in: root), "the content wasn't rebuilt")
+        XCTAssertEqual(win32ScrollTargetCount, shown, "a rebuild left the old rows' entries")
+        DestroyWindow(root)
+        pump()
+        XCTAssertEqual(win32ScrollTargetCount, before, "closing the list left entries")
+    }
+
+    /// A lazy list's rows with .id() are marked while built, and forgotten
+    /// when they scroll out and are destroyed.
+    func testALazyListLeavesNoEntriesBehind() throws {
+        pump()
+        let before = win32ScrollTargetCount
+        let p = Probe()
+        let root = try show(Reader(name: "mine", probe: p) {
+            ScrollView {
+                LazyVStack(spacing: 0) {
+                    ForEach(0..<2000, id: \.self) { Text("lazy \($0)").frame(height: 30).id($0) }
+                }
+            }
+            .frame(height: 200)
+        })
+        let shown = win32ScrollTargetCount - before
+        XCTAssertGreaterThan(shown, 0, "no built row was marked")
+        for target in [500, 1000, 1999, 0] {
+            try XCTUnwrap(p.proxies["mine"]).scrollTo(target)
+            pump()
+        }
+        XCTAssertLessThan(win32ScrollTargetCount - before, shown * 3, "rows scrolled out left entries")
+        DestroyWindow(root)
+        pump()
+        XCTAssertEqual(win32ScrollTargetCount, before, "closing the list left entries")
+    }
+
     /// 5. A ForEach in a plain VStack, without .id(): its rows are found by
     /// their element's id.
     func testAForEachRowWithoutAnIDIsFoundByItsElement() throws {
@@ -295,6 +340,7 @@ final class Win32ScrollReaderScopeTests: XCTestCase {
 private struct Rebuilding: View {
     let probe: Probe
     let lazy: Bool
+    var count = 100
     @State var generation = 0
     var body: some View {
         let _ = { probe.generation = $generation }()
@@ -311,7 +357,7 @@ private struct Rebuilding: View {
             }
             .frame(height: 200)
         } else {
-            Rows(prefix: prefix)
+            Rows(prefix: prefix, count: count)
         }
     }
 }

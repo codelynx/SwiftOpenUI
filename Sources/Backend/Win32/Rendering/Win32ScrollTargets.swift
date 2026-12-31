@@ -12,7 +12,9 @@ import SwiftOpenUI
 
 /// A window's scroll target ids live in this table, under a token kept in a
 /// property of the window: a property goes with its window, so a reused
-/// window handle never carries another window's ids.
+/// window handle never carries another window's ids. The entry is removed
+/// when its window is destroyed (`scrollTargetCleanupProc`), so rows that a
+/// lazy list or a rebuild destroys leave nothing behind.
 private let scrollTargetPropName: UnsafePointer<WCHAR> = {
     "SwiftUIScrollTarget".withCString(encodedAs: UTF16.self) { ptr in
         let len = wcslen(ptr) + 1
@@ -24,7 +26,20 @@ private let scrollTargetPropName: UnsafePointer<WCHAR> = {
 
 private var scrollTargetIDs: [Int: (hwnd: HWND, ids: [AnyHashable])] = [:]
 private var nextScrollTargetToken = 1
-private var scrollTargetPruneAt = 4096
+private let scrollTargetSubclassID: UINT_PTR = 0x5354 // "ST"
+
+/// How many windows are marked: for tests.
+var win32ScrollTargetCount: Int { scrollTargetIDs.count }
+
+/// Removes a window's entry, and its property, when it is destroyed.
+private let scrollTargetCleanupProc: SUBCLASSPROC = { hwnd, uMsg, wParam, lParam, uIdSubclass, dwRefData in
+    if uMsg == UINT(WM_NCDESTROY), let hwnd {
+        scrollTargetIDs[Int(dwRefData)] = nil
+        RemovePropW(hwnd, scrollTargetPropName)
+        RemoveWindowSubclass(hwnd, scrollTargetCleanupProc, uIdSubclass)
+    }
+    return DefSubclassProc(hwnd, uMsg, wParam, lParam)
+}
 
 /// The ids `hwnd` is marked with, if any.
 private func scrollTargetIDs(of hwnd: HWND) -> [AnyHashable]? {
@@ -43,16 +58,11 @@ func win32MarkScrollTarget(_ hwnd: HWND, id: AnyHashable) {
             return
         }
     }
-    if scrollTargetIDs.count >= scrollTargetPruneAt {
-        scrollTargetIDs = scrollTargetIDs.filter { token, entry in
-            IsWindow(entry.hwnd) && GetPropW(entry.hwnd, scrollTargetPropName) == HANDLE(bitPattern: token)
-        }
-        scrollTargetPruneAt = max(4096, scrollTargetIDs.count * 2)
-    }
     let token = nextScrollTargetToken
     nextScrollTargetToken += 1
     SetPropW(hwnd, scrollTargetPropName, HANDLE(bitPattern: token))
     scrollTargetIDs[token] = (hwnd, [id])
+    SetWindowSubclass(hwnd, scrollTargetCleanupProc, scrollTargetSubclassID, DWORD_PTR(token))
 }
 
 /// Mark a `ForEach` row's window with its element's id, when `path` (the
