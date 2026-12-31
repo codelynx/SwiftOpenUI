@@ -29,7 +29,10 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.layout.Layout
@@ -185,6 +188,8 @@ object ComposeRenderHost {
                 "foregroundColor" -> RenderForegroundColor(props, children, onNewJson)
                 "backgroundColor" -> RenderBackgroundColor(props, children, onNewJson)
                 "font" -> RenderFont(props, children, onNewJson)
+                "textStyle" -> RenderTextStyle(props, children, onNewJson)
+                "hidden" -> RenderHidden(children, onNewJson)
                 "border" -> RenderBorder(props, children, onNewJson)
                 "opacity" -> RenderOpacity(props, children, onNewJson)
                 "offset" -> RenderOffset(props, children, onNewJson)
@@ -226,10 +231,12 @@ object ComposeRenderHost {
             modifier = Modifier.fillMaxWidth().padding(8.dp)
         ) {
             if (label.isNotEmpty()) {
-                Text(label)
+                Text(label, color = if (isEnabled(props)) Color.Unspecified else Color.Gray,
+                    style = LocalTextEmphasis.current.applied(androidx.compose.material3.LocalTextStyle.current))
             }
             Switch(
                 checked = isOn,
+                enabled = isEnabled(props),
                 onCheckedChange = { checked ->
                     if (nodeId != 0L) {
                         val newJson = onToggleChange?.invoke(nodeId, checked)
@@ -250,6 +257,7 @@ object ComposeRenderHost {
 
         Slider(
             value = value,
+            enabled = isEnabled(props),
             onValueChange = { newValue ->
                 if (nodeId != 0L) {
                     val newJson = onSliderChange?.invoke(nodeId, newValue.toDouble())
@@ -424,13 +432,13 @@ object ComposeRenderHost {
         Text(
             text = props.optString("content", ""),
             color = color,
-            style = style.copy(fontSize = style.fontSize.takeIf { it.isSp } ?: 16.sp)
+            style = LocalTextEmphasis.current.applied(style.copy(fontSize = style.fontSize.takeIf { it.isSp } ?: 16.sp))
         )
     }
 
     @Composable
     private fun RenderButton(nodeId: Long, props: JSONObject, children: JSONArray, onNewJson: (String) -> Unit) {
-        Button(onClick = {
+        Button(enabled = isEnabled(props), onClick = {
             if (nodeId != 0L) {
                 val newJson = onButtonClick?.invoke(nodeId)
                 if (newJson != null) onNewJson(newJson)
@@ -447,7 +455,8 @@ object ComposeRenderHost {
     private fun RenderButtonLabel(props: JSONObject, children: JSONArray, maxLines: Int, onNewJson: (String) -> Unit) {
         val view = children.optJSONObject(0)
         if (view == null) {
-            Text(props.optString("label", ""), maxLines = maxLines, overflow = TextOverflow.Ellipsis)
+            Text(props.optString("label", ""), maxLines = maxLines, overflow = TextOverflow.Ellipsis,
+                style = LocalTextEmphasis.current.applied(androidx.compose.material3.LocalTextStyle.current))
         } else {
             // Texts in it look like a plain label, in the button's color.
             CompositionLocalProvider(
@@ -497,6 +506,7 @@ object ComposeRenderHost {
 
         BasicTextField(
             value = tfValue,
+            enabled = isEnabled(props),
             onValueChange = { newValue ->
                 tfValue = newValue
                 if (nodeId != 0L && newValue.text != text) {
@@ -509,7 +519,7 @@ object ComposeRenderHost {
                 .fillMaxWidth()
                 .border(1.dp, Color.Gray)
                 .padding(8.dp),
-            textStyle = TextStyle(fontSize = 16.sp),
+            textStyle = fieldTextStyle(props),
             decorationBox = { innerTextField ->
                 Box {
                     if (tfValue.text.isEmpty()) {
@@ -542,6 +552,7 @@ object ComposeRenderHost {
 
         BasicTextField(
             value = tfValue,
+            enabled = isEnabled(props),
             onValueChange = { newValue ->
                 tfValue = newValue
                 if (nodeId != 0L && newValue.text != text) {
@@ -556,7 +567,7 @@ object ComposeRenderHost {
                 .fillMaxWidth()
                 .border(1.dp, Color.Gray)
                 .padding(8.dp),
-            textStyle = TextStyle(fontSize = 16.sp),
+            textStyle = fieldTextStyle(props),
             decorationBox = { innerTextField ->
                 Box {
                     if (tfValue.text.isEmpty()) {
@@ -588,6 +599,7 @@ object ComposeRenderHost {
 
         BasicTextField(
             value = tfValue,
+            enabled = isEnabled(props),
             onValueChange = { newValue ->
                 tfValue = newValue
                 if (nodeId != 0L && newValue.text != text) {
@@ -601,7 +613,7 @@ object ComposeRenderHost {
                 .border(1.dp, Color.Gray)
                 .padding(8.dp)
                 .heightIn(min = 100.dp),
-            textStyle = TextStyle(fontSize = 16.sp)
+            textStyle = fieldTextStyle(props)
         )
     }
 
@@ -986,6 +998,41 @@ object ComposeRenderHost {
         }
     }
 
+    /** Bold, italic, weight, underline, strikethrough (#534). Kept apart from
+     *  the font, which would undo them. */
+    @Composable
+    private fun RenderTextStyle(props: JSONObject, children: JSONArray, onNewJson: (String) -> Unit) {
+        val outer = LocalTextEmphasis.current
+        val emphasis = TextEmphasis(
+            weight = if (props.has("weight")) FontWeight(props.optInt("weight", 400)) else outer.weight,
+            italic = outer.italic || props.has("italic"),
+            underline = if (props.has("underline")) props.optString("underline") == "true" else outer.underline,
+            strikethrough = if (props.has("strikethrough")) props.optString("strikethrough") == "true" else outer.strikethrough
+        )
+        CompositionLocalProvider(LocalTextEmphasis provides emphasis) {
+            if (children.length() > 0) RenderNode(children.getJSONObject(0), onNewJson)
+        }
+    }
+
+    /** The content's space, without the content: what isn't placed isn't
+     *  drawn, can't be tapped or focused, and isn't read out. */
+    @Composable
+    private fun RenderHidden(children: JSONArray, onNewJson: (String) -> Unit) {
+        Box(modifier = Modifier.layout { measurable, constraints ->
+            val content = measurable.measure(constraints)
+            layout(content.width, content.height) {}
+        }) {
+            if (children.length() > 0) RenderNode(children.getJSONObject(0), onNewJson)
+        }
+    }
+
+    private fun isEnabled(props: JSONObject): Boolean = props.optString("enabled", "") != "false"
+
+    /** The text of a field, gray when it's disabled. */
+    @Composable
+    private fun fieldTextStyle(props: JSONObject): TextStyle =
+        LocalTextEmphasis.current.applied(TextStyle(fontSize = 16.sp, color = if (isEnabled(props)) Color.Unspecified else Color.Gray))
+
     @Composable
     private fun RenderBorder(props: JSONObject, children: JSONArray, onNewJson: (String) -> Unit) {
         val color = propsToColor(props)
@@ -1067,7 +1114,7 @@ object ComposeRenderHost {
 
     @Composable
     private fun RenderNavigationLink(nodeId: Long, props: JSONObject, children: JSONArray, onNewJson: (String) -> Unit) {
-        Button(onClick = {
+        Button(enabled = isEnabled(props), onClick = {
             if (nodeId != 0L) {
                 val newJson = onButtonClick?.invoke(nodeId)
                 if (newJson != null) onNewJson(newJson)
@@ -1191,6 +1238,28 @@ private val LocalContentColor = compositionLocalOf { Color.Black }
 
 /// CompositionLocal for propagating text style through the tree.
 private val LocalTextStyle = compositionLocalOf { TextStyle.Default }
+
+/** Text styles set around a text, on top of its font. */
+private data class TextEmphasis(
+    val weight: FontWeight? = null,
+    val italic: Boolean = false,
+    val underline: Boolean = false,
+    val strikethrough: Boolean = false
+) {
+    fun applied(style: TextStyle): TextStyle {
+        val lines = listOfNotNull(
+            TextDecoration.Underline.takeIf { underline },
+            TextDecoration.LineThrough.takeIf { strikethrough }
+        )
+        return style.merge(TextStyle(
+            fontWeight = weight,
+            fontStyle = FontStyle.Italic.takeIf { italic },
+            textDecoration = TextDecoration.combine(lines).takeIf { lines.isNotEmpty() }
+        ))
+    }
+}
+
+private val LocalTextEmphasis = compositionLocalOf { TextEmphasis() }
 
 /// Text that respects the local content color and text style.
 @Composable
