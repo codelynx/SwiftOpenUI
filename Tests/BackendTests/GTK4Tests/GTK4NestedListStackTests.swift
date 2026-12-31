@@ -193,8 +193,7 @@ final class GTK4NestedListStackTests: XCTestCase {
     }
 
     private func spin() {
-        let end = Date().addingTimeInterval(0.06)
-        while Date() < end { if g_main_context_iteration(nil, 0) == 0 { usleep(500) } }
+        settleWindows(atLeast: 0.06)
     }
 }
 
