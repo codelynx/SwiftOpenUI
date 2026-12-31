@@ -154,7 +154,7 @@ final class GTKPresentationState {
     weak var content: GTKPresentedContent?
     /// The widget of the presenting view, and what opens the sheet, alert or
     /// dialog while it waits for that view's tab or page to be shown.
-    let presenterWidget = GTKPresenterWidget()
+    let presenterWidget = GTKWeakWidget()
     var waiting: (() -> Void)?
     /// The open alert or confirmation dialog; its window holds it.
     weak var dialog: GTKDialog?
