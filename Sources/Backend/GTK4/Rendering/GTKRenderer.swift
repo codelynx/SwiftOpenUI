@@ -3681,8 +3681,7 @@ private final class SheetInfo {
 
     /// Whether this is still the presentation to make a window for. The
     /// window is made in an idle callback; by then the sheet may have been
-    /// dismissed, or presented again (perhaps for another item) with a
-    /// callback of its own.
+    /// dismissed, or presented again with a callback of its own.
     var isCurrent: Bool {
         g_object_get_data(presentation.object, "swift-sheet-active") == Unmanaged.passUnretained(self).toOpaque()
     }
@@ -3691,7 +3690,7 @@ private final class SheetInfo {
     /// Once: also called for a sheet dismissed already.
     func dismissed() {
         guard isCurrent else { return }
-        for key in ["swift-sheet-active", "swift-sheet-window", "swift-sheet-item-id"] {
+        for key in ["swift-sheet-active", "swift-sheet-window"] {
             g_object_set_data(presentation.object, key, nil)
         }
         presentation.resetBinding?()
@@ -3844,7 +3843,6 @@ extension ItemSheetModifierView: GTKRendersChildrenUntracked, GTKRenderable {
             // Dismiss active sheet if item became nil. Also one whose
             // window doesn't exist yet: its idle callback then makes none.
             g_object_set_data(gobject, "swift-sheet-active", nil)
-            g_object_set_data(gobject, "swift-sheet-item-id", nil)
             if let dialogPtr = g_object_get_data(gobject, "swift-sheet-window") {
                 let dialog = dialogPtr.assumingMemoryBound(to: GtkWindow.self)
                 g_object_set_data(gobject, "swift-sheet-window", nil)
@@ -3855,30 +3853,15 @@ extension ItemSheetModifierView: GTKRendersChildrenUntracked, GTKRenderable {
         }
 
         let itemContent = gtkTrackOwnReads { sheetContent(currentItem) }
-        // Check if the item identity changed while a sheet is already active
-        let currentIdHash = gtkTrackOwnReads { currentItem.id.hashValue }
-        if g_object_get_data(gobject, "swift-sheet-active") != nil {
-            let storedHash = Int(bitPattern: g_object_get_data(gobject, "swift-sheet-item-id"))
-            if storedHash == currentIdHash {
-                // Same item — it may have new values
-                presentation.resetBinding = { [item] in item.wrappedValue = nil }
-                presentation.onDismiss = onDismiss
-                presentation.content?.update(itemContent)
-                return opaqueFromWidget(widget)
-            }
-            // Different item — dismiss old sheet, then fall through to present new one
-            if let dialogPtr = g_object_get_data(gobject, "swift-sheet-window") {
-                let dialog = dialogPtr.assumingMemoryBound(to: GtkWindow.self)
-                g_object_set_data(gobject, "swift-sheet-active", nil)
-                g_object_set_data(gobject, "swift-sheet-window", nil)
-                g_object_set_data(gobject, "swift-sheet-item-id", nil)
-                gtkDestroySheetWindow(dialog)
-                onDismiss?()
-            }
-        }
-        g_object_set_data(gobject, "swift-sheet-item-id", gpointer(bitPattern: currentIdHash))
         presentation.resetBinding = { [item] in item.wrappedValue = nil }
         presentation.onDismiss = onDismiss
+        // Open already: it shows this item from now on. Also another item: in
+        // SwiftUI on macOS (27.3.1) the sheet stays, its content keeps its
+        // state, and `onDismiss` doesn't run.
+        guard g_object_get_data(gobject, "swift-sheet-active") == nil else {
+            presentation.content?.update(itemContent)
+            return opaqueFromWidget(widget)
+        }
         gtkPresentSheet(itemContent, anchor: anchor, presentation: presentation)
         return opaqueFromWidget(widget)
     }
