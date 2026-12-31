@@ -205,6 +205,36 @@ private struct ScrollStateParent: View {
     }
 }
 
+/// A child with a host of its own that reads `meter.value`.
+@available(macOS 14.0, iOS 17.0, *)
+private struct ProbeChild: View {
+    let meter: Meter
+    @State private var unused = 0
+    var body: some View {
+        Text("probe \(meter.value)")
+    }
+}
+
+/// A parent that rebuilds for its own @State, with a `ProbeChild` in `wrap`.
+@available(macOS 14.0, iOS 17.0, *)
+private struct ProbeParent<W: View>: View {
+    let meter: Meter
+    let probe: StateProbe
+    let wrap: (ProbeChild) -> W
+    /// Change the parent's structure with each rebuild, so it's a full one
+    /// that replaces the child's host, not a text update.
+    var restructures = false
+    @State private var count = 0
+    var body: some View {
+        let _ = { probe.count = $count }()
+        return VStack {
+            Text("parent \(count)")
+            if restructures && count % 2 == 1 { Text("odd") }
+            wrap(ProbeChild(meter: meter))
+        }
+    }
+}
+
 // MARK: - Tests
 
 @available(macOS 14.0, iOS 17.0, *)
@@ -311,5 +341,40 @@ final class Win32NestedObservationTests: XCTestCase {
         meter.value = 9
         pump()
         XCTAssertTrue(texts(in: root).contains("parent 9"), "the parent stopped observing its own read")
+    }
+
+    // MARK: - Observers (#472)
+
+    /// Rebuild the parent 6 times. A replaced child host must not leave its
+    /// scopes on `meter.value`, which doesn't change until the end.
+    private func assertObserversStayFlat<W: View>(_ name: String, restructures: Bool = false,
+                                                  line: UInt = #line,
+                                                  _ wrap: @escaping (ProbeChild) -> W) {
+        #if DEBUG
+        let meter = Meter()
+        let probe = StateProbe()
+        let root = render(ProbeParent(meter: meter, probe: probe, wrap: wrap, restructures: restructures))
+        defer { DestroyWindow(root) }
+        var counts: [Int] = []
+        for n in 1...7 {
+            probe.count.wrappedValue = n
+            pump()
+            XCTAssertTrue(texts(in: root).contains("parent \(n)"), name, line: line)
+            counts.append(Win32ObservationScope.liveScopes)
+        }
+        // Compared across two rebuilds, so a restructuring parent is in the
+        // same shape.
+        XCTAssertEqual(counts.last, counts[counts.count - 3], "\(name): live scopes after each rebuild \(counts)", line: line)
+        XCTAssertEqual(counts.last, counts[0], "\(name): live scopes after each rebuild \(counts)", line: line)
+        // Still subscribed.
+        meter.value = 1
+        pump()
+        XCTAssertTrue(texts(in: root).contains("probe 1"), "\(name): stale \(texts(in: root))", line: line)
+        #endif
+    }
+
+    func testParentRebuildsDoNotAddObservers() {
+        assertObserversStayFlat("VStack, text update") { $0 }
+        assertObserversStayFlat("VStack, full rebuild", restructures: true) { $0 }
     }
 }
