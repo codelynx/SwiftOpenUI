@@ -1,10 +1,10 @@
 # Presentation Modifiers
 
-Summary: 23 total, 3 implemented, 2 partial, 18 missing.
+Summary: 23 total, 4 implemented, 2 partial, 17 missing.
 
 ## Presentation Modifiers (~97)
 
-23 total, 3 implemented, 2 partial, 18 missing.
+23 total, 4 implemented, 2 partial, 17 missing.
 
 | Feature | Seen In | SwiftUI Availability | SwiftUI Status | SwiftOpenUI | Evidence | Notes |
 |---|---|---|---|---|---|---|
@@ -20,7 +20,7 @@ Summary: 23 total, 3 implemented, 2 partial, 18 missing.
 | `fullScreenCover` | Both | iOS, watchOS 7, tvOS 14, visionOS 1 | Current | Partial | `Sources/SwiftOpenUI/Modifiers/FullScreenCoverModifier.swift` | Public surface exists, but only 1 overload(s) are present vs 3 in the curated reference families. \| GTK4: fullscreen modal window; Win32: WS_POPUP + WS_EX_TOPMOST + Escape hook; Web: fixed overlay. Android: no renderer |
 | `inspector` | Both | iOS, macOS 14, visionOS 1 | Current | Missing | `-` | - |
 | `inspectorColumnWidth` | Both | iOS 17 / macOS 14 / visionOS 1 | Current | Missing | `-` | - |
-| `interactiveDismissDisabled` | Both | iOS 15 / macOS 12 / watchOS 8 / tvOS 15 / visionOS 1 | Current | Missing | `-` | - |
+| `interactiveDismissDisabled` | Both | iOS 15 / macOS 12 / watchOS 8 / tvOS 15 / visionOS 1 | Current | Implemented | `Sources/SwiftOpenUI/Modifiers/InteractiveDismissModifier.swift` | Web: Escape, a click outside a popover and the sheet's Close button; the first one in the presented content decides, as in SwiftUI. GTK4/Win32/Android: body pass-through, so the user can still close the presentation |
 | `popover` | Both | iOS, macOS 10.15, visionOS 1 | Current | Partial | `Sources/SwiftOpenUI/Modifiers/PopoverModifier.swift` | Public surface exists, but only 1 overload(s) are present vs 3 in the curated reference families. \| GTK: GtkPopover; Win32: popup window; Web: absolute overlay (dismiss listener leaks on non-click dismiss paths) |
 | `presentationBackground` | Both | iOS 16.4 / macOS 13.3 / watchOS 9.4 / tvOS 16.4 / visionOS 1 | Current | Missing | `-` | - |
 | `presentationBackgroundInteraction` | Both | iOS 16.4 / macOS 13.3 / watchOS 9.4 / tvOS 16.4 / visionOS 1 | Current | Missing | `-` | - |

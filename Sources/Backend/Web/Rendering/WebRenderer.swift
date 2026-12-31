@@ -1189,6 +1189,7 @@ extension PopoverView: WebRendersChildrenUntracked, WebRenderable {
 
         if webTrackOwnReads({ isPresented.wrappedValue }) {
             let overlay = document.createElement("div")
+            _ = overlay.setAttribute(webPopoverAttribute, "")
             overlay.style = .string("""
                 position: absolute; top: 100%; left: 0; margin-top: 4px; \
                 background: white; border: 1px solid #ccc; border-radius: 8px; \
@@ -1225,6 +1226,7 @@ extension PopoverView: WebRendersChildrenUntracked, WebRenderable {
                 case .ignore:
                     break
                 case .dismiss:
+                    if webInteractiveDismissDisabled(in: overlay) { break }
                     binding.wrappedValue = false
                     stopListening()
                 case .detach:
@@ -4594,6 +4596,7 @@ private func webCreateModalOverlay(
         _ = dialog.appendChild(content)
         let closeBtn = document.createElement("button")
         closeBtn.textContent = "Close"
+        _ = closeBtn.setAttribute(webModalCloseAttribute, "")
         closeBtn.style = "display: block; width: 100%; padding: 8px; margin-top: 12px; cursor: pointer; border: none; border-radius: 4px; font-size: 14px; background: #555; color: white;"
         let handler = webMakeClosure { _ in
             if let intercept = onCloseIntercepted {
@@ -4906,10 +4909,17 @@ func webLazyItemPaths<Data>(_ items: [Data]) -> [ViewPath] {
 
 /// Render a lazy container's items, each at its own path (#192). Web's lazy
 /// stacks and grids build every item in the parent's pass, so a row keeps
-/// its identity, and its state, across the parent's rebuilds.
+/// its identity, and its state, across the parent's rebuilds. A row that is
+/// several views is split first, like any container's child.
 func webRenderLazyItems<Data, Content: View>(
     _ items: [Data], _ contentBuilder: (Data) -> Content, _ body: (JSValue) -> Void
 ) {
+    if let rows = items as? [LazyStackRow] {
+        for row in webTrackOwnReads({ lazyStackRows(rows, bodies: webBody) }) {
+            body(withViewPath(ViewPath([.element(row.id)])) { webRenderView(webTrackOwnReads { row.view() }) })
+        }
+        return
+    }
     for (item, path) in zip(items, webTrackOwnReads { webLazyItemPaths(items) }) {
         body(withViewPath(path) { webRenderView(webTrackOwnReads { contentBuilder(item) }) })
     }

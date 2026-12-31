@@ -1,7 +1,8 @@
 # Proposal: A View Contributes Every View in Its Body
 
 > **Status: Accepted (2026-12-31)** by the project owner, all three decisions
-> as recommended. **Done:** core, Android and Web. **To do:** GTK4 and Win32,
+> as recommended. **Done:** core, Android and Web,
+> with lazy stacks and grids on Web. **To do:** GTK4 and Win32,
 > then the modifiers that keep a list as one unit. See "For the other backends"
 > below. Affects core and every backend. Builds on
 > [modifier-distribution.md](modifier-distribution.md) (#5) and
@@ -173,6 +174,12 @@ is the example. A backend:
 4. Describes and renders from the same result, if it describes views first.
 5. Uses the elements when they aren't nil, and doesn't ask again: a list's
    custom views have been evaluated by then.
+6. Passes a lazy stack's or grid's rows (`items`, when they are `LazyStackRow`s)
+   through `lazyStackRows(_:bodies:)`, once per render of the container and at
+   its path, and renders what it returns. Their type tells which rows to split,
+   so the others are still built only when shown. A header or footer is split
+   too, and `Section`s in a custom view's body become sections of the stack.
+   With the data initializer (`LazyVStack(data) { … }`), an item stays one row.
 
 On Web and Android, a view that is split has no host, so it needs one around
 it. Web therefore gives the window's root a host even when it has no state

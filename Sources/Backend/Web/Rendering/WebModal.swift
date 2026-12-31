@@ -1,4 +1,5 @@
 import JavaScriptKit
+import SwiftOpenUI
 
 // Sheets, covers, alerts and confirmation dialogs are `<dialog>` elements
 // opened with showModal(). The browser draws those in its top layer, so an
@@ -17,9 +18,14 @@ let webModalCSS = "display: block; position: fixed; inset: 0; width: 100%; heigh
 
 /// A modal, shown once it's in the page. `onEscape` runs for the Escape key
 /// (or another close request); the modal stays until a rebuild removes it.
+/// Not while `.interactiveDismissDisabled()` in it is on, nor under another
+/// modal: the browser may ask several to close for one Escape.
 func webMakeModal(css: String, onEscape: (() -> Void)?) -> JSValue {
     webEnsureModalStyles()
     let modal = document.createElement("dialog")
+    let onEscape = onEscape.map { close in
+        { if webIsTopModal(modal), !webInteractiveDismissDisabled(in: modal) { close() } }
+    }
     modal.style = .string(webModalCSS + css)
     _ = modal.setAttribute(webModalAttribute, "")
     _ = modal.setAttribute("tabindex", "-1")
@@ -46,9 +52,57 @@ func webMakeModal(css: String, onEscape: (() -> Void)?) -> JSValue {
     return modal
 }
 
+// MARK: - interactiveDismissDisabled
+
+/// On the element of an `.interactiveDismissDisabled(_:)`: its value.
+private let webInteractiveDismissAttribute = "data-interactive-dismiss-disabled"
+/// Marks a popover's box.
+let webPopoverAttribute = "data-popover"
+/// Marks the Close button that Web adds to a sheet.
+let webModalCloseAttribute = "data-modal-close"
+
+extension InteractiveDismissDisabledView: WebRendersChildrenUntracked, WebRenderable {
+    public func webCreateElement() -> JSValue {
+        let element = webRenderView(content)
+        // On the content's own element: an outer one replaces an inner one's.
+        _ = element.setAttribute(webInteractiveDismissAttribute, isDisabled ? "true" : "false")
+        return element
+    }
+}
+
+/// Whether the user can't close `presentation`, a modal or a popover's box,
+/// as its content is now. The first modifier in it decides, as in SwiftUI;
+/// one in a presentation inside it is about that one.
+func webInteractiveDismissDisabled(in presentation: JSValue) -> Bool {
+    let marked = presentation.querySelectorAll("[\(webInteractiveDismissAttribute)]")
+    for index in 0..<Int(marked.length.number ?? 0) {
+        let element: JSValue = marked[index]
+        guard element.closest("dialog[\(webModalAttribute)], [\(webPopoverAttribute)]") == presentation else { continue }
+        return element.getAttribute(webInteractiveDismissAttribute).string == "true"
+    }
+    return false
+}
+
+/// Web's own Close button on a sheet shows only while the user can close it.
+private func webUpdateCloseButton(of modal: JSValue) {
+    let button: JSValue = modal.querySelector(":scope > * > [\(webModalCloseAttribute)]")
+    guard button.object != nil else { return }
+    button.style.object?.display = webInteractiveDismissDisabled(in: modal) ? "none" : "block"
+}
+
+/// Whether no other modal is shown over this one (`webShowModals()`'s order).
+private func webIsTopModal(_ modal: JSValue) -> Bool {
+    let modals = document.querySelectorAll("dialog[\(webModalAttribute)]")
+    for index in (0..<Int(modals.length.number ?? 0)).reversed() {
+        let other: JSValue = modals[index]
+        if (other.getClientRects().length.number ?? 0) > 0 { return other == modal }
+    }
+    return false
+}
+
 /// Show the modals in the page that aren't yet, those later in the page above
 /// the earlier ones: an inner sheet is inside its outer one, and an alert
-/// comes after the content it's on.
+/// comes after the content it's on. Runs after every rebuild.
 func webShowModals() {
     let modals = document.querySelectorAll("dialog[\(webModalAttribute)]")
     let count = Int(modals.length.number ?? 0)
@@ -57,6 +111,7 @@ func webShowModals() {
     var showsRest = false
     for index in 0..<count {
         let modal: JSValue = modals[index]
+        webUpdateCloseButton(of: modal)
         // In a hidden tab it has no box: shown, it would block the page unseen.
         let isRendered = (modal.getClientRects().length.number ?? 0) > 0
         let isOpen = modal.open.boolean == true
