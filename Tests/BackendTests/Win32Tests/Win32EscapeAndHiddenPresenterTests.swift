@@ -310,6 +310,60 @@ final class Win32EscapeAndHiddenPresenterTests: XCTestCase {
         }
     }
 
+    /// A page in the middle of a replayed path is covered from the start:
+    /// rebuilds don't open and close its sheet, and popping to it opens it.
+    func testAMiddlePagesSheetWaitsAcrossRebuilds() throws {
+        let p = Probe()
+        _ = try show(MiddlePagePresenter(probe: p))
+        p.path.wrappedValue.append(1)
+        p.path.wrappedValue.append(2)
+        pump()
+        p.log = []
+        for n in 1...2 {
+            p.count?.wrappedValue = n
+            pump()
+        }
+        XCTAssertEqual(roots().count, 0, "page 1's sheet is open under page 2")
+        XCTAssertEqual(p.log.filter { $0 == "dismissed" }, [], "rebuilds opened and closed it")
+        XCTAssertEqual(p.isOpen.wrappedValue, true)
+        p.path.wrappedValue.removeLast()
+        pump()
+        XCTAssertEqual(roots().count, 1, "popping to page 1 didn't open it")
+        XCTAssertEqual(p.log.filter { $0 == "dismissed" }, [])
+    }
+
+    /// Escape in a popover opened from a sheet closes the popover only.
+    func testEscapeInAPopoverInASheetClosesThePopoverOnly() throws {
+        let p = Probe()
+        _ = try show(SheetPresenter(probe: p, content: .popover, startsOpen: true))
+        let popover = try XCTUnwrap(roots().first { w in descendants(of: w).contains { windowText(of: $0) == "in popover" } },
+                                    "the popover isn't open")
+        let target = descendants(of: popover).last ?? popover
+        PostMessageW(target, UINT(WM_KEYDOWN), WPARAM(VK_ESCAPE), 1)
+        pump()
+        XCTAssertFalse(IsWindow(popover), "the popover stayed open")
+        XCTAssertTrue(presented().contains("count 0"), "the sheet closed too: \(presented())")
+        XCTAssertEqual(p.isOpen.wrappedValue, true)
+        XCTAssertEqual(p.log.filter { $0 == "dismissed" }, [])
+    }
+
+    /// Escape with a picker's list open in a sheet closes the list only.
+    func testEscapeWithAPickersListOpenClosesTheListOnly() throws {
+        let p = Probe()
+        _ = try show(SheetPresenter(probe: p, content: .picker, startsOpen: true))
+        let trigger = try XCTUnwrap(roots().flatMap { descendants(of: $0) }.first { className(of: $0) == "SwiftUIDropdownTrigger" },
+                                    "no picker")
+        SendMessageW(trigger, UINT(WM_LBUTTONDOWN), WPARAM(MK_LBUTTON), 0)
+        SendMessageW(trigger, UINT(WM_LBUTTONUP), 0, 0)
+        pump()
+        XCTAssertTrue(win32DropdownListIsOpen(trigger), "the list didn't open")
+        PostMessageW(trigger, UINT(WM_KEYDOWN), WPARAM(VK_ESCAPE), 1)
+        pump()
+        XCTAssertFalse(win32DropdownListIsOpen(trigger), "the list stayed open")
+        XCTAssertTrue(presented().contains("count 0"), "the sheet closed: \(presented())")
+        XCTAssertEqual(p.isOpen.wrappedValue, true)
+    }
+
     private func selectTab(_ title: String, in root: HWND, line: UInt = #line) throws {
         let button = try XCTUnwrap(descendants(of: root).first {
             className(of: $0).lowercased() == "button" && windowText(of: $0) == title
@@ -321,7 +375,7 @@ final class Win32EscapeAndHiddenPresenterTests: XCTestCase {
 
 // MARK: - Fixtures
 
-private enum SheetContent { case text, field, cancelButton, exitCommand }
+private enum SheetContent { case text, field, cancelButton, exitCommand, popover, picker }
 private enum Kind { case sheet, popover, dialog }
 
 private struct SheetPresenter: View {
@@ -354,6 +408,8 @@ private struct Shown: View {
             case .field: TextField("field", text: .constant("typed"))
             case .cancelButton: Button("Cancel") { probe.log.append("cancel") }.keyboardShortcut(.cancelAction)
             case .exitCommand: Text("sheet").onExitCommand { probe.log.append("exit command") }
+            case .popover: Text("anchor").popover(isPresented: .constant(true)) { Text("in popover") }
+            case .picker: Picker("Pick", selection: .constant(0)) { Text("a").tag(0); Text("b").tag(1) }
             }
         }
         .onDisappear { probe.log.append("disappear") }
@@ -414,6 +470,27 @@ private struct NavigationPresenter: View {
         NavigationStack(path: $path) {
             Presenting(probe: probe, kind: kind, isOpen: $isOpen)
                 .navigationDestination(for: Int.self) { Text("page \($0)") }
+        }
+    }
+}
+
+/// A path's page 1 presents a sheet; page 2 goes over it.
+private struct MiddlePagePresenter: View {
+    let probe: Probe
+    @State var isOpen = true
+    @State var path = NavigationPath()
+    @State var count = 0
+    var body: some View {
+        let _ = { probe.isOpen = $isOpen; probe.path = $path; probe.count = $count }()
+        NavigationStack(path: $path) {
+            Text("root \(count)")
+                .navigationDestination(for: Int.self) { n in
+                    if n == 1 {
+                        Presenting(probe: probe, kind: .sheet, isOpen: $isOpen)
+                    } else {
+                        Text("page \(n) \(count)")
+                    }
+                }
         }
     }
 }

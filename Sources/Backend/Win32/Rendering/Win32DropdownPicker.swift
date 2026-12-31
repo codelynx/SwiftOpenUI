@@ -323,6 +323,15 @@ private func ddTriggerStateRef(_ hwnd: HWND?) -> DropdownTriggerState? {
         .fromOpaque(UnsafeMutableRawPointer(bitPattern: Int(ud))!).takeUnretainedValue()
 }
 
+/// Whether `hwnd` is a picker's drop-down trigger with its list open: it
+/// takes Escape itself, to close the list.
+func win32DropdownListIsOpen(_ hwnd: HWND) -> Bool {
+    var name = [WCHAR](repeating: 0, count: 32)
+    GetClassNameW(hwnd, &name, Int32(name.count))
+    guard String(decodingCString: name, as: UTF16.self) == "SwiftUIDropdownTrigger" else { return false }
+    return ddTriggerStateRef(hwnd)?.popup != nil
+}
+
 private func ddPopupStateRef(_ hwnd: HWND?) -> DropdownPopupState? {
     guard let hwnd else { return nil }
     let ud = win32_GetWindowLongPtrW(hwnd, GWLP_USERDATA)

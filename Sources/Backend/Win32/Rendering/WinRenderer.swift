@@ -6187,13 +6187,27 @@ private func win32NoteOpenSheet(_ slot: Win32SheetSlot?, presentedBy anchor: HWN
     win32NotePresentation(info, anchor: anchor) { win32CloseSheetKeepingBinding(sheet) }
 }
 
-/// Escape pressed in `hwnd`, and no shortcut took it: the sheet it's in
-/// closes, as the close button closes it (asking first when its content has
-/// a dismissal confirmation). As SwiftUI on macOS.
+/// Escape pressed in `hwnd`, and no shortcut took it: the innermost popover
+/// or sheet it's in closes, a sheet as its close button closes it (asking
+/// first when its content has a dismissal confirmation). As SwiftUI on
+/// macOS. An open picker list takes the key itself.
 func win32CloseSheetOnEscape(from hwnd: HWND) -> Bool {
-    guard let sheet = win32ContainingSheetWindow(from: hwnd) else { return false }
-    PostMessageW(sheet, UINT(WM_CLOSE), 0, 0)
-    return true
+    if win32DropdownListIsOpen(hwnd) { return false }
+    // Up through parents and owners: a popover opened from a sheet is
+    // owned by a window above it, so the popover is met first.
+    var current: HWND? = hwnd
+    while let window = current {
+        if let popover = win32PopoverState(of: window) {
+            win32ClosePopover(popover)
+            return true
+        }
+        if GetPropW(window, sheetInfoPropName) != nil {
+            PostMessageW(window, UINT(WM_CLOSE), 0, 0)
+            return true
+        }
+        current = GetParent(window)
+    }
+    return false
 }
 
 private class SheetDismissInfo {
@@ -10733,8 +10747,15 @@ extension PopoverView: WinRenderable {
     }
 }
 
+/// The state of the popover whose window is `hwnd`.
+private func win32PopoverState(of hwnd: HWND) -> PopoverState? {
+    var ref: DWORD_PTR = 0
+    guard GetWindowSubclass(hwnd, popoverDismissProc, popoverSubclassID, &ref), ref != 0 else { return nil }
+    return Unmanaged<PopoverState>.fromOpaque(UnsafeMutableRawPointer(bitPattern: UInt(ref))!).takeUnretainedValue()
+}
+
 /// Close `state`'s popover and set its isPresented to false: its view was
-/// hidden.
+/// hidden, or Escape was pressed in it.
 private func win32ClosePopover(_ state: PopoverState) {
     if let anchor = state.anchor, IsWindow(anchor) { RemovePropW(anchor, popoverPropName) }
     if let popup = state.popoverWindow, IsWindow(popup) { DestroyWindow(popup) }
