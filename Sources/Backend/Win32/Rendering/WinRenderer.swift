@@ -10607,18 +10607,20 @@ extension PopoverView: WinRenderable {
             var anchorRect = RECT()
             GetWindowRect(anchor, &anchorRect)
 
-            // 250x200pt popover, 4pt below the anchor, 4pt content inset.
-            let popupW = px(250, for: anchor)
-            let popupH = px(200, for: anchor)
+            // 4pt below the anchor, its content's size with a 4pt inset, as
+            // SwiftUI's popover takes its content's size, and keeps taking
+            // it as the content changes.
             let inset = px(4, for: anchor)
             let popupX = anchorRect.left
             let popupY = anchorRect.bottom + inset
 
+            // Its class may not be registered yet: no stack was made before.
+            registerStackClassIfNeeded(hInstance: context.hInstance)
             let popup = CreateWindowExW(
                 DWORD(WS_EX_TOOLWINDOW),
                 stackContainerClassName, nil,
-                DWORD(WS_POPUP) | DWORD(WS_VISIBLE) | DWORD(WS_BORDER),
-                popupX, popupY, popupW, popupH,
+                DWORD(WS_POPUP) | DWORD(WS_BORDER),
+                popupX, popupY, 0, 0,
                 findRootWindow(from: anchor), nil, context.hInstance, nil
             )
 
@@ -10627,9 +10629,9 @@ extension PopoverView: WinRenderable {
                 let childCtx = RenderContext(parent: popup, hInstance: context.hInstance)
                 let content = Win32PresentedContent(popoverContent)
                 let child = content.makeWindow(in: childCtx)
-                SetWindowPos(child, nil, inset, inset,
-                             popupW - 2 * inset, popupH - 2 * inset,
-                             UINT(SWP_NOZORDER))
+                winFitToContent(popup, inset: inset)
+                winFitWindow(popup, toContent: child, natural: windowSize(of: child))
+                ShowWindow(popup, SW_SHOW)
 
                 // Store popup HWND on anchor for programmatic dismiss
                 SetPropW(anchor, popoverPropName, popup)
@@ -10681,6 +10683,7 @@ private let popoverDismissProc: SUBCLASSPROC = { (hwnd, uMsg, wParam, lParam, uI
         return DefSubclassProc(hwnd, uMsg, wParam, lParam)
 
     case UINT(WM_NCDESTROY):
+        if let hwnd { winStopFittingToContent(hwnd) }
         let statePtr = UnsafeMutableRawPointer(bitPattern: UInt(dwRefData))!
         let state = Unmanaged<PopoverState>.fromOpaque(statePtr)
         // A kept state outlives its popup: mark it closed.
