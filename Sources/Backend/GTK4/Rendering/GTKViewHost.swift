@@ -777,8 +777,19 @@ protocol GTKRendersChildrenUntracked {}
 /// On state change, rebuilds the body and swaps children.
 /// Preserves focus and cursor position across rebuilds.
 public class GTKViewHost: AnyViewHost, DependencyTrackingHost {
-    public var lastReadSet: Set<ObjectIdentifier>?
+    /// With what the hosts inside this one read: a child may read an object
+    /// that only this view observes.
+    public var lastReadSet: Set<ObjectIdentifier>? {
+        get { ownReadSet.map { own in hostsInside.reduce(into: own) { $0.formUnion($1.lastReadSet ?? []) } } }
+        set { ownReadSet = newValue }
+    }
+    private var ownReadSet: Set<ObjectIdentifier>?
     public var lastInputSnapshot: [StorageSnapshot]?
+    /// The hosts built in this one's scope: child views with state, lazy
+    /// rows', a GeometryReader's content. Weak: their containers hold them.
+    private var childHosts: [Weak] = []
+    private struct Weak { weak var host: GTKViewHost? }
+    private var hostsInside: [GTKViewHost] { childHosts.compactMap { $0.host }.filter(\.isAlive) }
     public let container: UnsafeMutablePointer<GtkWidget>
     let lifecycle: GTKLifecycle
     /// True when the lifecycle belongs to the parent host's pass, which
@@ -809,10 +820,6 @@ public class GTKViewHost: AnyViewHost, DependencyTrackingHost {
     /// The next rebuild must rebuild the body: no narrow update, no
     /// unchanged-inputs skip (#193).
     private var fullRebuildRequested = false
-    /// The host whose code this one's content is part of (a GeometryReader's
-    /// content): the state it reads counts as that host's reads too, or a
-    /// change to it would be skipped there as "inputs unchanged".
-    weak var readsOwner: GTKViewHost?
     /// True when this host's view owns `@State`-like storage.
     var holdsState = false
     var capturedEnvironment: EnvironmentValues
@@ -937,25 +944,34 @@ public class GTKViewHost: AnyViewHost, DependencyTrackingHost {
         rebuild()
     }
 
-    /// Record a pass's state reads as this host's, and its `readsOwner`'s.
-    func setReads(_ readSet: Set<ObjectIdentifier>, _ snapshots: [StorageSnapshot]) {
-        lastReadSet = readSet
-        lastInputSnapshot = snapshots
-        readsOwner?.addReads(readSet, snapshots)
+    /// Note that this host is built inside the one whose code runs now.
+    func joinHostAround() {
+        guard let around = GTKObservationScope.current.owner, around !== self else { return }
+        around.childHosts.removeAll { $0.host?.isAlive != true }
+        around.childHosts.append(Weak(host: self))
     }
 
-    /// Count reads made outside this host's pass as its own. Added only to a
-    /// non-empty snapshot: an empty one means "rebuild on every change". A
-    /// storage it has already isn't added again, so new sizes don't grow it.
-    private func addReads(_ readSet: Set<ObjectIdentifier>, _ snapshots: [StorageSnapshot]) {
-        if let snapshot = lastInputSnapshot, !snapshot.isEmpty {
-            let known = Set(snapshot.compactMap { $0.storage.map(ObjectIdentifier.init) })
-            lastInputSnapshot = snapshot + snapshots.filter {
-                $0.storage.map { !known.contains(ObjectIdentifier($0)) } ?? true
-            }
+    /// Whether state this host's last pass read has changed since. State
+    /// that no longer exists can't.
+    private var ownReadsChanged: Bool {
+        let reads = (lastInputSnapshot ?? []).filter { $0.storage != nil }
+        return !reads.isEmpty && !inputsUnchanged(snapshot: reads)
+    }
+
+    /// Whether state read by the hosts inside this one has changed. One may
+    /// read this view's @State through a @Binding, and only this host is
+    /// told when that changes.
+    private var readsInsideChanged: Bool {
+        hostsInside.contains { $0.ownReadsChanged || $0.readsInsideChanged }
+    }
+
+    /// Update the hosts inside this one that read changed state, after an
+    /// update in place. That goes by a description of a new copy of each
+    /// child, which can't show what the child reads in its current state.
+    private func updateHostsInside() {
+        for host in hostsInside {
+            if host.ownReadsChanged { host.scheduleRebuild() } else { host.updateHostsInside() }
         }
-        lastReadSet?.formUnion(readSet)
-        readsOwner?.addReads(readSet, snapshots)
     }
 
     /// True between `scheduleRebuild()` and the rebuild running.
@@ -1092,7 +1108,7 @@ public class GTKViewHost: AnyViewHost, DependencyTrackingHost {
         // a stateful view in the row has a host of its own.
         let result = GTKObservationScope.with(owner: self, render)
         if let tracking = endDependencyTracking() {
-            lastReadSet?.formUnion(tracking.readSet)
+            ownReadSet?.formUnion(tracking.readSet)
             if let snapshot = lastInputSnapshot, !snapshot.isEmpty {
                 lastInputSnapshot = snapshot + tracking.snapshots
             }
@@ -1269,6 +1285,7 @@ public class GTKViewHost: AnyViewHost, DependencyTrackingHost {
                         lastRetainedDescriptor = gtkRetainDescriptorTree(newIdentified)
                         self.retainedExecutor = action.resultingNode
                         slotsRebuildCount = GTKViewHost.widgetRebuildCount
+                        updateHostsInside()
                         if duringDrag {
                             GTKViewHost.hostsToReconcile[ObjectIdentifier(self)] = self
                         }
@@ -1287,7 +1304,7 @@ public class GTKViewHost: AnyViewHost, DependencyTrackingHost {
         // would wrongly report "unchanged" here, leaving observation dead.
         if !fromObservation, !forceFull,
            let snapshot = lastInputSnapshot,
-           inputsUnchanged(snapshot: snapshot) {
+           inputsUnchanged(snapshot: snapshot), !readsInsideChanged {
             return
         }
 
@@ -1384,7 +1401,8 @@ public class GTKViewHost: AnyViewHost, DependencyTrackingHost {
         beginDependencyTracking()
         let widget = buildBodyWithTracking()
         if let tracking = endDependencyTracking() {
-            setReads(tracking.readSet, tracking.snapshots)
+            lastReadSet = tracking.readSet
+            lastInputSnapshot = tracking.snapshots
         }
         setCurrentEnvironment(previousEnv)
 
