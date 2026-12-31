@@ -6,6 +6,7 @@ import SwiftOpenUI
 
 /// Fallback for closures created outside any WebViewHost (e.g. at the root of the app).
 private var _webFallbackRetainedClosures: [JSClosure] = []
+private var _webFallbackRetainedObjects: [AnyObject] = []
 
 /// Create a JSClosure and capture the current host context.
 /// When the closure executes, it restores the host context so any
@@ -57,6 +58,16 @@ func webRetainClosure(_ closure: JSClosure) {
         host.retainedClosures.append(closure)
     } else {
         _webFallbackRetainedClosures.append(closure)
+    }
+}
+
+/// Keep `object` as long as `webRetainClosure` keeps a closure made now, for
+/// closures that hold it weakly.
+func webRetainObject(_ object: AnyObject) {
+    if let host = WebViewHost.currentRebuilding {
+        host.retainedObjects.append(object)
+    } else {
+        _webFallbackRetainedObjects.append(object)
     }
 }
 
@@ -1655,10 +1666,18 @@ private final class WebNavigationMemory {
     var pages: [(page: Page, pathDepth: Int)] = []
     /// The host whose pass rendered the stack.
     weak var host: WebViewHost?
+    /// The stack showing these pages now.
+    weak var context: WebNavigationContext?
 }
+
+/// For the leak check: navigation contexts alive at all.
+@_spi(Debug) public private(set) var debugNavigationContextCount = 0
 
 /// Thread-local navigation context for the Web backend.
 /// Manages a stack of DOM elements with push/pop transitions and path binding sync.
+/// Owned by the host that rendered the stack (`webRetainObject`). Closures
+/// must hold it weakly: the ones it keeps, or that its elements keep, would
+/// otherwise keep it for good (#468).
 private class WebNavigationContext {
     let container: JSValue         // outer div
     let headerTitle: JSValue       // <span> for title text
@@ -1683,7 +1702,10 @@ private class WebNavigationContext {
     /// Replaying `memory` into this new stack.
     private var isReplaying = false
 
+    deinit { debugNavigationContextCount -= 1 }
+
     init() {
+        debugNavigationContextCount += 1
         let doc = JSObject.global.document
         container = doc.createElement("div")
         container.style = "display: flex; flex-direction: column; width: 100%;"
@@ -1732,6 +1754,17 @@ private class WebNavigationContext {
         contentArea.innerHTML = ""
         _ = webAdoptFlexChild(element, mainAxis: .vertical)
         _ = contentArea.appendChild(element)
+    }
+
+    /// The environment's `navigate` for this stack's pages. One kept across a
+    /// rebuild (by a task, say) acts on the stack that replaced this one.
+    var navigateAction: NavigateAction {
+        let current = { [weak self, weak memory] in self ?? memory?.context }
+        return NavigateAction(
+            push: { current()?.pushValue($0) },
+            pop: { current()?.pop() },
+            popToRoot: { current()?.popToRoot() }
+        )
     }
 
     var rootTitle: String { stack.first?.title ?? "" }
@@ -1945,6 +1978,7 @@ private var _webCurrentNavContext: WebNavigationContext?
 extension NavigationStack: WebRendersChildrenUntracked, WebRenderable {
     public func webCreateElement() -> JSValue {
         let ctx = WebNavigationContext()
+        webRetainObject(ctx)
         ctx.pathBinding = pathBinding
         // Inside a host's pass, the stack remembers the pages the path
         // doesn't own across that host's rebuilds (#193).
@@ -1954,6 +1988,7 @@ extension NavigationStack: WebRendersChildrenUntracked, WebRenderable {
             let memory = store.value(WebNavigationMemory.self, for: identity) ?? WebNavigationMemory()
             store.set(memory, for: identity)
             memory.host = host
+            memory.context = ctx
             ctx.memory = memory
         }
         let previousCtx = _webCurrentNavContext
@@ -1963,11 +1998,7 @@ extension NavigationStack: WebRendersChildrenUntracked, WebRenderable {
         // Wire NavigateAction into the environment
         let prevEnv = getCurrentEnvironment()
         var env = prevEnv
-        env.navigate = NavigateAction(
-            push: { [weak ctx] value in ctx?.pushValue(value) },
-            pop: { [weak ctx] in ctx?.pop() },
-            popToRoot: { [weak ctx] in ctx?.popToRoot() }
-        )
+        env.navigate = ctx.navigateAction
         setCurrentEnvironment(env)
 
         // Render root content, collecting its .navigationTitle wherever it
@@ -2011,7 +2042,7 @@ extension NavigationLink: WebRendersChildrenUntracked, WebRenderable {
         // A value-based link pushes its value, resolved through
         // .navigationDestination(for:), as GTK does.
         if case let .pushValue(value) = webNavigationLinkAction(pushValue: pushValue) {
-            let handler = webMakeClosure { _ in
+            let handler = webMakeClosure { [weak capturedCtx] _ in
                 capturedCtx?.pushValue(value)
                 return .undefined
             }
@@ -2023,7 +2054,7 @@ extension NavigationLink: WebRendersChildrenUntracked, WebRenderable {
         // stack keeps it (#193).
         let destination = self.destination
         let linkTitle = self.title, linkLabel = self.label
-        let handler = webMakeClosure { _ in
+        let handler = webMakeClosure { [weak capturedCtx] _ in
             guard let ctx = capturedCtx else { return .undefined }
             ctx.pushRemembered(.destination(make: { ctx in
                 let prevCtx = _webCurrentNavContext
@@ -2031,11 +2062,7 @@ extension NavigationLink: WebRendersChildrenUntracked, WebRenderable {
                 // Install NavigateAction so pushed destinations can use @Environment(\.navigate)
                 let prevEnv = getCurrentEnvironment()
                 var env = prevEnv
-                env.navigate = NavigateAction(
-                    push: { [weak ctx] value in ctx?.pushValue(value) },
-                    pop: { [weak ctx] in ctx?.pop() },
-                    popToRoot: { [weak ctx] in ctx?.popToRoot() }
-                )
+                env.navigate = ctx.navigateAction
                 setCurrentEnvironment(env)
                 let element = webRenderView(webTrackOwnReads { destination() })
                 setCurrentEnvironment(prevEnv)
@@ -2064,17 +2091,16 @@ extension NavigationDestinationModifier: WebRendersChildrenUntracked, WebRendera
     public func webCreateElement() -> JSValue {
         // Register destination factory in current navigation context
         if let ctx = _webCurrentNavContext {
-            ctx.destinationRegistry.register(for: dataType) { value in
+            // Weakly: the context keeps the registry. It is alive whenever
+            // the registry is used.
+            ctx.destinationRegistry.register(for: dataType) { [weak ctx] value in
+                guard let ctx else { return .undefined }
                 let prevCtx = _webCurrentNavContext
                 _webCurrentNavContext = ctx
                 // Install NavigateAction so destinations can use @Environment(\.navigate)
                 let prevEnv = getCurrentEnvironment()
                 var env = prevEnv
-                env.navigate = NavigateAction(
-                    push: { [weak ctx] v in ctx?.pushValue(v) },
-                    pop: { [weak ctx] in ctx?.pop() },
-                    popToRoot: { [weak ctx] in ctx?.popToRoot() }
-                )
+                env.navigate = ctx.navigateAction
                 setCurrentEnvironment(env)
                 let element = webRenderView(webTrackOwnReads { self.destination(value) })
                 setCurrentEnvironment(prevEnv)

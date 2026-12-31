@@ -173,6 +173,8 @@ public class WebViewHost: AnyViewHost, DependencyTrackingHost {
     /// Retained JSClosure instances for event handlers and callbacks.
     /// Cleared at the start of each full rebuild.
     var retainedClosures: [JSClosure] = []
+    /// What those closures use but hold weakly, kept as long as they are.
+    var retainedObjects: [AnyObject] = []
     /// The stateful children's hosts built in this host's last pass. This
     /// host owns them: its next pass replaces them, and the old ones are
     /// released. Hosts built outside a pass (the app's root, content an
@@ -453,6 +455,7 @@ public class WebViewHost: AnyViewHost, DependencyTrackingHost {
         lastRetainedDescriptor = nil
         retainedExecutor = nil
         retainedClosures.removeAll()
+        retainedObjects.removeAll()
         slotTable.clear()
         // Removed: webClearFallbackClosures() — unsafe to clear root-level closures
     }
