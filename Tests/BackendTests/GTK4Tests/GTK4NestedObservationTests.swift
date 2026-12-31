@@ -423,6 +423,114 @@ final class GTK4NestedObservationTests: XCTestCase {
         try assertUpdatesDuringDrag("tracked whole", rebuildsParent: true) { meter in TrackedWhole { meter } }
     }
 
+    /// A menu, a context menu or a button with a stateful label doesn't end
+    /// a drag beside or inside it, though the parent reads what the drag
+    /// changes. What these show follows the drag.
+    func testDragGoesOnBesideMenusAndStatefulLabels() throws {
+        try assertDragGoesOn("nothing") { drag, v in VStack { drag; Text("side \(v)") } }
+        try assertDragGoesOn("Menu") { drag, v in
+            VStack { drag; Menu(content: { Button("m \(v)") {}; Text("in menu \(v)") }, label: { Text("side \(v)") }) }
+        }
+        try assertDragGoesOn("Menu with a title") { drag, v in
+            VStack { drag; Text("side \(v)"); Menu("menu") { Button("m") {} } }
+        }
+        try assertDragGoesOn("contextMenu beside") { drag, v in
+            VStack { drag; Text("side \(v)").contextMenu { MenuItem("m \(v)") {} } }
+        }
+        try assertDragGoesOn("contextMenu on the dragged view") { drag, v in
+            VStack { drag.contextMenu { MenuItem("m") {} }; Text("side \(v)") }
+        }
+        try assertDragGoesOn("contextMenu around") { drag, v in
+            VStack { drag; Text("side \(v)") }.contextMenu { MenuItem("m") {} }
+        }
+        try assertDragGoesOn("stateful label") { drag, v in
+            VStack { drag; Text("side \(v)"); Button(action: {}) { Nesting(content: Text("fixed")) } }
+        }
+        let other = Model()
+        try assertDragGoesOn("observing label", during: { other.value += 1 },
+                             check: { ["meter \(other.value)"] }) { drag, v in
+            VStack { drag; Button(action: {}) { HStack { Text("side \(v)"); Meter(model: other) } } }
+        }
+    }
+
+    /// What isn't compared during a drag is up to date once it ends, and
+    /// when there is no drag.
+    func testMenusAreRefreshedAfterADrag() throws {
+        var fired: [Int] = []
+        let model = Model()
+        let root = try render(DragAround(model: model) { drag, v in
+            VStack { drag; Menu(content: { Button("m") { fired.append(v) } }, label: { Text("side \(v)") }) }
+        })
+        defer { g_object_unref(gpointer(root)) }
+        func press() throws {
+            var button: Widget?
+            walk(root) { if GTKButtonBox.id(of: $0) != nil { button = $0 } }
+            click(try XCTUnwrap(button))
+        }
+        let gesture = try XCTUnwrap(dragGesture(in: root))
+        emit("begin", on: gesture)
+        emit("drag-update", on: gesture, 3, 0)
+        spin()
+        emit("end", on: gesture)
+        spin()
+        try press()
+        model.value = 8
+        spin()
+        try press()
+        XCTAssertEqual(fired, [3, 8])
+        XCTAssertTrue(labels(in: root).contains("side 8"), "\(labels(in: root))")
+    }
+
+    /// The menu of a `.contextMenu` has its new items after the drag.
+    func testContextMenuItemsAfterADrag() throws {
+        var fired: [Int] = []
+        let model = Model()
+        let root = try render(DragAround(model: model) { drag, v in
+            VStack { drag; Text("side \(v)").contextMenu { MenuItem("m") { fired.append(v) } } }
+        })
+        defer { g_object_unref(gpointer(root)) }
+        let gesture = try XCTUnwrap(dragGesture(in: root))
+        emit("begin", on: gesture)
+        emit("drag-update", on: gesture, 3, 0)
+        spin()
+        XCTAssertEqual(dragGesture(in: root), gesture)
+        emit("end", on: gesture)
+        spin()
+        var label: Widget?
+        walk(root) {
+            if gtk_swift_is_label($0) != 0, let t = gtk_label_get_text(OpaquePointer($0)),
+               String(cString: t) == "side 3" { label = $0 }
+        }
+        _ = gtk_widget_activate_action_variant(try XCTUnwrap(label), "menu.action0", nil)
+        XCTAssertEqual(fired, [3])
+    }
+
+    private func assertDragGoesOn<V: View>(
+        _ name: String, line: UInt = #line, during: () -> Void = {}, check: () -> [String] = { [] },
+        @ViewBuilder _ wrap: @escaping (DragKnob, Int) -> V
+    ) throws {
+        let model = Model()
+        let root = try render(DragAround(model: model, wrap: wrap))
+        defer { g_object_unref(gpointer(root)) }
+        let gesture = try XCTUnwrap(dragGesture(in: root), name, line: line)
+        emit("begin", on: gesture)
+        for n in 1...5 {
+            emit("drag-update", on: gesture, Double(n), 0)
+            during()
+            spin()
+            XCTAssertEqual(model.value, n, "\(name): drag", line: line)
+            guard dragGesture(in: root) == gesture else {
+                return XCTFail("\(name): drag cancelled at \(n)", line: line)
+            }
+            for text in ["side \(n)"] + check() {
+                XCTAssertTrue(labels(in: root).contains(text), "\(name): \(text) not in \(labels(in: root))", line: line)
+            }
+        }
+        emit("end", on: gesture)
+        spin()
+        XCTAssertTrue(labels(in: root).contains("side 5"), "\(name): \(labels(in: root))", line: line)
+    }
+
     // MARK: - A child's widgets replaced since the parent last looked
 
     /// The child rebuilt during the drag, so the parent's next in-place
@@ -789,6 +897,26 @@ private struct DragBeside<V: View>: View {
             .onDrag(minimumDistance: 0, onChanged: { model.value = Int($0.translation.width) })
             wrap(Meter(model: ticker))
         }
+    }
+}
+
+/// Reads what the drag of the knob it passes to `wrap` changes.
+private struct DragAround<V: View>: View {
+    let model: Model
+    @ViewBuilder let wrap: (DragKnob, Int) -> V
+    var body: some View { wrap(DragKnob(value: model.value) { model.value = $0 }, model.value) }
+}
+
+private struct DragKnob: View {
+    let value: Int
+    let set: (Int) -> Void
+    var body: some View {
+        Canvas { ctx, size in
+            ctx.rectangle(x: 0, y: 0, width: Double(value), height: Double(size.height))
+            ctx.fill()
+        }
+        .frame(width: 200, height: 40)
+        .onDrag(minimumDistance: 0, onChanged: { set(Int($0.translation.width)) })
     }
 }
 

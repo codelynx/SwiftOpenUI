@@ -270,6 +270,11 @@ func gtkLabelIsComparedByValue(_ node: GTK4DescriptorNode) -> Bool {
     }
 }
 
+/// The types of the views with hosts of their own in `node`, outermost only.
+func gtkHostTypes(in node: GTK4DescriptorNode) -> [ObjectIdentifier] {
+    node.hostType.map { [$0] } ?? node.children.flatMap(gtkHostTypes)
+}
+
 /// The kinds of the widgets a description has slots for, in order.
 func gtkHostedKinds(of node: GTK4DescriptorNode) -> [GTK4HostedNodeKind] {
     (gtkHostedKindForDescriptor(node.kind).map { [$0] } ?? [])
@@ -328,6 +333,11 @@ public struct GTK4DescriptorNode: Equatable {
     /// children's either (ScrollView's axes, a gesture's callback). A leaf
     /// without a description (an icon) shows only what its widgets show.
     var leavesOutProperties: Bool
+    /// The description misses something that can wait for the end of a drag
+    /// (a menu's items and actions), when the host rebuilds. During a drag it
+    /// may be updated in place, which keeps the drag going; at any other time
+    /// it needs a full rebuild.
+    var isEnoughOnlyDuringDrag = false
     /// For a leaf without a description: everything it shows, as a value, if
     /// known (`Image`). Without one, the leaf may show anything.
     var leafValue: String?
@@ -806,7 +816,14 @@ private func gtkCanReuseNode(old: GTK4RetainedDescriptorNode,
                               new: GTK4IdentifiedDescriptorNode) -> Bool {
     old.identity == new.identity
         && old.descriptor.kind == new.descriptor.kind
-        && old.children.count == new.children.count
+        && (old.children.count == new.children.count || gtkKeepsHostLabel(old: old.descriptor, new: new.descriptor))
+}
+
+/// Whether a button's label is drawn by the same views with hosts of their
+/// own, and needed no slots before (an icon). It is then kept, whatever a new
+/// copy of those views describes.
+private func gtkKeepsHostLabel(old: GTK4DescriptorNode, new: GTK4DescriptorNode) -> Bool {
+    old.kind == .button && old.children.isEmpty && new.isEnoughOnlyDuringDrag && old.props == new.props
 }
 
 // MARK: - Plan
@@ -991,6 +1008,17 @@ public func gtkHookMutationSucceeded(_ result: GTK4HookResult) -> Bool {
 /// host disabled the narrow path for the whole host, and a Canvas next to
 /// it never redrew during a drag (#109).
 public func gtkCanApplyTextColorHostMutation(plan: GTK4DescriptorPlan) -> Bool {
+    gtkCanApplyTextColorHostMutation(plan: plan, duringDrag: false)
+}
+
+func gtkCanApplyTextColorHostMutation(plan: GTK4DescriptorPlan, duringDrag: Bool) -> Bool {
+    if !duringDrag, plan.newDescriptor.isEnoughOnlyDuringDrag,
+       !(plan.oldDescriptor.map { gtkKeepsHostLabel(old: $0, new: plan.newDescriptor) } ?? false) {
+        return false
+    }
+    func childrenCanApply() -> Bool {
+        plan.children.allSatisfy { gtkCanApplyTextColorHostMutation(plan: $0, duringDrag: duringDrag) }
+    }
     switch plan.kind {
     case .create, .replace:
         return false
@@ -1002,7 +1030,7 @@ public func gtkCanApplyTextColorHostMutation(plan: GTK4DescriptorPlan) -> Bool {
             }
             return true
         }
-        return plan.children.allSatisfy(gtkCanApplyTextColorHostMutation)
+        return childrenCanApply()
     case .update:
         guard plan.updateIntent == .textContent || plan.updateIntent == .colorFill
                 || plan.updateIntent == .canvasContent
@@ -1016,7 +1044,7 @@ public func gtkCanApplyTextColorHostMutation(plan: GTK4DescriptorPlan) -> Bool {
             // re-applies the effect with the new value.
             return false
         }
-        return plan.children.allSatisfy(gtkCanApplyTextColorHostMutation)
+        return childrenCanApply()
     }
 }
 
@@ -1466,7 +1494,7 @@ private struct GTK4HostedWidget {
     let slotID: Int
     /// Below a nested host, which replaces it when it rebuilds.
     let isUnderHost: Bool
-    /// Inside a button's label and below a nested host, which refreshes it.
+    /// In the label of a button below a nested host, which refreshes it.
     let isNestedLabelPart: Bool
 }
 
@@ -1532,7 +1560,7 @@ private func gtkCollectSupportedHostedWidgets(
     while let c = child {
         gtkCollectSupportedHostedWidgets(
             from: c, underHost: underHost, underStatefulHost: underStatefulHost,
-            insideLabel: insideLabel || kind == .button, skippedLabels: &skippedLabels,
+            insideLabel: insideLabel || (kind == .button && underHost), skippedLabels: &skippedLabels,
             labelsMatch: &labelsMatch, into: &result)
         child = gtk_widget_get_next_sibling(c)
     }
