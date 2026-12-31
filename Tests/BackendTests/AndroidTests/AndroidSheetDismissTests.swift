@@ -59,7 +59,8 @@ final class AndroidSheetDismissTests: XCTestCase {
 
     private func tap(_ label: String, in node: RenderNode, line: UInt = #line) throws {
         let target = try XCTUnwrap(find(node) { $0.props["label"] == label || $0.props["content"] == label }, line: line)
-        try XCTUnwrap(androidButtonActions[target.id], line: line)()
+        let gesture = (target.props["taps"] ?? target.props["longPress"])?.split(separator: ":").last.flatMap { Int64($0) }
+        try XCTUnwrap(androidButtonActions[gesture ?? target.id], line: line)()
     }
 
     private static let labels = ["Close", "Twice", "Tap", "Hold"]

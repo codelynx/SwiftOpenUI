@@ -38,7 +38,7 @@ Summary: 55 total, 9 implemented, 2 partial, 44 missing.
 | `onGeometryChange` | Both | iOS 18 / macOS 15 / watchOS 11 / tvOS 18 / visionOS 2 | Current | Missing | `-` | New iOS 18, modern GeometryReader replacement |
 | `onHover` | Both | iOS 13.4 / macOS 10.15 / tvOS 16 / visionOS 1 | Current | Missing | `-` | - |
 | `onKeyPress` | Both | iOS 17 / macOS 14 / tvOS 17 / visionOS 1 | Current | Missing | `-` | New iOS 17 |
-| `onLongPressGesture` | Both | iOS 13 / macOS 10.15 / watchOS 6 / tvOS 14 / visionOS 1 | Current | Implemented | `Sources/SwiftOpenUI/Modifiers/GestureModifier.swift` | minimumDuration. Android: the action never runs, as Compose doesn't handle it yet |
+| `onLongPressGesture` | Both | iOS 13 / macOS 10.15 / watchOS 6 / tvOS 14 / visionOS 1 | Current | Implemented | `Sources/SwiftOpenUI/Modifiers/GestureModifier.swift` | minimumDuration |
 | `onModifierKeysChanged` | Both | iOS 18 / macOS 15 / visionOS 2 | Current | Missing | `-` | New iOS 18 |
 | `onOpenURL` | Both | iOS 14 / macOS 11 / watchOS 7 / tvOS 14 / visionOS 1 | Current | Missing | `-` | - |
 | `onReceive` | Both | iOS 13 / macOS 10.15 / watchOS 6 / tvOS 13 / visionOS 1 | Current | Missing | `-` | Combine |
@@ -47,7 +47,7 @@ Summary: 55 total, 9 implemented, 2 partial, 44 missing.
 | `onScrollTargetVisibilityChange` | Both | iOS 18 / macOS 15 / watchOS 11 / tvOS 18 / visionOS 2 | Current | Missing | `-` | New iOS 18 |
 | `onScrollVisibilityChange` | Both | iOS 18 / macOS 15 / watchOS 11 / tvOS 18 / visionOS 2 | Current | Missing | `-` | New iOS 18 |
 | `onSubmit` | Both | iOS 15 / macOS 12 / watchOS 8 / tvOS 15 / visionOS 1 | Current | Implemented | `Sources/SwiftOpenUI/Modifiers/OnSubmitModifier.swift` | Environment-based SubmitAction. GTK4: activate signal; Win32: VK_RETURN subclass; Web: keydown Enter. TextField + SecureField wired, TextEditor excluded |
-| `onTapGesture` | Both | iOS 13 / macOS 10.15 / watchOS 6 / tvOS 16 / visionOS 1 | Current | Partial | `Sources/SwiftOpenUI/Modifiers/GestureModifier.swift` | Public surface exists, but only 1 overload(s) are present vs 2 in the curated reference families. \| count parameter. Android: the action never runs, as Compose doesn't handle it yet |
+| `onTapGesture` | Both | iOS 13 / macOS 10.15 / watchOS 6 / tvOS 16 / visionOS 1 | Current | Partial | `Sources/SwiftOpenUI/Modifiers/GestureModifier.swift` | Public surface exists, but only 1 overload(s) are present vs 2 in the curated reference families. \| count parameter. Android: a single tap waits for a second one only if a double tap is asked for |
 | `pasteDestination` | Both | iOS 16 / macOS 13 / visionOS 1 | Current | Missing | `-` | - |
 | `pointerStyle` | Curated only | iOS 18 / macOS 15 / visionOS 2 | Current | Missing | `-` | New iOS 18 |
 | `pointerVisibility` | Both | iOS 18 / macOS 15 / visionOS 2 | Current | Missing | `-` | New iOS 18 |
