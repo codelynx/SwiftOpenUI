@@ -268,9 +268,10 @@ let gtkPresentationStateKey = "swift-presentation-state"
 /// Put `popover` on `anchor`, a view's widget. A widget doesn't let go of
 /// a popover when it goes (GTK warns, and the popover keeps a freed
 /// parent), so the popover leaves it then: kept, while it is the open
-/// popover, for the rebuilt view's widget; else destroyed.
+/// popover, for the rebuilt view's widget; else destroyed. Always destroyed
+/// without a `state`: a context menu.
 func gtkAttachPopover(_ popover: UnsafeMutablePointer<GtkWidget>, to anchor: UnsafeMutablePointer<GtkWidget>,
-                      state: GTKPresentationState) {
+                      state: GTKPresentationState? = nil) {
     gtk_widget_set_parent(popover, anchor)
     let box = Unmanaged.passRetained(GTKPopoverOnAnchor(popover: popover, anchor: anchor, state: state)).toOpaque()
     g_signal_connect_data(
@@ -289,10 +290,10 @@ func gtkAttachPopover(_ popover: UnsafeMutablePointer<GtkWidget>, to anchor: Uns
 private final class GTKPopoverOnAnchor {
     let popover: UnsafeMutablePointer<GtkWidget>
     let anchor: UnsafeMutablePointer<GtkWidget>
-    let state: GTKPresentationState
+    let state: GTKPresentationState?
 
     init(popover: UnsafeMutablePointer<GtkWidget>, anchor: UnsafeMutablePointer<GtkWidget>,
-         state: GTKPresentationState) {
+         state: GTKPresentationState?) {
         self.popover = popover
         self.anchor = anchor
         self.state = state
@@ -306,8 +307,8 @@ private final class GTKPopoverOnAnchor {
         // parent it wasn't: a box lets go of its children, the popover too,
         // before this runs.
         let parent = gtk_widget_get_parent(popover)
-        guard parent == anchor || parent == nil, state.parkedPopover != popover else { return }
-        if g_object_get_data(state.object, "swift-popover-widget") == UnsafeMutableRawPointer(popover) {
+        guard parent == anchor || parent == nil, state?.parkedPopover != popover else { return }
+        if let state, g_object_get_data(state.object, "swift-popover-widget") == UnsafeMutableRawPointer(popover) {
             state.park(popover)
         } else if parent != nil {
             gtk_widget_unparent(popover)

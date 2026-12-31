@@ -244,7 +244,7 @@ final class GTK4OnChangeTests: XCTestCase {
         guard gtk_is_initialized() != 0 else { throw XCTSkip("GTK could not initialize in this environment.") }
         let window = gtk_window_new()!
         gtk_window_set_default_size(windowPointer(window), 300, 300)
-        gtk_window_set_child(windowPointer(window), widgetFromOpaque(gtkRenderView(view)))
+        setContent(widgetFromOpaque(gtkRenderView(view)), of: window)
         gtk_window_present(windowPointer(window))
         addTeardownBlock { gtk_window_destroy(windowPointer(window)) }
         spin()

@@ -393,7 +393,7 @@ private typealias Widget = UnsafeMutablePointer<GtkWidget>
 private func show<V: View>(_ view: V) -> Widget {
     let window = gtk_window_new()!
     gtk_window_set_default_size(windowPointer(window), 300, 300)
-    gtk_window_set_child(windowPointer(window), widgetFromOpaque(gtkRenderView(view)))
+    setContent(widgetFromOpaque(gtkRenderView(view)), of: window)
     gtk_window_present(windowPointer(window))
     spin()
     return window

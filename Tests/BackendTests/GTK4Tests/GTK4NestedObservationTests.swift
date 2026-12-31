@@ -629,7 +629,7 @@ final class GTK4NestedObservationTests: XCTestCase {
         let root = try render(ProbeParent(probe: model, wrap: wrap))
         let window = gtk_window_new()!
         gtk_window_set_default_size(windowPointer(window), 300, 400)
-        gtk_window_set_child(windowPointer(window), root)
+        setContent(root, of: window)
         gtk_window_present(windowPointer(window))
         defer {
             for toplevel in toplevels() { gtk_window_destroy(windowPointer(toplevel)) }
@@ -665,7 +665,7 @@ final class GTK4NestedObservationTests: XCTestCase {
         let root = try render(ProbeParent(probe: probe, wrap: wrap))
         let window = gtk_window_new()!
         gtk_window_set_default_size(windowPointer(window), 300, 300)
-        gtk_window_set_child(windowPointer(window), root)
+        setContent(root, of: window)
         gtk_window_present(windowPointer(window))
         defer {
             gtk_window_destroy(windowPointer(window))
@@ -729,7 +729,7 @@ final class GTK4NestedObservationTests: XCTestCase {
         let root = try render(GrowingParent(model: model, grows: grows, wrap: wrap))
         let window = gtk_window_new()!
         gtk_window_set_default_size(windowPointer(window), 300, 300)
-        gtk_window_set_child(windowPointer(window), root)
+        setContent(root, of: window)
         gtk_window_present(windowPointer(window))
         defer {
             gtk_window_destroy(windowPointer(window))
