@@ -49,6 +49,49 @@ final class GTK4ModifierDistributionTests: XCTestCase {
         }
     }
 
+    /// A List has a row per view, however its lists are nested or styled, and
+    /// a long one has the same rows as a short one.
+    func testListRows() {
+        func rows<V: View>(_ view: V, line: UInt = #line) -> Int {
+            let lazy = gtkListRowBuilders(view), eager = gtkRenderChildren(view)
+            for widget in eager { g_object_unref(g_object_ref_sink(gpointer(widget))) }
+            XCTAssertEqual(lazy.count, eager.count, "long and short lists differ", line: line)
+            XCTAssertEqual(Set(lazy.map(\.path)).count, lazy.count, "rows share a path", line: line)
+            return lazy.count
+        }
+        XCTAssertEqual(rows(ForEach(0..<3) { Text("\($0)") }.foregroundColor(.red)), 3)
+        XCTAssertEqual(rows(Group { Text("a"); Text("b") }.bold().border(Color.red)), 2)
+        XCTAssertEqual(rows(ForEach(0..<3) { Text("\($0)"); Text("x") }), 6)
+        XCTAssertEqual(rows(ForEach(0..<3) { Text("\($0)"); Text("x") }.font(.title)), 6)
+        XCTAssertEqual(rows(ForEach(0..<3) { i in if i != 1 { Text("\(i)") } }), 2)
+        XCTAssertEqual(rows(ForEach(0..<2) { _ in ForEach(0..<3) { Text("\($0)") } }), 6)
+        XCTAssertEqual(rows(ForEach(0..<2) { _ in Group { Text("a"); Text("b") }.italic() }), 4)
+        XCTAssertEqual(rows(GridRow { Text("a"); Text("b") }), 2)
+        XCTAssertEqual(rows(HStack { Text("a"); Text("b") }.bold()), 1)
+        XCTAssertEqual(rows(ForEach(0..<3) { i in HStack { Text("\(i)"); Text("x") } }), 3)
+        XCTAssertEqual(rows(ForEach(0..<0) { Text("\($0)"); Text("x") }), 0)
+    }
+
+    /// A long styled list builds only the rows on screen, each one styled.
+    func testStyledForEachInLazyListStaysLazy() throws {
+        let count = gtkLazyListRowThreshold + 300
+        try withWindow(List { ForEach(1..<(count + 1)) { Text("Child \($0)"); Text("More \($0)") }.foregroundColor(.red) }) { root in
+            let built = labels(in: root).filter { $0.text.hasPrefix("Child ") || $0.text.hasPrefix("More ") }
+            XCTAssertGreaterThan(built.count, 0, "no rows built")
+            XCTAssertLessThan(built.count, count, "every row built: not lazy")
+            XCTAssertTrue(built.contains { $0.text == "More 1" }, "the first element's second row not built")
+            XCTAssertTrue(built.allSatisfy { !swiftCSSClasses($0.widget).isEmpty }, "a row without the style")
+        }
+    }
+
+    /// Rows of single views are still made without building their content.
+    func testRowsOfSingleViewsAreNotBuiltUpFront() {
+        var built = 0
+        let rows = gtkListRowBuilders(ForEach(0..<1000) { i -> Text in built += 1; return Text("\(i)") }.bold())
+        XCTAssertEqual(rows.count, 1000)
+        XCTAssertLessThanOrEqual(built, 1)
+    }
+
     func testBorderedForEachInLazyVStackRow() throws {
         try assertOneBorderPerRow(LazyVStack([0]) { _ in ForEach(1..<5) { Text("Child \($0)") }.border(Color.red, width: borderWidth) })
     }

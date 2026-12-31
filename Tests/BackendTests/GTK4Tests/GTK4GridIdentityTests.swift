@@ -27,6 +27,9 @@ final class GTK4GridIdentityTests: XCTestCase {
         try assertCellsKeepTheirState("auto-wrap, two views per element") { ids, _ in
             Grid(columns: 2) { ForEach(ids, id: \.self) { id in Text("x"); Cell(id: id) } }
         }
+        try assertCellsKeepTheirState("in a styled GridRow") { ids, _ in
+            Grid { GridRow { ForEach(ids, id: \.self) { Cell(id: $0) } }.bold().padding(2) }
+        }
         try assertCellsKeepTheirState("in a styled Group") { ids, _ in
             Grid { GridRow { Group { ForEach(ids, id: \.self) { Cell(id: $0) } }.bold() } }
         }
@@ -135,6 +138,40 @@ final class GTK4GridIdentityTests: XCTestCase {
         let x = Dictionary(uniqueKeysWithValues: labels(in: window).map { ($0.text, $0.x) })
         XCTAssertEqual(try XCTUnwrap(x["c"]), try XCTUnwrap(x["y"]), accuracy: 6)
         XCTAssertGreaterThan(try XCTUnwrap(x["c"]), try XCTUnwrap(x["x"]))
+    }
+
+    /// A modifier on a whole GridRow applies to each cell, and the row stays
+    /// a row, as measured in SwiftUI on macOS 27.3.1.
+    func testModifiedRowsStayRows() throws {
+        try assertRows([["a", "b"], ["c", "d"]], Grid {
+            GridRow { Text("a"); Text("b") }.foregroundColor(.red); GridRow { Text("c"); Text("d") }
+        })
+        try assertRows([["a", "b"], ["c", "d"]], Grid {
+            GridRow { Text("a"); Text("b") }.padding(10); GridRow { Text("c"); Text("d") }
+        })
+        try assertRows([["a1", "b1"], ["a2", "b2"]], Grid {
+            ForEach([1, 2], id: \.self) { i in GridRow { Text("a\(i)"); Text("b\(i)") } }.bold()
+        })
+        try assertRows([["a1", "b1", "a2", "b2"]], Grid {
+            GridRow { ForEach([1, 2], id: \.self) { i in Text("a\(i)"); Text("b\(i)") } }.italic().opacity(0.5)
+        })
+        // Padding goes around each cell, so the cells are 20 further apart.
+        func gap<V: View>(_ grid: V) throws -> Double {
+            let window = try show(grid)
+            defer { gtk_window_destroy(windowPointer(window)) }
+            let x = Dictionary(uniqueKeysWithValues: labels(in: window).map { ($0.text, $0.x) })
+            return try XCTUnwrap(x["b"]) - XCTUnwrap(x["a"])
+        }
+        let row = GridRow { Text("a"); Text("b") }
+        XCTAssertEqual(try gap(Grid { row.padding(10) }), try gap(Grid { row }) + 20, accuracy: 0.6)
+        // A cell's span is kept: c is in the third column, with y.
+        let window = try show(Grid {
+            GridRow { Text("a").gridCellColumns(2); Text("c") }.foregroundColor(.red).padding(1)
+            GridRow { Text("w"); Text("x"); Text("y") }
+        })
+        defer { gtk_window_destroy(windowPointer(window)) }
+        let x = Dictionary(uniqueKeysWithValues: labels(in: window).map { ($0.text, $0.x) })
+        XCTAssertEqual(try XCTUnwrap(x["c"]), try XCTUnwrap(x["y"]), accuracy: 6)
     }
 
     /// The labels of `grid`, by row from the top, left to right.

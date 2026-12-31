@@ -5252,24 +5252,45 @@ extension ForEach: GTKListRowSource {
     func gtkListRowBuilders() -> [GTKListRow] {
         let content = self.content
         let id = self.id
-        return data.map { item in
-            GTKListRow(path: ViewPath([.element(AnyHashable(item[keyPath: id]))])) { content(item) }
+        func path(_ item: Data) -> ViewPath { ViewPath([.element(AnyHashable(item[keyPath: id]))]) }
+        // Every element has the same type, so the first tells whether they
+        // are lists (two views, an `if`). Then how many rows each makes
+        // depends on its value: build the views now, though no widget yet.
+        if let first = data.first, gtkLayoutElements(of: content(first)) != nil {
+            return gtkTrackOwnReads {
+                data.flatMap { item in
+                    let element = path(item)
+                    return gtkListRows(of: content(item)).map { GTKListRow(path: element + $0.path, view: $0.view) }
+                }
+            }
         }
+        return data.map { item in GTKListRow(path: path(item)) { content(item) } }
     }
 }
 
-/// One builder per `List` row, without building any row view or widget.
-/// Transparent containers (tuples, `Group`, conditionals, `ForEach`) are
+/// `gtkListRowBuilders`, callable where a method has that name.
+private func gtkListRows<V: View>(of view: V) -> [GTKListRow] { gtkListRowBuilders(view) }
+
+/// One builder per `List` row, without building any widget, or any row view
+/// except where the number of rows depends on it. Transparent containers (tuples, `Group`, conditionals, `ForEach`) are
 /// flattened into their rows, as in SwiftUI; anything else is one row.
 /// Each row's path is the one the eager list gives it.
 func gtkListRowBuilders<V: View>(_ view: V) -> [GTKListRow] {
     if let source = view as? GTKListRowSource {
         return source.gtkListRowBuilders()
     }
-    if view is any TransparentMultiChildView, view is any MultiChildView {
+    // A GridRow outside a Grid acts like a Group (#261).
+    if isGridRow(view) || (view is any TransparentMultiChildView && view is any MultiChildView) {
         return identifiedChildren(of: view).flatMap { child in
             func builders<C: View>(_ c: C) -> [GTKListRow] { gtkListRowBuilders(c) }
             return builders(child.view).map { GTKListRow(path: child.path + $0.path, view: $0.view) }
+        }
+    }
+    if let style = view as? any GTKDistributableStyle {
+        func builders<C: View>(_ c: C) -> [GTKListRow] { gtkListRowBuilders(c) }
+        return builders(style.gtkStyledContent).map { row in
+            let element = row.view
+            return GTKListRow(path: row.path) { style.gtkStyled(element()) }
         }
     }
     // A modifier over list content: one modified row per element, at the
@@ -5790,17 +5811,28 @@ private func gtkCollectGridRows<V: View>(_ view: V) -> [[GTKGridCell]] {
 }
 
 
-/// Try to extract cells from a GridRow view.
+/// The cells of a GridRow; nil for any other view.
 private func gtkExtractRowCells(_ view: any View) -> [GTKGridCell]? {
-    guard isGridRow(view) else { return nil }
-    // One cell per view: lists among the children are split.
-    return gtkTrackOwnReads {
-        identifiedChildren(of: view).flatMap { child in
-            gtkLayoutElements(of: child.view, looseRows: false)?.map { (child.path + $0.path, $0.view) } ?? [child]
-        }
-    }.map { path, child in
+    gtkTrackOwnReads { gtkRowElements(of: view) }?.map { path, child in
         withViewPath(path) { gtkMakeCell(from: child) }
     }
+}
+
+/// A GridRow's views, one per cell, lists among them split; nil for any
+/// other view. A modifier on the whole row applies to each cell, and the row
+/// stays a row, as in SwiftUI.
+private func gtkRowElements(of view: any View) -> [(path: ViewPath, view: any View)]? {
+    if isGridRow(view) {
+        return gtkSplittingLists(identifiedChildren(of: view), looseRows: false)
+    }
+    if let style = view as? any GTKDistributableStyle {
+        return gtkRowElements(of: style.gtkStyledContent)?.map { ($0.path, style.gtkStyled($0.view)) }
+    }
+    if let modifier = view as? any _DistributableModifierView {
+        return gtkRowElements(of: modifier._distributableContent)?
+            .map { ($0.path, modifier._applied(to: $0.view)) }
+    }
+    return nil
 }
 
 /// Create a GTKGridCell from a view, checking for GridCellSpanProvider.
