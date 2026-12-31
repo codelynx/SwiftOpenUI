@@ -192,28 +192,6 @@ public func gtkRenderAnyView(_ view: any View) -> OpaquePointer {
     return render(view)
 }
 
-private struct GTKLayoutMeasureContext: LayoutMeasureContext {
-    let widgets: [UnsafeMutablePointer<GtkWidget>]
-
-    func measure(_ subview: LayoutSubview, proposal: ProposedViewSize) -> LayoutMeasurement {
-        let widget = widgets[subview.index]
-        return LayoutMeasurement(
-            size: gtkMeasureWidgetNaturalSize(widget),
-            expandsToFillWidth: gtk_widget_get_hexpand(widget) != 0,
-            expandsToFillHeight: gtk_widget_get_vexpand(widget) != 0
-        )
-    }
-}
-
-private func gtkMeasureLayoutSubviews(
-    _ widgets: [UnsafeMutablePointer<GtkWidget>]
-) -> [LayoutMeasurement] {
-    let context = GTKLayoutMeasureContext(widgets: widgets)
-    return widgets.indices.map { index in
-        context.measure(LayoutSubview(index: index), proposal: .unspecified)
-    }
-}
-
 // MARK: - Deferred callback environment binding
 
 /// Capture the current environment at registration time and restore it around
@@ -241,11 +219,44 @@ func bindActionToCurrentEnvironment<T>(_ action: @escaping (T) -> Void) -> (T) -
 
 // MARK: - View GTK extensions
 
+/// Let a Text's label take more lines when its text doesn't fit in one, as in
+/// SwiftUI. Its natural width stays that of the text in one line.
+private func gtkWrap(_ label: UnsafeMutablePointer<GtkWidget>) {
+    let label = OpaquePointer(label)
+    gtk_label_set_wrap(label, 1)
+    gtk_label_set_wrap_mode(label, PANGO_WRAP_WORD_CHAR)
+    gtk_label_set_natural_wrap_mode(label, GTK_NATURAL_WRAP_NONE)
+}
+
+private struct GTKTextStaysOnOneLineKey: EnvironmentKey {
+    static let defaultValue = false
+}
+
+extension EnvironmentValues {
+    /// Whether a Text keeps its whole text on one line: in a title bar, and in
+    /// a button drawn as one, which would become a tall column when narrow.
+    var gtkTextStaysOnOneLine: Bool {
+        get { self[GTKTextStaysOnOneLineKey.self] }
+        set { self[GTKTextStaysOnOneLineKey.self] = newValue }
+    }
+}
+
+/// Render `body` with its Texts on one line each, or not.
+func gtkWithTextOnOneLine<R>(_ oneLine: Bool = true, _ body: () -> R) -> R {
+    let previous = getCurrentEnvironment()
+    var environment = previous
+    environment.gtkTextStaysOnOneLine = oneLine
+    setCurrentEnvironment(environment)
+    defer { setCurrentEnvironment(previous) }
+    return body()
+}
+
 extension Text: GTKRendersChildrenUntracked, GTKRenderable, GTKDescribable {
     public func gtkCreateWidget() -> OpaquePointer {
         let label = gtk_label_new(content)!
         gtk_swift_label_set_xalign(label, 0)
         gtk_swift_label_set_yalign(label, 0.5)
+        if !getCurrentEnvironment().gtkTextStaysOnOneLine { gtkWrap(label) }
         // SwiftUI Text wraps to intrinsic size — prevent GTK expansion.
         gtk_widget_set_hexpand(label, 0)
         gtk_widget_set_vexpand(label, 0)
@@ -619,7 +630,8 @@ extension Button: GTKRendersChildrenUntracked, GTKRenderable, GTKDescribable {
         } else {
             // Custom label view — render it and set as button child
             button = gtk_button_new()!
-            let childWidget = widgetFromOpaque(gtkRenderView(label))
+            let oneLine = getCurrentEnvironment().buttonStyle != .plain
+            let childWidget = widgetFromOpaque(gtkWithTextOnOneLine(oneLine) { gtkRenderView(label) })
             childWantsHExpand = gtk_widget_get_hexpand(childWidget) != 0
             let btnPtr = UnsafeMutableRawPointer(button).assumingMemoryBound(to: GtkButton.self)
             gtk_button_set_child(btnPtr, childWidget)
@@ -1079,7 +1091,12 @@ private func gtkRenderSharedHStack(
         gtk_widget_set_halign(widget, GTK_ALIGN_START)
         gtk_widget_set_valign(widget, GTK_ALIGN_START)
     }
-    let wrapper = gtkComputedLayoutContainer(children) { sizes in
+    let wrapper = gtkComputedLayoutContainer(children, childWidths: { children, width in
+        let gaps = max(0, children.count - 1) * spacing
+        return gtkStackShares(width - gaps, children.map {
+            GTKStackShare(min: $0.min, max: $0.natural, priority: gtkLayoutPriority($0.widget))
+        })
+    }) { sizes in
         let layout = computeHStackLayout(
             childSizes: sizes, spacing: Double(spacing), alignment: alignment)
         return (layout.containerSize, layout.childPlacements)
@@ -1130,12 +1147,9 @@ private func gtkRenderFallbackHStack(
     if needsVExpand { gtk_widget_set_vexpand(box, 1) }
 
     // SwiftUI's split (#131): a Spacer keeps its minLength until the other
-    // flexible children are served, and there's no spacing beside it. A row
-    // with one flexible child and no Spacer stays on GtkBox, which already
-    // gives that child all the extra.
-    if gtkStackNeedsSpaceDistribution(children, horizontal: true) {
-        gtkInstallStackSpaceLayout(box, horizontal: true, spacing: spacing)
-    }
+    // flexible children are served, and there's no spacing beside it. Texts
+    // and flexible children share a row that is too narrow for them.
+    gtkInstallStackSpaceLayout(box, horizontal: true, spacing: spacing)
 
     return opaqueFromWidget(box)
 }
@@ -1469,7 +1483,16 @@ extension FrameView: GTKRendersChildrenUntracked, GTKRenderable, GTKDescribable 
                 expandsToFillWidth: childExpH, expandsToFillHeight: childExpV)
             return (layout.containerSize, [layout.childPlacement])
         }
-        let naturalSize = [gtkMeasureWidgetNaturalSize(child)]
+        // The width the frame offers its content, when it is itself given
+        // `offered`; text takes more lines in a narrower frame.
+        let contentWidths: ([GTKComputedChild], Int) -> [Int] = { [width, minWidth, maxWidth] children, offered in
+            var limit = width.map { Int(gtkPixelSize($0)) } ?? offered
+            if width == nil, let maxWidth, maxWidth.isFinite { limit = min(limit, Int(gtkPixelSize(maxWidth))) }
+            if width == nil, let minWidth { limit = max(limit, Int(gtkPixelSize(minWidth))) }
+            return children.map { max($0.min, min($0.natural, limit)) }
+        }
+        let naturalSize = gtkComputedChildSizes(
+            [GTKComputedChild(child)], width: nil, childWidths: contentWidths, limitsNaturalWidth: true)
         let initial = place(naturalSize)
         let clipSize = [gtkPixelSize(initial.placements[0].size.width),
                         gtkPixelSize(initial.placements[0].size.height)]
@@ -1485,7 +1508,7 @@ extension FrameView: GTKRendersChildrenUntracked, GTKRenderable, GTKDescribable 
         }
         let wrapper = gtkComputedLayoutContainer(
             [slot], pixelSize: gtkPixelSize, frameContent: child,
-            clipSize: clips ? clipSize : nil, place: place)
+            clipSize: clips ? clipSize : nil, childWidths: contentWidths, place: place)
         if clips {
             gtk_widget_set_overflow(wrapper, GTK_OVERFLOW_HIDDEN)
         }
@@ -1525,6 +1548,7 @@ extension FrameView: GTKRendersChildrenUntracked, GTKRenderable, GTKDescribable 
         childExpH: Bool,
         childExpV: Bool
     ) -> OpaquePointer {
+        let child = gtkLimitingWidth(of: child, to: width ?? maxWidth)
         let wrapper = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0)!
         gtkMarkLayoutTransparent(wrapper, content: child)
 
@@ -1693,6 +1717,7 @@ extension FrameView: GTKRendersChildrenUntracked, GTKRenderable, GTKDescribable 
         childExpH: Bool,
         constrainedWidth: Bool
     ) -> OpaquePointer {
+        let child = constrainedWidth ? gtkLimitingWidth(of: child, to: width ?? maxWidth) : child
         let naturalSize = gtkMeasureWidgetNaturalSize(child)
         let layout = computeFrameLayout(
             childNaturalSize: naturalSize,
@@ -1714,7 +1739,8 @@ extension FrameView: GTKRendersChildrenUntracked, GTKRenderable, GTKDescribable 
 
         if constrainedWidth {
             // Width constrained, height flexible
-            gtk_widget_set_size_request(wrapper, gtkPixelSize(layout.containerSize.width), -1)
+            // No more than the frame's own: under a maxWidth text can be narrower.
+            gtk_widget_set_size_request(wrapper, (width ?? minWidth).map { gtkPixelSize($0) } ?? -1, -1)
             let hexp: gint = (maxWidth != nil && maxWidth == .infinity) ? 1 : 0
             gtk_widget_set_hexpand(wrapper, hexp)
             gtk_widget_set_vexpand(wrapper, 1)
@@ -1740,12 +1766,60 @@ extension FrameView: GTKRendersChildrenUntracked, GTKRenderable, GTKDescribable 
 // functions. The placement is recomputed whenever GTK measures or allocates
 // the container, so it follows a child whose size changes in place (#62).
 // It reproduces GtkFixed, which these containers used before: fractional
-// origins, and each child allocated at its minimum size.
+// origins. A child gets the size it is placed with: its natural size, or in a
+// container narrower than that, the width `childWidths` gives it and the height
+// it needs for it.
 
 typealias GTKComputedPlacement = (container: ViewSize, placements: [LayoutPlacement])
 
+/// A child of a computed layout container, and how wide it can be.
+struct GTKComputedChild {
+    let widget: UnsafeMutablePointer<GtkWidget>
+    let min: Int
+    let natural: Int
+
+    init(_ widget: UnsafeMutablePointer<GtkWidget>) {
+        var minimum: gint = 0, natural: gint = 0
+        gtk_widget_measure(widget, GTK_ORIENTATION_HORIZONTAL, -1, &minimum, &natural, nil, nil)
+        self.widget = widget
+        self.min = Int(minimum)
+        self.natural = Int(max(minimum, natural))
+    }
+
+    /// The widget's height when it is `width` wide.
+    func height(forWidth width: Int) -> Int {
+        var minimum: gint = 0, height: gint = 0
+        // Not -1 for its natural width: a GtkGrid gives the height for its
+        // least width then, with every text in it a column of letters.
+        gtk_widget_measure(widget, GTK_ORIENTATION_VERTICAL, gint(width), &minimum, &height, nil, nil)
+        return Int(max(minimum, height))
+    }
+}
+
+/// The sizes of `children` in a container `width` wide, or as wide as it
+/// likes. `limitsNaturalWidth` when the container (a frame) limits their
+/// width even then.
+private func gtkComputedChildSizes(
+    _ children: [GTKComputedChild], width: Int?,
+    childWidths: ([GTKComputedChild], Int) -> [Int],
+    limitsNaturalWidth: Bool
+) -> [ViewSize] {
+    let widths = width == nil && !limitsNaturalWidth
+        ? children.map(\.natural) : childWidths(children, width ?? Int(gint.max))
+    return zip(children, widths).map {
+        ViewSize(width: Double($1), height: Double($0.height(forWidth: $1)))
+    }
+}
+
+/// Each child's width where they are all offered the container's (a ZStack).
+private func gtkOfferedWidths(_ children: [GTKComputedChild], _ width: Int) -> [Int] {
+    children.map { max($0.min, min($0.natural, width)) }
+}
+
 private final class GTKComputedLayoutContext {
     let place: ([ViewSize]) -> GTKComputedPlacement
+    /// The children's widths in a container of a width.
+    let childWidths: ([GTKComputedChild], Int) -> [Int]
     let pixelSize: (Double) -> gint
     /// A frame's content. The frame's one child is a slot holding it, which
     /// is allocated at least at its placement's size, not only at its
@@ -1755,10 +1829,12 @@ private final class GTKComputedLayoutContext {
     var clipSize: [gint]?
     var slotChangePending = false
     init(place: @escaping ([ViewSize]) -> GTKComputedPlacement,
+         childWidths: @escaping ([GTKComputedChild], Int) -> [Int],
          pixelSize: @escaping (Double) -> gint,
          frameContent: UnsafeMutablePointer<GtkWidget>?,
          clipSize: [gint]?) {
         self.place = place
+        self.childWidths = childWidths
         self.pixelSize = pixelSize
         self.frameContent = frameContent
         self.clipSize = clipSize
@@ -1776,40 +1852,58 @@ private final class GTKComputedLayoutContext {
 private let gtkComputedLayoutContextKey = "swiftopenui-computed-layout"
 
 /// A container for `children` laid out by `place`, which gets each child's
-/// natural size, in order.
+/// size, in order: its natural size where it fits, else the width
+/// `childWidths` gives it and the height it needs for that. A `wrapper` passed
+/// in already has the children.
 private func gtkComputedLayoutContainer(
     _ children: [UnsafeMutablePointer<GtkWidget>],
+    in wrapper: UnsafeMutablePointer<GtkWidget>? = nil,
     pixelSize: @escaping (Double) -> gint = { gint($0) },
     frameContent: UnsafeMutablePointer<GtkWidget>? = nil,
     clipSize: [gint]? = nil,
+    childWidths: @escaping ([GTKComputedChild], Int) -> [Int] = gtkOfferedWidths,
     place: @escaping ([ViewSize]) -> GTKComputedPlacement
 ) -> UnsafeMutablePointer<GtkWidget> {
-    let wrapper = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0)!
-    for child in children { gtk_box_append(boxPointer(wrapper), child) }
+    let wrapper = wrapper ?? {
+        let box = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0)!
+        for child in children { gtk_box_append(boxPointer(box), child) }
+        return box
+    }()
     let context = GTKComputedLayoutContext(
-        place: place, pixelSize: pixelSize, frameContent: frameContent, clipSize: clipSize)
+        place: place, childWidths: childWidths, pixelSize: pixelSize,
+        frameContent: frameContent, clipSize: clipSize)
     let gobject = UnsafeMutableRawPointer(wrapper).assumingMemoryBound(to: GObject.self)
     g_object_set_data_full(gobject, gtkComputedLayoutContextKey,
                            Unmanaged.passRetained(context).toOpaque()) { data in
         Unmanaged<GTKComputedLayoutContext>.fromOpaque(data!).release()
     }
     let manager = gtk_swift_custom_layout_new(
-        gtkConstantSizeRequestMode, gtkComputedLayoutMeasure, gtkComputedLayoutAllocate)!
+        gtkChildrensRequestMode, gtkComputedLayoutMeasure, gtkComputedLayoutAllocate)!
     gtk_swift_widget_set_layout_manager(wrapper, manager)
     return wrapper
 }
 
-/// Sizes don't depend on the other axis, as with GtkFixed.
-private let gtkConstantSizeRequestMode: @convention(c) (
+/// The height depends on the width if a child's does (text that wraps).
+let gtkChildrensRequestMode: @convention(c) (
     UnsafeMutablePointer<GtkWidget>?
-) -> GtkSizeRequestMode = { _ in GTK_SIZE_REQUEST_CONSTANT_SIZE }
+) -> GtkSizeRequestMode = { widget in
+    var child = widget.flatMap(gtk_widget_get_first_child)
+    while let current = child {
+        if gtk_widget_should_layout(current) != 0,
+           gtk_widget_get_request_mode(current) != GTK_SIZE_REQUEST_CONSTANT_SIZE {
+            return GTK_SIZE_REQUEST_HEIGHT_FOR_WIDTH
+        }
+        child = gtk_widget_get_next_sibling(current)
+    }
+    return GTK_SIZE_REQUEST_CONSTANT_SIZE
+}
 
 /// A frame's slot: it can be allocated any size, and gives its child at least
 /// the child's minimum size.
 private func gtkFrameSlot() -> UnsafeMutablePointer<GtkWidget> {
     let slot = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0)!
     let manager = gtk_swift_custom_layout_new(
-        gtkConstantSizeRequestMode, gtkFrameSlotMeasure, gtkFrameSlotAllocate)!
+        gtkChildrensRequestMode, gtkFrameSlotMeasure, gtkFrameSlotAllocate)!
     gtk_swift_widget_set_layout_manager(slot, manager)
     gtkMarkSpacingEdge(slot, .passthrough)
     return slot
@@ -1819,24 +1913,42 @@ private let gtkFrameSlotMeasure: @convention(c) (
     UnsafeMutablePointer<GtkWidget>?, GtkOrientation, gint,
     UnsafeMutablePointer<gint>?, UnsafeMutablePointer<gint>?,
     UnsafeMutablePointer<gint>?, UnsafeMutablePointer<gint>?
-) -> Void = { widget, orientation, _, minimum, natural, minimumBaseline, naturalBaseline in
+) -> Void = { widget, orientation, forSize, minimum, natural, minimumBaseline, naturalBaseline in
     minimumBaseline?.pointee = -1
     naturalBaseline?.pointee = -1
     minimum?.pointee = 0
     natural?.pointee = 0
     guard let child = widget.flatMap(gtk_widget_get_first_child) else { return }
     var childMinimum: gint = 0, childNatural: gint = 0
+    if orientation == GTK_ORIENTATION_VERTICAL, forSize >= 0 {
+        natural?.pointee = gint(GTKComputedChild(child).height(forWidth: Int(gtkWidth(of: child, in: forSize))))
+        return
+    }
     gtk_widget_measure(child, orientation, -1, &childMinimum, &childNatural, nil, nil)
     natural?.pointee = max(childMinimum, childNatural)
+}
+
+/// `width`, or the least width `widget` can have if that is more.
+private func gtkWidth(of widget: UnsafeMutablePointer<GtkWidget>, in width: gint) -> gint {
+    var minimum: gint = 0
+    gtk_widget_measure(widget, GTK_ORIENTATION_HORIZONTAL, -1, &minimum, nil, nil, nil)
+    return max(width, minimum)
 }
 
 private let gtkFrameSlotAllocate: @convention(c) (
     UnsafeMutablePointer<GtkWidget>?, gint, gint, gint
 ) -> Void = { widget, width, height, _ in
     guard let child = widget.flatMap(gtk_widget_get_first_child) else { return }
-    var minimumWidth: gint = 0, minimumHeight: gint = 0
-    gtk_swift_widget_get_minimum_size(child, &minimumWidth, &minimumHeight)
-    gtk_swift_allocate_child(child, 0, 0, max(width, minimumWidth), max(height, minimumHeight), -1)
+    let childWidth = gtkWidth(of: child, in: width)
+    var minimumHeight: gint = 0
+    gtk_widget_measure(child, GTK_ORIENTATION_VERTICAL, childWidth, &minimumHeight, nil, nil, nil)
+    gtk_swift_allocate_child(child, 0, 0, childWidth, max(height, minimumHeight), -1)
+}
+
+private func gtkComputedLayoutContext(_ widget: UnsafeMutablePointer<GtkWidget>) -> GTKComputedLayoutContext? {
+    let gobject = UnsafeMutableRawPointer(widget).assumingMemoryBound(to: GObject.self)
+    return g_object_get_data(gobject, gtkComputedLayoutContextKey)
+        .map { Unmanaged<GTKComputedLayoutContext>.fromOpaque($0).takeUnretainedValue() }
 }
 
 private func gtkComputedLayoutChildren(
@@ -1853,18 +1965,19 @@ private func gtkComputedLayoutChildren(
     return children
 }
 
+/// The layout of `widget`'s children when it is `width` wide, or as wide as
+/// it likes.
 private func gtkComputedLayout(
-    _ widget: UnsafeMutablePointer<GtkWidget>
+    _ widget: UnsafeMutablePointer<GtkWidget>, width: Int?
 ) -> (context: GTKComputedLayoutContext, children: [UnsafeMutablePointer<GtkWidget>],
       sizes: [ViewSize], result: GTKComputedPlacement)? {
-    let gobject = UnsafeMutableRawPointer(widget).assumingMemoryBound(to: GObject.self)
-    guard let data = g_object_get_data(gobject, gtkComputedLayoutContextKey) else { return nil }
-    let context = Unmanaged<GTKComputedLayoutContext>.fromOpaque(data).takeUnretainedValue()
+    guard let context = gtkComputedLayoutContext(widget) else { return nil }
     let children = gtkComputedLayoutChildren(widget)
     // A frame is laid out from its content, not from the slot, whose own size
     // is the clip size while it clips.
-    let sizes = context.frameContent.map { [gtkMeasureWidgetNaturalSize($0)] }
-        ?? children.map(gtkMeasureWidgetNaturalSize)
+    let sizes = gtkComputedChildSizes(
+        (context.frameContent.map { [$0] } ?? children).map(GTKComputedChild.init), width: width,
+        childWidths: context.childWidths, limitsNaturalWidth: context.frameContent != nil)
     return (context, children, sizes, context.place(sizes))
 }
 
@@ -1872,20 +1985,33 @@ private let gtkComputedLayoutMeasure: @convention(c) (
     UnsafeMutablePointer<GtkWidget>?, GtkOrientation, gint,
     UnsafeMutablePointer<gint>?, UnsafeMutablePointer<gint>?,
     UnsafeMutablePointer<gint>?, UnsafeMutablePointer<gint>?
-) -> Void = { widget, orientation, _, minimum, natural, minimumBaseline, naturalBaseline in
+) -> Void = { widget, orientation, forSize, minimum, natural, minimumBaseline, naturalBaseline in
     minimumBaseline?.pointee = -1
     naturalBaseline?.pointee = -1
-    guard let widget, let (context, _, _, result) = gtkComputedLayout(widget) else { return }
-    let size = context.pixelSize(orientation == GTK_ORIENTATION_HORIZONTAL
-        ? result.container.width : result.container.height)
+    guard let widget else { return }
+    if orientation == GTK_ORIENTATION_HORIZONTAL {
+        // From each child's least width, up to where all have the width they like.
+        guard let context = gtkComputedLayoutContext(widget) else { return }
+        let children = (context.frameContent.map { [$0] } ?? gtkComputedLayoutChildren(widget)).map(GTKComputedChild.init)
+        func width(_ widths: [Int]) -> gint {
+            context.pixelSize(context.place(widths.map { ViewSize(width: Double($0), height: 0) }).container.width)
+        }
+        let naturalWidth = width(context.frameContent == nil
+            ? children.map(\.natural) : context.childWidths(children, Int(gint.max)))
+        natural?.pointee = naturalWidth
+        minimum?.pointee = min(naturalWidth, width(children.map(\.min)))
+        return
+    }
+    guard let (context, _, _, result) = gtkComputedLayout(widget, width: forSize < 0 ? nil : Int(forSize)) else { return }
+    let size = context.pixelSize(result.container.height)
     minimum?.pointee = size
     natural?.pointee = size
 }
 
 private let gtkComputedLayoutAllocate: @convention(c) (
     UnsafeMutablePointer<GtkWidget>?, gint, gint, gint
-) -> Void = { widget, _, _, _ in
-    guard let widget, let (context, children, sizes, result) = gtkComputedLayout(widget) else { return }
+) -> Void = { widget, width, _, _ in
+    guard let widget, let (context, children, sizes, result) = gtkComputedLayout(widget, width: Int(width)) else { return }
     if context.frameContent != nil {
         let clipSize = context.neededClipSize(sizes, result)
         let overflow = clipSize != nil ? GTK_OVERFLOW_HIDDEN : GTK_OVERFLOW_VISIBLE
@@ -1893,13 +2019,9 @@ private let gtkComputedLayoutAllocate: @convention(c) (
         if clipSize != context.clipSize { gtkScheduleFrameSlotChange(widget, context) }
     }
     for (child, placement) in zip(children, result.placements) {
-        var width: gint = 0, height: gint = 0
-        gtk_swift_widget_get_minimum_size(child, &width, &height)
-        if context.frameContent != nil {
-            width = max(width, context.pixelSize(placement.size.width))
-            height = max(height, context.pixelSize(placement.size.height))
-        }
-        gtk_swift_allocate_child_at(child, placement.origin.x, placement.origin.y, width, height)
+        gtk_swift_allocate_child_at(child, placement.origin.x, placement.origin.y,
+                                    context.pixelSize(placement.size.width),
+                                    context.pixelSize(placement.size.height))
     }
 }
 
@@ -1925,7 +2047,8 @@ private func gtkScheduleFrameSlotChange(
 }
 
 private func gtkChangeFrameSlot(_ wrapper: UnsafeMutablePointer<GtkWidget>) {
-    guard let (context, children, sizes, result) = gtkComputedLayout(wrapper),
+    guard let (context, children, sizes, result) = gtkComputedLayout(
+              wrapper, width: Int(gtk_widget_get_width(wrapper))),
           let content = context.frameContent,
           let oldSlot = children.first else { return }
     context.slotChangePending = false
@@ -2780,17 +2903,18 @@ extension PopoverView: GTKRendersChildrenUntracked, GTKRenderable {
 extension PositionView: GTKRendersChildrenUntracked, GTKRenderable {
     public func gtkCreateWidget() -> OpaquePointer {
         let child = widgetFromOpaque(gtkRenderView(content))
+        // SwiftUI .position() centers the view at (x, y), offering it the
+        // whole width.
         let fixed = gtk_fixed_new()!
-        // SwiftUI .position() centers the view at (x, y).
-        // gtk_fixed_put places the top-left corner. Measure the child
-        // and offset by half its natural size to center it.
-        var natW: gint = 0
-        var natH: gint = 0
-        gtk_widget_measure(child, GTK_ORIENTATION_HORIZONTAL, -1, nil, &natW, nil, nil)
-        gtk_widget_measure(child, GTK_ORIENTATION_VERTICAL, -1, nil, &natH, nil, nil)
-        let cx = x - Double(natW) / 2
-        let cy = y - Double(natH) / 2
-        gtk_swift_fixed_put(fixed, child, cx, cy)
+        gtk_swift_fixed_put(fixed, child, 0, 0)
+        gtk_widget_set_halign(child, GTK_ALIGN_START)
+        gtk_widget_set_valign(child, GTK_ALIGN_START)
+        _ = gtkComputedLayoutContainer([child], in: fixed) { [x, y] sizes in
+            let size = sizes[0]
+            let origin = ViewPoint(x: x - size.width / 2, y: y - size.height / 2)
+            return (ViewSize(width: max(0, origin.x + size.width), height: max(0, origin.y + size.height)),
+                    [LayoutPlacement(origin: origin, size: size)])
+        }
         return opaqueFromWidget(fixed)
     }
 }
@@ -4619,12 +4743,9 @@ extension ScrollView: GTKRendersChildrenUntracked, GTKRenderable, GTKDescribable
 
         // Prevent GTK from allocating the child's full natural size
         // in the scroll direction — otherwise scrolling never activates.
-        if axes.contains(.horizontal) {
-            gtk_scrolled_window_set_propagate_natural_width(scrolledOp, 0)
-        }
-        if axes.contains(.vertical) {
-            gtk_scrolled_window_set_propagate_natural_height(scrolledOp, 0)
-        }
+        // On the other axis it likes to be as large as its content.
+        gtk_scrolled_window_set_propagate_natural_width(scrolledOp, axes.contains(.horizontal) ? 0 : 1)
+        gtk_scrolled_window_set_propagate_natural_height(scrolledOp, axes.contains(.vertical) ? 0 : 1)
 
         let child = widgetFromOpaque(gtkRenderView(content))
         // Read the content's expand flags before clearing them on the
@@ -4645,6 +4766,10 @@ extension ScrollView: GTKRendersChildrenUntracked, GTKRenderable, GTKDescribable
             gtk_widget_set_halign(child, GTK_ALIGN_START)
         }
         gtk_scrolled_window_set_child(scrolledOp, child)
+        // Scrolled sideways, text stays on one line, however wide.
+        if axes.contains(.horizontal), let viewport = gtk_scrolled_window_get_child(scrolledOp) {
+            gtk_scrollable_set_hscroll_policy(OpaquePointer(viewport), GTK_SCROLL_NATURAL)
+        }
         // Keep the offset across a parent rebuild (#216).
         gtkKeepScrollPosition(scrolled)
 
@@ -5441,6 +5566,29 @@ private func gtkCanUseSharedGridLayout(_ children: [UnsafeMutablePointer<GtkWidg
     return true
 }
 
+/// The cells' widths in a grid `width` wide: the widths they like if the grid
+/// fits, else at most as wide as makes it fit, the same for every column.
+/// `gridWidth` gives the grid's width for its cells'.
+private func gtkGridCellWidths(
+    _ cells: [GTKComputedChild], spans: [Int]? = nil, hSpacing: Int, width: Int,
+    gridWidth: ([Int]) -> Double
+) -> [Int] {
+    func widths(_ column: Int) -> [Int] {
+        cells.enumerated().map { index, cell in
+            let span = max(1, spans?[index] ?? 1)
+            return max(cell.min, min(cell.natural, column * span + hSpacing * (span - 1)))
+        }
+    }
+    let natural = cells.map(\.natural)
+    if gridWidth(natural) <= Double(width) { return natural }
+    var fits = 0, tooWide = natural.max() ?? 0
+    while fits + 1 < tooWide {
+        let middle = (fits + tooWide) / 2
+        if gridWidth(widths(middle)) <= Double(width) { fits = middle } else { tooWide = middle }
+    }
+    return widths(fits)
+}
+
 private func gtkRenderSharedAutoGrid(
     _ children: [UnsafeMutablePointer<GtkWidget>],
     columns: Int,
@@ -5448,29 +5596,22 @@ private func gtkRenderSharedAutoGrid(
     vSpacing: Int
 ) -> OpaquePointer {
     let wrapper = gtk_swift_fixed_new()!
-    let subviews = children.indices.map(LayoutSubview.init(index:))
-    let context = GTKLayoutMeasureContext(widgets: children)
-    let layout = computeGridLayout(
-        subviews: subviews,
-        context: context,
-        columns: columns,
-        hSpacing: Double(hSpacing),
-        vSpacing: Double(vSpacing)
-    )
-
-    gtk_widget_set_size_request(
-        wrapper,
-        gint(layout.containerSize.width),
-        gint(layout.containerSize.height)
-    )
-
-    for (widget, placement) in zip(children, layout.childPlacements) {
+    for widget in children {
         gtk_widget_set_halign(widget, GTK_ALIGN_START)
         gtk_widget_set_valign(widget, GTK_ALIGN_START)
-        gtk_swift_fixed_put(wrapper, widget, placement.origin.x, placement.origin.y)
+        gtk_swift_fixed_put(wrapper, widget, 0, 0)
     }
-
-    return opaqueFromWidget(wrapper)
+    func layout(_ sizes: [ViewSize]) -> GTKComputedPlacement {
+        let layout = computeGridLayout(
+            childSizes: sizes, columns: columns,
+            hSpacing: Double(hSpacing), vSpacing: Double(vSpacing))
+        return (layout.containerSize, layout.childPlacements)
+    }
+    return opaqueFromWidget(gtkComputedLayoutContainer(children, in: wrapper, childWidths: { cells, width in
+        gtkGridCellWidths(cells, hSpacing: hSpacing, width: width) { widths in
+            layout(widths.map { ViewSize(width: Double($0), height: 0) }).container.width
+        }
+    }, place: layout))
 }
 
 private func gtkCanUseSharedExplicitGridLayout(_ rows: [[GTKGridCell]]) -> Bool {
@@ -5495,45 +5636,33 @@ private func gtkRenderSharedExplicitGrid(
     vSpacing: Int
 ) -> OpaquePointer {
     let wrapper = gtk_swift_fixed_new()!
-    let flattenedCells = rows.flatMap { $0 }
-    let widgets = flattenedCells.map { widgetFromOpaque($0.widget) }
-    let context = GTKLayoutMeasureContext(widgets: widgets)
-    var subviewIndex = 0
-    let layout = computeExplicitGridLayout(
-        rows: rows.map { row in
-            row.map { cell in
-                let subview = LayoutSubview(index: subviewIndex)
-                subviewIndex += 1
-                return (
-                    subview: subview,
-                    columnSpan: cell.columnSpan
-                )
-            }
-        },
-        context: context,
-        hSpacing: Double(hSpacing),
-        vSpacing: Double(vSpacing)
-    )
-
-    gtk_widget_set_size_request(
-        wrapper,
-        gint(layout.containerSize.width),
-        gint(layout.containerSize.height)
-    )
-
-    for (cell, placement) in zip(flattenedCells, layout.childPlacements) {
-        let widget = widgetFromOpaque(cell.widget)
-        gtk_widget_set_halign(widget, GTK_ALIGN_START)
-        gtk_widget_set_valign(widget, GTK_ALIGN_START)
-        gtk_widget_set_size_request(
-            widget,
-            gint(placement.size.width),
-            gint(placement.size.height)
-        )
-        gtk_swift_fixed_put(wrapper, widget, placement.origin.x, placement.origin.y)
+    let cells = rows.flatMap { $0 }
+    let widgets = cells.map { widgetFromOpaque($0.widget) }
+    // Each cell fills its columns and its row.
+    for widget in widgets {
+        gtk_widget_set_halign(widget, GTK_ALIGN_FILL)
+        gtk_widget_set_valign(widget, GTK_ALIGN_FILL)
+        gtk_swift_fixed_put(wrapper, widget, 0, 0)
     }
-
-    return opaqueFromWidget(wrapper)
+    let spans = cells.map(\.columnSpan)
+    let rowSpans = rows.map { $0.map(\.columnSpan) }
+    func layout(_ sizes: [ViewSize]) -> GTKComputedPlacement {
+        var index = 0
+        let layout = computeExplicitGridLayout(
+            rows: rowSpans.map { row in
+                row.map { span in
+                    defer { index += 1 }
+                    return (size: sizes[index], columnSpan: span)
+                }
+            },
+            hSpacing: Double(hSpacing), vSpacing: Double(vSpacing))
+        return (layout.containerSize, layout.childPlacements)
+    }
+    return opaqueFromWidget(gtkComputedLayoutContainer(widgets, in: wrapper, childWidths: { cells, width in
+        gtkGridCellWidths(cells, spans: spans, hSpacing: hSpacing, width: width) { widths in
+            layout(widths.map { ViewSize(width: Double($0), height: 0) }).container.width
+        }
+    }, place: layout))
 }
 
 /// Grid cell info for layout.
@@ -6124,6 +6253,10 @@ private func gtkCreateLazyListWidget(
 
     let listView = gtk_swift_list_view_new(noSelection, factory)!
     gtk_swift_orientable_set_orientation(listView, orientation)
+    // A row is as wide as it likes, its text on one line.
+    if orientation == GTK_ORIENTATION_HORIZONTAL {
+        gtk_scrollable_set_hscroll_policy(OpaquePointer(listView), GTK_SCROLL_NATURAL)
+    }
     GTKLazyScrollTarget.mark(listView, ids: context.scrollIDs) {
         gtk_list_view_scroll_to(OpaquePointer($0), guint($1), GTK_LIST_SCROLL_NONE, nil)
     }
@@ -6654,6 +6787,9 @@ private func gtkCreateLazyGridWidget<Data, Content: View>(
 
     let gridView = gtk_swift_grid_view_new(noSelection, factory)!
     gtk_swift_orientable_set_orientation(gridView, orientation)
+    if orientation == GTK_ORIENTATION_HORIZONTAL {
+        gtk_scrollable_set_hscroll_policy(OpaquePointer(gridView), GTK_SCROLL_NATURAL)
+    }
     GTKLazyScrollTarget.mark(gridView, ids: items.scrollIDs) {
         gtk_grid_view_scroll_to(OpaquePointer($0), guint($1), GTK_LIST_SCROLL_NONE, nil)
     }

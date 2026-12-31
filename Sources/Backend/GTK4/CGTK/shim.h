@@ -759,15 +759,6 @@ gtk_swift_allocate_child_at(GtkWidget *child, double x, double y,
     gtk_widget_allocate(child, width, height, -1, t);
 }
 
-// The size GtkFixed gives a child: its minimum.
-static inline void
-gtk_swift_widget_get_minimum_size(GtkWidget *widget, int *width, int *height) {
-    GtkRequisition minimum;
-    gtk_widget_get_preferred_size(widget, &minimum, NULL);
-    *width = minimum.width;
-    *height = minimum.height;
-}
-
 // --- GtkPaned shims ---
 
 static inline void

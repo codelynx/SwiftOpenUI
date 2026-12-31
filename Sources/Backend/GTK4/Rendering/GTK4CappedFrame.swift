@@ -65,25 +65,34 @@ func gtkCappedFlexibleFrame(
     gtk_widget_set_valign(child, GTK_ALIGN_FILL)
     gtk_box_append(boxPointer(wrapper), child)
     let manager = gtk_swift_custom_layout_new(
-        cappedFrameRequestModeCallback, cappedFrameMeasureCallback, cappedFrameAllocateCallback)!
+        gtkChildrensRequestMode, cappedFrameMeasureCallback, cappedFrameAllocateCallback)!
     gtk_swift_widget_set_layout_manager(wrapper, manager)
     return wrapper
 }
 
-private let cappedFrameRequestModeCallback: @convention(c) (
-    UnsafeMutablePointer<GtkWidget>?
-) -> GtkSizeRequestMode = { _ in GTK_SIZE_REQUEST_CONSTANT_SIZE }
+/// The content's width in a frame `width` wide, or as wide as it likes (-1).
+private func cappedFrameContentWidth(
+    _ child: UnsafeMutablePointer<GtkWidget>, _ context: CappedFrameContext?, width: gint
+) -> gint {
+    guard let cap = context?.maxWidth.map({ gint($0) }) else { return width }
+    var minimum: gint = 0, natural: gint = 0
+    gtk_widget_measure(child, GTK_ORIENTATION_HORIZONTAL, -1, &minimum, &natural, nil, nil)
+    if width < 0 { return natural > cap ? max(minimum, cap) : -1 }
+    return max(minimum, min(width, cap))
+}
 
 private let cappedFrameMeasureCallback: @convention(c) (
     UnsafeMutablePointer<GtkWidget>?, GtkOrientation, gint,
     UnsafeMutablePointer<gint>?, UnsafeMutablePointer<gint>?,
     UnsafeMutablePointer<gint>?, UnsafeMutablePointer<gint>?
-) -> Void = { widget, orientation, _, minOut, natOut, minBase, natBase in
+) -> Void = { widget, orientation, forSize, minOut, natOut, minBase, natBase in
     minBase?.pointee = -1
     natBase?.pointee = -1
     guard let wrapper = widget, let child = gtk_widget_get_first_child(wrapper) else { return }
     var mn: gint = 0, nt: gint = 0
-    gtk_widget_measure(child, orientation, -1, &mn, &nt, nil, nil)
+    let contentWidth = orientation == GTK_ORIENTATION_VERTICAL
+        ? cappedFrameContentWidth(child, cappedFrameContext(wrapper), width: forSize) : -1
+    gtk_widget_measure(child, orientation, contentWidth, &mn, &nt, nil, nil)
     let cap = orientation == GTK_ORIENTATION_HORIZONTAL
         ? cappedFrameContext(wrapper)?.maxWidth : cappedFrameContext(wrapper)?.maxHeight
     if let cap { nt = max(mn, min(nt, gint(cap))) }
@@ -98,8 +107,8 @@ private let cappedFrameAllocateCallback: @convention(c) (
           let ctx = cappedFrameContext(wrapper) else { return }
     var mw: gint = 0, mh: gint = 0
     gtk_widget_measure(child, GTK_ORIENTATION_HORIZONTAL, -1, &mw, nil, nil, nil)
-    gtk_widget_measure(child, GTK_ORIENTATION_VERTICAL, -1, &mh, nil, nil, nil)
     let w = ctx.maxWidth.map { max(Int(mw), min(Int(width), $0)) } ?? Int(width)
+    gtk_widget_measure(child, GTK_ORIENTATION_VERTICAL, gint(w), &mh, nil, nil, nil)
     let h = ctx.maxHeight.map { max(Int(mh), min(Int(height), $0)) } ?? Int(height)
     // 0 leading/top, 1 center, 2 trailing/bottom.
     let (hPos, vPos): (Int, Int)
@@ -117,4 +126,58 @@ private let cappedFrameAllocateCallback: @convention(c) (
     let x = (Int(width) - w) * hPos / 2
     let y = (Int(height) - h) * vPos / 2
     gtk_swift_allocate_child(child, gint(x), gint(y), gint(w), gint(h), -1)
+}
+
+// MARK: - Content no wider than a frame
+
+private let gtkWidthLimitKey = "swiftopenui-width-limit"
+
+/// `child` in a box that asks for no more than `limit`, with the height the
+/// child needs at that width, for a frame made of GtkBoxes: a size request is
+/// only a least size, and text likes to be as wide as it is on one line. The
+/// child itself if there is no limit.
+func gtkLimitingWidth(of child: UnsafeMutablePointer<GtkWidget>, to limit: Double?) -> UnsafeMutablePointer<GtkWidget> {
+    guard let limit, limit.isFinite else { return child }
+    let box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0)!
+    gtk_widget_set_hexpand(box, gtk_widget_get_hexpand(child))
+    gtk_widget_set_vexpand(box, gtk_widget_get_vexpand(child))
+    gtk_widget_set_halign(child, GTK_ALIGN_FILL)
+    gtk_widget_set_valign(child, GTK_ALIGN_FILL)
+    gtk_widget_set_can_target(box, gtk_widget_get_can_target(child))
+    gtk_box_append(boxPointer(box), child)
+    gtkMarkSpacingEdge(box, .passthrough)
+    gtkMarkLayoutTraitsPassthrough(box, .priority)
+    let gobject = UnsafeMutableRawPointer(box).assumingMemoryBound(to: GObject.self)
+    g_object_set_data(gobject, gtkWidthLimitKey, UnsafeMutableRawPointer(bitPattern: max(0, Int(limit.rounded())) + 1))
+    gtk_swift_widget_set_layout_manager(box, gtk_swift_custom_layout_new(
+        gtkChildrensRequestMode, widthLimitMeasureCallback, widthLimitAllocateCallback)!)
+    return box
+}
+
+private let widthLimitMeasureCallback: @convention(c) (
+    UnsafeMutablePointer<GtkWidget>?, GtkOrientation, gint,
+    UnsafeMutablePointer<gint>?, UnsafeMutablePointer<gint>?,
+    UnsafeMutablePointer<gint>?, UnsafeMutablePointer<gint>?
+) -> Void = { widget, orientation, forSize, minOut, natOut, minBase, natBase in
+    minBase?.pointee = -1
+    natBase?.pointee = -1
+    guard let box = widget, let child = gtk_widget_get_first_child(box) else { return }
+    let gobject = UnsafeMutableRawPointer(box).assumingMemoryBound(to: GObject.self)
+    let limit = gint(Int(bitPattern: g_object_get_data(gobject, gtkWidthLimitKey)) - 1)
+    var minimum: gint = 0, natural: gint = 0
+    gtk_widget_measure(child, GTK_ORIENTATION_HORIZONTAL, -1, &minimum, &natural, nil, nil)
+    let width = max(minimum, min(natural, limit))
+    if orientation == GTK_ORIENTATION_HORIZONTAL {
+        minOut?.pointee = minimum
+        natOut?.pointee = width
+    } else {
+        gtk_widget_measure(child, orientation, forSize >= 0 ? max(minimum, forSize) : width, minOut, natOut, nil, nil)
+    }
+}
+
+private let widthLimitAllocateCallback: @convention(c) (
+    UnsafeMutablePointer<GtkWidget>?, gint, gint, gint
+) -> Void = { widget, width, height, _ in
+    guard let child = widget.flatMap({ gtk_widget_get_first_child($0) }) else { return }
+    gtk_swift_allocate_child(child, 0, 0, width, height, -1)
 }
