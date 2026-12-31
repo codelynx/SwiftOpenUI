@@ -72,6 +72,10 @@ final class WebStyleTests: XCTestCase {
         }
     }
 
+    func testLongestWord() {
+        XCTAssertEqual(["Save", "Save the document now", "One\nThree", "", " "].map(webLongestWord), ["Save", "document", "Three", "", ""])
+    }
+
     // MARK: - Chaining
 
     func testStyleModifiersChain() {

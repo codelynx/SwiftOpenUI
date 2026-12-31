@@ -2051,7 +2051,7 @@ extension NavigationLink: WebRendersChildrenUntracked, WebRenderable {
         // A value-based link pushes its value, resolved through
         // .navigationDestination(for:), as GTK does.
         if case let .pushValue(value) = webNavigationLinkAction(pushValue: pushValue) {
-            return webStyledButton(labelView, isTitle: !label.isEmpty, isLink: true) { [weak capturedCtx] in
+            return webStyledButton(labelView, title: label.isEmpty ? nil : label, isLink: true) { [weak capturedCtx] in
                 capturedCtx?.pushValue(value)
             }
         }
@@ -2060,7 +2060,7 @@ extension NavigationLink: WebRendersChildrenUntracked, WebRenderable {
         // stack keeps it (#193).
         let destination = self.destination
         let linkTitle = self.title, linkLabel = self.label
-        return webStyledButton(labelView, isTitle: !label.isEmpty, isLink: true) { [weak capturedCtx] in
+        return webStyledButton(labelView, title: label.isEmpty ? nil : label, isLink: true) { [weak capturedCtx] in
             guard let ctx = capturedCtx else { return }
             ctx.pushRemembered(.destination(make: { ctx in
                 let prevCtx = _webCurrentNavContext
@@ -2299,7 +2299,7 @@ let webTextColorProperty = "--text-color"
 
 extension SwiftOpenUI.Button: WebRendersChildrenUntracked, WebRenderable {
     public func webCreateElement() -> JSValue {
-        webStyledButton(label, isTitle: label is Text) { self.action() }
+        webStyledButton(label, title: (label as? Text)?.content) { self.action() }
     }
 }
 
@@ -2331,11 +2331,22 @@ func webButtonCSS(_ style: ButtonStyleType, disabled: Bool) -> String {
 /// Marks a button with such a title: "button" or "link".
 let webTitleAttribute = "data-title"
 
+/// The longest word of the title, which the button is never narrower than.
+private let webTitleWordAttribute = "data-title-word"
+
+/// The word of `title` that needs the most room, going by its length.
+func webLongestWord(_ title: String) -> String {
+    let words: [Substring] = title.split(whereSeparator: { $0.isWhitespace })
+    return words.max { $0.count < $1.count }.map { String($0) } ?? ""
+}
+
 /// The grid lets a title get narrower than its line, and with it the stacks
-/// around the button. What a List row presents is inside it, but not in the row.
+/// around the button, down to its longest word: an unseen copy of that word in
+/// the same cell. What a List row presents is inside it, but not in the row.
 let webTitleStyles = """
-    [\(webTitleAttribute)] { white-space: nowrap; min-width: 0; }
-    [\(webTitleAttribute)] > * { overflow: hidden; text-overflow: ellipsis; }
+    [\(webTitleAttribute)] { white-space: nowrap; }
+    [\(webTitleAttribute)] > * { grid-area: 1 / 1; overflow: hidden; text-overflow: ellipsis; }
+    [\(webTitleAttribute)]::after { content: attr(\(webTitleWordAttribute)); grid-area: 1 / 1; height: 0; visibility: hidden; }
     .swiftopenui-list-row [\(webTitleAttribute)="link"] { white-space: normal; }
     :is([data-modal], [data-popover]) [\(webTitleAttribute)="link"] { white-space: nowrap; }
     :is([data-modal], [data-popover]) .swiftopenui-list-row [\(webTitleAttribute)="link"] { white-space: normal; }
@@ -2343,7 +2354,7 @@ let webTitleStyles = """
 
 private var _webTitleStylesInstalled = false
 
-private func webMarkTitle(of button: JSValue, isLink: Bool) {
+private func webMarkTitle(_ title: String, of button: JSValue, isLink: Bool) {
     if !_webTitleStylesInstalled {
         _webTitleStylesInstalled = true
         let style = document.createElement("style")
@@ -2351,21 +2362,22 @@ private func webMarkTitle(of button: JSValue, isLink: Bool) {
         _ = document.head.appendChild(style)
     }
     _ = button.setAttribute(webTitleAttribute, isLink ? "link" : "button")
+    _ = button.setAttribute(webTitleWordAttribute, webLongestWord(title))
     _ = button.style.setProperty("display", "grid")
-    _ = button.style.setProperty("grid-template-columns", "minmax(0, max-content)")
+    _ = button.style.setProperty("grid-template-columns", "minmax(auto, max-content)")
 }
 
 /// Whether a long title wraps in a button of this style.
 func webTitleWraps(_ style: ButtonStyleType) -> Bool { style == .plain || style == .borderless }
 
 /// A `<button>` in the environment's style, for a Button or a NavigationLink.
-/// `isTitle`: its label is just a text.
-private func webStyledButton<Label: View>(_ label: Label, isTitle: Bool, isLink: Bool = false,
+/// `title`: its label, if that is just a text.
+private func webStyledButton<Label: View>(_ label: Label, title: String?, isLink: Bool = false,
                                           action: @escaping () -> Void) -> JSValue {
     let button = document.createElement("button")
     let style = getCurrentEnvironment().buttonStyle, disabled = webIsDisabled()
     button.style = .string(webButtonCSS(style, disabled: disabled))
-    if isTitle && !webTitleWraps(style) { webMarkTitle(of: button, isLink: isLink) }
+    if let title, !webTitleWraps(style) { webMarkTitle(title, of: button, isLink: isLink) }
     if disabled { button.disabled = .boolean(true) }
     _ = button.appendChild(webRenderView(label))
     let handler = webMakeClosure { _ in
@@ -2498,15 +2510,18 @@ func webApplyLayoutPriorities(_ children: [JSValue], sharing: [JSValue] = []) {
     }
 }
 
+/// Whether `element` is, or has in it, a button with a one-line title.
+func webHasTitle(_ element: JSValue) -> Bool {
+    let title = "[\(webTitleAttribute)]"
+    return element.matches(title).boolean == true || !element.querySelector(title).isNull
+}
+
 /// A row with a one-line title in it gives each view an equal share, up to
 /// the width it wants, as SwiftUI does. By default CSS takes what is missing
 /// from the views in proportion: "Save" beside a paragraph would get narrower
-/// too, down to nothing. Returns the views it did this for.
+/// too. Returns the views it did this for.
 func webShareRowWidth(_ children: [JSValue]) -> [JSValue] {
-    let title = "[\(webTitleAttribute)]"
-    guard children.contains(where: {
-        $0.matches(title).boolean == true || !$0.querySelector(title).isNull
-    }) else { return [] }
+    guard children.contains(where: webHasTitle) else { return [] }
     // A TextField is as wide as it can be.
     func fills(_ child: JSValue) -> Bool { child.style.width.string == "100%" }
     let sharing = children.filter { child in
@@ -3422,6 +3437,10 @@ extension ScrollView: WebRendersChildrenUntracked, WebRenderable {
             _ = div.style.setProperty("flex-direction", "column")
             _ = div.style.setProperty("align-items", "flex-start")
             _ = child.style.setProperty("flex-shrink", "0")
+            // One-line titles would rather get narrower than scroll.
+            if webHasTitle(child), child.style.getPropertyValue("min-width").string?.isEmpty ?? true {
+                _ = child.style.setProperty("min-width", "max-content")
+            }
             // Content that expands vertically (a LazyHGrid) fills the height
             // of a horizontal-only ScrollView.
             if !axes.contains(.vertical) && contentAxes.contains(.vertical) {
