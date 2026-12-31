@@ -127,6 +127,7 @@ Last updated: 2026-12-30
 | .contextMenu() | Y | Y | Y | Y | Y | - | GTK: GtkPopoverMenu (right-click); Win32: TrackPopupMenu (WM_RBUTTONUP); Web: CSS overlay (contextmenu event, submenus omitted) |
 | .menuStyle() | Y | Y | Y | Y | ~ | ~ | `.automatic`/`.borderlessButton` environment value; GTK4: menu-button has-frame; Win32: read by the menu trigger |
 | .popover() | Y | Y | Y | Y | Y | - | GTK: GtkPopover; Win32: popup window; Web: absolute overlay (dismiss listener leaks on non-click dismiss paths) |
+| .interactiveDismissDisabled() | Y | Y | - | - | Y | - | Web: Escape, a click outside a popover and the sheet's Close button; the first one in the presented content decides, as in SwiftUI. GTK4/Win32/Android: body pass-through, so the user can still close the presentation |
 | .fullScreenCover() | Y | Y | Y | Y | Y | - | GTK4: fullscreen modal window; Win32: WS_POPUP + WS_EX_TOPMOST + Escape hook; Web: fixed overlay. Android: no renderer |
 | .position() | Y | Y | Y | Y | Y | - | GTK: GtkFixed; Win32: SetWindowPos; Web: CSS absolute positioning |
 | .layoutPriority() | Y | Y | Y | Y | Y | - | Value stored; GTK4/Win32/Web: layout engine integration deferred. Android: a row that doesn't fit shrinks lower priorities first (#252) |
