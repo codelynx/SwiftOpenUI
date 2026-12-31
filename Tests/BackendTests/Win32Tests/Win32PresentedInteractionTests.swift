@@ -218,6 +218,51 @@ final class Win32PresentedInteractionTests: XCTestCase {
         close(root)
     }
 
+    /// Content without a size of its own still gets a usable popover, and
+    /// content taller than the screen is limited to it, as in SwiftUI
+    /// (measured on macOS: a List 276x276, a Color 36x36).
+    func testPopoverSizeForFlexibleAndTallContent() throws {
+        var report: [String] = []
+        for sizing in Sizing.allCases {
+            open = nil
+            let root = try show(SizingParent(sizing: sizing))
+            set(open, true)
+            guard let popup = roots().first else {
+                XCTFail("\(sizing): no popover, isPresented \(String(describing: open?.wrappedValue))")
+                close(root)
+                continue
+            }
+            var client = RECT(), window = RECT()
+            GetClientRect(popup, &client)
+            GetWindowRect(popup, &window)
+            var info = MONITORINFO()
+            info.cbSize = DWORD(MemoryLayout<MONITORINFO>.size)
+            GetMonitorInfoW(MonitorFromWindow(popup, DWORD(MONITOR_DEFAULTTONEAREST)), &info)
+            let work = info.rcWork
+            let scale = Double(GetDpiForWindow(popup)) / 96
+            let w = Double(client.right) / scale, h = Double(client.bottom) / scale
+            report.append("\(sizing): \(Int(w))x\(Int(h))pt, window \(window.top)...\(window.bottom) of \(work.top)...\(work.bottom)")
+            XCTAssertGreaterThanOrEqual(w, 30, "\(sizing): too narrow")
+            XCTAssertGreaterThanOrEqual(h, 30, "\(sizing): too short")
+            XCTAssertGreaterThanOrEqual(window.top, work.top, "\(sizing): off the screen")
+            XCTAssertLessThanOrEqual(window.bottom, work.bottom, "\(sizing): off the screen")
+            switch sizing {
+            case .list:
+                XCTAssertGreaterThanOrEqual(w, 150, "a List's popover is too narrow to use")
+                XCTAssertGreaterThanOrEqual(h, 150, "a List's popover is too short to use")
+                XCTAssertNotNil(inPresentations { windowText(of: $0) == "row 0" }, "no row shown")
+            case .tall:
+                XCTAssertNotNil(inPresentations { windowText(of: $0) == "row 0" }, "no row shown")
+            case .scrollText:
+                XCTAssertGreaterThanOrEqual(w, 20)
+            default:
+                break
+            }
+            close(root)
+        }
+        print("POPOVER SIZES\n" + report.joined(separator: "\n"))
+    }
+
     @discardableResult
     private func show<V: View>(_ view: V) throws -> HWND {
         let root = try XCTUnwrap(winRenderView(view, in: testContext()))
@@ -304,3 +349,28 @@ private struct Shown: View {
     }
 }
 
+
+private enum Sizing: CaseIterable { case list, color, scrollText, spacer, tall }
+
+private struct SizingParent: View {
+    let sizing: Sizing
+    @SwiftOpenUI.State private var isOpen = false
+    var body: some View {
+        if open == nil { open = $isOpen }
+        return Text("presenter").popover(isPresented: $isOpen) { SizingContent(sizing: sizing) }
+    }
+}
+
+private struct SizingContent: View {
+    let sizing: Sizing
+    @SwiftOpenUI.ViewBuilder
+    var body: some View {
+        switch sizing {
+        case .list: List { ForEach(0..<3) { Text("row \($0)") } }
+        case .color: Color.red
+        case .scrollText: ScrollView { Text("hello") }
+        case .spacer: HStack { Text("a"); Spacer(); Text("b") }
+        case .tall: VStack(spacing: 0) { ForEach(0..<200) { Text("row \($0)").frame(height: 20) } }
+        }
+    }
+}

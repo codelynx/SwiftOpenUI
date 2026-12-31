@@ -10635,6 +10635,8 @@ extension PopoverView: WinRenderable {
             let popupX = anchorRect.left
             let popupY = anchorRect.bottom + inset
 
+            // Its class may not be registered yet: no stack was made before.
+            registerStackClassIfNeeded(hInstance: context.hInstance)
             let popup = CreateWindowExW(
                 DWORD(WS_EX_TOOLWINDOW),
                 stackContainerClassName, nil,
@@ -10648,15 +10650,8 @@ extension PopoverView: WinRenderable {
                 let childCtx = RenderContext(parent: popup, hInstance: context.hInstance)
                 let content = Win32PresentedContent(popoverContent)
                 let child = content.makeWindow(in: childCtx)
-                let natural = windowSize(of: child)
-                // The window's border is outside the client area.
-                var frame = RECT(left: 0, top: 0, right: natural.width + 2 * inset,
-                                 bottom: natural.height + 2 * inset)
-                AdjustWindowRectEx(&frame, DWORD(WS_POPUP) | DWORD(WS_BORDER), false, DWORD(WS_EX_TOOLWINDOW))
-                SetWindowPos(popup, nil, popupX, popupY, frame.right - frame.left, frame.bottom - frame.top,
-                             UINT(SWP_NOZORDER | SWP_NOACTIVATE))
-                SetWindowPos(child, nil, inset, inset, natural.width, natural.height, UINT(SWP_NOZORDER))
                 winFitToContent(popup, inset: inset)
+                winFitWindow(popup, toContent: child, natural: windowSize(of: child))
                 ShowWindow(popup, SW_SHOW)
 
                 // Store popup HWND on anchor for programmatic dismiss

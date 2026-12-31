@@ -461,6 +461,8 @@ final class Win32LazyStackState: Win32ViewportObserver {
     /// (a LazyVStack's or LazyVGrid's); false for a List's, which keeps its
     /// scroll offset.
     fileprivate var keepsVisibleRows = true
+    /// A List's stack (the only one that doesn't keep its visible rows).
+    var isListStack: Bool { !keepsVisibleRows }
     /// Recorded when parked: the built rows from the top of the visible
     /// area down, by path, at their content y then; and the scroll view
     /// they were in.

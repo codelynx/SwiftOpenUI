@@ -172,16 +172,8 @@ func winPropagateNaturalSize(of node: HWND, to natural: WinSize) {
     }
     // A window that takes its content's size (a popover) grows or shrinks
     // with it, instead of keeping its size.
-    if let top = path.last, let window = GetParent(top.hwnd), let inset = winContentFittingInset(of: window) {
-        // Its border is outside its client area.
-        var frame = RECT(left: 0, top: 0, right: top.natural.width + 2 * inset,
-                         bottom: top.natural.height + 2 * inset)
-        AdjustWindowRectEx(&frame, DWORD(truncatingIfNeeded: GetWindowLongW(window, GWL_STYLE)), false,
-                           DWORD(truncatingIfNeeded: GetWindowLongW(window, GWL_EXSTYLE)))
-        SetWindowPos(window, nil, 0, 0, frame.right - frame.left, frame.bottom - frame.top,
-                     UINT(SWP_NOZORDER | SWP_NOMOVE | SWP_NOACTIVATE))
-        SetWindowPos(top.hwnd, nil, inset, inset, top.natural.width, top.natural.height,
-                     UINT(SWP_NOZORDER | SWP_NOACTIVATE))
+    if let top = path.last, let window = GetParent(top.hwnd), winContentFittingInset(of: window) != nil {
+        winFitWindow(window, toContent: top.hwnd, natural: top.natural)
         relayout(top.hwnd)
     }
     guard path.count > 1 else { return }
@@ -226,6 +218,57 @@ func winFitToContent(_ window: HWND, inset: Int32) {
 func winContentFittingInset(of window: HWND) -> Int32? {
     guard let value = GetPropW(window, contentFittingPropName) else { return nil }
     return Int32(Int(bitPattern: value) - 1)
+}
+
+/// Size `window`, marked by `winFitToContent`, to `content` of natural size
+/// `natural`, as SwiftUI sizes a popover: never smaller than 36pt each way,
+/// a List at its ideal 276pt, and no larger than the screen's work area.
+/// Moved up or left as needed to stay on it.
+func winFitWindow(_ window: HWND, toContent content: HWND, natural: WinSize) {
+    guard let inset = winContentFittingInset(of: window) else { return }
+    let style = DWORD(truncatingIfNeeded: GetWindowLongW(window, GWL_STYLE))
+    let exStyle = DWORD(truncatingIfNeeded: GetWindowLongW(window, GWL_EXSTYLE))
+    var contentSize = natural
+    let smallest = px(36, for: window) - 2 * inset
+    contentSize.width = max(contentSize.width, smallest)
+    contentSize.height = max(contentSize.height, smallest)
+    if winContainsList(content) {
+        let ideal = px(276, for: window) - 2 * inset
+        contentSize.width = max(contentSize.width, ideal)
+        contentSize.height = max(contentSize.height, ideal)
+    }
+
+    var info = MONITORINFO()
+    info.cbSize = DWORD(MemoryLayout<MONITORINFO>.size)
+    GetMonitorInfoW(MonitorFromWindow(window, DWORD(MONITOR_DEFAULTTONEAREST)), &info)
+    let work = info.rcWork
+    // Its border is outside its client area.
+    var border = RECT()
+    AdjustWindowRectEx(&border, style, false, exStyle)
+    let extraW = (border.right - border.left) + 2 * inset
+    let extraH = (border.bottom - border.top) + 2 * inset
+    contentSize.width = min(contentSize.width, work.right - work.left - extraW)
+    contentSize.height = min(contentSize.height, work.bottom - work.top - extraH)
+
+    let width = contentSize.width + extraW, height = contentSize.height + extraH
+    var current = RECT()
+    GetWindowRect(window, &current)
+    let x = max(work.left, min(current.left, work.right - width))
+    let y = max(work.top, min(current.top, work.bottom - height))
+    SetWindowPos(window, nil, x, y, width, height, UINT(SWP_NOZORDER | SWP_NOACTIVATE))
+    SetWindowPos(content, nil, inset, inset, contentSize.width, contentSize.height,
+                 UINT(SWP_NOZORDER | SWP_NOACTIVATE))
+}
+
+/// Whether a List is in `hwnd`'s tree.
+private func winContainsList(_ hwnd: HWND) -> Bool {
+    if winLazyStackState(of: hwnd)?.isListStack == true { return true }
+    var child = GetWindow(hwnd, UINT(GW_CHILD))
+    while let c = child {
+        if winContainsList(c) { return true }
+        child = GetWindow(c, UINT(GW_HWNDNEXT))
+    }
+    return false
 }
 
 /// Remove the mark `winFitToContent` set; before `window` is destroyed.
