@@ -359,6 +359,22 @@ private class TextFieldState {
     init(handler: SubclassHandler) { self.handler = handler }
 }
 
+/// A new Edit control showing `text` (#547). The text is set once the control
+/// exists: a window's initial title can't be longer than 65,535 characters,
+/// and creating one with a longer title fails. Its limit is raised first, to
+/// the most an Edit holds: the default 30,000 stopped the user typing past
+/// it, and SwiftUI's text fields have no limit.
+func win32CreateEdit(text: String, style: DWORD, width: Int32, height: Int32,
+                     in context: RenderContext) -> HWND? {
+    guard let hwnd = win32_CreateChildWindow(win32_WC_EDIT(), nil, style, 0, 0, width, height,
+                                             context.parent, nil, context.hInstance) else { return nil }
+    SendMessageW(hwnd, UINT(EM_SETLIMITTEXT), 0, 0)
+    if !text.isEmpty {
+        _ = text.withCString(encodedAs: UTF16.self) { SetWindowTextW(hwnd, $0) }
+    }
+    return hwnd
+}
+
 extension TextField: WinRenderable {
     public func winCreateWidget(in context: RenderContext) -> HWND? {
         let currentText = text.wrappedValue
@@ -367,17 +383,10 @@ extension TextField: WinRenderable {
         let tfStyle = getCurrentEnvironment().textFieldStyle
         let borderStyle: Int32 = (tfStyle == .plain) ? 0 : WS_BORDER
 
-        let hwnd = currentText.withCString(encodedAs: UTF16.self) { wstr in
-            win32_CreateChildWindow(
-                win32_WC_EDIT(),
-                wstr,
-                DWORD(ES_AUTOHSCROLL | borderStyle | WS_TABSTOP),
-                0, 0, max(measured.width + px(16, for: context.parent), px(150, for: context.parent)), measured.height + px(8, for: context.parent),
-                context.parent,
-                nil,
-                context.hInstance
-            )
-        }
+        let hwnd = win32CreateEdit(
+            text: currentText, style: DWORD(ES_AUTOHSCROLL | borderStyle | WS_TABSTOP),
+            width: max(measured.width + px(16, for: context.parent), px(150, for: context.parent)),
+            height: measured.height + px(8, for: context.parent), in: context)
 
         guard let hwnd = hwnd else { return nil }
         // Focus and selection find it again by identity (#291).
@@ -439,7 +448,7 @@ private let textFieldCleanupProc: SUBCLASSPROC = { (hwnd, uMsg, wParam, lParam, 
     return DefSubclassProc(hwnd, uMsg, wParam, lParam)
 }
 
-extension FocusedView: WinRenderable {
+extension FocusedView: WinRendersChildrenUntracked, WinRenderable {
     public func winCreateWidget(in context: RenderContext) -> HWND? {
         guard let hwnd = winRenderView(content, in: context) else { return nil }
 
@@ -465,7 +474,7 @@ extension FocusedView: WinRenderable {
     }
 }
 
-extension FocusedEqualsView: WinRenderable {
+extension FocusedEqualsView: WinRendersChildrenUntracked, WinRenderable {
     public func winCreateWidget(in context: RenderContext) -> HWND? {
         guard let hwnd = winRenderView(content, in: context) else { return nil }
 
@@ -984,7 +993,7 @@ func bindActionToCurrentEnvironment<T>(_ action: @escaping (T) -> Void) -> (T) -
     }
 }
 
-extension Button: WinRenderable {
+extension Button: WinRendersChildrenUntracked, WinRenderable {
     public func winCreateWidget(in context: RenderContext) -> HWND? {
         let style = getCurrentEnvironment().buttonStyle
         let action = bindActionToCurrentEnvironment(action)
@@ -1238,7 +1247,7 @@ private let accessibilityNameProc: SUBCLASSPROC = { hwnd, uMsg, wParam, lParam, 
 
 // MARK: - onExitCommand Win32 extension
 
-extension OnExitCommandView: WinRenderable {
+extension OnExitCommandView: WinRendersChildrenUntracked, WinRenderable {
     /// `.onExitCommand` is an Escape handler: an Escape shortcut in the
     /// window's registry, which the message pump dispatches whichever
     /// control has the focus (as GTK4 does). The innermost, most recent one
@@ -1267,7 +1276,7 @@ private let onExitCommandSubclassID: UINT_PTR = 0x45534301 // "ESC"
 
 // MARK: - focusedValue Win32 extension
 
-extension FocusedValueView: WinRenderable {
+extension FocusedValueView: WinRendersChildrenUntracked, WinRenderable {
 	public func winCreateWidget(in context: RenderContext) -> HWND? {
 		let windowID = getCurrentEnvironment().windowID
 		let providerID = FocusedValuesStore.shared.register(
@@ -5732,14 +5741,10 @@ extension SecureField: WinRenderable {
         let tfStyle = getCurrentEnvironment().textFieldStyle
         let borderStyle: Int32 = (tfStyle == .plain) ? 0 : WS_BORDER
 
-        let hwnd = currentText.withCString(encodedAs: UTF16.self) { wstr in
-            win32_CreateChildWindow(
-                win32_WC_EDIT(), wstr,
-                DWORD(ES_PASSWORD | ES_AUTOHSCROLL | borderStyle | WS_TABSTOP),
-                0, 0, max(measured.width + px(16, for: context.parent), px(150, for: context.parent)), measured.height + px(8, for: context.parent),
-                context.parent, nil, context.hInstance
-            )
-        }
+        let hwnd = win32CreateEdit(
+            text: currentText, style: DWORD(ES_PASSWORD | ES_AUTOHSCROLL | borderStyle | WS_TABSTOP),
+            width: max(measured.width + px(16, for: context.parent), px(150, for: context.parent)),
+            height: measured.height + px(8, for: context.parent), in: context)
 
         guard let hwnd = hwnd else { return nil }
         // Focus and selection find it again by identity (#291).
@@ -5787,14 +5792,10 @@ extension TextEditor: WinRenderable {
         let tfStyle = getCurrentEnvironment().textFieldStyle
         let borderStyle: Int32 = (tfStyle == .plain) ? 0 : WS_BORDER
 
-        let hwnd = currentText.withCString(encodedAs: UTF16.self) { wstr in
-            win32_CreateChildWindow(
-                win32_WC_EDIT(), wstr,
-                DWORD(ES_MULTILINE | ES_WANTRETURN | ES_AUTOVSCROLL | borderStyle | WS_VSCROLL | WS_TABSTOP),
-                0, 0, px(200, for: context.parent), px(100, for: context.parent),
-                context.parent, nil, context.hInstance
-            )
-        }
+        let hwnd = win32CreateEdit(
+            text: currentText,
+            style: DWORD(ES_MULTILINE | ES_WANTRETURN | ES_AUTOVSCROLL | borderStyle | WS_VSCROLL | WS_TABSTOP),
+            width: px(200, for: context.parent), height: px(100, for: context.parent), in: context)
 
         guard let hwnd = hwnd else { return nil }
         // Focus and selection find it again by identity (#291).
@@ -6312,29 +6313,32 @@ private func win32UpdateOpenSheet(_ sheet: HWND, with view: any View, dismiss: @
     info.content?.update(view)
 }
 
-extension SheetModifierView: WinRenderable {
+extension SheetModifierView: WinRendersChildrenUntracked, WinRenderable {
     public func winCreateWidget(in context: RenderContext) -> HWND? {
         // The anchor and the sheet's content at paths of their own (#478).
         guard let hwnd = withViewPathComponent(.child(0), { winRenderView(content, in: context) })
         else { return nil }
+        // Its binding is the host's read. The sheet's content has a host of
+        // its own, which tracks itself.
+        let isPresented = win32TrackOwnReads { self.isPresented.wrappedValue }
 
         let root = findRootWindow(from: context.parent)
         let slot = win32SheetSlot(Self.self)
         let existingSheet = slot.map(\.open) ?? win32ActiveSheetWindow(for: root)
         win32RefreshSheetOnDismiss(for: existingSheet, onDismiss: onDismiss)
 
-        if isPresented.wrappedValue, win32HoldSheetWhileHidden(slot, in: context) {
+        if isPresented, win32HoldSheetWhileHidden(slot, in: context) {
             return hwnd
         }
         defer { win32NoteOpenSheet(slot, presentedBy: hwnd) }
-        if isPresented.wrappedValue, let existingSheet {
+        if isPresented, let existingSheet {
             // Only this modifier's own: outside a pass it may be another's.
             if slot != nil {
-                let binding = isPresented
+                let binding = self.isPresented
                 win32UpdateOpenSheet(existingSheet, with: sheetContent, dismiss: { binding.wrappedValue = false })
             }
-        } else if isPresented.wrappedValue {
-            let binding = isPresented
+        } else if isPresented {
+            let binding = self.isPresented
             let dismissInfo = SheetDismissInfo(
                 root: root,
                 dismiss: { binding.wrappedValue = false },
@@ -6350,7 +6354,7 @@ extension SheetModifierView: WinRenderable {
                     slot: slot
                 )
             }
-        } else if !isPresented.wrappedValue, let existing = existingSheet {
+        } else if !isPresented, let existing = existingSheet {
             // Programmatic dismiss: isPresented set to false while sheet is open
             DestroyWindow(existing)
         }
@@ -6491,29 +6495,32 @@ private let sheetDismissProc: SUBCLASSPROC = { (hwnd, uMsg, wParam, lParam, uIdS
     }
 }
 
-extension ItemSheetModifierView: WinRenderable {
+extension ItemSheetModifierView: WinRendersChildrenUntracked, WinRenderable {
     public func winCreateWidget(in context: RenderContext) -> HWND? {
         // The anchor and the sheet's content at paths of their own (#478).
         guard let hwnd = withViewPathComponent(.child(0), { winRenderView(content, in: context) })
         else { return nil }
+        // Its binding and content closure are the host's reads; the sheet's
+        // content has a host of its own.
+        let current = win32TrackOwnReads { item.wrappedValue }
 
         let root = findRootWindow(from: context.parent)
         let slot = win32SheetSlot(Self.self)
         let existingSheet = slot.map(\.open) ?? win32ActiveSheetWindow(for: root)
         win32RefreshSheetOnDismiss(for: existingSheet, onDismiss: onDismiss)
 
-        if item.wrappedValue != nil, win32HoldSheetWhileHidden(slot, in: context) {
+        if current != nil, win32HoldSheetWhileHidden(slot, in: context) {
             return hwnd
         }
         defer { win32NoteOpenSheet(slot, presentedBy: hwnd) }
-        if let item = item.wrappedValue {
+        if let item = current {
             // Open already, for this item or another: the same sheet shows it,
             // its content keeping its state, as SwiftUI on macOS does. Nothing
             // is dismissed, and the content's views don't appear again.
             if let existingSheet,
                win32SheetDismissInfo(for: existingSheet) != nil {
                 let binding = self.item
-                win32UpdateOpenSheet(existingSheet, with: sheetContent(item),
+                win32UpdateOpenSheet(existingSheet, with: win32TrackOwnReads { sheetContent(item) },
                                      dismiss: { binding.wrappedValue = nil })
                 return hwnd
             }
@@ -6523,7 +6530,7 @@ extension ItemSheetModifierView: WinRenderable {
                 dismiss: { binding.wrappedValue = nil },
                 onDismiss: onDismiss
             )
-            let sheet = sheetContent(item)
+            let sheet = win32TrackOwnReads { sheetContent(item) }
             do {
                 win32PresentSheet(
                     sheet: sheet,
@@ -6542,11 +6549,13 @@ extension ItemSheetModifierView: WinRenderable {
     }
 }
 
-extension AlertModifierView: WinRenderable {
+extension AlertModifierView: WinRendersChildrenUntracked, WinRenderable {
     public func winCreateWidget(in context: RenderContext) -> HWND? {
         guard let hwnd = winRenderView(content, in: context) else { return nil }
+        // Its binding is the host's read.
+        let isPresentedNow = win32TrackOwnReads { isPresented.wrappedValue }
         // A hidden view's alert waits until it's shown.
-        if isPresented.wrappedValue, !win32PresenterIsHidden(context.parent) {
+        if isPresentedNow, !win32PresenterIsHidden(context.parent) {
             let binding = isPresented
             let request = Win32DialogRequest(title: title, message: message, buttons: buttons, isAlert: true)
             let buttons = request.buttons
@@ -6752,11 +6761,13 @@ extension Section: WinRendersChildrenUntracked, WinRenderable {
 
 // MARK: - Phase 4A/4B remaining
 
-extension ConfirmationDialogView: WinRenderable {
+extension ConfirmationDialogView: WinRendersChildrenUntracked, WinRenderable {
     public func winCreateWidget(in context: RenderContext) -> HWND? {
         guard let hwnd = winRenderView(content, in: context) else { return nil }
+        // Its binding is the host's read.
+        let isPresentedNow = win32TrackOwnReads { isPresented.wrappedValue }
         // A hidden view's dialog waits until it's shown.
-        if isPresented.wrappedValue, !win32PresenterIsHidden(context.parent) {
+        if isPresentedNow, !win32PresenterIsHidden(context.parent) {
             let binding = isPresented
             let shownTitle = titleVisibility == .hidden ? "" : title
             let request = Win32DialogRequest(
@@ -6826,7 +6837,9 @@ private final class Win32TabPages {
     }
 }
 
-extension TabView: WinRenderable {
+/// Its tabs' titles and pages are resolved in the host's body; it reads
+/// nothing of its own while rendering.
+extension TabView: WinRendersChildrenUntracked, WinRenderable {
     public func winCreateWidget(in context: RenderContext) -> HWND? {
         registerStackClassIfNeeded(hInstance: context.hInstance)
 
@@ -7489,7 +7502,7 @@ private class ToolbarConfigurationBox {
 
 // MARK: - Toolbar
 
-extension ToolbarConfigurationView: WinRenderable {
+extension ToolbarConfigurationView: WinRendersChildrenUntracked, WinRenderable {
     public func winCreateWidget(in context: RenderContext) -> HWND? {
         let prev = getCurrentToolbarConfiguration()
         setCurrentToolbarConfiguration(toolbarConfiguration)
@@ -7499,9 +7512,12 @@ extension ToolbarConfigurationView: WinRenderable {
     }
 }
 
-extension ToolbarView: WinRenderable {
+/// Its items and configuration are resolved in the host's body.
+extension ToolbarView: WinRendersChildrenUntracked, WinRenderable {
     public func winCreateWidget(in context: RenderContext) -> HWND? {
-        guard let hwnd = winRenderView(content, in: context) else { return nil }
+        // The content and each item at paths of their own (#478): views of
+        // one type in them keep their own state.
+        guard let hwnd = withViewPathComponent(.child(0), { winRenderView(content, in: context) }) else { return nil }
 
         // Prefer the merged configuration carried by ToolbarView itself.
         // Fall back to legacy wrapper discovery so older nested shapes still work.
@@ -7521,9 +7537,11 @@ extension ToolbarView: WinRenderable {
 
         // Filter out removed placements
         let removedPlacements = config?.removedPlacements ?? []
-        let filteredItems = removedPlacements.isEmpty
-            ? toolbarItems
-            : toolbarItems.filter { !removedPlacements.contains($0.placement) }
+        // Each with its index among all the items, which gives its path: one
+        // removed doesn't move the others.
+        let filteredItems = toolbarItems.enumerated()
+            .filter { !removedPlacements.contains($0.element.placement) }
+            .map { (index: $0.offset, item: $0.element) }
 
         // Extract toolbar items and render them into the navigation header.
         // If we're inside a NavigationStack, add buttons to the header bar.
@@ -7538,7 +7556,8 @@ extension ToolbarView: WinRenderable {
         return hwnd
     }
 
-    private func renderToolbarWithContent(hwnd: HWND, items: [AnyToolbarItem], context: RenderContext) -> HWND? {
+    private func renderToolbarWithContent(hwnd: HWND, items: [(index: Int, item: AnyToolbarItem)],
+                                          context: RenderContext) -> HWND? {
         guard !items.isEmpty else { return hwnd }
         registerStackClassIfNeeded(hInstance: context.hInstance)
 
@@ -7557,8 +7576,10 @@ extension ToolbarView: WinRenderable {
         let barH = px(28, for: context.parent)
         let itemGap = px(4, for: context.parent)
 
-        for item in items {
-            guard let itemHwnd = winRenderAnyView(item.wrapped, in: toolbarContext) else { continue }
+        for (index, item) in items {
+            guard let itemHwnd = withViewPathComponent(.child(1 + index), {
+                winRenderAnyView(item.wrapped, in: toolbarContext)
+            }) else { continue }
             var r = RECT()
             GetWindowRect(itemHwnd, &r)
             let w = r.right - r.left
@@ -7591,7 +7612,8 @@ extension ToolbarView: WinRenderable {
         return container
     }
 
-    private func renderToolbarItems(_ items: [AnyToolbarItem], into navCtx: Win32NavigationContext, context: RenderContext) {
+    private func renderToolbarItems(_ items: [(index: Int, item: AnyToolbarItem)], into navCtx: Win32NavigationContext,
+                                    context: RenderContext) {
         clearToolbarItems(from: navCtx.headerContainer)
         let headerContext = RenderContext(parent: navCtx.headerContainer, hInstance: context.hInstance)
         // Header geometry in points (the header itself is DPI-scaled): items
@@ -7601,8 +7623,10 @@ extension ToolbarView: WinRenderable {
         var leadingX = px(68, for: header)
         var trailingItems: [(hwnd: HWND, width: Int32)] = []
 
-        for item in items {
-            guard let itemHwnd = winRenderAnyView(item.wrapped, in: headerContext) else { continue }
+        for (index, item) in items {
+            guard let itemHwnd = withViewPathComponent(.child(1 + index), {
+                winRenderAnyView(item.wrapped, in: headerContext)
+            }) else { continue }
             SetPropW(itemHwnd, toolbarItemPropName, HANDLE(bitPattern: 1))
             var r = RECT()
             GetWindowRect(itemHwnd, &r)
@@ -7646,7 +7670,7 @@ private func clearToolbarItems(from container: HWND) {
     for hwnd in toRemove { DestroyWindow(hwnd) }
 }
 
-extension ToolbarItem: WinRenderable {
+extension ToolbarItem: WinRendersChildrenUntracked, WinRenderable {
     public func winCreateWidget(in context: RenderContext) -> HWND? {
         winRenderView(content, in: context)
     }
@@ -7707,7 +7731,9 @@ private func win32DisableTree(_ hwnd: HWND) {
 
 // MARK: - ViewThatFits
 
-extension ViewThatFits: WinRenderable {
+/// Its children are views already, evaluated in the host's body; it reads
+/// nothing of its own, also when it renders them again on resize.
+extension ViewThatFits: WinRendersChildrenUntracked, WinRenderable {
     public func winCreateWidget(in context: RenderContext) -> HWND? {
         guard !children.isEmpty else { return nil }
         registerStackClassIfNeeded(hInstance: context.hInstance)
@@ -7872,7 +7898,9 @@ func winPopulateMenu(_ targetMenu: HMENU,
     }
 }
 
-extension DisclosureGroup: WinRenderable {
+/// Its expansion and label are resolved in the host's body (a binding is
+/// read by its initializer); it reads nothing of its own while rendering.
+extension DisclosureGroup: WinRendersChildrenUntracked, WinRenderable {
     public func winCreateWidget(in context: RenderContext) -> HWND? {
         registerStackClassIfNeeded(hInstance: context.hInstance)
 
@@ -8773,7 +8801,7 @@ private let splitViewLayoutProc: SUBCLASSPROC = { (hwnd, uMsg, wParam, lParam, u
     }
 }
 
-extension NavigationSplitView: WinRenderable {
+extension NavigationSplitView: WinRendersChildrenUntracked, WinRenderable {
     public func winCreateWidget(in context: RenderContext) -> HWND? {
         registerStackClassIfNeeded(hInstance: context.hInstance)
 
@@ -8794,13 +8822,15 @@ extension NavigationSplitView: WinRenderable {
         let detailHwnd = withViewPathComponent(.child(2)) { winRenderView(detail, in: childContext) }
 
         // Extract column width constraints from modifier chain
-        let sidebarProvider = winExtractColumnWidthProvider(from: sidebar)
+        // The columns' providers (found through their bodies) and the
+        // visibility binding are the host's reads.
+        let sidebarProvider = win32TrackOwnReads { winExtractColumnWidthProvider(from: sidebar) }
         // Column widths are logical points.
         let sidebarW = px(sidebarProvider?.columnIdealWidth ?? Double(sidebarWidth), for: context.parent)
 
         let contentW: Int32
         if hasContentColumn {
-            let contentProvider = winExtractColumnWidthProvider(from: content)
+            let contentProvider = win32TrackOwnReads { winExtractColumnWidthProvider(from: content) }
             contentW = px(contentProvider?.columnIdealWidth ?? 250, for: context.parent)
         } else {
             contentW = 0
@@ -8822,14 +8852,14 @@ extension NavigationSplitView: WinRenderable {
             if let minW = provider.columnMinWidth { state.sidebarMinWidth = px(minW, for: context.parent) }
             if let maxW = provider.columnMaxWidth { state.sidebarMaxWidth = px(maxW, for: context.parent) }
         }
-        if hasContentColumn, let contentProvider = winExtractColumnWidthProvider(from: content) {
+        if hasContentColumn, let contentProvider = win32TrackOwnReads({ winExtractColumnWidthProvider(from: content) }) {
             if let minW = contentProvider.columnMinWidth { state.contentMinWidth = px(minW, for: context.parent) }
             if let maxW = contentProvider.columnMaxWidth { state.contentMaxWidth = px(maxW, for: context.parent) }
         }
 
         // Apply visibility
         if let visBinding = columnVisibility {
-            state.visibility = visBinding.wrappedValue
+            state.visibility = win32TrackOwnReads { visBinding.wrappedValue }
         }
 
         // Install subclass for layout + divider dragging
@@ -8853,7 +8883,7 @@ extension NavigationSplitView: WinRenderable {
     }
 }
 
-extension NavigationSplitViewColumnWidthView: WinRenderable {
+extension NavigationSplitViewColumnWidthView: WinRendersChildrenUntracked, WinRenderable {
     public func winCreateWidget(in context: RenderContext) -> HWND? {
         // Render the wrapped content — width constraints are consumed by NavigationSplitView
         winRenderView(content, in: context)
@@ -8862,7 +8892,7 @@ extension NavigationSplitViewColumnWidthView: WinRenderable {
 
 // MARK: - GeometryReader
 
-extension GeometryReader: WinRenderable {
+extension GeometryReader: WinRendersChildrenUntracked, WinRenderable {
     public func winCreateWidget(in context: RenderContext) -> HWND? {
         registerStackClassIfNeeded(hInstance: context.hInstance)
 
@@ -8888,7 +8918,9 @@ extension GeometryReader: WinRenderable {
         let proxyH = availH > 0 ? availH : 200 * scale
 
         let proxy = GeometryProxy(size: GeometrySize(width: proxyW / scale, height: proxyH / scale))
-        let childView = content(proxy)
+        // The app's closure: what it reads is the host's. The views it
+        // returns render untracked, so a child host in them tracks itself.
+        let childView = win32TrackOwnReads { content(proxy) }
 
         let childContext = RenderContext(parent: container, hInstance: context.hInstance)
         if let childHwnd = winRenderView(childView, in: childContext) {
@@ -8904,7 +8936,9 @@ extension GeometryReader: WinRenderable {
 
 // MARK: - Searchable
 
-extension SearchableView: WinRenderable {
+/// Its bindings are the host's reads; its tokens, scopes and suggestions are
+/// resolved in the host's body.
+extension SearchableView: WinRendersChildrenUntracked, WinRenderable {
     public func winCreateWidget(in context: RenderContext) -> HWND? {
         registerStackClassIfNeeded(hInstance: context.hInstance)
 
@@ -8924,14 +8958,14 @@ extension SearchableView: WinRenderable {
         // Batch A isPresented handling: when the binding is false, the search
         // field is hidden and content gets the full space. When true or nil
         // (no binding), the search field is visible.
-        let searchVisible = isPresented?.wrappedValue ?? true
+        let searchVisible = win32TrackOwnReads { isPresented?.wrappedValue ?? true }
 
         let searchHeight = px(24, for: context.parent)
         var searchHwnd: HWND? = nil
 
         if searchVisible {
             // Search field at top — initialized with current binding value
-            let currentText = text.wrappedValue
+            let currentText = win32TrackOwnReads { text.wrappedValue }
             searchHwnd = currentText.withCString(encodedAs: UTF16.self) { wstr in
                 win32_CreateChildWindow(
                     win32_WC_EDIT(), wstr,
@@ -10245,7 +10279,7 @@ extension MultilineTextAlignmentView: WinRendersChildrenUntracked, WinRenderable
 
 // MARK: - onSubmit Win32 extension
 
-extension OnSubmitView: WinRenderable {
+extension OnSubmitView: WinRendersChildrenUntracked, WinRenderable {
     public func winCreateWidget(in context: RenderContext) -> HWND? {
         var env = getCurrentEnvironment()
         env.submitAction = SubmitAction(handler: action)
@@ -10258,7 +10292,7 @@ extension OnSubmitView: WinRenderable {
 
 // MARK: - keyboardShortcut Win32 extension
 
-extension KeyboardShortcutView: WinRenderable {
+extension KeyboardShortcutView: WinRendersChildrenUntracked, WinRenderable {
     public func winCreateWidget(in context: RenderContext) -> HWND? {
         let prev = getCurrentEnvironment()
         var env = prev
@@ -10442,7 +10476,7 @@ private let fullScreenCoverProc: SUBCLASSPROC = { (hwnd, uMsg, wParam, lParam, u
     return DefSubclassProc(hwnd, uMsg, wParam, lParam)
 }
 
-extension FullScreenCoverView: WinRenderable {
+extension FullScreenCoverView: WinRendersChildrenUntracked, WinRenderable {
     public func winCreateWidget(in context: RenderContext) -> HWND? {
         // The anchor and the content at paths of their own (#478).
         guard let anchor = withViewPathComponent(.child(0), { winRenderView(content, in: context) })
@@ -10451,8 +10485,11 @@ extension FullScreenCoverView: WinRenderable {
         let root = findRootWindow(from: anchor)
         let slot = win32CoverSlot(Self.self)
         let existingCover = slot.map(\.open) ?? win32ActiveFullScreenCover(for: root)
+        // Its binding is the host's read; the cover's content has a host of
+        // its own.
+        let isPresentedNow = win32TrackOwnReads { isPresented.wrappedValue }
 
-        if isPresented.wrappedValue {
+        if isPresentedNow {
             // Duplicate prevention: skip if cover already open. Its content
             // stays, so its views haven't disappeared.
             if let existingCover {
@@ -10864,7 +10901,7 @@ private let popoverPropName: UnsafePointer<WCHAR> = {
     }
 }()
 
-extension PopoverView: WinRenderable {
+extension PopoverView: WinRendersChildrenUntracked, WinRenderable {
     public func winCreateWidget(in context: RenderContext) -> HWND? {
         // The open popover is kept by identity in the host's pass, not on the
         // anchor: a rebuild recreates the anchor, and the new view must find
@@ -10879,6 +10916,9 @@ extension PopoverView: WinRenderable {
         guard let anchor = withViewPathComponent(.child(0), { winRenderView(content, in: context) })
         else { return nil }
 
+        // Its binding is the host's read; the popover's content has a host
+        // of its own.
+        let isPresentedNow = win32TrackOwnReads { isPresented.wrappedValue }
         var shown: PopoverState?
         if let (store, identity) = kept,
            let state = store.value(PopoverState.self, for: identity),
@@ -10889,14 +10929,14 @@ extension PopoverView: WinRenderable {
         // A hidden view (an unselected tab, a covered navigation page)
         // presents nothing: its open popover closes, setting isPresented to
         // false, and a new one waits until the view is shown.
-        if isPresented.wrappedValue, win32PresenterIsHidden(context.parent) {
+        if isPresentedNow, win32PresenterIsHidden(context.parent) {
             if let shown {
                 shown.binding = isPresented
                 win32ClosePopover(shown)
             }
             return anchor
         }
-        if isPresented.wrappedValue {
+        if isPresentedNow {
             if let shown, let popup = shown.popoverWindow {
                 // Already shown: hand it to this view.
                 shown.binding = isPresented
@@ -11091,7 +11131,7 @@ private func bindContextMenuElements(_ elements: [MenuElement]) -> [MenuElement]
     }
 }
 
-extension ContextMenuView: WinRenderable {
+extension ContextMenuView: WinRendersChildrenUntracked, WinRenderable {
     public func winCreateWidget(in context: RenderContext) -> HWND? {
         guard let hwnd = winRenderView(content, in: context) else { return nil }
 
@@ -11315,7 +11355,7 @@ private func installGestureRecursively<T: AnyObject>(
 
 private let tapGestureSubclassID: UINT_PTR = 60
 
-extension TapGestureView: WinRenderable {
+extension TapGestureView: WinRendersChildrenUntracked, WinRenderable {
     public func winCreateWidget(in context: RenderContext) -> HWND? {
         guard let hwnd = winRenderView(content, in: context) else { return nil }
 
@@ -11399,7 +11439,7 @@ private let longPressSubclassID: UINT_PTR = 61
 /// Internal for tests: they deliver the timer directly (#251).
 let longPressTimerID: UINT_PTR = 9001
 
-extension LongPressGestureView: WinRenderable {
+extension LongPressGestureView: WinRendersChildrenUntracked, WinRenderable {
     public func winCreateWidget(in context: RenderContext) -> HWND? {
         guard let hwnd = winRenderView(content, in: context) else { return nil }
 
@@ -11502,7 +11542,7 @@ private let longPressGestureProc: SUBCLASSPROC = { (hwnd, uMsg, wParam, lParam, 
 
 private let dragGestureSubclassID: UINT_PTR = 62
 
-extension DragGestureView: WinRenderable {
+extension DragGestureView: WinRendersChildrenUntracked, WinRenderable {
     public func winCreateWidget(in context: RenderContext) -> HWND? {
         guard let hwnd = winRenderView(content, in: context) else { return nil }
 

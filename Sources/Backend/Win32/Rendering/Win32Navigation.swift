@@ -548,7 +548,10 @@ private func layoutNavContainer(_ ctx: Win32NavigationContext) {
 
 // MARK: - WinRenderable extensions
 
-extension NavigationStack: WinRenderable {
+/// What it reads of its own is the host's: its title, its path, and the
+/// destinations of the pages it pushes again (their closures are wrapped
+/// where they're called, as they also run on a click, outside any pass).
+extension NavigationStack: WinRendersChildrenUntracked, WinRenderable {
     public func winCreateWidget(in context: RenderContext) -> HWND? {
         registerNavClassIfNeeded(hInstance: context.hInstance)
         registerStackClassIfNeeded(hInstance: context.hInstance)
@@ -667,7 +670,7 @@ extension NavigationStack: WinRenderable {
         let prevEnv = getCurrentEnvironment()
         setCurrentEnvironment(env)
 
-        let title = win32ExtractTitle(from: content)
+        let title = win32TrackOwnReads { win32ExtractTitle(from: content) }
         let rootContext = RenderContext(parent: contentArea, hInstance: context.hInstance)
         // The root page is page 0; pages pushed for the path are 1, 2, …
         // Covered at once when pages will be pushed over it: what its views
@@ -675,7 +678,7 @@ extension NavigationStack: WinRenderable {
         // Only values with a destination are pushed. The destinations are
         // registered as the root renders, so for the root this goes by the
         // types the last build registered (every type before the first).
-        let pathValues = pathBinding?.wrappedValue.elements ?? []
+        let pathValues = win32TrackOwnReads { pathBinding?.wrappedValue.elements ?? [] }
         func pageCount(resolving resolves: (AnyHashable) -> Bool) -> Int {
             let pathPages = pathValues.filter(resolves).count
             let remembered = navCtx.memory?.pages.filter { entry in
@@ -753,7 +756,7 @@ extension NavigationStack: WinRenderable {
         // stack would show only its root page. Sync is suppressed: these
         // values are already in the binding.
         if let pb = pathBinding, !navCtx.entries.isEmpty {
-            let path = pb.wrappedValue
+            let path = win32TrackOwnReads { pb.wrappedValue }
             if !path.isEmpty {
                 navCtx.beginSync()
                 for element in path.elements {
@@ -780,7 +783,7 @@ extension NavigationStack: WinRenderable {
     }
 }
 
-extension NavigationLink: WinRenderable {
+extension NavigationLink: WinRendersChildrenUntracked, WinRenderable {
     public func winCreateWidget(in context: RenderContext) -> HWND? {
         guard let navCtx = getCurrentNavigationContext() else {
             // Not inside a NavigationStack — render the label only.
@@ -810,8 +813,10 @@ extension NavigationLink: WinRenderable {
         _ = hInst
         let dest = self.destination
         let action = bindActionToCurrentEnvironment { [weak navCtx] in
+            // Also run when the stack pushes the page again as it renders:
+            // the closure's reads are then the host's.
             navCtx?.pushRemembered(.destination(title: destTitle) { ctx in
-                winRenderView(dest(), in: ctx)
+                winRenderView(win32TrackOwnReads { dest() }, in: ctx)
             })
         }
         if label.isEmpty {
@@ -821,15 +826,20 @@ extension NavigationLink: WinRenderable {
     }
 }
 
-extension NavigationDestinationModifier: WinRenderable {
+extension NavigationDestinationModifier: WinRendersChildrenUntracked, WinRenderable {
     public func winCreateWidget(in context: RenderContext) -> HWND? {
         // Register the destination factory on the current context
         if let navCtx = getCurrentNavigationContext() {
             let destinationBuilder = destination
             let hInst = context.hInstance
             navCtx.destinationRegistry.register(for: dataType) { [weak navCtx] value in
-                let destView = destinationBuilder(value)
-                return Win32ResolvedDestination(title: win32ExtractTitle(from: destView)) {
+                // Also run as the stack renders, to push its path again: the
+                // closure's reads are then the host's.
+                let (destView, title) = win32TrackOwnReads {
+                    let view = destinationBuilder(value)
+                    return (view, win32ExtractTitle(from: view))
+                }
+                return Win32ResolvedDestination(title: title) {
                     guard let navCtx = navCtx else { return nil }
                     let destContext = RenderContext(parent: navCtx.contentArea, hInstance: hInst)
                     return winRenderView(destView, in: destContext)
@@ -840,7 +850,7 @@ extension NavigationDestinationModifier: WinRenderable {
     }
 }
 
-extension TitledView: WinRenderable {
+extension TitledView: WinRendersChildrenUntracked, WinRenderable {
     public func winCreateWidget(in context: RenderContext) -> HWND? {
         winRenderView(content, in: context)
     }
