@@ -47,22 +47,24 @@ final class GTK4DialogContentTests: XCTestCase {
         }
     }
 
-    /// Buttons come, go and move, and become destructive or not.
+    /// Buttons come, go and move, and become destructive or not. Shown as
+    /// core's `DialogButtons` has them.
     func testButtonsComeAndGo() throws {
         for kind in Kind.allCases {
             let (window, dialog) = try opened(kind, Spec(buttons: ["Delete", "Cancel"]))
             for labels in [["Delete", "Archive", "Cancel"], ["Cancel", "Delete", "Archive"], ["Cancel"], ["!Wipe"], ["Wipe"]] {
                 set(spec, Spec(buttons: labels))
                 let buttons = buttons(in: dialog)
-                XCTAssertEqual(buttons.map { texts(in: $0).joined() }, labels.map { $0.replacingOccurrences(of: "!", with: "") }, "\(kind)")
-                XCTAssertEqual(buttons.map { gtk_widget_has_css_class($0, "destructive-action") != 0 }, labels.map { $0.hasPrefix("!") }, "\(kind) \(labels)")
+                let expected = DialogButtons(Spec(buttons: labels).actions, isConfirmationDialog: kind == .dialog).buttons
+                XCTAssertEqual(buttons.map { texts(in: $0).joined() }, expected.map(\.label), "\(kind)")
+                XCTAssertEqual(buttons.map { gtk_widget_has_css_class($0, "destructive-action") != 0 }, expected.map { $0.role == .destructive }, "\(kind) \(labels)")
                 XCTAssertEqual(dialogs(), [dialog], "\(kind)")
             }
-            set(spec, Spec(buttons: ["Keep", "Cancel"], tag: 5))
+            set(spec, Spec(buttons: ["Save", "Cancel"], tag: 5))
             tapped = []
             gtk_widget_activate(try XCTUnwrap(self.buttons(in: dialog).first))
             spin(0.4)
-            XCTAssertEqual(tapped, ["Keep at 5"], "\(kind)")
+            XCTAssertEqual(tapped, ["Save at 5"], "\(kind)")
             close(window)
         }
     }
@@ -78,8 +80,9 @@ final class GTK4DialogContentTests: XCTestCase {
                 set(spec, Spec(buttons: labels))
                 XCTAssertEqual(focused(), "Cancel", "\(kind) \(labels)")
             }
+            // Its button is gone from an alert; a dialog always has a Cancel.
             set(spec, Spec(buttons: ["One", "Two"]))
-            XCTAssertEqual(focused(), "One", "\(kind): its button is gone")
+            XCTAssertEqual(focused(), kind == .alert ? nil : "Cancel", "\(kind)")
             set(open, false)
             close(window)
         }
@@ -106,7 +109,7 @@ final class GTK4DialogContentTests: XCTestCase {
     func testChangedBeforeTheWindowIsMade() throws {
         for kind in Kind.allCases {
             (spec, open) = (nil, nil)
-            let root = widgetFromOpaque(gtkRenderView(Presenter(kind: kind, initial: Spec(message: "old", buttons: ["OK"]))))
+            let root = widgetFromOpaque(gtkRenderView(Presenter(kind: kind, initial: Spec(message: "old", buttons: ["OK", "Cancel"]))))
             let window = gtk_window_new()!
             gtk_window_set_child(windowPointer(window), root)
             gtk_window_present(windowPointer(window))
@@ -115,14 +118,14 @@ final class GTK4DialogContentTests: XCTestCase {
             host.rebuild()
             // Dismissed and presented again, then changed: one window.
             for shown in [false, true] { open?.wrappedValue = shown; host.rebuild() }
-            spec?.wrappedValue = Spec(message: "new", buttons: ["OK"])
+            spec?.wrappedValue = Spec(message: "new", buttons: ["OK", "Cancel"])
             host.rebuild()
             spin()
             XCTAssertEqual(dialogs().count, 1, "\(kind)")
-            XCTAssertEqual(dialogs().first.map(texts)?.suffix(2), ["new", "OK"], "\(kind)")
+            XCTAssertEqual(dialogs().first.map(texts)?.suffix(3), ["new", "OK", "Cancel"], "\(kind)")
             // And it goes on following.
-            set(spec, Spec(message: "newer", buttons: ["OK"]))
-            XCTAssertEqual(dialogs().first.map(texts)?.suffix(2), ["newer", "OK"], "\(kind)")
+            set(spec, Spec(message: "newer", buttons: ["OK", "Cancel"]))
+            XCTAssertEqual(dialogs().first.map(texts)?.suffix(3), ["newer", "OK", "Cancel"], "\(kind)")
             set(open, false)
             close(window)
         }
@@ -186,10 +189,7 @@ final class GTK4DialogContentTests: XCTestCase {
         spin()
     }
 
-    private func spin(_ seconds: Double = 0.1) {
-        let end = Date().addingTimeInterval(seconds)
-        while Date() < end { if g_main_context_iteration(nil, 0) == 0 { usleep(500) } }
-    }
+    private func spin(_ seconds: Double = 0.1) { settleWindows(atLeast: seconds) }
 
     /// The visible windows opened from another one.
     private func dialogs() -> [Widget] {

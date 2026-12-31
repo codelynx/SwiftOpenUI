@@ -115,7 +115,7 @@ func gtkDialog(ofQuestion window: UnsafeMutablePointer<GtkWindow>) -> GTKDialog?
 /// (`dismissalConfirmationDialog`), which has nothing left to confirm.
 /// Closing it, not destroying it, resets its `shouldPresent`.
 func gtkDestroySheetWindow(_ sheet: UnsafeMutablePointer<GtkWindow>) {
-    gtkDismissalQuestions(of: sheet).forEach { gtk_window_close($0) }
+    gtkDismissalQuestions(of: sheet).forEach { gtkDialog(ofQuestion: $0)?.close() }
     gtk_window_destroy(sheet)
 }
 
