@@ -3447,28 +3447,36 @@ extension Form: WebRendersChildrenUntracked, WebRenderable {
 }
 
 extension Section: WebRendersChildrenUntracked, WebRenderable {
+    /// [Header (a view, or text)] [Content] [Footer (a view, or text)], each
+    /// at a path of its own, as on GTK4: views of one type in them keep
+    /// their own state.
     public func webCreateElement() -> JSValue {
         let div = document.createElement("div")
         div.style = "display: flex; flex-direction: column; gap: 4px;"
 
-        if let headerText = header {
-            let h = document.createElement("h3")
-            h.textContent = .string(headerText)
-            h.style = "margin: 0; font-size: 14px; font-weight: 600; color: #888;"
-            _ = div.appendChild(h)
+        func append(_ tag: String, _ css: String, _ view: AnyView?, _ text: String?, at path: ViewPathComponent) {
+            guard view != nil || text != nil else { return }
+            let part = document.createElement(view == nil ? tag : "div")
+            part.style = .string("margin: 0; " + css + (view == nil ? "" : " display: flex; flex-direction: column; gap: 4px;"))
+            if let view {
+                withViewPathComponent(path) {
+                    webRenderChildren(view) { child in
+                        _ = part.appendChild(child)
+                    }
+                }
+            } else if let text {
+                part.textContent = .string(text)
+            }
+            _ = div.appendChild(part)
         }
 
-        webRenderChildren(content) { child in
-            _ = div.appendChild(child)
+        append("h3", "font-size: 14px; font-weight: 600; color: #888;", headerView, header, at: .child(0))
+        withViewPathComponent(.child(1)) {
+            webRenderChildren(content) { child in
+                _ = div.appendChild(child)
+            }
         }
-
-        if let footerText = footer {
-            let f = document.createElement("p")
-            f.textContent = .string(footerText)
-            f.style = "margin: 0; font-size: 12px; color: #666;"
-            _ = div.appendChild(f)
-        }
-
+        append("p", "font-size: 12px; color: #666;", footerView, footer, at: .child(2))
         return div
     }
 }
