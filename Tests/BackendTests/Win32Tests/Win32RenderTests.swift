@@ -462,7 +462,8 @@ final class Win32RenderTests: XCTestCase {
 
         let firstSheet = win32ActiveSheetWindow(for: testWindow)
         XCTAssertNotNil(firstSheet)
-        XCTAssertEqual(windowText(of: GetWindow(firstSheet, UINT(GW_CHILD))), "First")
+        // The content is in its host's container, the sheet's child.
+        XCTAssertEqual(windowText(of: GetWindow(GetWindow(firstSheet, UINT(GW_CHILD)), UINT(GW_CHILD))), "First")
 
         selectedItem = TestSheetItem(id: 2, title: "Second")
         let secondView = Text("Host").sheet(item: binding, onDismiss: nil) { item in
@@ -473,7 +474,7 @@ final class Win32RenderTests: XCTestCase {
         let secondSheet = win32ActiveSheetWindow(for: testWindow)
         XCTAssertNotNil(secondSheet)
         XCTAssertNotEqual(firstSheet, secondSheet)
-        XCTAssertEqual(windowText(of: GetWindow(secondSheet, UINT(GW_CHILD))), "Second")
+        XCTAssertEqual(windowText(of: GetWindow(GetWindow(secondSheet, UINT(GW_CHILD)), UINT(GW_CHILD))), "Second")
         XCTAssertEqual(selectedItem?.id, 2)
     }
 
