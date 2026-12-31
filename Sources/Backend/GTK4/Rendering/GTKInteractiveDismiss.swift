@@ -61,8 +61,7 @@ func gtkFirstData(_ key: String, in widget: UnsafeMutablePointer<GtkWidget>) -> 
     }
     var child = gtk_widget_get_first_child(widget)
     while let c = child {
-        if g_type_check_instance_is_a(UnsafeMutableRawPointer(c).assumingMemoryBound(to: GTypeInstance.self),
-                                      gtk_popover_get_type()) == 0, let found = gtkFirstData(key, in: c) {
+        if !gtkIsPopover(c), let found = gtkFirstData(key, in: c) {
             return found
         }
         child = gtk_widget_get_next_sibling(c)

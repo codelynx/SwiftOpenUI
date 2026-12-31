@@ -1490,13 +1490,8 @@ public class GTKViewHost: AnyViewHost, DependencyTrackingHost {
         }
         gtk_box_append(boxPointer(container), newChild)
 
-        // If this subtree contains a NavigationStack titlebar, refresh it on the window.
-        // We intentionally do NOT clear (pass nil) when no titlebar is found, because
-        // sibling ViewHosts (e.g. GestureDemo) would clear the NavigationStack's
-        // header bar that lives in a different subtree.
-        if let titlebar = findTitlebarInRebuiltTree(newChild) {
-            gtk_swift_set_root_window_titlebar(newChild, titlebar)
-        }
+        // A NavigationStack in this subtree has a new header bar.
+        GTKContentBar.rebuilt(newChild)
 
         // Animate the transition: set old values, add CSS transition, then
         // schedule idle callback to apply new values — triggers CSS transition.
@@ -1623,32 +1618,6 @@ public class GTKViewHost: AnyViewHost, DependencyTrackingHost {
             pthread_setspecific(rebuildingViewHostKey, nil)
         }
     }
-}
-
-/// Recursively search a rebuilt subtree for a window titlebar attachment point.
-private func findTitlebarInRebuiltTree(_ widget: UnsafeMutablePointer<GtkWidget>) -> UnsafeMutablePointer<GtkWidget>? {
-    let gobject = UnsafeMutableRawPointer(widget).assumingMemoryBound(to: GObject.self)
-    if let data = g_object_get_data(gobject, "gtk-swift-window-titlebar") {
-        return UnsafeMutableRawPointer(data).assumingMemoryBound(to: GtkWidget.self)
-    }
-
-    let typeName = String(cString: g_type_name(gtk_swift_get_widget_type(widget)))
-    if typeName == "GtkStack" {
-        let stackOp = OpaquePointer(widget)
-        if let visibleChild = gtk_stack_get_visible_child(stackOp) {
-            return findTitlebarInRebuiltTree(visibleChild)
-        }
-        return nil
-    }
-
-    var child = gtk_widget_get_first_child(widget)
-    while let c = child {
-        if let found = findTitlebarInRebuiltTree(c) {
-            return found
-        }
-        child = gtk_widget_get_next_sibling(c)
-    }
-    return nil
 }
 
 // MARK: - Animation transition context
