@@ -322,6 +322,26 @@ private final class GTKPopoverOnAnchor {
     }
 }
 
+/// Show `popover`, with the focus on its first control, as GTK does. In a
+/// window without a focus widget GTK doesn't look for that control itself: if
+/// there is none, GTK 4.14 to 4.22 pass the missing focus widget to
+/// `gtk_widget_is_ancestor` (`gtk_popover_focus` in gtkpopover.c), which prints
+/// a critical (#607). Fixed in GTK's main branch: then this can be
+/// `gtk_swift_popover_popup` alone.
+func gtkPopupPopover(_ popover: UnsafeMutablePointer<GtkWidget>) {
+    let gtkPopover = UnsafeMutableRawPointer(popover).assumingMemoryBound(to: GtkPopover.self)
+    guard let root = gtk_widget_get_root(popover), gtk_root_get_focus(root) == nil,
+          gtk_popover_get_autohide(gtkPopover) != 0, gtk_widget_get_visible(popover) == 0,
+          gtk_widget_get_focus_child(popover) == nil,
+          let contents = gtk_widget_get_first_child(popover) else { return gtk_swift_popover_popup(popover) }
+    // GTK leaves the focus alone in a popover with a focus child.
+    gtk_widget_set_focus_child(popover, contents)
+    gtk_swift_popover_popup(popover)
+    if let focus = gtk_root_get_focus(root), gtk_widget_is_ancestor(focus, popover) != 0 { return }
+    gtk_widget_set_focus_child(popover, nil)
+    if gtk_widget_get_mapped(popover) != 0 { gtk_widget_child_focus(contents, GTK_DIR_TAB_FORWARD) }
+}
+
 /// Move the open popover to `anchor`, the rebuilt view's widget, and show
 /// it there.
 func gtkMovePopover(_ popover: UnsafeMutablePointer<GtkWidget>, to anchor: UnsafeMutablePointer<GtkWidget>,
@@ -393,7 +413,7 @@ private final class GTKPopupOnMap {
         guard g_object_get_data(state.object, "swift-popover-widget") == UnsafeMutableRawPointer(popover),
               let parent = gtk_widget_get_parent(popover), gtk_widget_get_mapped(parent) != 0 else { return }
         GTKPopoverDismissal.of(popover)?.update()
-        gtk_swift_popover_popup(popover)
+        gtkPopupPopover(popover)
         GTKPopoverDismissal.of(popover)?.focusContent()
         // At the size of its content now, if that changed while it was hidden.
         gtk_widget_queue_resize(popover)
