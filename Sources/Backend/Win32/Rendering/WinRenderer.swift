@@ -6091,23 +6091,80 @@ private func win32ExtractDismissalConfirmationConfiguration(from view: any View)
     return extract(view)
 }
 
-var win32ConfirmationDialogTestHook:
-((HWND, String, String, UINT) -> Int32)?
+/// An alert or a confirmation dialog to show: a task dialog with a button
+/// for each of `buttons`, the cancel one last.
+struct Win32DialogRequest {
+    /// The bold first line.
+    let title: String
+    /// Below it; may be empty.
+    let message: String
+    let buttons: [AlertButton]
+    /// Escape and the close button close it.
+    let allowsCancel: Bool
+}
 
-private func win32RunConfirmationDialog(
-    root: HWND,
-    title: String,
-    message: String,
-    flags: UINT
-) -> Int32 {
-    if let hook = win32ConfirmationDialogTestHook {
-        return hook(root, title, message, flags)
+/// Answers a dialog in tests instead of showing it: the index in
+/// `buttons` of the one pressed, or nil for Escape.
+var win32DialogTestHook: ((Win32DialogRequest) -> Int?)?
+
+/// Whether Escape closes the dialog, as measured in SwiftUI on macOS: an
+/// alert with a cancel button (running it) or with a plain and a
+/// destructive button does, an alert with one plain button (or only OK)
+/// doesn't; a confirmation dialog always does.
+func win32DialogAllowsCancel(_ buttons: [AlertButton], isAlert: Bool) -> Bool {
+    if buttons.contains(where: { $0.role == .cancel }) { return true }
+    return !isAlert || buttons.count > 1
+}
+
+/// Show `request` modal to `root`. Returns the index of the button pressed,
+/// or nil when Escape or the close button closed it.
+func win32RunDialog(root: HWND, _ request: Win32DialogRequest) -> Int? {
+    if let hook = win32DialogTestHook { return hook(request) }
+    let buttons = request.buttons
+    // Windows puts the cancel button last; the first other one is the
+    // Return button.
+    let order = buttons.indices.filter { buttons[$0].role != .cancel }
+        + buttons.indices.filter { buttons[$0].role == .cancel }
+    let firstID: Int32 = 100
+    let defaultID = order.first.map { firstID + Int32($0) } ?? 0
+    func wide(_ text: String) -> UnsafeMutablePointer<WCHAR> {
+        let units = Array(text.utf16) + [0]
+        let pointer = UnsafeMutablePointer<WCHAR>.allocate(capacity: units.count)
+        pointer.initialize(from: units, count: units.count)
+        return pointer
     }
-    return title.withCString(encodedAs: UTF16.self) { titlePtr in
-        message.withCString(encodedAs: UTF16.self) { msgPtr in
-            MessageBoxW(root, msgPtr, titlePtr, flags)
+    let labels = order.map { wide(buttons[$0].label) }
+    let ids = order.map { firstID + Int32($0) }
+    let windowTitle = wide(windowText(root))
+    let instruction = wide(request.title)
+    let content = request.message.isEmpty ? nil : wide(request.message)
+    defer { (labels + [windowTitle, instruction] + (content.map { [$0] } ?? [])).forEach { $0.deallocate() } }
+    var pressed: Int32 = 0
+    let shown = labels.map { UnsafePointer<WCHAR>?(UnsafePointer($0)) }.withUnsafeBufferPointer { labelPtr in
+        ids.withUnsafeBufferPointer { idPtr in
+            win32_TaskDialog(root, windowTitle, instruction, content, Int32(order.count),
+                             labelPtr.baseAddress, idPtr.baseAddress, defaultID,
+                             request.allowsCancel ? 1 : 0, &pressed)
         }
     }
+    if shown == 1 {
+        let index = Int(pressed - firstID)
+        return buttons.indices.contains(index) ? index : nil
+    }
+    // No task dialogs (comctl32 v5): OK for the first button, Cancel for
+    // Escape.
+    let text = request.message.isEmpty ? request.title : request.message
+    let flags = UINT(request.allowsCancel ? MB_OKCANCEL : MB_OK)
+    let result = text.withCString(encodedAs: UTF16.self) { textPtr in
+        request.title.withCString(encodedAs: UTF16.self) { MessageBoxW(root, textPtr, $0, flags) }
+    }
+    return result == IDOK ? order.first : nil
+}
+
+private func windowText(_ hwnd: HWND) -> String {
+    var buffer = [WCHAR](repeating: 0, count: 256)
+    GetWindowTextW(hwnd, &buffer, Int32(buffer.count))
+    return String(decodingCString: buffer, as: UTF16.self)
 }
 
 func win32PumpInvokeMessages(for hwnd: HWND) {
@@ -6409,17 +6466,20 @@ extension AlertModifierView: WinRenderable {
         // A hidden view's alert waits until it's shown.
         if isPresented.wrappedValue, !win32PresenterIsHidden(context.parent) {
             let binding = isPresented
-            let alertTitle = title
-            let alertMsg = message.isEmpty ? title : message
+            let buttons = self.buttons.isEmpty ? [AlertButton("OK")] : self.buttons
+            let actions = buttons.map { bindActionToCurrentEnvironment($0.action) }
+            let request = Win32DialogRequest(title: title, message: message, buttons: buttons,
+                                             allowsCancel: win32DialogAllowsCancel(buttons, isAlert: true))
             let root = findRootWindow(from: context.parent)
-            // Defer alert to after rendering completes
+            // Shown once rendering completes. The binding goes false first:
+            // the dialog's modal loop runs rebuilds, which would ask again.
             runOnMainThread(hwnd: root) {
                 guard binding.wrappedValue else { return }
                 binding.wrappedValue = false
-                alertTitle.withCString(encodedAs: UTF16.self) { titlePtr in
-                    alertMsg.withCString(encodedAs: UTF16.self) { msgPtr in
-                        _ = MessageBoxW(root, msgPtr, titlePtr, UINT(MB_OK))
-                    }
+                // A button runs its action; Escape runs the cancel one's.
+                if let chosen = win32RunDialog(root: root, request)
+                    ?? buttons.firstIndex(where: { $0.role == .cancel }) {
+                    actions[chosen]()
                 }
             }
         }
@@ -6617,11 +6677,14 @@ extension ConfirmationDialogView: WinRenderable {
         // A hidden view's dialog waits until it's shown.
         if isPresented.wrappedValue, !win32PresenterIsHidden(context.parent) {
             let binding = isPresented
-            let dlgTitle = titleVisibility == .hidden ? "" : title
-            let dlgMessage = message.isEmpty ? dlgTitle : message
+            let shownTitle = titleVisibility == .hidden ? "" : title
+            let request = Win32DialogRequest(
+                title: shownTitle.isEmpty ? message : shownTitle,
+                message: shownTitle.isEmpty ? "" : message,
+                buttons: buttons,
+                allowsCancel: win32DialogAllowsCancel(buttons, isAlert: false))
             let dlgButtons = buttons
-            let boundConfirmAction = dlgButtons.first.map { bindActionToCurrentEnvironment($0.action) }
-            let boundCancelAction = dlgButtons.first(where: { $0.role == .cancel }).map { bindActionToCurrentEnvironment($0.action) }
+            let actions = dlgButtons.map { bindActionToCurrentEnvironment($0.action) }
             let root = findRootWindow(from: context.parent)
             let interceptedSheet = participatesInDismissalInterception
                 ? win32ContainingSheetWindow(from: context.parent)
@@ -6629,19 +6692,18 @@ extension ConfirmationDialogView: WinRenderable {
             runOnMainThread(hwnd: root) {
                 guard binding.wrappedValue else { return }
                 binding.wrappedValue = false
-                let result = win32RunConfirmationDialog(
-                    root: root,
-                    title: dlgTitle,
-                    message: dlgMessage,
-                    flags: UINT(MB_YESNO | MB_ICONQUESTION)
-                )
-                if result == IDYES {
-                    boundConfirmAction?()
+                // A button other than the cancel one runs its action and,
+                // for a dismissal confirmation, closes the sheet. The cancel
+                // button, or Escape (no button), runs the cancel action.
+                let cancel = dlgButtons.firstIndex(where: { $0.role == .cancel })
+                let chosen = win32RunDialog(root: root, request)
+                if let chosen, chosen != cancel {
+                    actions[chosen]()
                     if let interceptedSheet, IsWindow(interceptedSheet) {
                         DestroyWindow(interceptedSheet)
                     }
-                } else {
-                    boundCancelAction?()
+                } else if let cancel {
+                    actions[cancel]()
                 }
             }
         }

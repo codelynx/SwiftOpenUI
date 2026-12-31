@@ -3899,8 +3899,8 @@ final class Win32RenderTests: XCTestCase {
         }
         XCTAssertTrue(shouldPresent, "Intercepted close should request confirmation")
 
-        win32ConfirmationDialogTestHook = { _, _, _, _ in Int32(IDYES) }
-        defer { win32ConfirmationDialogTestHook = nil }
+        win32DialogTestHook = { request in request.buttons.firstIndex { $0.role != .cancel } }
+        defer { win32DialogTestHook = nil }
 
         if let sheet = win32ActiveSheetWindow(for: root) {
             let sheetContext = RenderContext(parent: sheet, hInstance: testHInstance)
@@ -3951,8 +3951,8 @@ final class Win32RenderTests: XCTestCase {
         }
         XCTAssertTrue(shouldPresent, "Intercepted close should request confirmation")
 
-        win32ConfirmationDialogTestHook = { _, _, _, _ in Int32(IDNO) }
-        defer { win32ConfirmationDialogTestHook = nil }
+        win32DialogTestHook = { request in request.buttons.firstIndex { $0.role == .cancel } }
+        defer { win32DialogTestHook = nil }
 
         if let sheet = win32ActiveSheetWindow(for: root) {
             let sheetContext = RenderContext(parent: sheet, hInstance: testHInstance)

@@ -34,6 +34,10 @@ final class Win32NavigationMemory {
     var pages: [(page: Page, pathDepth: Int)] = []
     /// The host whose pass rendered the stack.
     weak var host: Win32ViewHost?
+    /// The value types the last build's destinations took; nil before the
+    /// first. A path value of another type is never pushed, so it doesn't
+    /// cover the root.
+    var destinationTypes: Set<ObjectIdentifier>?
 }
 
 /// Manages the navigation stack state for Win32.
@@ -358,6 +362,9 @@ class Win32DestinationRegistry {
         }
     }
 
+    /// The value types registered.
+    var types: Set<ObjectIdentifier> { Set(factories.keys) }
+
     func resolve(_ value: AnyHashable) -> Win32ResolvedDestination? {
         let typeId = ObjectIdentifier(type(of: value.base))
         guard let factory = factories[typeId] else { return nil }
@@ -665,13 +672,38 @@ extension NavigationStack: WinRenderable {
         // The root page is page 0; pages pushed for the path are 1, 2, …
         // Covered at once when pages will be pushed over it: what its views
         // present waits for them to be popped.
-        let pathPages = pathBinding?.wrappedValue.count ?? 0
-        let replayed = pathPages + (navCtx.memory?.pages.filter { $0.pathDepth == pathPages }.count ?? 0)
-        // Each replayed page but the last is covered too.
-        navCtx.coverReplayedPages = max(0, replayed - 1)
-        let pagesAbove = replayed > 0
+        // Only values with a destination are pushed. The destinations are
+        // registered as the root renders, so for the root this goes by the
+        // types the last build registered (every type before the first).
+        let pathValues = pathBinding?.wrappedValue.elements ?? []
+        func pageCount(resolving resolves: (AnyHashable) -> Bool) -> Int {
+            let pathPages = pathValues.filter(resolves).count
+            let remembered = navCtx.memory?.pages.filter { entry in
+                guard entry.pathDepth == pathPages else { return false }
+                if case .value(let value) = entry.page { return resolves(value) }
+                return true
+            }
+            return pathPages + (remembered?.count ?? 0)
+        }
+        let knownTypes = navCtx.memory?.destinationTypes
+        let pagesAbove = pageCount { value in
+            knownTypes?.contains(ObjectIdentifier(type(of: value.base))) ?? true
+        } > 0
         let rootHwnd = win32RenderingCovered(pagesAbove) {
             withViewPathComponent(.child(0)) { winRenderView(content, in: rootContext) }
+        }
+        let registry = navCtx.destinationRegistry
+        // Each replayed page but the last is covered too.
+        let replayed = pageCount { registry.resolve($0) != nil }
+        navCtx.coverReplayedPages = max(0, replayed - 1)
+        let registeredTypes = registry.types
+        if let memory = navCtx.memory, memory.destinationTypes != registeredTypes {
+            memory.destinationTypes = registeredTypes
+            // The root was covered for a page that isn't pushed: build it
+            // again, now knowing the types, so what it presents shows.
+            if pagesAbove, replayed == 0, let host = memory.host {
+                runOnMainThread(hwnd: findRootWindow(from: context.parent)) { host.scheduleFullRebuild() }
+            }
         }
 
         setCurrentEnvironment(prevEnv)

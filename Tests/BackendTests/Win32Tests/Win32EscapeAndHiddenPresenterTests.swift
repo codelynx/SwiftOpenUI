@@ -139,7 +139,7 @@ private final class Probe {
 
 final class Win32EscapeAndHiddenPresenterTests: XCTestCase {
     override func tearDown() {
-        win32ConfirmationDialogTestHook = nil
+        win32DialogTestHook = nil
         roots().forEach { DestroyWindow($0) }
         if let testWindow {
             while let child = GetWindow(testWindow, UINT(GW_CHILD)) { DestroyWindow(child) }
@@ -228,7 +228,7 @@ final class Win32EscapeAndHiddenPresenterTests: XCTestCase {
     func testPopoverAndDialogInAHiddenTabWaitForIt() throws {
         for kind in [Kind.popover, .dialog] {
             var dialogs = 0
-            win32ConfirmationDialogTestHook = { _, _, _, _ in dialogs += 1; return Int32(IDNO) }
+            win32DialogTestHook = { _ in dialogs += 1; return nil }
             let p = Probe()
             let root = try show(TabsPresenter(probe: p, kind: kind, startsOpen: true))
             XCTAssertEqual(roots().count + dialogs, 0, "\(kind): a hidden tab's \(kind) opened")
@@ -295,7 +295,7 @@ final class Win32EscapeAndHiddenPresenterTests: XCTestCase {
     func testAPopoverOrDialogAskedForUnderAPageWaitsForThePop() throws {
         for kind in [Kind.popover, .dialog] {
             var dialogs = 0
-            win32ConfirmationDialogTestHook = { _, _, _, _ in dialogs += 1; return Int32(IDNO) }
+            win32DialogTestHook = { _ in dialogs += 1; return nil }
             let p = Probe()
             _ = try show(NavigationPresenter(probe: p, kind: kind, startsOpen: false))
             p.path.wrappedValue.append(1)
@@ -329,6 +329,39 @@ final class Win32EscapeAndHiddenPresenterTests: XCTestCase {
         p.path.wrappedValue.removeLast()
         pump()
         XCTAssertEqual(roots().count, 1, "popping to page 1 didn't open it")
+        XCTAssertEqual(p.log.filter { $0 == "dismissed" }, [])
+    }
+
+    /// A path value with no destination isn't pushed, so it doesn't cover
+    /// the page below: with path [1, "unregistered"], page 1 is on top and
+    /// its sheet opens, and stays open across rebuilds.
+    func testAnUnresolvedPathValueDoesNotCoverThePageBelow() throws {
+        let p = Probe()
+        _ = try show(MiddlePagePresenter(probe: p))
+        p.path.wrappedValue.append(1)
+        p.path.wrappedValue.append("unregistered")
+        pump()
+        XCTAssertEqual(roots().count, 1, "page 1's sheet didn't open")
+        p.log = []
+        for n in 1...2 {
+            p.count?.wrappedValue = n
+            pump()
+        }
+        XCTAssertEqual(roots().count, 1, "page 1's sheet closed on a rebuild")
+        XCTAssertEqual(p.log.filter { $0 == "dismissed" }, [], "rebuilds opened and closed it")
+    }
+
+    /// The same for the root when no value in the path has a destination.
+    func testAPathWithNoDestinationLeavesTheRootUncovered() throws {
+        let p = Probe()
+        _ = try show(RootSheetUnderPath(probe: p))
+        p.path.wrappedValue.append("unregistered")
+        pump()
+        XCTAssertEqual(roots().count, 1, "the root's sheet didn't open")
+        p.log = []
+        p.count?.wrappedValue = 1
+        pump()
+        XCTAssertEqual(roots().count, 1, "the root's sheet closed on a rebuild")
         XCTAssertEqual(p.log.filter { $0 == "dismissed" }, [])
     }
 
@@ -491,6 +524,20 @@ private struct MiddlePagePresenter: View {
                         Text("page \(n) \(count)")
                     }
                 }
+        }
+    }
+}
+
+private struct RootSheetUnderPath: View {
+    let probe: Probe
+    @State var isOpen = true
+    @State var path = NavigationPath()
+    @State var count = 0
+    var body: some View {
+        let _ = { probe.isOpen = $isOpen; probe.path = $path; probe.count = $count }()
+        NavigationStack(path: $path) {
+            Presenting(probe: probe, kind: .sheet, isOpen: $isOpen)
+                .navigationDestination(for: Int.self) { Text("page \($0) \(count)") }
         }
     }
 }
