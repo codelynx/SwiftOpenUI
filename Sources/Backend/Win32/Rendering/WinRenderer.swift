@@ -6240,29 +6240,32 @@ private func win32UpdateOpenSheet(_ sheet: HWND, with view: any View, dismiss: @
     info.content?.update(view)
 }
 
-extension SheetModifierView: WinRenderable {
+extension SheetModifierView: WinRendersChildrenUntracked, WinRenderable {
     public func winCreateWidget(in context: RenderContext) -> HWND? {
         // The anchor and the sheet's content at paths of their own (#478).
         guard let hwnd = withViewPathComponent(.child(0), { winRenderView(content, in: context) })
         else { return nil }
+        // Its binding is the host's read. The sheet's content has a host of
+        // its own, which tracks itself.
+        let isPresented = win32TrackOwnReads { self.isPresented.wrappedValue }
 
         let root = findRootWindow(from: context.parent)
         let slot = win32SheetSlot(Self.self)
         let existingSheet = slot.map(\.open) ?? win32ActiveSheetWindow(for: root)
         win32RefreshSheetOnDismiss(for: existingSheet, onDismiss: onDismiss)
 
-        if isPresented.wrappedValue, win32HoldSheetWhileHidden(slot, in: context) {
+        if isPresented, win32HoldSheetWhileHidden(slot, in: context) {
             return hwnd
         }
         defer { win32NoteOpenSheet(slot, presentedBy: hwnd) }
-        if isPresented.wrappedValue, let existingSheet {
+        if isPresented, let existingSheet {
             // Only this modifier's own: outside a pass it may be another's.
             if slot != nil {
-                let binding = isPresented
+                let binding = self.isPresented
                 win32UpdateOpenSheet(existingSheet, with: sheetContent, dismiss: { binding.wrappedValue = false })
             }
-        } else if isPresented.wrappedValue {
-            let binding = isPresented
+        } else if isPresented {
+            let binding = self.isPresented
             let dismissInfo = SheetDismissInfo(
                 root: root,
                 dismiss: { binding.wrappedValue = false },
@@ -6278,7 +6281,7 @@ extension SheetModifierView: WinRenderable {
                     slot: slot
                 )
             }
-        } else if !isPresented.wrappedValue, let existing = existingSheet {
+        } else if !isPresented, let existing = existingSheet {
             // Programmatic dismiss: isPresented set to false while sheet is open
             DestroyWindow(existing)
         }
@@ -6414,29 +6417,32 @@ private let sheetDismissProc: SUBCLASSPROC = { (hwnd, uMsg, wParam, lParam, uIdS
     }
 }
 
-extension ItemSheetModifierView: WinRenderable {
+extension ItemSheetModifierView: WinRendersChildrenUntracked, WinRenderable {
     public func winCreateWidget(in context: RenderContext) -> HWND? {
         // The anchor and the sheet's content at paths of their own (#478).
         guard let hwnd = withViewPathComponent(.child(0), { winRenderView(content, in: context) })
         else { return nil }
+        // Its binding and content closure are the host's reads; the sheet's
+        // content has a host of its own.
+        let current = win32TrackOwnReads { item.wrappedValue }
 
         let root = findRootWindow(from: context.parent)
         let slot = win32SheetSlot(Self.self)
         let existingSheet = slot.map(\.open) ?? win32ActiveSheetWindow(for: root)
         win32RefreshSheetOnDismiss(for: existingSheet, onDismiss: onDismiss)
 
-        if item.wrappedValue != nil, win32HoldSheetWhileHidden(slot, in: context) {
+        if current != nil, win32HoldSheetWhileHidden(slot, in: context) {
             return hwnd
         }
         defer { win32NoteOpenSheet(slot, presentedBy: hwnd) }
-        if let item = item.wrappedValue {
+        if let item = current {
             // Open already, for this item or another: the same sheet shows it,
             // its content keeping its state, as SwiftUI on macOS does. Nothing
             // is dismissed, and the content's views don't appear again.
             if let existingSheet,
                win32SheetDismissInfo(for: existingSheet) != nil {
                 let binding = self.item
-                win32UpdateOpenSheet(existingSheet, with: sheetContent(item),
+                win32UpdateOpenSheet(existingSheet, with: win32TrackOwnReads { sheetContent(item) },
                                      dismiss: { binding.wrappedValue = nil })
                 return hwnd
             }
@@ -6446,7 +6452,7 @@ extension ItemSheetModifierView: WinRenderable {
                 dismiss: { binding.wrappedValue = nil },
                 onDismiss: onDismiss
             )
-            let sheet = sheetContent(item)
+            let sheet = win32TrackOwnReads { sheetContent(item) }
             do {
                 win32PresentSheet(
                     sheet: sheet,
@@ -6749,7 +6755,9 @@ private final class Win32TabPages {
     }
 }
 
-extension TabView: WinRenderable {
+/// Its tabs' titles and pages are resolved in the host's body; it reads
+/// nothing of its own while rendering.
+extension TabView: WinRendersChildrenUntracked, WinRenderable {
     public func winCreateWidget(in context: RenderContext) -> HWND? {
         registerStackClassIfNeeded(hInstance: context.hInstance)
 
@@ -7630,7 +7638,9 @@ private func win32DisableTree(_ hwnd: HWND) {
 
 // MARK: - ViewThatFits
 
-extension ViewThatFits: WinRenderable {
+/// Its children are views already, evaluated in the host's body; it reads
+/// nothing of its own, also when it renders them again on resize.
+extension ViewThatFits: WinRendersChildrenUntracked, WinRenderable {
     public func winCreateWidget(in context: RenderContext) -> HWND? {
         guard !children.isEmpty else { return nil }
         registerStackClassIfNeeded(hInstance: context.hInstance)
@@ -7795,7 +7805,9 @@ func winPopulateMenu(_ targetMenu: HMENU,
     }
 }
 
-extension DisclosureGroup: WinRenderable {
+/// Its expansion and label are resolved in the host's body (a binding is
+/// read by its initializer); it reads nothing of its own while rendering.
+extension DisclosureGroup: WinRendersChildrenUntracked, WinRenderable {
     public func winCreateWidget(in context: RenderContext) -> HWND? {
         registerStackClassIfNeeded(hInstance: context.hInstance)
 
@@ -8785,7 +8797,7 @@ extension NavigationSplitViewColumnWidthView: WinRenderable {
 
 // MARK: - GeometryReader
 
-extension GeometryReader: WinRenderable {
+extension GeometryReader: WinRendersChildrenUntracked, WinRenderable {
     public func winCreateWidget(in context: RenderContext) -> HWND? {
         registerStackClassIfNeeded(hInstance: context.hInstance)
 
@@ -8811,7 +8823,9 @@ extension GeometryReader: WinRenderable {
         let proxyH = availH > 0 ? availH : 200 * scale
 
         let proxy = GeometryProxy(size: GeometrySize(width: proxyW / scale, height: proxyH / scale))
-        let childView = content(proxy)
+        // The app's closure: what it reads is the host's. The views it
+        // returns render untracked, so a child host in them tracks itself.
+        let childView = win32TrackOwnReads { content(proxy) }
 
         let childContext = RenderContext(parent: container, hInstance: context.hInstance)
         if let childHwnd = winRenderView(childView, in: childContext) {

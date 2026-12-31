@@ -288,6 +288,45 @@ private struct PlainLazyParent: View {
     }
 }
 
+/// `wrap(meter)` in a view with a host of its own: what the container reads
+/// of the model is this host's.
+@available(macOS 14.0, iOS 17.0, *)
+private struct OwnReads<W: View>: View {
+    let meter: Meter
+    let wrap: (Meter) -> W
+    @State private var unused = 0
+    var body: some View { wrap(meter) }
+}
+
+/// `OwnReads` as a child, beside the parent's own text.
+@available(macOS 14.0, iOS 17.0, *)
+private struct OwnReadsInAChild<W: View>: View {
+    let meter: Meter
+    let wrap: (Meter) -> W
+    @State private var unused = 0
+    var body: some View {
+        VStack {
+            Text("outer")
+            OwnReads(meter: meter, wrap: wrap)
+        }
+    }
+}
+
+private struct MeterItem: Identifiable {
+    let id: Int
+}
+
+/// The texts in the windows the test window owns: open sheets.
+private func presentedTexts() -> [String] {
+    var result: [String] = []
+    var window = GetTopWindow(nil)
+    while let w = window {
+        if GetWindow(w, UINT(GW_OWNER)) == testWindow, IsWindowVisible(w) { result += texts(in: w) }
+        window = GetWindow(w, UINT(GW_HWNDNEXT))
+    }
+    return result
+}
+
 // MARK: - Tests
 
 @available(macOS 14.0, iOS 17.0, *)
@@ -589,6 +628,104 @@ final class Win32NestedObservationTests: XCTestCase {
         assertObserversStayFlat("ScrollView, full rebuild", restructures: true) { child in ScrollView { child } }
         assertObserversStayFlat("LazyVStack row", restructures: true) { child in
             ScrollView { LazyVStack { ForEach(0..<2) { _ in child } } }
+        }
+    }
+
+    // MARK: - The last containers tracked whole (#472)
+
+    func testTheLastContainersKeepAChildsChangeToTheChild() {
+        assertChangeStaysInChild("GeometryReader") { child in GeometryReader { _ in child } }
+        assertChangeStaysInChild("DisclosureGroup") { child in
+            DisclosureGroup("group", isExpanded: .constant(true)) { child }
+        }
+        assertChangeStaysInChild("ViewThatFits") { child in ViewThatFits { child } }
+        assertChangeStaysInChild("TabView") { child in TabView { Tab("tab") { child } } }
+        assertChangeStaysInChild("sheet anchor") { $0.sheet(isPresented: .constant(false)) { Text("sheet") } }
+    }
+
+    func testContentClosuresInTheLastContainersAreTheParentsReads() {
+        assertForEachReadUpdates("GeometryReader") { content in GeometryReader { _ in VStack { content } } }
+        assertForEachReadUpdates("DisclosureGroup") { content in
+            DisclosureGroup("group", isExpanded: .constant(true)) { content }
+        }
+        assertForEachReadUpdates("ViewThatFits") { content in ViewThatFits { VStack { content } } }
+        assertForEachReadUpdates("TabView") { content in TabView { Tab("tab") { VStack { content } } } }
+        assertForEachReadUpdates("sheet anchor") { content in
+            VStack { content }.sheet(isPresented: .constant(false)) { Text("sheet") }
+        }
+    }
+
+    func testParentRebuildsDoNotAddObserversInTheLastContainers() {
+        assertObserversStayFlat("GeometryReader", restructures: true) { child in GeometryReader { _ in child } }
+        assertObserversStayFlat("DisclosureGroup", restructures: true) { child in
+            DisclosureGroup("group", isExpanded: .constant(true)) { child }
+        }
+        assertObserversStayFlat("ViewThatFits", restructures: true) { child in ViewThatFits { child } }
+        assertObserversStayFlat("TabView", restructures: true) { child in TabView { Tab("tab") { child } } }
+        assertObserversStayFlat("sheet anchor", restructures: true) {
+            $0.sheet(isPresented: .constant(false)) { Text("sheet") }
+        }
+    }
+
+    /// What the container reads itself (a title, a sheet's binding, a
+    /// closure) still updates it, at the root and in a child with a host of
+    /// its own.
+    private func assertOwnReadUpdates<W: View>(_ name: String, shows expected: String, presented: Bool = false,
+                                               line: UInt = #line, _ wrap: @escaping (Meter) -> W) {
+        for nested in [false, true] {
+            let meter = Meter()
+            let root = nested ? render(OwnReadsInAChild(meter: meter, wrap: wrap)) : render(OwnReads(meter: meter, wrap: wrap))
+            let shown = { presented ? presentedTexts() : texts(in: root) }
+            XCTAssertFalse(shown().contains(expected), "\(name), nested \(nested): shown early", line: line)
+            meter.value = 5
+            pump()
+            XCTAssertTrue(shown().contains(expected), "\(name), nested \(nested): stale \(shown())", line: line)
+            DestroyWindow(root)
+            closeOwnedWindows()
+            pump()
+        }
+    }
+
+    private func closeOwnedWindows() {
+        var owned: [HWND] = []
+        var window = GetTopWindow(nil)
+        while let w = window {
+            if GetWindow(w, UINT(GW_OWNER)) == testWindow { owned.append(w) }
+            window = GetWindow(w, UINT(GW_HWNDNEXT))
+        }
+        owned.forEach { DestroyWindow($0) }
+    }
+
+    func testTheLastContainersStillUpdateForTheirOwnReads() {
+        assertOwnReadUpdates("GeometryReader", shows: "geometry 5") { meter in
+            GeometryReader { _ in Text("geometry \(meter.value)") }
+        }
+        assertOwnReadUpdates("DisclosureGroup title", shows: "▼ group 5") { meter in
+            DisclosureGroup("group \(meter.value)", isExpanded: .constant(true)) { Text("content") }
+        }
+        assertOwnReadUpdates("DisclosureGroup expansion", shows: "content") { meter in
+            DisclosureGroup("group", isExpanded: .constant(meter.value > 0)) { Text("content") }
+        }
+        assertOwnReadUpdates("ViewThatFits", shows: "fits 5") { meter in ViewThatFits { Text("fits \(meter.value)") } }
+        assertOwnReadUpdates("TabView title", shows: "tab 5") { meter in
+            TabView { Tab("tab \(meter.value)") { Text("page") } }
+        }
+        assertOwnReadUpdates("sheet isPresented", shows: "sheet", presented: true) { meter in
+            Text("anchor").sheet(isPresented: Binding(get: { meter.value > 0 }, set: { _ in })) { Text("sheet") }
+        }
+        assertOwnReadUpdates("sheet item", shows: "item 5", presented: true) { meter in
+            Text("anchor").sheet(item: Binding(get: { meter.value > 0 ? MeterItem(id: meter.value) : nil }, set: { _ in })) {
+                Text("item \($0.id)")
+            }
+        }
+    }
+
+    func testTheItemSheetAnchorKeepsAChildsChangeToTheChild() {
+        assertChangeStaysInChild("sheet(item:) anchor") {
+            $0.sheet(item: Binding<MeterItem?>(get: { nil }, set: { _ in })) { Text("item \($0.id)") }
+        }
+        assertObserversStayFlat("sheet(item:) anchor", restructures: true) {
+            $0.sheet(item: Binding<MeterItem?>(get: { nil }, set: { _ in })) { Text("item \($0.id)") }
         }
     }
 }
