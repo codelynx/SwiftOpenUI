@@ -1005,10 +1005,10 @@ extension Button: WinRendersChildrenUntracked, WinRenderable {
             hwnd = createNativeButton(title: textLabel.content, action: action,
                                       style: style, context: context)
         } else {
-            // Custom-label buttons: style parameter is available but visual
-            // differences are limited — the container uses native HWND painting,
-            // not D2D. Full style support for custom labels requires D2D conversion.
-            hwnd = createCustomLabelButton(label: label, action: action, context: context)
+            // Custom-label buttons: the container uses native HWND painting,
+            // not D2D. Only .borderless changes how it looks: no background,
+            // and a label with no color dimmed (Win32BorderlessButton.swift).
+            hwnd = createCustomLabelButton(label: label, action: action, style: style, context: context)
         }
         // Lets the narrow path find this button and refresh it in place (#72).
         if let hwnd {
@@ -1722,6 +1722,8 @@ class FlatButtonState {
     var textColorR: Float?
     var textColorG: Float?
     var textColorB: Float?
+    /// The color the title was last drawn in (r, g, b, alpha): for tests.
+    var titleColor: (Float, Float, Float, Float)?
     /// Custom DirectWrite text format set by .font(), nil = default
     var customTextFormat: DWriteTextFormat?
 
@@ -1824,7 +1826,18 @@ class FlatButtonState {
 
         // Text — centered, with optional custom color/font
         let tr: Float, tg: Float, tb: Float
-        if !enabled {
+        var ta: Float = 1
+        if buttonStyle == .borderless {
+            // A color set outside the button stays as strong when it is
+            // disabled; else the text color, half as strong (a quarter
+            // disabled).
+            if let r = textColorR, let g = textColorG, let b = textColorB {
+                tr = r; tg = g; tb = b
+            } else {
+                tr = 0.1; tg = 0.1; tb = 0.1
+                ta = win32BorderlessStrength(enabled: enabled)
+            }
+        } else if !enabled {
             // Faded text for disabled state
             tr = 0.6; tg = 0.6; tb = 0.6
         } else if buttonStyle == .borderedProminent {
@@ -1832,14 +1845,15 @@ class FlatButtonState {
         } else {
             tr = textColorR ?? 0.1; tg = textColorG ?? 0.1; tb = textColorB ?? 0.1
         }
-        d2d1_SolidColorBrush_SetColor(brush, tr, tg, tb, 1)
+        titleColor = (tr, tg, tb, ta)
+        d2d1_SolidColorBrush_SetColor(brush, tr, tg, tb, ta)
         let dpiScale = Float(dpiScaleFactor(for: hwnd))
         if let fmt = titleFormat() {
             dwrite_TextFormat_SetTextAlignment(fmt, 2) // center
             // As in SwiftUI: a bordered button keeps its title on one line,
             // cut short with "…"; a plain one wraps it, and is as tall as
-            // its lines (win32FlatButtonHeight).
-            if buttonStyle == .plain {
+            // its lines (win32FlatButtonHeight), and so does a borderless one.
+            if buttonStyle.win32IsBare {
                 D2DRenderer.shared.drawText(title, target: rt, format: fmt,
                                              brush: brush, x: 0, y: 0, width: w, height: h)
             } else {
@@ -2023,7 +2037,8 @@ let flatButtonProc: SUBCLASSPROC = { (hwnd, uMsg, wParam, lParam, uIdSubclass, d
 
 /// Create a clickable container that renders a custom label view inside.
 /// This handles Button(action:) { HStack { Text("★").foregroundColor(.yellow); Text("Star") } }
-func createCustomLabelButton<Label: View>(label: Label, action: @escaping () -> Void, context: RenderContext) -> HWND? {
+func createCustomLabelButton<Label: View>(label: Label, action: @escaping () -> Void,
+                                         style: ButtonStyleType = .automatic, context: RenderContext) -> HWND? {
     registerCustomButtonClassIfNeeded(hInstance: context.hInstance)
 
     // Create a clickable container with WS_TABSTOP for keyboard focus
@@ -2036,9 +2051,26 @@ func createCustomLabelButton<Label: View>(label: Label, action: @escaping () -> 
 
     guard let container = container else { return nil }
 
-    // Render the label view inside the container
+    // Render the label view inside the container. A borderless button's
+    // label with no color set outside it is dimmed: its texts here (in
+    // WM_CTLCOLORSTATIC), its bare shapes through the environment.
+    // Not again in a label that is dimmed already (a button in a
+    // borderless button's label).
+    let borderless = style == .borderless
+    let env = getCurrentEnvironment()
+    let dimmed = borderless && !env.win32HasForegroundColor && !env.win32LabelDimmed
     let childContext = RenderContext(parent: container, hInstance: context.hInstance)
-    let childHwnd = winRenderView(label, in: childContext)
+    let childHwnd: HWND?
+    if dimmed {
+        let previous = getCurrentEnvironment()
+        var env = previous
+        env.win32LabelDimmed = true
+        setCurrentEnvironment(env)
+        childHwnd = winRenderView(label, in: childContext)
+        setCurrentEnvironment(previous)
+    } else {
+        childHwnd = winRenderView(label, in: childContext)
+    }
 
     // Size the container to fit the label + button padding
     var naturalW: Int32 = 24
@@ -2071,6 +2103,8 @@ func createCustomLabelButton<Label: View>(label: Label, action: @escaping () -> 
 
     // Install click handler
     let btnInfo = CustomButtonInfo(action: action, child: childHwnd)
+    btnInfo.borderless = borderless
+    btnInfo.dimmed = dimmed
     let infoPtr = Unmanaged.passRetained(btnInfo).toOpaque()
     SetWindowSubclass(container, customButtonProc, 30, DWORD_PTR(UInt(bitPattern: infoPtr)))
 
@@ -2106,11 +2140,19 @@ extension FlatButtonState {
 /// Where a bordered flat button draws its title at its current width, and
 /// the title's whole width: nil if `hwnd` isn't one. For tests.
 func win32FlatButtonTitleBox(_ hwnd: HWND) -> (x: Float, width: Float, text: String, titleWidth: Float)? {
-    guard let state = flatButtonState(hwnd), state.buttonStyle != .plain, let fmt = state.titleFormat() else { return nil }
+    guard let state = flatButtonState(hwnd), !state.buttonStyle.win32IsBare, let fmt = state.titleFormat() else { return nil }
     var r = RECT()
     GetClientRect(hwnd, &r)
     let box = state.singleLineTitleBox(width: Float(r.right), format: fmt)
     return (box.x, box.width, box.text, D2DRenderer.shared.measureText(state.title, format: fmt).0)
+}
+
+/// The color a flat button draws its title in (r, g, b, alpha), painting
+/// it first: nil if `hwnd` isn't one. For tests.
+func win32FlatButtonTitleColor(_ hwnd: HWND) -> (Float, Float, Float, Float)? {
+    guard let state = flatButtonState(hwnd) else { return nil }
+    state.paint()
+    return state.titleColor
 }
 
 /// A flat button's height at `width`, nil if `hwnd` isn't one. A plain
@@ -2118,7 +2160,7 @@ func win32FlatButtonTitleBox(_ hwnd: HWND) -> (x: Float, width: Float, text: Str
 /// adds; a bordered one keeps one line.
 func win32FlatButtonHeight(_ hwnd: HWND, width: Int32, natural: Int32) -> Int32? {
     guard let state = flatButtonState(hwnd) else { return nil }
-    guard state.buttonStyle == .plain, let fmt = state.titleFormat() else { return natural }
+    guard state.buttonStyle.win32IsBare, let fmt = state.titleFormat() else { return natural }
     let oneLine = D2DRenderer.shared.measureText(state.title, format: fmt).1
     let wrapped = D2DRenderer.shared.measureText(state.title, format: fmt, maxWidth: Float(max(1, width))).1
     return natural + Int32(max(0, wrapped - oneLine))
@@ -2129,7 +2171,7 @@ func win32FlatButtonHeight(_ hwnd: HWND, width: Int32, natural: Int32) -> Int32?
 /// word.
 func win32FlatButtonMinWidth(_ hwnd: HWND, natural: Int32) -> Int32? {
     guard let state = flatButtonState(hwnd), let fmt = state.titleFormat() else { return nil }
-    if state.buttonStyle == .plain {
+    if state.buttonStyle.win32IsBare {
         let longest = state.title.split(whereSeparator: \.isWhitespace)
             .map { D2DRenderer.shared.measureText(String($0), format: fmt).0 }.max() ?? 0
         return min(natural, Int32(longest.rounded(.up)) + 1)
@@ -2243,10 +2285,24 @@ private class CustomButtonInfo {
     var action: () -> Void
     let child: HWND?
     var pressed: Bool = false
+    /// `.borderless`: no background.
+    var borderless = false
+    /// `.borderless` with no color set outside: texts with no color of
+    /// their own are dimmed.
+    var dimmed = false
+    var backgroundCache = InheritedBackgroundCache()
     init(action: @escaping () -> Void, child: HWND?) {
         self.action = action
         self.child = child
     }
+}
+
+/// Whether `hwnd` is a borderless button with a view as its label.
+func win32IsBorderlessLabelButton(_ hwnd: HWND) -> Bool {
+    var ref: DWORD_PTR = 0
+    guard GetWindowSubclass(hwnd, customButtonProc, 30, &ref), ref != 0 else { return false }
+    return Unmanaged<CustomButtonInfo>.fromOpaque(UnsafeMutableRawPointer(bitPattern: UInt(ref))!)
+        .takeUnretainedValue().borderless
 }
 
 private let customButtonClassName: UnsafePointer<WCHAR> = {
@@ -2294,6 +2350,8 @@ private let customButtonProc: SUBCLASSPROC = { (hwnd, uMsg, wParam, lParam, uIdS
         }
         invalidateInheritedBackgrounds()  // children's backdrop changed
         InvalidateRect(hwnd, nil, true)
+        // A borderless label's dimmed color depends on it.
+        if info.borderless { RedrawWindow(hwnd, nil, nil, UINT(RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN)) }
         return 0
 
     // --- Mouse activation ---
@@ -2375,6 +2433,27 @@ private let customButtonProc: SUBCLASSPROC = { (hwnd, uMsg, wParam, lParam, uIdS
 
         EndPaint(hwnd, &ps)
         return 0
+
+    case UINT(WM_ERASEBKGND) where info.borderless:
+        // No background: what is behind it.
+        return eraseWithInheritedBackground(hwnd: hwnd!, wParam: wParam)
+
+    case UINT(WM_CTLCOLORSTATIC) where info.borderless, UINT(WM_CTLCOLORBTN) where info.borderless:
+        // The background behind it, and an outer .foregroundColor; a
+        // label's own color is set after this, by the container below.
+        var brush = LRESULT(Int(bitPattern: GetSysColorBrush(COLOR_WINDOW)))
+        if let parent = GetParent(hwnd!) {
+            brush = SendMessageW(parent, uMsg, wParam, lParam)
+        }
+        let ctlDC = HDC(bitPattern: Int(bitPattern: UInt(wParam)))
+        SetBkMode(ctlDC, TRANSPARENT)
+        if info.dimmed {
+            let background = info.backgroundCache.color(for: hwnd!)
+            SetTextColor(ctlDC, win32Blend(GetTextColor(ctlDC),
+                                           strength: win32BorderlessStrength(enabled: IsWindowEnabled(hwnd!)),
+                                           over: background))
+        }
+        return brush
 
     case UINT(WM_ERASEBKGND):
         // Paint button-face background so child text with .foregroundColor(.white)
@@ -3251,7 +3330,15 @@ extension ForegroundColorView: WinRendersChildrenUntracked, WinRenderable {
         markHostedNodeKind(container, .foregroundColor)
 
         let childContext = RenderContext(parent: container, hInstance: context.hInstance)
-        guard let child = winRenderView(content, in: childContext) else { return container }
+        // Below, the text has a color: a borderless button doesn't dim it.
+        let previousEnv = getCurrentEnvironment()
+        var env = previousEnv
+        env.win32HasForegroundColor = true
+        env.win32LabelDimmed = false
+        setCurrentEnvironment(env)
+        let rendered = winRenderView(content, in: childContext)
+        setCurrentEnvironment(previousEnv)
+        guard let child = rendered else { return container }
 
         // Size container to child
         var childRect = RECT()
@@ -7727,11 +7814,18 @@ extension DisabledView: WinDescribable {
 }
 
 /// Recursively disable a window and all its children via EnableWindow.
-private func win32DisableTree(_ hwnd: HWND) {
-    EnableWindow(hwnd, false)
+private func win32DisableTree(_ hwnd: HWND, inBorderlessLabel: Bool = false) {
+    // A borderless button's label keeps its own colors, as in SwiftUI: a
+    // disabled Static would be drawn gray, so its Statics stay enabled. The
+    // button dims a label with no color (Win32BorderlessButton.swift), and
+    // any control in the label is still disabled.
+    if !(inBorderlessLabel && className(of: hwnd) == "Static") {
+        EnableWindow(hwnd, false)
+    }
+    let inLabel = inBorderlessLabel || win32IsBorderlessLabelButton(hwnd)
     var child = GetWindow(hwnd, UINT(GW_CHILD))
     while let c = child {
-        win32DisableTree(c)
+        win32DisableTree(c, inBorderlessLabel: inLabel)
         child = GetWindow(c, UINT(GW_HWNDNEXT))
     }
 }
@@ -12121,23 +12215,47 @@ private func d2dStrokePath(_ path: Path, rt: D2DRenderTarget, brush: D2DBrush,
 
 // Bare shapes — filled with foreground color (default black)
 
+/// A shape with no fill: black, or in a borderless button's label with no
+/// color, dimmed as the label's text is (Win32BorderlessButton.swift).
+private func createBareShape(_ makePath: @escaping (CGRect) -> Path, context: RenderContext) -> HWND? {
+    let dimmed = win32DimmedShape()
+    let hwnd = createShapeSurface(draw: { rt, brush, w, h in
+        let path = makePath(CGRect(x: 0, y: 0, width: CGFloat(w), height: CGFloat(h)))
+        d2dFillPath(path, rt: rt, brush: brush, r: 0, g: 0, b: 0, a: dimmed?.alpha ?? 1)
+    }, context: context)
+    if let hwnd, let dimmed {
+        dimmed.hwnd = hwnd
+        // Unretained: the draw closure, freed with the window, holds it.
+        SetPropW(hwnd, dimmedShapePropName, HANDLE(Unmanaged.passUnretained(dimmed).toOpaque()))
+    }
+    return hwnd
+}
+
+private let dimmedShapePropName: UnsafePointer<WCHAR> = {
+    "SwiftUIDimmedShape".withCString(encodedAs: UTF16.self) { ptr in
+        let len = wcslen(ptr) + 1
+        let buf = UnsafeMutablePointer<WCHAR>.allocate(capacity: len)
+        buf.initialize(from: ptr, count: len)
+        return UnsafePointer(buf)
+    }
+}()
+
+/// The alpha a bare shape is filled with now: 1, or dimmed in a borderless
+/// label. Nil if `hwnd` isn't a bare shape in one. For tests.
+func win32DimmedShapeAlpha(_ hwnd: HWND) -> Float? {
+    guard let raw = GetPropW(hwnd, dimmedShapePropName) else { return nil }
+    return Unmanaged<Win32DimmedShape>.fromOpaque(UnsafeMutableRawPointer(raw)).takeUnretainedValue().alpha
+}
+
 extension Circle: WinRenderable {
     public func winCreateWidget(in context: RenderContext) -> HWND? {
-        createShapeSurface(draw: { rt, brush, w, h in
-            let rect = CGRect(x: 0, y: 0, width: CGFloat(w), height: CGFloat(h))
-            let path = Circle().path(in: rect)
-            d2dFillPath(path, rt: rt, brush: brush, r: 0, g: 0, b: 0, a: 1)
-        }, context: context)
+        createBareShape({ Circle().path(in: $0) }, context: context)
     }
 }
 
 extension SwiftOpenUI.Rectangle: WinRenderable {
     public func winCreateWidget(in context: RenderContext) -> HWND? {
-        createShapeSurface(draw: { rt, brush, w, h in
-            let rect = CGRect(x: 0, y: 0, width: CGFloat(w), height: CGFloat(h))
-            let path = SwiftOpenUI.Rectangle().path(in: rect)
-            d2dFillPath(path, rt: rt, brush: brush, r: 0, g: 0, b: 0, a: 1)
-        }, context: context)
+        createBareShape({ SwiftOpenUI.Rectangle().path(in: $0) }, context: context)
     }
 }
 
@@ -12145,32 +12263,20 @@ extension RoundedRectangle: WinRenderable {
     public func winCreateWidget(in context: RenderContext) -> HWND? {
         // Corner radius is in logical points; the D2D surface draws in pixels.
         let cr = pxExact(Double(cornerRadius), for: context.parent)
-        return createShapeSurface(draw: { rt, brush, w, h in
-            let rect = CGRect(x: 0, y: 0, width: CGFloat(w), height: CGFloat(h))
-            let path = RoundedRectangle(cornerRadius: cr).path(in: rect)
-            d2dFillPath(path, rt: rt, brush: brush, r: 0, g: 0, b: 0, a: 1)
-        }, context: context)
+        return createBareShape({ RoundedRectangle(cornerRadius: cr).path(in: $0) }, context: context)
     }
 }
 
 extension Capsule: WinRenderable {
     public func winCreateWidget(in context: RenderContext) -> HWND? {
         let s = style
-        return createShapeSurface(draw: { rt, brush, w, h in
-            let rect = CGRect(x: 0, y: 0, width: CGFloat(w), height: CGFloat(h))
-            let path = Capsule(style: s).path(in: rect)
-            d2dFillPath(path, rt: rt, brush: brush, r: 0, g: 0, b: 0, a: 1)
-        }, context: context)
+        return createBareShape({ Capsule(style: s).path(in: $0) }, context: context)
     }
 }
 
 extension Ellipse: WinRenderable {
     public func winCreateWidget(in context: RenderContext) -> HWND? {
-        createShapeSurface(draw: { rt, brush, w, h in
-            let rect = CGRect(x: 0, y: 0, width: CGFloat(w), height: CGFloat(h))
-            let path = Ellipse().path(in: rect)
-            d2dFillPath(path, rt: rt, brush: brush, r: 0, g: 0, b: 0, a: 1)
-        }, context: context)
+        createBareShape({ Ellipse().path(in: $0) }, context: context)
     }
 }
 
