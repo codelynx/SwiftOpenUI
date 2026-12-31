@@ -247,11 +247,20 @@ public func webRenderChildren<V: View>(_ view: V, _ body: (JSValue) -> Void) {
         // Each child inside its path, so its identity survives an `if`
         // above it showing or hiding (#173).
         for child in elements {
-            body(withViewPath(child.path) { webRenderAnyView(child.view) })
+            withViewPath(child.path) { webRenderListElement(child.view, body) }
         }
         return
     }
     body(webRenderView(view))
+}
+
+/// Render one element of list content. An element that is itself list
+/// content (two views per `ForEach` element, an `if`, a `ForEach` in a
+/// `ForEach`) contributes its own elements to the container, as in SwiftUI,
+/// not one box that holds them.
+private func webRenderListElement(_ view: any View, _ body: (JSValue) -> Void) {
+    func render<V: View>(_ v: V) { webRenderChildren(v, body) }
+    render(view)
 }
 
 /// A modifier over list content rendered on its own, not as a container's
@@ -2730,7 +2739,7 @@ extension ForEach: WebRendersChildrenUntracked, WebRenderable, WebMultiChildRend
     public func webForEachChild(_ body: (JSValue) -> Void) {
         for item in data {
             let (view, itemID) = webTrackOwnReads { (content(item), AnyHashable(item[keyPath: id])) }
-            body(withViewPathComponent(.element(itemID)) { webRenderView(view) })
+            withViewPathComponent(.element(itemID)) { webRenderChildren(view, body) }
         }
     }
 }
@@ -3149,7 +3158,7 @@ extension TupleView: WebRendersChildrenUntracked, WebMultiChildRenderable {
     public func webForEachChild(_ body: (JSValue) -> Void) {
         var index = 0
         func render<C: View>(_ child: C) {
-            body(withViewPathComponent(.child(index)) { webRenderView(child) })
+            withViewPathComponent(.child(index)) { webRenderChildren(child, body) }
             index += 1
         }
         repeat render(each value)
