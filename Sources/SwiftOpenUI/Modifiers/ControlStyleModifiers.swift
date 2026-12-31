@@ -10,6 +10,8 @@ public enum ButtonStyleType: Equatable {
     case bordered
     /// Filled/prominent background.
     case borderedProminent
+    /// No chrome, and a dimmed label unless it has a color.
+    case borderless
 }
 
 struct ButtonStyleKey: EnvironmentKey {

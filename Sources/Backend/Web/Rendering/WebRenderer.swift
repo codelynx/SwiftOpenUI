@@ -2305,6 +2305,10 @@ extension DragGestureView: WebRendersChildrenUntracked, WebRenderable {
     }
 }
 
+/// The CSS property with the color that `.foregroundColor` set, for views that
+/// have another default than the text's color.
+let webTextColorProperty = "--text-color"
+
 extension SwiftOpenUI.Button: WebRendersChildrenUntracked, WebRenderable {
     public func webCreateElement() -> JSValue {
         let button = document.createElement("button")
@@ -2315,6 +2319,11 @@ extension SwiftOpenUI.Button: WebRendersChildrenUntracked, WebRenderable {
         switch env.buttonStyle {
         case .plain:
             styleCSS = "padding: 0; cursor: \(cursorStyle); border: none; background: none; color: inherit; font: inherit; display: flex; align-items: center; justify-content: center; opacity: \(disabled ? 0.4 : 1.0);"
+        case .borderless:
+            // Half the text's color, unless `.foregroundColor` set one, also
+            // outside the button. A label with its own color doesn't fade when
+            // it's disabled, as in SwiftUI on macOS.
+            styleCSS = "padding: 0; cursor: \(cursorStyle); border: none; background: none; color: var(\(webTextColorProperty), color-mix(in srgb, currentColor \(disabled ? 25 : 50)%, transparent)); font: inherit; display: flex; align-items: center; justify-content: center;"
         case .bordered:
             styleCSS = "padding: 6px 12px; cursor: \(cursorStyle); border: 1px solid currentColor; background: none; color: inherit; font: inherit; border-radius: 4px; display: flex; align-items: center; justify-content: center; opacity: \(disabled ? 0.4 : 1.0);"
         case .borderedProminent:
@@ -2989,7 +2998,7 @@ extension FrameView: WebRendersChildrenUntracked, WebRenderable, WebDescribable 
 extension ForegroundColorView: WebRendersChildrenUntracked, WebRenderable, WebDescribable {
     public func webCreateElement() -> JSValue {
         let child = webRenderView(content)
-        let css = "color: \(color.cssColor);"
+        let css = "color: \(color.cssColor); \(webTextColorProperty): \(color.cssColor);"
         let wrapper = document.createElement("div")
         wrapper.style = .string(css)
         webMarkHostedNodeKind(wrapper, kind: .foregroundColor)

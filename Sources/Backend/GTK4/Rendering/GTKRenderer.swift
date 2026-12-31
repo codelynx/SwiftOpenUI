@@ -686,7 +686,7 @@ extension Button: GTKRendersChildrenUntracked, GTKRenderable, GTKDescribable {
         // Apply button style from environment
         let buttonStyleType = getCurrentEnvironment().buttonStyle
         switch buttonStyleType {
-        case .plain:
+        case .plain, .borderless:
             applyCSSToWidget(button, properties: """
                 border: none; background: none; padding: 0;
                 min-height: 0; min-width: 0;

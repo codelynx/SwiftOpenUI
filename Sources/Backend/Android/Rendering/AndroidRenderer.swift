@@ -257,8 +257,26 @@ extension SwiftOpenUI.Button: AndroidRenderable {
         // We need the id now, so read it from the current path stack
         let nodeId = androidCurrentNodeId()
         androidButtonActions[nodeId] = androidBindingRenderEnvironment(action)
-        androidSetLabel(label, of: node)
+        let style = getCurrentEnvironment().buttonStyle
+        if style != .automatic { node.props["buttonStyle"] = "\(style)" }
+        if style == .plain || style == .borderless {
+            // Just the label, laid out as outside a button.
+            node.children = [androidRenderView(label)]
+        } else {
+            androidSetLabel(label, of: node)
+        }
         return node
+    }
+}
+
+extension ButtonStyleModifier: AndroidRenderable {
+    public func androidCreateNode() -> RenderNode {
+        let previous = getCurrentEnvironment()
+        var environment = previous
+        environment.buttonStyle = style
+        setCurrentEnvironment(environment)
+        defer { setCurrentEnvironment(previous) }
+        return androidRenderView(content)
     }
 }
 
