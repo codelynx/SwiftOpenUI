@@ -799,31 +799,31 @@ private func webCreateShapeSVG<S: Shape>(_ shape: S, fill: String, stroke: Strin
 
 extension Circle: WebRenderable {
     public func webCreateElement() -> JSValue {
-        webCreateShapeSVG(self, fill: "black")
+        webCreateShapeSVG(self, fill: "currentColor")
     }
 }
 
 extension SwiftOpenUI.Rectangle: WebRenderable {
     public func webCreateElement() -> JSValue {
-        webCreateShapeSVG(self, fill: "black")
+        webCreateShapeSVG(self, fill: "currentColor")
     }
 }
 
 extension RoundedRectangle: WebRenderable {
     public func webCreateElement() -> JSValue {
-        webCreateShapeSVG(self, fill: "black")
+        webCreateShapeSVG(self, fill: "currentColor")
     }
 }
 
 extension Capsule: WebRenderable {
     public func webCreateElement() -> JSValue {
-        webCreateShapeSVG(self, fill: "black")
+        webCreateShapeSVG(self, fill: "currentColor")
     }
 }
 
 extension Ellipse: WebRenderable {
     public func webCreateElement() -> JSValue {
-        webCreateShapeSVG(self, fill: "black")
+        webCreateShapeSVG(self, fill: "currentColor")
     }
 }
 
