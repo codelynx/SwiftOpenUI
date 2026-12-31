@@ -431,8 +431,7 @@ private func set<T>(_ binding: Binding<T>?, _ newValue: T) {
 }
 
 private func spin() {
-    let end = Date().addingTimeInterval(0.08)
-    while Date() < end { if g_main_context_iteration(nil, 0) == 0 { usleep(500) } }
+    settleWindows(atLeast: 0.08)
 }
 
 private func find(_ widget: Widget, _ match: (Widget) -> Bool) -> Widget? {

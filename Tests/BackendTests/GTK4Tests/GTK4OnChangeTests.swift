@@ -259,8 +259,7 @@ final class GTK4OnChangeTests: XCTestCase {
     }
 
     private func spin(_ seconds: Double = 0.1) {
-        let end = Date().addingTimeInterval(seconds)
-        while Date() < end { if g_main_context_iteration(nil, 0) == 0 { usleep(500) } }
+        settleWindows(atLeast: seconds)
     }
 }
 
