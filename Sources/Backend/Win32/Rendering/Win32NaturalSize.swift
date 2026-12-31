@@ -170,6 +170,20 @@ func winPropagateNaturalSize(of node: HWND, to natural: WinSize) {
         path.append((parent, new))
         if new == old { break }
     }
+    // A window that takes its content's size (a popover) grows or shrinks
+    // with it, instead of keeping its size.
+    if let top = path.last, let window = GetParent(top.hwnd), let inset = winContentFittingInset(of: window) {
+        // Its border is outside its client area.
+        var frame = RECT(left: 0, top: 0, right: top.natural.width + 2 * inset,
+                         bottom: top.natural.height + 2 * inset)
+        AdjustWindowRectEx(&frame, DWORD(truncatingIfNeeded: GetWindowLongW(window, GWL_STYLE)), false,
+                           DWORD(truncatingIfNeeded: GetWindowLongW(window, GWL_EXSTYLE)))
+        SetWindowPos(window, nil, 0, 0, frame.right - frame.left, frame.bottom - frame.top,
+                     UINT(SWP_NOZORDER | SWP_NOMOVE | SWP_NOACTIVATE))
+        SetWindowPos(top.hwnd, nil, inset, inset, top.natural.width, top.natural.height,
+                     UINT(SWP_NOZORDER | SWP_NOACTIVATE))
+        relayout(top.hwnd)
+    }
     guard path.count > 1 else { return }
 
     // The topmost node keeps its size; size each node below it to its new
@@ -191,6 +205,32 @@ func winPropagateNaturalSize(of node: HWND, to natural: WinSize) {
         relayout(path[i].hwnd)
     }
     InvalidateRect(path.last!.hwnd, nil, true)
+}
+
+private let contentFittingPropName: UnsafePointer<WCHAR> = {
+    "SwiftUIFitsContent".withCString(encodedAs: UTF16.self) { ptr in
+        let len = wcslen(ptr) + 1
+        let buf = UnsafeMutablePointer<WCHAR>.allocate(capacity: len)
+        buf.initialize(from: ptr, count: len)
+        return UnsafePointer(buf)
+    }
+}()
+
+/// Make `window` take the size of its one child, its content, plus `inset`
+/// on each side, as the content's natural size changes: a popover.
+func winFitToContent(_ window: HWND, inset: Int32) {
+    SetPropW(window, contentFittingPropName, HANDLE(bitPattern: Int(inset) + 1))
+}
+
+/// The inset `window` keeps around its content, if it takes its size.
+func winContentFittingInset(of window: HWND) -> Int32? {
+    guard let value = GetPropW(window, contentFittingPropName) else { return nil }
+    return Int32(Int(bitPattern: value) - 1)
+}
+
+/// Remove the mark `winFitToContent` set; before `window` is destroyed.
+func winStopFittingToContent(_ window: HWND) {
+    RemovePropW(window, contentFittingPropName)
 }
 
 /// Re-run a container's WM_SIZE layout at its current size.
