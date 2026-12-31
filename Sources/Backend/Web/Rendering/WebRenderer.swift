@@ -118,13 +118,15 @@ let document = JSObject.global.document
 public func webRenderView<V: View>(_ view: V) -> JSValue {
     // A modifier over list content (`ForEach { … }.border()`) is its
     // modified elements, laid out as a bare ForEach is (#5).
-    if isDistributedList(view) {
+    if view is any _DistributableModifierView, webTrackOwnReads({ isDistributedList(view) }) {
         return webRenderDistributedList(view)
     }
 
     // Primitive views with known DOM rendering
     if let renderable = view as? WebRenderable {
-        return renderable.webCreateElement()
+        return view is WebRendersChildrenUntracked
+            ? renderable.webCreateElement()
+            : webTrackOwnReads { renderable.webCreateElement() }
     }
 
     // Composite view with reactive state — wrap in WebViewHost
@@ -133,7 +135,7 @@ public func webRenderView<V: View>(_ view: V) -> JSValue {
     }
 
     // Stateless composite view — recurse through body
-    return webRenderView(view.body)
+    return webRenderView(webTrackOwnReads { view.body })
 }
 
 // MARK: - Style modifiers over list content
@@ -220,13 +222,17 @@ func webStackElements(of view: any View) -> [(path: ViewPath, view: any View)]? 
 /// Call a closure for each child of a view, avoiding intermediate array allocations.
 public func webRenderChildren<V: View>(_ view: V, _ body: (JSValue) -> Void) {
     if let multi = view as? WebMultiChildRenderable {
-        multi.webForEachChild(body)
+        if view is WebRendersChildrenUntracked {
+            multi.webForEachChild(body)
+        } else {
+            webTrackOwnReads { multi.webForEachChild(body) }
+        }
         return
     }
     // List content contributes its elements, and a modifier over it its
     // modified elements, each at the element's path (#5). A real stack is
     // one child, not its children (#311).
-    if let elements = webStackElements(of: view) {
+    if let elements = webTrackOwnReads({ webStackElements(of: view) }) {
         // Each child inside its path, so its identity survives an `if`
         // above it showing or hiding (#173).
         for child in elements {
@@ -276,7 +282,7 @@ func webDescribeChildren<V: View>(_ content: V) -> [WebDescriptorNode] {
 
 // MARK: - Primitive view extensions
 
-extension Text: WebRenderable, WebDescribable {
+extension Text: WebRendersChildrenUntracked, WebRenderable, WebDescribable {
     public func webCreateElement() -> JSValue {
         let span = document.createElement("span")
         span.textContent = .string(content)
@@ -304,13 +310,13 @@ func webTextWhiteSpace(_ content: String) -> String? {
     content.contains(where: \.isNewline) ? "pre-line" : nil
 }
 
-extension EmptyView: WebRenderable {
+extension EmptyView: WebRendersChildrenUntracked, WebRenderable {
     public func webCreateElement() -> JSValue {
         return document.createElement("span")
     }
 }
 
-extension Spacer: WebRenderable, WebDescribable {
+extension Spacer: WebRendersChildrenUntracked, WebRenderable, WebDescribable {
     public func webDescribeNode() -> WebDescriptorNode {
         WebDescriptorNode(kind: .spacer, typeName: "Spacer")
     }
@@ -324,7 +330,7 @@ extension Spacer: WebRenderable, WebDescribable {
     }
 }
 
-extension SwiftOpenUI.Divider: WebRenderable, WebDescribable {
+extension SwiftOpenUI.Divider: WebRendersChildrenUntracked, WebRenderable, WebDescribable {
     public func webDescribeNode() -> WebDescriptorNode {
         WebDescriptorNode(kind: .divider, typeName: "Divider")
     }
@@ -399,7 +405,7 @@ extension SwiftOpenUI.TextField: WebRenderable {
     }
 }
 
-extension FocusedView: WebRenderable {
+extension FocusedView: WebRendersChildrenUntracked, WebRenderable {
     public func webCreateElement() -> JSValue {
         let child = webRenderView(content)
 
@@ -438,7 +444,7 @@ extension FocusedView: WebRenderable {
     }
 }
 
-extension FocusedEqualsView: WebRenderable {
+extension FocusedEqualsView: WebRendersChildrenUntracked, WebRenderable {
     public func webCreateElement() -> JSValue {
         let child = webRenderView(content)
 
@@ -513,7 +519,7 @@ func webCSSTransition(_ anim: Animation) -> String {
     "all \(anim.duration)s \(webCSSTimingFunction(anim.curve))"
 }
 
-extension OpacityView: WebRenderable {
+extension OpacityView: WebRendersChildrenUntracked, WebRenderable {
     public func webCreateElement() -> JSValue {
         let child = webRenderView(content)
         let wrapper = document.createElement("div")
@@ -524,7 +530,7 @@ extension OpacityView: WebRenderable {
     }
 }
 
-extension OffsetView: WebRenderable {
+extension OffsetView: WebRendersChildrenUntracked, WebRenderable {
     public func webCreateElement() -> JSValue {
         let child = webRenderView(content)
         let wrapper = document.createElement("div")
@@ -535,7 +541,7 @@ extension OffsetView: WebRenderable {
     }
 }
 
-extension ScaleEffectView: WebRenderable {
+extension ScaleEffectView: WebRendersChildrenUntracked, WebRenderable {
     public func webCreateElement() -> JSValue {
         let child = webRenderView(content)
         let wrapper = document.createElement("div")
@@ -547,7 +553,7 @@ extension ScaleEffectView: WebRenderable {
     }
 }
 
-extension AnimatedView: WebRenderable {
+extension AnimatedView: WebRendersChildrenUntracked, WebRenderable {
     public func webCreateElement() -> JSValue {
         // Scope currentAnimation into TLS so descendant modifier renderers
         // and the containing WebViewHost can see it.
@@ -566,7 +572,7 @@ extension AnimatedView: WebRenderable {
 
 // MARK: - Text formatting Web extensions
 
-extension LineLimitView: WebRenderable {
+extension LineLimitView: WebRendersChildrenUntracked, WebRenderable {
     public func webCreateElement() -> JSValue {
         let child = webRenderView(content)
         let wrapper = document.createElement("div")
@@ -606,7 +612,7 @@ func webLineLimitCSS(_ limit: Int?, multiline: Bool = false) -> String {
     return "display: -webkit-box; -webkit-line-clamp: \(limit); -webkit-box-orient: vertical; overflow: hidden;"
 }
 
-extension TruncationModeView: WebRenderable {
+extension TruncationModeView: WebRendersChildrenUntracked, WebRenderable {
     public func webCreateElement() -> JSValue {
         let child = webRenderView(content)
         let wrapper = document.createElement("div")
@@ -735,7 +741,7 @@ func webFitMiddle(_ text: String, fits: (String) -> Bool) -> String {
     return best
 }
 
-extension LineSpacingView: WebRenderable {
+extension LineSpacingView: WebRendersChildrenUntracked, WebRenderable {
     public func webCreateElement() -> JSValue {
         let child = webRenderView(content)
         let wrapper = document.createElement("div")
@@ -745,7 +751,7 @@ extension LineSpacingView: WebRenderable {
     }
 }
 
-extension MultilineTextAlignmentView: WebRenderable {
+extension MultilineTextAlignmentView: WebRendersChildrenUntracked, WebRenderable {
     public func webCreateElement() -> JSValue {
         let child = webRenderView(content)
         let wrapper = document.createElement("div")
@@ -887,7 +893,7 @@ func webClipPathCSS<S: Shape>(_ shape: S) -> String? {
     return nil // Unknown shape — fall back to rectangular clip
 }
 
-extension ClipShapeView: WebRenderable {
+extension ClipShapeView: WebRendersChildrenUntracked, WebRenderable {
     public func webCreateElement() -> JSValue {
         let child = webRenderView(content)
         let wrapper = document.createElement("div")
@@ -903,7 +909,7 @@ extension ClipShapeView: WebRenderable {
     }
 }
 
-extension ClippedView: WebRenderable {
+extension ClippedView: WebRendersChildrenUntracked, WebRenderable {
     public func webCreateElement() -> JSValue {
         let child = webRenderView(content)
         let wrapper = document.createElement("div")
@@ -916,7 +922,7 @@ extension ClippedView: WebRenderable {
 
 // MARK: - onSubmit Web extension
 
-extension OnSubmitView: WebRenderable {
+extension OnSubmitView: WebRendersChildrenUntracked, WebRenderable {
     public func webCreateElement() -> JSValue {
         var env = getCurrentEnvironment()
         env.submitAction = SubmitAction(handler: action)
@@ -927,7 +933,7 @@ extension OnSubmitView: WebRenderable {
     }
 }
 
-extension KeyboardShortcutView: WebRenderable {
+extension KeyboardShortcutView: WebRendersChildrenUntracked, WebRenderable {
     public func webCreateElement() -> JSValue {
         let prev = getCurrentEnvironment()
         var env = prev
@@ -938,14 +944,14 @@ extension KeyboardShortcutView: WebRenderable {
     }
 }
 
-extension FocusedValueView: WebRenderable {
+extension FocusedValueView: WebRendersChildrenUntracked, WebRenderable {
     public func webCreateElement() -> JSValue {
         // Active-window focused values not yet implemented for Web backend.
         return webRenderView(content)
     }
 }
 
-extension DropDestinationView: WebRenderable {
+extension DropDestinationView: WebRendersChildrenUntracked, WebRenderable {
     public func webCreateElement() -> JSValue {
         // Drop destination not yet implemented for Web backend.
         return webRenderView(content)
@@ -954,7 +960,7 @@ extension DropDestinationView: WebRenderable {
 
 // MARK: - Tag Web extension
 
-extension TagView: WebRenderable {
+extension TagView: WebRendersChildrenUntracked, WebRenderable {
     public func webCreateElement() -> JSValue {
         setCurrentTagValue(tagValue)
         defer { clearCurrentTagValue() }
@@ -964,7 +970,7 @@ extension TagView: WebRenderable {
 
 // MARK: - fullScreenCover Web extension
 
-extension FullScreenCoverView: WebRenderable {
+extension FullScreenCoverView: WebRendersChildrenUntracked, WebRenderable {
     public func webCreateElement() -> JSValue {
         let child = webRenderView(content)
         let wrapper = document.createElement("div")
@@ -975,7 +981,7 @@ extension FullScreenCoverView: WebRenderable {
         // away, by its dismiss action or by isPresented set to false.
         let host = WebViewHost.currentRebuilding
         let sheetKey = host?.sheetKey(for: Self.self)
-        if isPresented.wrappedValue {
+        if webTrackOwnReads({ isPresented.wrappedValue }) {
             if let sheetKey { host?.currentSheetState[sheetKey] = onDismiss }
             let overlay = document.createElement("div")
             overlay.style = .string("position: fixed; top: 0; left: 0; width: 100%; height: 100%; background: white; z-index: 10001; overflow: auto;")
@@ -998,7 +1004,7 @@ extension FullScreenCoverView: WebRenderable {
 
 // MARK: - Aspect ratio Web extension
 
-extension AspectRatioView: WebRenderable {
+extension AspectRatioView: WebRendersChildrenUntracked, WebRenderable {
     public func webCreateElement() -> JSValue {
         let child = webRenderView(content)
         let wrapper = document.createElement("div")
@@ -1082,7 +1088,7 @@ extension RadialGradient: WebRenderable {
 
 // MARK: - Text decoration Web extensions
 
-extension BoldView: WebRenderable {
+extension BoldView: WebRendersChildrenUntracked, WebRenderable {
     public func webCreateElement() -> JSValue {
         let child = webRenderView(content)
         let wrapper = document.createElement("span")
@@ -1093,7 +1099,7 @@ extension BoldView: WebRenderable {
     }
 }
 
-extension ItalicView: WebRenderable {
+extension ItalicView: WebRendersChildrenUntracked, WebRenderable {
     public func webCreateElement() -> JSValue {
         let child = webRenderView(content)
         let wrapper = document.createElement("span")
@@ -1104,7 +1110,7 @@ extension ItalicView: WebRenderable {
     }
 }
 
-extension FontWeightView: WebRenderable {
+extension FontWeightView: WebRendersChildrenUntracked, WebRenderable {
     public func webCreateElement() -> JSValue {
         let child = webRenderView(content)
         let wrapper = document.createElement("span")
@@ -1127,7 +1133,7 @@ extension FontWeightView: WebRenderable {
     }
 }
 
-extension UnderlineView: WebRenderable {
+extension UnderlineView: WebRendersChildrenUntracked, WebRenderable {
     public func webCreateElement() -> JSValue {
         let child = webRenderView(content)
         if isActive {
@@ -1140,7 +1146,7 @@ extension UnderlineView: WebRenderable {
     }
 }
 
-extension StrikethroughView: WebRenderable {
+extension StrikethroughView: WebRendersChildrenUntracked, WebRenderable {
     public func webCreateElement() -> JSValue {
         let child = webRenderView(content)
         if isActive {
@@ -1153,7 +1159,7 @@ extension StrikethroughView: WebRenderable {
     }
 }
 
-extension TextCaseView: WebRenderable {
+extension TextCaseView: WebRendersChildrenUntracked, WebRenderable {
     public func webCreateElement() -> JSValue {
         let child = webRenderView(content)
         if let textCase {
@@ -1171,7 +1177,7 @@ extension TextCaseView: WebRenderable {
 
 // MARK: - ScrollViewReader + ID Web extensions
 
-extension IdView: WebRenderable {
+extension IdView: WebRendersChildrenUntracked, WebRenderable {
     public func webCreateElement() -> JSValue {
         let element = withViewPathComponent(.explicit(AnyHashable(id))) { webRenderView(content) }
         registerViewID(id, element: element)
@@ -1179,7 +1185,7 @@ extension IdView: WebRenderable {
     }
 }
 
-extension ScrollViewReader: WebRenderable {
+extension ScrollViewReader: WebRendersChildrenUntracked, WebRenderable {
     public func webCreateElement() -> JSValue {
         var proxy = ScrollViewProxy()
         proxy.scrollToAction = { anyID, anchor in
@@ -1204,20 +1210,20 @@ extension ScrollViewReader: WebRenderable {
                 _ = JSObject.global.requestAnimationFrame!(deferred)
             }
         }
-        return webRenderView(content(proxy))
+        return webRenderView(webTrackOwnReads { content(proxy) })
     }
 }
 
 // MARK: - Popover Web extension
 
-extension PopoverView: WebRenderable {
+extension PopoverView: WebRendersChildrenUntracked, WebRenderable {
     public func webCreateElement() -> JSValue {
         let child = webRenderView(content)
         let wrapper = document.createElement("div")
         wrapper.style = .string("display: inline-block; position: relative;")
         _ = wrapper.appendChild(child)
 
-        if isPresented.wrappedValue {
+        if webTrackOwnReads({ isPresented.wrappedValue }) {
             let overlay = document.createElement("div")
             overlay.style = .string("""
                 position: absolute; top: 100%; left: 0; margin-top: 4px; \
@@ -1298,7 +1304,7 @@ func webPopoverClickAction(connected: Bool, inside: Bool) -> WebPopoverClickActi
 
 // MARK: - Layout modifier Web extensions
 
-extension PositionView: WebRenderable {
+extension PositionView: WebRendersChildrenUntracked, WebRenderable {
     public func webCreateElement() -> JSValue {
         let child = webRenderView(content)
         // SwiftUI .position() places the CENTER of the view at (x, y).
@@ -1313,7 +1319,7 @@ extension PositionView: WebRenderable {
     }
 }
 
-extension LayoutPriorityView: WebRenderable {
+extension LayoutPriorityView: WebRendersChildrenUntracked, WebRenderable {
     public func webCreateElement() -> JSValue {
         // The stack reads it to weight its flexible children (webApplyLayoutPriorities).
         let element = webRenderView(content)
@@ -1322,7 +1328,7 @@ extension LayoutPriorityView: WebRenderable {
     }
 }
 
-extension FixedSizeView: WebRenderable {
+extension FixedSizeView: WebRendersChildrenUntracked, WebRenderable {
     public func webCreateElement() -> JSValue {
         let child = webRenderView(content)
         let wrapper = document.createElement("div")
@@ -1341,7 +1347,7 @@ extension FixedSizeView: WebRenderable {
 
 // MARK: - contextMenu Web extension
 
-extension ContextMenuView: WebRenderable {
+extension ContextMenuView: WebRendersChildrenUntracked, WebRenderable {
     public func webCreateElement() -> JSValue {
         let child = webRenderView(content)
         let wrapper = document.createElement("div")
@@ -1414,23 +1420,23 @@ extension ContextMenuView: WebRenderable {
 
 // MARK: - onChange Web extension
 
-extension OnChangeView: WebRenderable {
+extension OnChangeView: WebRendersChildrenUntracked, WebRenderable {
     public func webCreateElement() -> JSValue {
-        onChangeCheckAndFire(value: value, action: action)
+        webTrackOwnReads { onChangeCheckAndFire(value: value, action: action) }
         return webRenderView(content)
     }
 }
 
-extension OnChangeTwoArgView: WebRenderable {
+extension OnChangeTwoArgView: WebRendersChildrenUntracked, WebRenderable {
     public func webCreateElement() -> JSValue {
-        onChangeCheckAndFireTwoArg(value: value, action: action)
+        webTrackOwnReads { onChangeCheckAndFireTwoArg(value: value, action: action) }
         return webRenderView(content)
     }
 }
 
 // MARK: - Appearance modifier Web extensions
 
-extension HiddenView: WebRenderable {
+extension HiddenView: WebRendersChildrenUntracked, WebRenderable {
     public func webCreateElement() -> JSValue {
         let child = webRenderView(content)
         let wrapper = document.createElement("div")
@@ -1443,7 +1449,7 @@ extension HiddenView: WebRenderable {
     }
 }
 
-extension BlurView: WebRenderable {
+extension BlurView: WebRendersChildrenUntracked, WebRenderable {
     public func webCreateElement() -> JSValue {
         let child = webRenderView(content)
         if radius > 0 {
@@ -1458,7 +1464,7 @@ extension BlurView: WebRenderable {
 
 // MARK: - Style modifier Web extensions
 
-extension ButtonStyleModifier: WebRenderable {
+extension ButtonStyleModifier: WebRendersChildrenUntracked, WebRenderable {
     public func webCreateElement() -> JSValue {
         var env = getCurrentEnvironment()
         env.buttonStyle = style
@@ -1469,7 +1475,7 @@ extension ButtonStyleModifier: WebRenderable {
     }
 }
 
-extension ToggleStyleModifier: WebRenderable {
+extension ToggleStyleModifier: WebRendersChildrenUntracked, WebRenderable {
     public func webCreateElement() -> JSValue {
         var env = getCurrentEnvironment()
         env.toggleStyle = style
@@ -1480,7 +1486,7 @@ extension ToggleStyleModifier: WebRenderable {
     }
 }
 
-extension TextFieldStyleModifier: WebRenderable {
+extension TextFieldStyleModifier: WebRendersChildrenUntracked, WebRenderable {
     public func webCreateElement() -> JSValue {
         var env = getCurrentEnvironment()
         env.textFieldStyle = style
@@ -1928,7 +1934,7 @@ private class WebNavigationContext {
 /// Current navigation context — set during NavigationStack rendering.
 private var _webCurrentNavContext: WebNavigationContext?
 
-extension NavigationStack: WebRenderable {
+extension NavigationStack: WebRendersChildrenUntracked, WebRenderable {
     public func webCreateElement() -> JSValue {
         let ctx = WebNavigationContext()
         ctx.pathBinding = pathBinding
@@ -1965,7 +1971,7 @@ extension NavigationStack: WebRenderable {
         ctx.setRoot(element: rootElement, title: title)
 
         // Consume initial path if present
-        if let path = pathBinding?.wrappedValue, !path.isEmpty {
+        if let path = webTrackOwnReads({ pathBinding?.wrappedValue }), !path.isEmpty {
             ctx.beginSync()
             for element in path.elements {
                 ctx.pushValue(element)
@@ -1985,7 +1991,7 @@ extension NavigationStack: WebRenderable {
     }
 }
 
-extension NavigationLink: WebRenderable {
+extension NavigationLink: WebRendersChildrenUntracked, WebRenderable {
     public func webCreateElement() -> JSValue {
         let button = document.createElement("button")
         button.style = "padding: 6px 12px; cursor: pointer; border: none; background: none; color: inherit; font: inherit; display: flex; align-items: center; justify-content: center;"
@@ -2023,7 +2029,7 @@ extension NavigationLink: WebRenderable {
                     popToRoot: { [weak ctx] in ctx?.popToRoot() }
                 )
                 setCurrentEnvironment(env)
-                let element = webRenderView(destination())
+                let element = webRenderView(webTrackOwnReads { destination() })
                 setCurrentEnvironment(prevEnv)
                 _webCurrentNavContext = prevCtx
                 return element
@@ -2039,14 +2045,14 @@ extension NavigationLink: WebRenderable {
     }
 }
 
-extension TitledView: WebRenderable {
+extension TitledView: WebRendersChildrenUntracked, WebRenderable {
     public func webCreateElement() -> JSValue {
         _webCurrentNavContext?.titleCapture.record(navigationTitle)
         return webRenderView(content)
     }
 }
 
-extension NavigationDestinationModifier: WebRenderable {
+extension NavigationDestinationModifier: WebRendersChildrenUntracked, WebRenderable {
     public func webCreateElement() -> JSValue {
         // Register destination factory in current navigation context
         if let ctx = _webCurrentNavContext {
@@ -2062,7 +2068,7 @@ extension NavigationDestinationModifier: WebRenderable {
                     popToRoot: { [weak ctx] in ctx?.popToRoot() }
                 )
                 setCurrentEnvironment(env)
-                let element = webRenderView(self.destination(value))
+                let element = webRenderView(webTrackOwnReads { self.destination(value) })
                 setCurrentEnvironment(prevEnv)
                 _webCurrentNavContext = prevCtx
                 return element
@@ -2074,7 +2080,7 @@ extension NavigationDestinationModifier: WebRenderable {
 
 // MARK: - Gesture views
 
-extension TapGestureView: WebRenderable {
+extension TapGestureView: WebRendersChildrenUntracked, WebRenderable {
     public func webCreateElement() -> JSValue {
         let element = webRenderView(content)
 
@@ -2117,7 +2123,7 @@ extension TapGestureView: WebRenderable {
     }
 }
 
-extension LongPressGestureView: WebRenderable {
+extension LongPressGestureView: WebRendersChildrenUntracked, WebRenderable {
     public func webCreateElement() -> JSValue {
         let element = webRenderView(content)
         let durationMs = Int(minimumDuration * 1000)
@@ -2183,7 +2189,7 @@ func webDragGestureValue(
     )
 }
 
-extension DragGestureView: WebRenderable {
+extension DragGestureView: WebRendersChildrenUntracked, WebRenderable {
     public func webCreateElement() -> JSValue {
         let element = webRenderView(content)
         let minDist = minimumDistance
@@ -2252,7 +2258,7 @@ extension DragGestureView: WebRenderable {
     }
 }
 
-extension SwiftOpenUI.Button: WebRenderable {
+extension SwiftOpenUI.Button: WebRendersChildrenUntracked, WebRenderable {
     public func webCreateElement() -> JSValue {
         let button = document.createElement("button")
         let disabled = webIsDisabled()
@@ -2287,7 +2293,7 @@ extension SwiftOpenUI.Button: WebRenderable {
     }
 }
 
-extension SwiftOpenUI.Color: WebRenderable, WebDescribable {
+extension SwiftOpenUI.Color: WebRendersChildrenUntracked, WebRenderable, WebDescribable {
     public func webCreateElement() -> JSValue {
         let div = document.createElement("div")
         // A Color takes all the space it's offered: a stack or frame sizes
@@ -2566,7 +2572,7 @@ func webMakeStack(mainAxis: Axis, spacing: Int, alignItems: String, alsoExpands:
     return div
 }
 
-extension VStack: WebRenderable, WebDescribable {
+extension VStack: WebRendersChildrenUntracked, WebRenderable, WebDescribable {
     public func webCreateElement() -> JSValue {
         let stack = webMakeStack(mainAxis: .vertical, spacing: resolveStackSpacing(spacing),
                                  alignItems: webCSSAlignItems(alignment),
@@ -2588,7 +2594,7 @@ extension VStack: WebRenderable, WebDescribable {
     }
 }
 
-extension HStack: WebRenderable, WebDescribable {
+extension HStack: WebRendersChildrenUntracked, WebRenderable, WebDescribable {
     public func webCreateElement() -> JSValue {
         let stack = webMakeStack(mainAxis: .horizontal, spacing: resolveStackSpacing(spacing),
                                  alignItems: webCSSAlignItems(alignment)) { webRenderChildren(content, $0) }
@@ -2607,7 +2613,7 @@ extension HStack: WebRenderable, WebDescribable {
     }
 }
 
-extension ZStack: WebRenderable, WebDescribable {
+extension ZStack: WebRendersChildrenUntracked, WebRenderable, WebDescribable {
     public func webCreateElement() -> JSValue {
         let div = document.createElement("div")
         // Every child is in the one grid cell, so the stack is as big as its
@@ -2660,7 +2666,7 @@ func webZStackPlacement(_ alignment: Alignment) -> (justify: String, align: Stri
     return (grid(placement.horizontal), grid(placement.vertical))
 }
 
-extension Group: WebRenderable, WebMultiChildRenderable {
+extension Group: WebRendersChildrenUntracked, WebRenderable, WebMultiChildRenderable {
     public func webCreateElement() -> JSValue {
         // display: contents makes Group invisible to layout —
         // children participate directly in the parent flex container.
@@ -2678,7 +2684,7 @@ extension Group: WebRenderable, WebMultiChildRenderable {
     }
 }
 
-extension ForEach: WebRenderable, WebMultiChildRenderable {
+extension ForEach: WebRendersChildrenUntracked, WebRenderable, WebMultiChildRenderable {
     public func webCreateElement() -> JSValue {
         let div = document.createElement("div")
         webForEachChild { child in
@@ -2689,8 +2695,8 @@ extension ForEach: WebRenderable, WebMultiChildRenderable {
 
     public func webForEachChild(_ body: (JSValue) -> Void) {
         for item in data {
-            let view = content(item)
-            body(withViewPathComponent(.element(AnyHashable(item[keyPath: id]))) { webRenderView(view) })
+            let (view, itemID) = webTrackOwnReads { (content(item), AnyHashable(item[keyPath: id])) }
+            body(withViewPathComponent(.element(itemID)) { webRenderView(view) })
         }
     }
 }
@@ -2732,7 +2738,7 @@ extension Optional: WebDescribable where Wrapped: View {
 
 // MARK: - ViewThatFits
 
-extension ViewThatFits: WebRenderable {
+extension ViewThatFits: WebRendersChildrenUntracked, WebRenderable {
     public func webCreateElement() -> JSValue {
         guard !children.isEmpty else {
             return document.createElement("div")
@@ -2811,7 +2817,7 @@ private func webIsDisabled() -> Bool {
     !getCurrentEnvironment().isEnabled
 }
 
-extension DisabledView: WebRenderable {
+extension DisabledView: WebRendersChildrenUntracked, WebRenderable {
     public func webCreateElement() -> JSValue {
         // Update environment: if this wrapper disables, set isEnabled false.
         // Ancestor disabled(true) cannot be undone by child disabled(false).
@@ -2830,7 +2836,7 @@ extension DisabledView: WebRenderable {
 
 // MARK: - Modifier views
 
-extension PaddedView: WebRenderable, WebDescribable {
+extension PaddedView: WebRendersChildrenUntracked, WebRenderable, WebDescribable {
     public func webCreateElement() -> JSValue {
         let child = webRenderView(content)
         let padding = "padding: \(top)px \(trailing)px \(bottom)px \(leading)px;"
@@ -2882,7 +2888,7 @@ func webFramePlacement(_ alignment: Alignment) -> (horizontal: String, vertical:
     return (horizontal, vertical)
 }
 
-extension FrameView: WebRenderable, WebDescribable {
+extension FrameView: WebRendersChildrenUntracked, WebRenderable, WebDescribable {
     public func webCreateElement() -> JSValue {
         let child = webRenderView(content)
         var styles = [String]()
@@ -2928,7 +2934,7 @@ extension FrameView: WebRenderable, WebDescribable {
     }
 }
 
-extension ForegroundColorView: WebRenderable, WebDescribable {
+extension ForegroundColorView: WebRendersChildrenUntracked, WebRenderable, WebDescribable {
     public func webCreateElement() -> JSValue {
         let child = webRenderView(content)
         let css = "color: \(color.cssColor);"
@@ -2948,7 +2954,7 @@ extension ForegroundColorView: WebRenderable, WebDescribable {
     }
 }
 
-extension BackgroundView: WebRenderable, WebDescribable {
+extension BackgroundView: WebRendersChildrenUntracked, WebRenderable, WebDescribable {
     public func webCreateElement() -> JSValue {
         if let color = background as? Color {
             let child = webRenderView(content)
@@ -3020,7 +3026,7 @@ func webFontCSS(_ font: Font) -> String {
     }
 }
 
-extension FontModifiedView: WebRenderable, WebDescribable {
+extension FontModifiedView: WebRendersChildrenUntracked, WebRenderable, WebDescribable {
     public func webDescribeNode() -> WebDescriptorNode {
         WebDescriptorNode(
             kind: .font, typeName: "FontModifiedView",
@@ -3039,7 +3045,7 @@ extension FontModifiedView: WebRenderable, WebDescribable {
     }
 }
 
-extension BorderView: WebRenderable, WebDescribable {
+extension BorderView: WebRendersChildrenUntracked, WebRenderable, WebDescribable {
     public func webCreateElement() -> JSValue {
         let child = webRenderView(content)
         let wrapper = document.createElement("div")
@@ -3070,7 +3076,7 @@ func webBorderCSS(width: Int, color: String) -> String {
 
 // MARK: - Type-erased / conditional views
 
-extension AnyView: WebRenderable {
+extension AnyView: WebRendersChildrenUntracked, WebRenderable {
     public func webCreateElement() -> JSValue {
         webRenderAnyView(wrapped)
     }
@@ -3078,13 +3084,13 @@ extension AnyView: WebRenderable {
 
 /// The view a custom `ViewModifier` receives as `content`; renders the
 /// modified view.
-extension _ViewModifierContent: WebRenderable {
+extension _ViewModifierContent: WebRendersChildrenUntracked, WebRenderable {
     public func webCreateElement() -> JSValue {
         webRenderAnyView(wrapped.wrapped)
     }
 }
 
-extension _ConditionalView: WebRenderable {
+extension _ConditionalView: WebRendersChildrenUntracked, WebRenderable {
     public func webCreateElement() -> JSValue {
         switch self {
         case .trueContent(let view): return withViewPathComponent(.branch(0)) { webRenderView(view) }
@@ -3093,10 +3099,10 @@ extension _ConditionalView: WebRenderable {
     }
 }
 
-extension ViewList: WebRenderable {
+extension ViewList: WebRendersChildrenUntracked, WebRenderable {
     public func webCreateElement() -> JSValue {
         let container = document.createElement("div")
-        for (path, child) in identifiedChildren(of: self) {
+        for (path, child) in webTrackOwnReads({ identifiedChildren(of: self) }) {
             _ = container.appendChild(withViewPath(path) { webRenderAnyView(child) })
         }
         return container
@@ -3105,7 +3111,7 @@ extension ViewList: WebRenderable {
 
 // MARK: - TupleView rendering
 
-extension TupleView: WebMultiChildRenderable {
+extension TupleView: WebRendersChildrenUntracked, WebMultiChildRenderable {
     public func webForEachChild(_ body: (JSValue) -> Void) {
         var index = 0
         func render<C: View>(_ child: C) {
@@ -3118,7 +3124,7 @@ extension TupleView: WebMultiChildRenderable {
 
 // MARK: - Optional view
 
-extension Optional: WebRenderable where Wrapped: View {
+extension Optional: WebRendersChildrenUntracked, WebRenderable where Wrapped: View {
     public func webCreateElement() -> JSValue {
         switch self {
         case .some(let view): return withViewPathComponent(.branch(0)) { webRenderView(view) }
@@ -3129,7 +3135,7 @@ extension Optional: WebRenderable where Wrapped: View {
 
 // MARK: - Environment modifier views
 
-extension EnvironmentObjectModifierView: WebRenderable {
+extension EnvironmentObjectModifierView: WebRendersChildrenUntracked, WebRenderable {
     public func webCreateElement() -> JSValue {
         var env = getCurrentEnvironment()
         env.setObject(object)
@@ -3139,7 +3145,7 @@ extension EnvironmentObjectModifierView: WebRenderable {
     }
 }
 
-extension EnvironmentObservableModifierView: WebRenderable {
+extension EnvironmentObservableModifierView: WebRendersChildrenUntracked, WebRenderable {
     public func webCreateElement() -> JSValue {
         var env = getCurrentEnvironment()
         env.setObject(object)
@@ -3149,7 +3155,7 @@ extension EnvironmentObservableModifierView: WebRenderable {
     }
 }
 
-extension EnvironmentModifierView: WebRenderable {
+extension EnvironmentModifierView: WebRendersChildrenUntracked, WebRenderable {
     public func webCreateElement() -> JSValue {
         webWithEnvironment(keyPath, value) { webRenderView(content) }
     }
@@ -3258,7 +3264,7 @@ extension Slider: WebRenderable, WebDescribable {
     }
 }
 
-extension ScrollView: WebRenderable {
+extension ScrollView: WebRendersChildrenUntracked, WebRenderable {
     public func webCreateElement() -> JSValue {
         let div = document.createElement("div")
         let overflowX = axes.contains(.horizontal) ? "auto" : "hidden"
@@ -3272,7 +3278,7 @@ extension ScrollView: WebRenderable {
         // sit in an implicit stack, as in SwiftUI: a VStack, or an HStack in
         // a horizontal-only ScrollView. A VStack or HStack is kept as is.
         let child: JSValue
-        if content is any TransparentMultiChildView || isDistributedList(content) {
+        if content is any TransparentMultiChildView || webTrackOwnReads({ isDistributedList(content) }) {
             let stack = document.createElement("div")
             let direction = axes == .horizontal ? "row" : "column"
             stack.style = .string("display: flex; flex-direction: \(direction); gap: \(resolveStackSpacing(-1))px; align-items: center;")
@@ -3385,7 +3391,7 @@ extension Link: WebRenderable {
     }
 }
 
-extension Form: WebRenderable {
+extension Form: WebRendersChildrenUntracked, WebRenderable {
     public func webCreateElement() -> JSValue {
         let div = document.createElement("div")
         div.style = "display: flex; flex-direction: column; gap: 8px; padding: 12px;"
@@ -3397,7 +3403,7 @@ extension Form: WebRenderable {
     }
 }
 
-extension Section: WebRenderable {
+extension Section: WebRendersChildrenUntracked, WebRenderable {
     public func webCreateElement() -> JSValue {
         let div = document.createElement("div")
         div.style = "display: flex; flex-direction: column; gap: 4px;"
@@ -3426,7 +3432,7 @@ extension Section: WebRenderable {
 
 // MARK: - Phase A modifiers
 
-extension CornerRadiusView: WebRenderable {
+extension CornerRadiusView: WebRendersChildrenUntracked, WebRenderable {
     public func webCreateElement() -> JSValue {
         let child = webRenderView(content)
         let wrapper = document.createElement("div")
@@ -3437,7 +3443,7 @@ extension CornerRadiusView: WebRenderable {
     }
 }
 
-extension LabelsHiddenView: WebRenderable {
+extension LabelsHiddenView: WebRendersChildrenUntracked, WebRenderable {
     public func webCreateElement() -> JSValue {
         // Push `labelsHidden = true` for the content subtree so
         // label-bearing controls (currently `Picker`) can consult
@@ -3455,7 +3461,7 @@ extension LabelsHiddenView: WebRenderable {
     }
 }
 
-extension HelpView: WebRenderable {
+extension HelpView: WebRendersChildrenUntracked, WebRenderable {
     public func webCreateElement() -> JSValue {
         let element = webRenderView(content)
         // The `title` attribute is the web-native tooltip mechanism,
@@ -3471,7 +3477,7 @@ func webBoxShadowCSS(x: Double, y: Double, radius: Double, color: Color) -> Stri
     "\(x)px \(y)px \(2 * radius)px \(color.cssColor)"
 }
 
-extension ShadowView: WebRenderable {
+extension ShadowView: WebRendersChildrenUntracked, WebRenderable {
     public func webCreateElement() -> JSValue {
         let child = webRenderView(content)
         let wrapper = document.createElement("div")
@@ -3481,7 +3487,7 @@ extension ShadowView: WebRenderable {
     }
 }
 
-extension RotationView: WebRenderable {
+extension RotationView: WebRendersChildrenUntracked, WebRenderable {
     public func webCreateElement() -> JSValue {
         let child = webRenderView(content)
         let wrapper = document.createElement("div")
@@ -3494,7 +3500,7 @@ extension RotationView: WebRenderable {
 
 // MARK: - Phase B views
 
-extension NavigationSplitViewColumnWidthView: WebRenderable {
+extension NavigationSplitViewColumnWidthView: WebRendersChildrenUntracked, WebRenderable {
     public func webCreateElement() -> JSValue {
         // Renders content; width constraints are consumed by NavigationSplitView (Phase C).
         webRenderView(content)
@@ -3508,7 +3514,7 @@ let webListFlexAxes: Axis = [.horizontal, .vertical]
 
 let webListCSS = "display: flex; flex-direction: column; border: 1px solid #333; border-radius: 4px; overflow: auto;"
 
-extension List: WebRenderable {
+extension List: WebRendersChildrenUntracked, WebRenderable {
     public func webCreateElement() -> JSValue {
         let div = document.createElement("div")
         div.style = .string(webListCSS)
@@ -3795,7 +3801,7 @@ func webDisclosureSummary(title: String, hasLabelView: Bool) -> WebDisclosureSum
     hasLabelView ? .labelView : .title(title)
 }
 
-extension DisclosureGroup: WebRenderable {
+extension DisclosureGroup: WebRendersChildrenUntracked, WebRenderable {
     public func webCreateElement() -> JSValue {
         let details = document.createElement("details")
 
@@ -3979,7 +3985,7 @@ extension DatePicker: WebRenderable {
 
 // MARK: - Phase B modifiers
 
-extension OverlayView: WebRenderable {
+extension OverlayView: WebRendersChildrenUntracked, WebRenderable {
     public func webCreateElement() -> JSValue {
         let wrapper = document.createElement("div")
         wrapper.style = "position: relative; display: inline-block;"
@@ -4011,7 +4017,7 @@ extension OverlayView: WebRenderable {
     }
 }
 
-extension IgnoresSafeAreaView: WebRenderable, WebDescribable {
+extension IgnoresSafeAreaView: WebRendersChildrenUntracked, WebRenderable, WebDescribable {
     public func webCreateElement() -> JSValue {
         // Batch 1: passthrough until the Web backend grows a real safe-area model.
         webRenderView(content)
@@ -4032,7 +4038,7 @@ extension IgnoresSafeAreaView: WebRenderable, WebDescribable {
     }
 }
 
-extension SafeAreaInsetView: WebRenderable, WebDescribable {
+extension SafeAreaInsetView: WebRendersChildrenUntracked, WebRenderable, WebDescribable {
     public func webCreateElement() -> JSValue {
         let container = document.createElement("div")
         container.style = .string(webSafeAreaContainerStyle(edge: edge, spacing: spacing))
@@ -4273,7 +4279,7 @@ private func webSafeAreaVerticalAlignmentDescriptor(
 /// Synthetic safe-area padding default for Batch A (no native measurement).
 private let webSafeAreaPaddingSyntheticDefault = 16
 
-extension SafeAreaPaddingView: WebRenderable, WebDescribable {
+extension SafeAreaPaddingView: WebRendersChildrenUntracked, WebRenderable, WebDescribable {
     public func webCreateElement() -> JSValue {
         let child = webRenderView(content)
         let amount = max(length ?? webSafeAreaPaddingSyntheticDefault, 0)
@@ -4309,7 +4315,7 @@ extension SafeAreaPaddingView: WebRenderable, WebDescribable {
     }
 }
 
-extension OnAppearView: WebRenderable {
+extension OnAppearView: WebRendersChildrenUntracked, WebRenderable {
     public func webCreateElement() -> JSValue {
         let child = webRenderView(content)
         // Inside a host's pass, fire only when this view's identity is new
@@ -4327,7 +4333,7 @@ extension OnAppearView: WebRenderable {
     }
 }
 
-extension OnDisappearView: WebRenderable {
+extension OnDisappearView: WebRendersChildrenUntracked, WebRenderable {
     public func webCreateElement() -> JSValue {
         let child = webRenderView(content)
         // Inside a host's pass, fire when this view's identity goes away
@@ -4341,13 +4347,13 @@ extension OnDisappearView: WebRenderable {
     }
 }
 
-extension SearchableView: WebRenderable, WebDescribable {
+extension SearchableView: WebRendersChildrenUntracked, WebRenderable, WebDescribable {
     public func webCreateElement() -> JSValue {
         let container = document.createElement("div")
         container.style = "display: flex; flex-direction: column; gap: 8px;"
 
         // Determine if search is dismissed early so tokens/suggestions also hide
-        let searchDismissed = isPresented.map { !$0.wrappedValue } ?? false
+        let searchDismissed = webTrackOwnReads { isPresented.map { !$0.wrappedValue } ?? false }
 
         // Render tokens as pills above the search input
         if !tokens.isEmpty && !searchDismissed {
@@ -4365,7 +4371,7 @@ extension SearchableView: WebRenderable, WebDescribable {
         let input = document.createElement("input")
         input.type = "search"
         input.placeholder = .string(prompt)
-        input.value = .string(text.wrappedValue)
+        input.value = .string(webTrackOwnReads { text.wrappedValue })
         input.style = "padding: 6px 8px; font-size: 14px; width: 100%; box-sizing: border-box;"
         webInstallIMECompositionGuard(on: input)
 
@@ -4395,7 +4401,7 @@ extension SearchableView: WebRenderable, WebDescribable {
         if !scopes.isEmpty && !searchDismissed {
             let scopeBar = document.createElement("div")
             scopeBar.style = "display: flex; gap: 0; border: 1px solid #555; border-radius: 4px; overflow: hidden;"
-            let currentID = selectedScopeID
+            let currentID = webTrackOwnReads { selectedScopeID }
             for scope in scopes {
                 let btn = document.createElement("button")
                 btn.textContent = .string(scope.label)
@@ -4484,11 +4490,11 @@ private func webSearchFieldPlacementString(_ placement: SearchFieldPlacement) ->
 /// after running their action to complete the sheet teardown.
 private var _webInterceptedSheetDismiss: (() -> Void)? = nil
 
-extension ConfirmationDialogView: WebRenderable {
+extension ConfirmationDialogView: WebRendersChildrenUntracked, WebRenderable {
     public func webCreateElement() -> JSValue {
         let child = webRenderView(content)
 
-        if isPresented.wrappedValue {
+        if webTrackOwnReads({ isPresented.wrappedValue }) {
             let visibleTitle = titleVisibility == .hidden ? "" : title
 
             // If this is a dismissal-interception dialog, wrap non-cancel
@@ -4603,7 +4609,7 @@ private func webCreateModalOverlay(
 
 // MARK: - Phase C views
 
-extension TabView: WebRenderable {
+extension TabView: WebRendersChildrenUntracked, WebRenderable {
     public func webCreateElement() -> JSValue {
         let container = document.createElement("div")
         container.style = "display: flex; flex-direction: column; height: 100%;"
@@ -4723,7 +4729,7 @@ func webTabPanelCSS(active: Bool) -> String {
 /// A NavigationSplitView's detail column.
 let webSplitDetailCSS = "flex: 1; overflow: auto; " + webRootContainerCSS
 
-extension Grid: WebRenderable {
+extension Grid: WebRendersChildrenUntracked, WebRenderable {
     /// The grid container's style. Both modes size each column by its widest
     /// cell: an explicit-row grid has as many columns as its widest row, an
     /// auto-wrap grid the `columns` it was given.
@@ -4736,8 +4742,8 @@ extension Grid: WebRenderable {
         let div = document.createElement("div")
 
         if useExplicitRows {
-            let children = flattenChildren(content)
-            div.style = .string(webStyle)
+            let children = webTrackOwnReads { flattenChildren(content) }
+            div.style = .string(webTrackOwnReads { webStyle })
 
             // Render each row's children as grid cells. Each
             // row and cell at its own path, so same-type cells don't share
@@ -4745,7 +4751,7 @@ extension Grid: WebRenderable {
             // positional.
             for (rowIndex, child) in children.enumerated() {
                 withViewPathComponent(.child(rowIndex)) {
-                    guard let cells = webGridRowCells(child) else {
+                    guard let cells = webTrackOwnReads({ webGridRowCells(child) }) else {
                         // Not a GridRow (a Divider, an HStack): one cell
                         // spanning every column, as in SwiftUI (#261).
                         let cell = webRenderAnyView(child)
@@ -4769,7 +4775,7 @@ extension Grid: WebRenderable {
         } else {
             // Auto-wrap mode (SwiftOpenUI's `Grid(columns:)`): each column as
             // wide as its widest cell, as core's computeGridLayout sizes it.
-            div.style = .string(webStyle)
+            div.style = .string(webTrackOwnReads { webStyle })
             webRenderChildren(content) { child in
                 _ = div.appendChild(child)
             }
@@ -4819,7 +4825,7 @@ func webGridStyle(columns: Int, hSpacing: Int, vSpacing: Int) -> String {
         + "justify-items: center; align-items: center; gap: \(vSpacing)px \(hSpacing)px;"
 }
 
-extension GridRow: WebRenderable, WebMultiChildRenderable {
+extension GridRow: WebRendersChildrenUntracked, WebRenderable, WebMultiChildRenderable {
     public func webCreateElement() -> JSValue {
         // GridRow is typically consumed by Grid; standalone renders as a div
         let div = document.createElement("div")
@@ -4836,7 +4842,7 @@ extension GridRow: WebRenderable, WebMultiChildRenderable {
     }
 }
 
-extension GridCellSpanView: WebRenderable {
+extension GridCellSpanView: WebRendersChildrenUntracked, WebRenderable {
     public func webCreateElement() -> JSValue {
         let child = webRenderView(content)
         let wrapper = document.createElement("div")
@@ -4869,8 +4875,8 @@ func webLazyItemPaths<Data>(_ items: [Data]) -> [ViewPath] {
 func webRenderLazyItems<Data, Content: View>(
     _ items: [Data], _ contentBuilder: (Data) -> Content, _ body: (JSValue) -> Void
 ) {
-    for (item, path) in zip(items, webLazyItemPaths(items)) {
-        body(withViewPath(path) { webRenderView(contentBuilder(item)) })
+    for (item, path) in zip(items, webTrackOwnReads { webLazyItemPaths(items) }) {
+        body(withViewPath(path) { webRenderView(webTrackOwnReads { contentBuilder(item) }) })
     }
 }
 
@@ -4878,7 +4884,7 @@ func webRenderLazyItems<Data, Content: View>(
 // SwiftUI, it takes the whole width (LazyVStack) or height (LazyHStack)
 // offered, so `alignment` places narrower rows within it.
 
-extension LazyVStack: WebRenderable {
+extension LazyVStack: WebRendersChildrenUntracked, WebRenderable {
     public func webCreateElement() -> JSValue {
         webMakeStack(mainAxis: .vertical, spacing: resolveStackSpacing(spacing),
                      alignItems: webCSSAlignItems(alignment), alsoExpands: .horizontal) {
@@ -4887,7 +4893,7 @@ extension LazyVStack: WebRenderable {
     }
 }
 
-extension LazyHStack: WebRenderable {
+extension LazyHStack: WebRendersChildrenUntracked, WebRenderable {
     public func webCreateElement() -> JSValue {
         webMakeStack(mainAxis: .horizontal, spacing: resolveStackSpacing(spacing),
                      alignItems: webCSSAlignItems(alignment), alsoExpands: .vertical) {
@@ -4898,7 +4904,7 @@ extension LazyHStack: WebRenderable {
 
 // LazyVGrid / LazyHGrid: WebLazyGrid.swift
 
-extension Menu: WebRenderable {
+extension Menu: WebRendersChildrenUntracked, WebRenderable {
     public func webCreateElement() -> JSValue {
         let container = document.createElement("div")
         container.style = "position: relative; display: inline-block;"
@@ -4985,7 +4991,7 @@ private func webRenderMenuElements(_ elements: [MenuElement], into container: JS
     }
 }
 
-extension NavigationSplitView: WebRenderable {
+extension NavigationSplitView: WebRendersChildrenUntracked, WebRenderable {
     public func webCreateElement() -> JSValue {
         let container = document.createElement("div")
         container.style = "display: flex; flex-direction: row; height: 100%;"
@@ -5058,18 +5064,18 @@ private func webFindDismissalConfigAny(_ view: any View) -> DismissalConfirmatio
     return find(view)
 }
 
-extension SheetModifierView: WebRenderable {
+extension SheetModifierView: WebRendersChildrenUntracked, WebRenderable {
     public func webCreateElement() -> JSValue {
         let child = webRenderView(content)
         let host = WebViewHost.currentRebuilding
         let sheetKey = host?.sheetKey(for: Self.self)
 
-        if isPresented.wrappedValue {
+        if webTrackOwnReads({ isPresented.wrappedValue }) {
             // Register this sheet as active for transition detection
             if let sheetKey { host?.currentSheetState[sheetKey] = onDismiss }
 
             // Check for dismissal-confirmation interception in sheet content
-            let dismissalConfig = webFindDismissalConfig(sheetContent)
+            let dismissalConfig = webTrackOwnReads { webFindDismissalConfig(sheetContent) }
             let interceptor: (() -> Void)? = dismissalConfig.map { config in
                 { config.isPresented.wrappedValue = true }
             }
@@ -5116,20 +5122,20 @@ extension SheetModifierView: WebRenderable {
     }
 }
 
-extension ItemSheetModifierView: WebRenderable {
+extension ItemSheetModifierView: WebRendersChildrenUntracked, WebRenderable {
     public func webCreateElement() -> JSValue {
         let child = webRenderView(content)
         let host = WebViewHost.currentRebuilding
         let sheetKey = host?.sheetKey(for: Self.self)
 
-        if let currentItem = item.wrappedValue {
+        if let currentItem = webTrackOwnReads({ item.wrappedValue }) {
             // Register this item sheet as active for transition detection
             if let sheetKey { host?.currentSheetState[sheetKey] = onDismiss }
 
-            let sheetContentView = sheetContent(currentItem)
+            let sheetContentView = webTrackOwnReads { sheetContent(currentItem) }
 
             // Check for dismissal-confirmation interception in sheet content
-            let dismissalConfig = webFindDismissalConfig(sheetContentView)
+            let dismissalConfig = webTrackOwnReads { webFindDismissalConfig(sheetContentView) }
             let interceptor: (() -> Void)? = dismissalConfig.map { config in
                 { config.isPresented.wrappedValue = true }
             }
@@ -5179,11 +5185,11 @@ extension ItemSheetModifierView: WebRenderable {
     }
 }
 
-extension AlertModifierView: WebRenderable {
+extension AlertModifierView: WebRendersChildrenUntracked, WebRenderable {
     public func webCreateElement() -> JSValue {
         let child = webRenderView(content)
 
-        if isPresented.wrappedValue {
+        if webTrackOwnReads({ isPresented.wrappedValue }) {
             let overlay = webCreateModalOverlay(
                 title: title,
                 presented: isPresented,
@@ -5224,7 +5230,7 @@ private func webApplyToolbarConfig(_ ctx: WebNavigationContext) {
     // This is handled at injection time in ToolbarView, so no extra work here.
 }
 
-extension ToolbarView: WebRenderable {
+extension ToolbarView: WebRendersChildrenUntracked, WebRenderable {
     public func webCreateElement() -> JSValue {
         let child = webRenderView(content)
 
@@ -5258,7 +5264,7 @@ extension ToolbarView: WebRenderable {
     }
 }
 
-extension ToolbarConfigurationView: WebRenderable {
+extension ToolbarConfigurationView: WebRendersChildrenUntracked, WebRenderable {
     public func webCreateElement() -> JSValue {
         if let ctx = _webCurrentNavContext {
             // Store config in nav context so ToolbarView can read it
@@ -5558,59 +5564,29 @@ func webObservedContentSize(_ args: [JSValue]) -> (width: Double, height: Double
     return (rect.width.number ?? 0, rect.height.number ?? 0)
 }
 
-/// Retains GeometryReader contexts so ResizeObserver callbacks survive.
-private var _webGeometryContexts: [WebGeometryContext] = []
-
-private class WebGeometryContext {
-    let container: JSValue
-    let contentBuilder: (GeometryProxy) -> JSValue
-    var lastWidth: Double = -1
-    var lastHeight: Double = -1
-
-    init(container: JSValue, contentBuilder: @escaping (GeometryProxy) -> JSValue) {
-        self.container = container
-        self.contentBuilder = contentBuilder
-    }
-
-    func renderWithSize(width: Double, height: Double) {
-        // Only re-render if size actually changed
-        guard width != lastWidth || height != lastHeight else { return }
-        lastWidth = width
-        lastHeight = height
-
-        let proxy = GeometryProxy(size: GeometrySize(width: width, height: height))
-        let child = contentBuilder(proxy)
-        container.innerHTML = ""
-        _ = container.appendChild(child)
-    }
-}
-
 /// A GeometryReader takes the space offered on both axes, as in SwiftUI.
 let webGeometryReaderFlexAxes: Axis = [.horizontal, .vertical]
 
-extension GeometryReader: WebRenderable {
+extension GeometryReader: WebRendersChildrenUntracked, WebRenderable {
     public func webCreateElement() -> JSValue {
         let wrapper = document.createElement("div")
         wrapper.style = "width: 100%; flex: 1; position: relative;"
 
-        let contentDiv = document.createElement("div")
-        _ = wrapper.appendChild(contentDiv)
-
-        // Capture the content builder as a function that returns JSValue
+        // The content has a host of its own: built now at the size known so
+        // far (zero at first), and rebuilt when the ResizeObserver reports
+        // another one.
         let builder = content
-        let ctx = WebGeometryContext(container: contentDiv) { proxy in
-            let view = builder(proxy)
-            return webRenderView(view)
+        let host = webMakeGeometryHost(for: self) { size in
+            webRenderView(webTrackOwnReads { builder(GeometryProxy(size: size)) })
         }
-        _webGeometryContexts.append(ctx)
+        _ = wrapper.appendChild(host.container)
 
-        // Initial render with zero size — will be updated by ResizeObserver
-        ctx.renderWithSize(width: 0, height: 0)
-
-        // Set up ResizeObserver to detect actual dimensions
-        let observerCallback = webMakeClosure { entries in
-            guard let size = webObservedContentSize(entries) else { return .undefined }
-            ctx.renderWithSize(width: size.width, height: size.height)
+        let observerCallback = webMakeClosure { [weak host] entries in
+            guard let host, !host.isReleased, let size = webObservedContentSize(entries),
+                  size.width != host.lifecycle.geometrySize.width
+                    || size.height != host.lifecycle.geometrySize.height else { return .undefined }
+            host.lifecycle.geometrySize = GeometrySize(width: size.width, height: size.height)
+            host.rebuildNow()
             return .undefined
         }
 
