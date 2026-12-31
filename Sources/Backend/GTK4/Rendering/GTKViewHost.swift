@@ -632,7 +632,7 @@ private func gtkOutermostHosts(in widget: UnsafeMutablePointer<GtkWidget>) -> [G
 }
 
 /// Run `work` from the main loop when it is idle.
-private func gtkOnIdle(_ work: @escaping () -> Void) {
+func gtkOnIdle(_ work: @escaping () -> Void) {
     let box = Unmanaged.passRetained(ClosureBox(work)).toOpaque()
     g_idle_add({ userData -> gboolean in
         Unmanaged<ClosureBox>.fromOpaque(userData!).takeRetainedValue().closure()
@@ -1462,11 +1462,6 @@ public class GTKViewHost: AnyViewHost, DependencyTrackingHost {
         let previousEnv = getCurrentEnvironment()
         installRebuildEnvironment()
         resetOnChangeTracking()
-        // Note: clearViewIDRegistry() is NOT called here because the registry
-        // is global. Clearing it during one host's rebuild would wipe IDs from
-        // sibling hosts. Instead, registerViewID() overwrites stale entries
-        // during rebuild, and the scrollTo liveness check handles any remaining
-        // stale pointers.
         beginDependencyTracking()
         let widget = buildBodyWithTracking()
         if let tracking = endDependencyTracking() {

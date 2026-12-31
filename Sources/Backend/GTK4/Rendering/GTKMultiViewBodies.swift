@@ -19,7 +19,7 @@ func gtkLayoutElements(of view: any View, keepingRows: Bool = false) -> [(path: 
 /// Render each of `elements` inside its path, so its identity survives an
 /// `if` above it showing or hiding (#173).
 func gtkRenderElements(_ elements: [(path: ViewPath, view: any View)]) -> [OpaquePointer] {
-    elements.map { element in withViewPath(element.path) { gtkRenderAnyView(element.view) } }
+    elements.map { element in gtkRenderElement(at: element.path) { gtkRenderAnyView(element.view) } }
 }
 
 /// The body of a custom view that is split, with its state restored; nil for
