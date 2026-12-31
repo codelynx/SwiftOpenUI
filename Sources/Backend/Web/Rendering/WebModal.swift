@@ -74,13 +74,45 @@ extension InteractiveDismissDisabledView: WebRendersChildrenUntracked, WebRender
 /// as its content is now. The first modifier in it decides, as in SwiftUI;
 /// one in a presentation inside it is about that one.
 func webInteractiveDismissDisabled(in presentation: JSValue) -> Bool {
-    let marked = presentation.querySelectorAll("[\(webInteractiveDismissAttribute)]")
+    webFirstMarked(webInteractiveDismissAttribute, in: presentation)?
+        .getAttribute(webInteractiveDismissAttribute).string == "true"
+}
+
+/// The first element with `attribute` in `presentation`, not in a
+/// presentation inside it.
+private func webFirstMarked(_ attribute: String, in presentation: JSValue) -> JSValue? {
+    let marked = presentation.querySelectorAll("[\(attribute)]")
     for index in 0..<Int(marked.length.number ?? 0) {
         let element: JSValue = marked[index]
-        guard element.closest("dialog[\(webModalAttribute)], [\(webPopoverAttribute)]") == presentation else { continue }
-        return element.getAttribute(webInteractiveDismissAttribute).string == "true"
+        if element.closest("dialog[\(webModalAttribute)], [\(webPopoverAttribute)]") == presentation { return element }
     }
-    return false
+    return nil
+}
+
+// MARK: - dismissalConfirmationDialog
+
+/// On the element of a `dismissalConfirmationDialog`; its property of the
+/// same name shows the question.
+private let webDismissalQuestionAttribute = "data-dismissal-question"
+
+/// The sheet around `element` asks before it closes. It looks when it is
+/// about to: finding the question beforehand would mean evaluating the
+/// content's bodies as part of the presenting view, which would then rebuild
+/// for all they read (#463).
+func webMarkDismissalQuestion(_ element: JSValue, ask: @escaping () -> Void) {
+    _ = element.setAttribute(webDismissalQuestionAttribute, "")
+    element.object?[webDismissalQuestionAttribute] = .object(webMakeClosure { _ in
+        ask()
+        return .undefined
+    })
+}
+
+/// Show the question in a sheet's content; false if it has none.
+func webAskBeforeDismissing(_ sheet: JSValue) -> Bool {
+    guard let ask = webFirstMarked(webDismissalQuestionAttribute, in: sheet)?.object?[webDismissalQuestionAttribute].function
+    else { return false }
+    _ = ask()
+    return true
 }
 
 /// Web's own Close button on a sheet shows only while the user can close it.
