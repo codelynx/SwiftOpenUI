@@ -147,7 +147,7 @@ final class GTKPopoverDismissal {
         state?.movingPopover = true
         gtk_widget_set_visible(popover, 0)
         gtk_popover_set_autohide(gtkPopover, autohide)
-        gtk_popover_popup(gtkPopover)
+        gtkPopupPopover(popover)
         state?.movingPopover = false
         if focus?.with({ gtk_widget_grab_focus($0) != 0 }) != true { focusContent() }
     }
