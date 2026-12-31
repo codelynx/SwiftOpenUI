@@ -120,10 +120,11 @@ public func androidRenderView<V: View>(_ view: V) -> RenderNode {
 
     // A modifier over list content (`ForEach { … }.border()`) is its
     // modified elements, as a group node, the way a bare ForEach renders (#5).
-    if isDistributedList(view) {
+    // A custom modifier isn't: its body runs once, with the list in it.
+    if view is any _DistributableModifierView, V.Body.self == Never.self, let elements = androidLayoutElements(of: view) {
         let node = RenderNode(type: "group")
         node.id = nodeId
-        node.children = androidRenderChildren(view)
+        node.children = androidRenderElements(elements)
         return node
     }
 
@@ -170,13 +171,32 @@ private func androidAdoptState<V: View>(_ view: V) {
     }
 }
 
+/// The views a container lays out for `view`: also those in the body of a
+/// custom view, stateful or not. The body is evaluated here, as part of the
+/// session's one host, so call this once per render.
+private func androidLayoutElements(
+    of view: any View, keepingRows: Bool = false
+) -> [(path: ViewPath, view: any View)]? {
+    layoutElements(of: view, keepingRows: keepingRows, bodies: androidBody)
+}
+
+/// A custom view's body, its state restored; nil for a view with a renderer.
+private func androidBody(of view: any View) -> (any View)? {
+    func body<V: View>(_ view: V) -> (any View)? {
+        guard !(view is AndroidRenderable) else { return nil }
+        androidAdoptState(view)
+        return view.body
+    }
+    return body(view)
+}
+
 /// Render a container's content as its children, each at its path (so its
 /// identity survives an `if` above it showing or hiding, #173). List content
 /// contributes its views, however its lists are nested, a modifier or a style
 /// over it its modified ones (#5), a loose GridRow its cells (#261). A real
 /// stack is one child, laid out by itself (#311, #399).
 public func androidRenderChildren<V: View>(_ view: V) -> [RenderNode] {
-    guard let elements = layoutElements(of: view) else { return [androidRenderView(view)] }
+    guard let elements = androidLayoutElements(of: view) else { return [androidRenderView(view)] }
     return androidRenderElements(elements)
 }
 
@@ -184,8 +204,9 @@ public func androidRenderChildren<V: View>(_ view: V) -> [RenderNode] {
 /// (a bare builder block, a `Form` without a renderer): its own children,
 /// lists among them split, each at its path.
 private func androidRenderOwnChildren<V: View>(_ view: V) -> [RenderNode] {
-    androidRenderElements(layoutElements(of: view) ?? identifiedChildren(of: view).flatMap { child in
-        layoutElements(of: child.view)?.map { (child.path + $0.path, $0.view) } ?? [child]
+    androidRenderElements(androidLayoutElements(of: view) ?? identifiedChildren(of: view).flatMap { child in
+        withViewPath(child.path) { androidLayoutElements(of: child.view) }?
+            .map { (child.path + $0.path, $0.view) } ?? [child]
     })
 }
 
@@ -522,7 +543,7 @@ extension Grid: AndroidRenderable {
         node.props["hSpacing"] = "\(hSpacing)"
         node.props["vSpacing"] = "\(vSpacing)"
         if useExplicitRows {
-            let rows = layoutElements(of: content, keepingRows: true) ?? [(ViewPath(), content)]
+            let rows = androidLayoutElements(of: content, keepingRows: true) ?? [(ViewPath(), content)]
             node.children = rows.map { row in
                 withViewPath(row.path) { androidRenderGridChild(row.view) }
             }
@@ -542,7 +563,7 @@ extension Grid: AndroidRenderable {
 /// A Grid's child: a GridRow, a modified one too, as a row of cells, each at
 /// its own path; any other view as itself.
 private func androidRenderGridChild(_ view: any View) -> RenderNode {
-    guard let cells = gridRowCells(of: view) else { return androidRenderAnyView(view) }
+    guard let cells = gridRowCells(of: view, bodies: androidBody) else { return androidRenderAnyView(view) }
     let node = RenderNode(type: "gridrow")
     node.id = androidPushChild(typeTag: "GridRow")
     defer { androidPopChild() }
@@ -555,7 +576,7 @@ private func androidRenderGridChild(_ view: any View) -> RenderNode {
 extension GridRow: AndroidRenderable {
     public func androidCreateNode() -> RenderNode {
         let node = RenderNode(type: "gridrow")
-        node.children = androidRenderElements(gridRowCells(of: self) ?? [])
+        node.children = androidRenderElements(gridRowCells(of: self, bodies: androidBody) ?? [])
         return node
     }
 }
@@ -1163,6 +1184,13 @@ extension AnimatedView: AndroidRenderable {
 extension AnyView: AndroidRenderable {
     public func androidCreateNode() -> RenderNode {
         androidRenderAnyView(wrapped)
+    }
+}
+
+/// A custom modifier's `content`: the view it modifies.
+extension _ViewModifierContent: AndroidRenderable {
+    public func androidCreateNode() -> RenderNode {
+        androidRenderView(wrapped)
     }
 }
 
