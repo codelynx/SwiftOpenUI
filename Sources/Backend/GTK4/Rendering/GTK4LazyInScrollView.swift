@@ -159,7 +159,10 @@ private final class GTKListOffset {
 
     private func stopWaiting() {
         guard handler != 0, let clock else { return }
-        g_signal_handler_disconnect(clock, handler)
+        // Closing the window may have removed the clock's handlers already.
+        if g_signal_handler_is_connected(clock, handler) != 0 {
+            g_signal_handler_disconnect(clock, handler)
+        }
         g_object_unref(clock)
         (self.clock, handler) = (nil, 0)
     }

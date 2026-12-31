@@ -66,6 +66,46 @@ final class GTK4TeardownMessageTests: XCTestCase {
         XCTAssertEqual(disappeared.sorted(), [0, 1, 2])
     }
 
+    /// A large jump waits for the next layout to recover the rows. Closing
+    /// first removes the frame clock's handler before recovery can run.
+    func testWindowClosesBeforeScrollRecoveryLayout() throws {
+        let handler = g_log_set_handler("GLib-GObject", GLogLevelFlags(rawValue: 1 << 3),
+                                        { _, _, message, _ in
+            messages.append(String(cString: message!))
+        }, nil)
+        defer { g_log_remove_handler("GLib-GObject", handler) }
+        let forms: [(String, AnyView)] = [
+            ("list", AnyView(List { ForEach(0..<500) { Text("row \($0)") } })),
+            ("lazy stack", AnyView(LazyVStack { ForEach(0..<500) { Text("row \($0)") } })),
+            ("grid", AnyView(ScrollView {
+                LazyVGrid(columns: 2, data: Array(0..<500)) { Text("row \($0)").frame(height: 30) }
+            })),
+            ("nested stack", AnyView(ScrollView {
+                VStack { Text("header"); LazyVStack { ForEach(0..<500) { Text("row \($0)") } } }
+            })),
+        ]
+        for (name, view) in forms {
+            for keepAdjustment in [false, true] {
+                messages = []
+                let window = show(view)
+                let scrolled = try XCTUnwrap(all("GtkScrolledWindow", in: window).first, name)
+                let adjustment = try XCTUnwrap(gtk_scrolled_window_get_vadjustment(OpaquePointer(scrolled)), name)
+                let page = gtk_adjustment_get_page_size(adjustment)
+                let end = gtk_adjustment_get_upper(adjustment) - page
+                XCTAssertGreaterThan(end, page, name)
+                // An adjustment retained elsewhere makes recovery's cleanup
+                // happen after the window's frame clock has been disposed.
+                if keepAdjustment { g_object_ref(gpointer(adjustment)) }
+                gtk_adjustment_set_value(adjustment, end)
+                // No main-loop iteration between the jump and destruction.
+                gtk_window_destroy(windowPointer(window))
+                spin(0.1)
+                if keepAdjustment { g_object_unref(gpointer(adjustment)); spin(0.1) }
+                XCTAssertEqual(messages, [], "\(name), retained adjustment: \(keepAdjustment)")
+            }
+        }
+    }
+
     // MARK: - Helpers
 
     private func show<V: View>(_ view: V) -> Widget {
