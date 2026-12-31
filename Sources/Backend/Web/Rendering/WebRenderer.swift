@@ -178,7 +178,9 @@ public func webRenderChildren<V: View>(_ view: V, _ body: (JSValue) -> Void) {
 /// it showing or hiding (#173).
 private func webRenderElements(_ elements: [(path: ViewPath, view: any View)], _ body: (JSValue) -> Void) {
     for child in elements {
-        body(withViewPath(child.path) { webRenderAnyView(child.view) })
+        let element = withViewPath(child.path) { webRenderAnyView(child.view) }
+        webMarkScrollTarget(element, child.path)
+        body(element)
     }
 }
 
@@ -1149,15 +1151,51 @@ extension IdView: WebRendersChildrenUntracked, WebRenderable {
     }
 }
 
+/// The attribute with the ids of the `ForEach` elements an element belongs
+/// to, by hash value, for `scrollTo`. It goes with the element, so unlike the
+/// registry of `.id(_:)`s it can't name a removed one or keep it alive.
+private let webScrollTargetAttribute = "data-scroll-target"
+
+private func webMarkScrollTarget(_ element: JSValue, _ path: ViewPath) {
+    let ids = path.components.compactMap { component -> String? in
+        if case .element(let id) = component { return "\(id.hashValue)" }
+        return nil
+    }
+    guard !ids.isEmpty, element.setAttribute.function != nil else { return }
+    let others = element.getAttribute(webScrollTargetAttribute).string.map { [$0] } ?? []
+    _ = element.setAttribute(webScrollTargetAttribute, (others + ids).joined(separator: " "))
+}
+
+/// What `scrollTo(id)` goes to: the view with that `.id(_:)`, else the first
+/// one of the `ForEach` element with that id in the reader's content.
+private func webScrollTarget(_ id: AnyHashable, in content: JSValue?) -> JSValue? {
+    if let element = lookupViewID(id) as? JSValue, element.isConnected.boolean == true { return element }
+    guard let content, content.isConnected.boolean == true else { return nil }
+    let selector = "[\(webScrollTargetAttribute)~=\"\(id.hashValue)\"]"
+    if content.matches(selector).boolean == true { return content }
+    let found = content.querySelector(selector)
+    return found.isNull ? nil : found
+}
+
+/// A reader's content, which its proxy searches: made after the proxy.
+private final class WebReaderContent {
+    var element: JSValue?
+}
+
 extension ScrollViewReader: WebRendersChildrenUntracked, WebRenderable {
     public func webCreateElement() -> JSValue {
+        let rendered = WebReaderContent()
         var proxy = ScrollViewProxy()
         proxy.scrollToAction = { anyID, anchor in
             // scrollIntoView is the simplest and most reliable Web API.
             func scroll() -> Bool {
-                guard let element = lookupViewID(anyID) as? JSValue,
-                      element.isConnected.boolean == true,
-                      element.scrollIntoView.function != nil else { return false }
+                guard var element = webScrollTarget(anyID, in: rendered.element) else { return false }
+                // A Group has no box of its own to scroll to.
+                while JSObject.global.getComputedStyle!(element).display.string == "contents",
+                      !element.firstElementChild.isNull {
+                    element = element.firstElementChild
+                }
+                guard element.scrollIntoView.function != nil else { return false }
                 _ = element.scrollIntoView()
                 return true
             }
@@ -1174,7 +1212,9 @@ extension ScrollViewReader: WebRendersChildrenUntracked, WebRenderable {
                 _ = JSObject.global.requestAnimationFrame!(deferred)
             }
         }
-        return webRenderView(webTrackOwnReads { content(proxy) })
+        let element = webRenderView(webTrackOwnReads { content(proxy) })
+        rendered.element = element
+        return element
     }
 }
 
@@ -2685,7 +2725,12 @@ extension ForEach: WebRendersChildrenUntracked, WebRenderable, WebMultiChildRend
     public func webForEachChild(_ body: (JSValue) -> Void) {
         for item in data {
             let (view, itemID) = webTrackOwnReads { (content(item), AnyHashable(item[keyPath: id])) }
-            withViewPathComponent(.element(itemID)) { webRenderChildren(view, body) }
+            withViewPathComponent(.element(itemID)) {
+                webRenderChildren(view) { element in
+                    webMarkScrollTarget(element, ViewPath([.element(itemID)]))
+                    body(element)
+                }
+            }
         }
     }
 }
@@ -4933,12 +4978,16 @@ func webRenderLazyItems<Data, Content: View>(
 ) {
     if let rows = items as? [LazyStackRow] {
         for row in webTrackOwnReads({ lazyStackRows(rows, bodies: webBody) }) {
-            body(withViewPath(ViewPath([.element(row.id)])) { webRenderView(webTrackOwnReads { row.view() }) })
+            let element = withViewPath(ViewPath([.element(row.id)])) { webRenderView(webTrackOwnReads { row.view() }) }
+            webMarkScrollTarget(element, ViewPath([.element(row.scrollID)]))
+            body(element)
         }
         return
     }
     for (item, path) in zip(items, webTrackOwnReads { webLazyItemPaths(items) }) {
-        body(withViewPath(path) { webRenderView(webTrackOwnReads { contentBuilder(item) }) })
+        let element = withViewPath(path) { webRenderView(webTrackOwnReads { contentBuilder(item) }) }
+        webMarkScrollTarget(element, path)
+        body(element)
     }
 }
 
