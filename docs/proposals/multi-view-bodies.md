@@ -1,10 +1,10 @@
 # Proposal: A View Contributes Every View in Its Body
 
 > **Status: Accepted (2026-12-31)** by the project owner, all three decisions
-> as recommended. **Done:** core, Android and Web,
-> with lazy stacks and grids on Web. **To do:** GTK4 and Win32,
-> then the modifiers that keep a list as one unit. See "For the other backends"
-> below. Affects core and every backend. Builds on
+> as recommended. **Done:** core and all four backends, with lazy stacks and
+> grids on Web. **To do:** lazy rows on GTK4 and Win32 (Win32's `List`
+> included), then the modifiers that keep a list as one unit. See "For the
+> other backends" below. Affects core and every backend. Builds on
 > [modifier-distribution.md](modifier-distribution.md) (#5) and
 > [child-state-reconciliation.md](child-state-reconciliation.md) (#37).
 
@@ -139,6 +139,8 @@ above, none of these need a new mechanism.
 - **A custom modifier on a `ForEach` or `Group` beside other views** in a
   builder block still runs once per view, since the block splits it first. It
   only matters for a modifier that adds views or wraps `content` in a stack.
+- **`ViewThatFits { Two() }`** is still one candidate, not two. `Picker` options
+  in a custom view, and a `Button` label with several views, aren't checked.
 - Animating views as they come and go.
 - A smaller update than the enclosing view's. Worth adding only if a real app
   needs it.
@@ -154,8 +156,7 @@ Tried on core and the Android renderer, then removed:
   the body once.
 - The macOS test suite passed with the prototype in place.
 
-It didn't cover GTK4, Win32 or Web, where a stateful view has its own host today.
-Those are where the work is.
+It didn't cover GTK4, Win32 or Web, where a stateful view had its own host.
 
 ## For the other backends
 
@@ -181,9 +182,10 @@ is the example. A backend:
    too, and `Section`s in a custom view's body become sections of the stack.
    With the data initializer (`LazyVStack(data) { … }`), an item stays one row.
 
-On Web and Android, a view that is split has no host, so it needs one around
-it. Web therefore gives the window's root a host even when it has no state
-(`webRenderRoot`). Where no host is being built, a stateful view stays whole.
+A view that is split has no host, so it needs one around it. Web, GTK4 and
+Win32 therefore give a window's root a host even when it has no state (Web's
+`webRenderRoot`, for example). Where no host is being built, a stateful view
+stays whole.
 
 ## Order of work
 
@@ -196,7 +198,7 @@ in each backend.
 2. **Android** (coordinator): the smallest step, and the first real check.
    **Done.**
 3. **Web** (coordinator), **GTK4** (Linux agent) and **Win32** (Windows agent),
-   in parallel. Win32 needs nested lists in stacks first (#516).
+   in parallel. **Done**, except lazy rows on GTK4 and Win32.
 4. **Modifiers that keep a list as one unit**, in core and every backend.
 
 Each backend tests the table above, the changing number of views, a stateful
