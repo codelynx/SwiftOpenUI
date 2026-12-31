@@ -412,10 +412,9 @@ private func set(_ name: String, _ value: Bool) {
     spin()
 }
 
-private func spin() {
-    let end = Date().addingTimeInterval(0.1)
-    while Date() < end { if g_main_context_iteration(nil, 0) == 0 { usleep(500) } }
-}
+/// Not a fixed time alone: windows and `onDisappear` came later than that on
+/// a busy machine (#606).
+private func spin() { settleWindows(atLeast: 0.1) }
 
 private func contains(_ widget: Widget, _ match: (Widget) -> Bool) -> Widget? {
     if match(widget) { return widget }
