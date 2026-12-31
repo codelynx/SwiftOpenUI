@@ -680,15 +680,14 @@ final class AndroidRenderTests: XCTestCase {
         XCTAssertNotNil(navNode1, "Should render a navigationStack")
         XCTAssertNil(navNode1?.props["showBack"], "Root should not show back")
 
-        // Push "Detail" via Mirror to access the StateStorage
+        // Tap the link: it pushes its page onto the app's path
         let mirror = Mirror(reflecting: view)
         let pathProvider = mirror.children.first { $0.value is AnyStateStorageProvider }!.value as! AnyStateStorageProvider
         let pathStorage = pathProvider.anyStorage as! StateStorage<NavigationPath>
-        var updatedPath = pathStorage.value
-        updatedPath.append("Detail")
-        pathStorage.setValue(updatedPath)
+        androidButtonActions[findNode(node1, type: "navigationLink")!.id]?()
+        XCTAssertEqual(pathStorage.value.count, 1)
 
-        // Second render — destination resolved via NavigationLink registry
+        // Second render — the link's destination
         androidBeginRenderPass()
         let node2 = androidRenderView(view)
         let navNode2 = findNode(node2, type: "navigationStack")

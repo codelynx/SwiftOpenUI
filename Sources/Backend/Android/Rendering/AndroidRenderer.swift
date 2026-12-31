@@ -741,85 +741,109 @@ private class AndroidDestinationRegistry {
     }
 }
 
-/// Current Android navigation context during rendering.
-private var _androidNavRegistry: AndroidDestinationRegistry?
-/// Navigation push/pop actions stored for button handlers.
-private var _androidNavPushAction: ((AnyHashable) -> Void)?
-private var _androidNavPopAction: (() -> Void)?
+/// The page a `NavigationLink` with a destination pushes. The link's
+/// identity tells it from another link with the same title.
+private struct AndroidLinkPage: Hashable, CustomStringConvertible {
+    let link: AnyHashable
+    let description: String
+    /// The destination when the link was tapped, for a link that's gone since.
+    let render: () -> RenderNode
+
+    static func == (a: Self, b: Self) -> Bool { a.link == b.link }
+    func hash(into hasher: inout Hasher) { hasher.combine(link) }
+}
+
+/// The pages open in a `NavigationStack` without a path, kept by the stack's
+/// identity across rebuilds.
+private final class AndroidNavigationMemory {
+    var path = NavigationPath()
+}
+
+/// One `NavigationStack` while it renders, and for its links after that.
+private final class AndroidNavigationContext {
+    let registry = AndroidDestinationRegistry()
+    /// The destinations of the links rendered so far, as they are now.
+    var links: [AnyHashable: () -> RenderNode] = [:]
+    let path: Binding<NavigationPath>?
+
+    init(path: Binding<NavigationPath>?) { self.path = path }
+
+    func push(_ value: AnyHashable) {
+        path?.wrappedValue.elements.append(value)
+    }
+
+    func pop(_ count: Int = 1) {
+        guard let path, !path.wrappedValue.isEmpty else { return }
+        path.wrappedValue.removeLast(count)
+    }
+
+    /// The page for a value in the path; nil when nothing resolves it.
+    func render(_ value: AnyHashable) -> RenderNode? {
+        if let page = value.base as? AndroidLinkPage {
+            return (links[page.link] ?? page.render)()
+        }
+        return registry.resolve(value)
+    }
+}
+
+/// The stack being rendered.
+private var _androidNavContext: AndroidNavigationContext?
 
 extension NavigationStack: AndroidRenderable {
+    /// The app's path, or without one the stack's own; nil for a stack
+    /// without a path outside a host's pass, which has nowhere to keep one.
+    private var androidPath: Binding<NavigationPath>? {
+        if let pathBinding { return pathBinding }
+        guard let host = AndroidViewHost.currentBuilding,
+              let identity = host.lifecycle.recorder.record(Self.self) else { return nil }
+        let store = host.lifecycle.restorable
+        let memory = store.value(AndroidNavigationMemory.self, for: identity) ?? AndroidNavigationMemory()
+        store.set(memory, for: identity)
+        return Binding(get: { memory.path }, set: { [weak host] in
+            memory.path = $0
+            host?.scheduleRebuild()
+        })
+    }
+
     public func androidCreateNode() -> RenderNode {
-        let registry = AndroidDestinationRegistry()
-        let prevRegistry = _androidNavRegistry
-        _androidNavRegistry = registry
-
-        var rootTitle = "Home"
-        if let titled = content as? NavigationTitled {
-            rootTitle = titled.navigationTitle
-        }
-
-        // Wire NavigateAction into environment
+        let context = AndroidNavigationContext(path: androidPath)
+        let prevContext = _androidNavContext
+        _androidNavContext = context
         let prevEnv = getCurrentEnvironment()
         var env = prevEnv
-
-        // Path-aware: if pathBinding exists, render resolved destinations
-        var currentPathElements: [AnyHashable] = []
-        if let path = pathBinding?.wrappedValue, !path.isEmpty {
-            currentPathElements = path.elements
-        }
-
-        // Set up push/pop actions that modify the path binding
-        let binding = pathBinding
-        _androidNavPushAction = { value in
-            guard var path = binding?.wrappedValue else { return }
-            path.append(value)
-            binding?.wrappedValue = path
-        }
-        _androidNavPopAction = {
-            guard var path = binding?.wrappedValue, !path.isEmpty else { return }
-            path.removeLast()
-            binding?.wrappedValue = path
-        }
-
         env.navigate = NavigateAction(
-            push: { value in _androidNavPushAction?(value) },
-            pop: { _androidNavPopAction?() },
-            popToRoot: {
-                guard var path = binding?.wrappedValue else { return }
-                path.removeLast(path.count)
-                binding?.wrappedValue = path
-            }
+            push: { context.push($0) },
+            pop: { context.pop() },
+            popToRoot: { context.pop(context.path?.wrappedValue.count ?? 0) }
         )
         setCurrentEnvironment(env)
+        defer {
+            setCurrentEnvironment(prevEnv)
+            _androidNavContext = prevContext
+        }
 
-        // Render root content (this also registers destination factories)
-        let rootContent = androidRenderView(content)
-
-        // Build the navigation node
         let node = RenderNode(type: "navigationStack")
-        node.props["title"] = rootTitle
+        node.props["title"] = (content as? NavigationTitled)?.navigationTitle ?? "Home"
 
-        if !currentPathElements.isEmpty, let lastValue = currentPathElements.last,
-           let destNode = registry.resolve(lastValue) {
-            // Show resolved destination with back button
+        // Every page renders, in order, though only the last one shows: a
+        // page has the destinations of the links on it, and a covered page
+        // keeps its state.
+        node.children = [withViewPathComponent(.child(0)) { androidRenderView(content) }]
+        for (index, value) in (context.path?.wrappedValue.elements ?? []).enumerated() {
+            guard let page = withViewPathComponent(.child(index + 1), {
+                withViewPathComponent(.element(value)) { context.render(value) }
+            }) else { break }
+            node.children = [page]
             node.props["showBack"] = "true"
-            node.props["destTitle"] = "\(lastValue)"
-            node.children = [destNode]
+            node.props["destTitle"] = page.props["navigationTitle"] ?? "\(value)"
+        }
 
-            // Register a back action
+        if node.props["showBack"] != nil {
             let backNodeId = androidPushChild(typeTag: "navBack")
             androidPopChild()
             node.props["backNodeId"] = "\(backNodeId)"
-            androidButtonActions[backNodeId] = {
-                _androidNavPopAction?()
-            }
-        } else {
-            // Show root content
-            node.children = [rootContent]
+            androidButtonActions[backNodeId] = { context.pop() }
         }
-
-        setCurrentEnvironment(prevEnv)
-        _androidNavRegistry = prevRegistry
         return node
     }
 }
@@ -837,21 +861,21 @@ extension NavigationLink: AndroidRenderable {
             node.children = [labelNode]
         }
 
-        // Register action that pushes the destination
-        let nodeId = androidCurrentNodeId()
-        let dest = destination
-        androidButtonActions[nodeId] = {
-            // For static destinations (no path), re-render is handled by
-            // the NavigationStack detecting the path change
-            _androidNavPushAction?(AnyHashable(title))
+        guard let context = _androidNavContext else { return node }
+        let value: AnyHashable
+        if let pushValue {
+            // Its page comes from `.navigationDestination(for:)`.
+            value = pushValue
+        } else {
+            let destination = self.destination
+            let render = { androidRenderView(destination()) }
+            // Outside a host's pass a view has no identity.
+            let link = AndroidViewHost.currentBuilding?.lifecycle.recorder.record(Self.self).map(AnyHashable.init)
+                ?? AnyHashable(title)
+            context.links[link] = render
+            value = AnyHashable(AndroidLinkPage(link: link, description: title, render: render))
         }
-        // Also register the destination in the registry under the title
-        let linkTitle = self.title
-        _androidNavRegistry?.register(for: String.self) { [dest] value -> RenderNode? in
-            guard value == linkTitle else { return nil }
-            return androidRenderView(dest())
-        }
-
+        androidButtonActions[androidCurrentNodeId()] = { context.push(value) }
         return node
     }
 }
@@ -867,7 +891,7 @@ extension TitledView: AndroidRenderable {
 extension NavigationDestinationModifier: AndroidRenderable {
     public func androidCreateNode() -> RenderNode {
         // Register destination factory in current navigation context
-        if let registry = _androidNavRegistry {
+        if let registry = _androidNavContext?.registry {
             registry.register(for: dataType) { value -> RenderNode? in
                 androidRenderView(self.destination(value))
             }

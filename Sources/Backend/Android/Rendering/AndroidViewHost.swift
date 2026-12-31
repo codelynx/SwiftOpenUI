@@ -12,6 +12,9 @@ final class AndroidLifecycle {
     /// Each stateful view's @State / @StateObject, carried across rebuilds
     /// by identity (RFC #37).
     private(set) var childState: [ViewIdentity: ChildStateSlot] = [:]
+    /// What a view without @State keeps by identity: the pages open in a
+    /// NavigationStack without a path.
+    let restorable = RestorableStateStore()
 
     /// Restore the stateful view `view` at the current path from the view
     /// it replaces, then keep its storages; nil outside this host's pass. A
@@ -30,6 +33,7 @@ final class AndroidLifecycle {
     /// Finish a pass: the lifecycle actions to run, after dropping the state
     /// of views that went away.
     func commit(_ result: ViewPassResult) -> ViewAppearanceActions {
+        restorable.commit(result)
         // Two views claimed one identity: neither restores next time.
         for identity in result.collisions {
             childState[identity]?.reset()
