@@ -4973,12 +4973,35 @@ extension ForEach: GTKListRowSource {
     }
 }
 
+/// An `if`: its content's rows, under the branch's path. Its own source, as
+/// `as?` would find a `ForEach` through the Optional, and leave out the
+/// branch; `identifiedChildren` would build every row's view.
+extension Optional: GTKListRowSource where Wrapped: View {
+    func gtkListRowBuilders() -> [GTKListRow] {
+        map { gtkListRows(of: $0, inBranch: 0) } ?? []
+    }
+}
+
+extension _ConditionalView: GTKListRowSource {
+    func gtkListRowBuilders() -> [GTKListRow] {
+        switch self {
+        case .trueContent(let view): return gtkListRows(of: view, inBranch: 0)
+        case .falseContent(let view): return gtkListRows(of: view, inBranch: 1)
+        }
+    }
+}
+
+private func gtkListRows<V: View>(of view: V, inBranch branch: Int) -> [GTKListRow] {
+    gtkListRowBuilders(view).map { GTKListRow(path: ViewPath([.branch(branch)]) + $0.path, view: $0.view) }
+}
+
 /// `gtkListRowBuilders`, callable where a method has that name.
 private func gtkListRows<V: View>(of view: V) -> [GTKListRow] { gtkListRowBuilders(view) }
 
 /// One builder per `List` row, without building any widget, or any row view
-/// except where the number of rows depends on it. Transparent containers (tuples, `Group`, conditionals, `ForEach`) are
-/// flattened into their rows, as in SwiftUI; anything else is one row.
+/// except where the number of rows depends on it. Transparent containers
+/// (tuples, `Group`, conditionals, `ForEach`) are flattened into their rows,
+/// as in SwiftUI; anything else is one row.
 /// Each row's path is the one the eager list gives it.
 func gtkListRowBuilders<V: View>(_ view: V) -> [GTKListRow] {
     if let source = view as? GTKListRowSource {
