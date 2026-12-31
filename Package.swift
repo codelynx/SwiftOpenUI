@@ -162,7 +162,7 @@ exampleDeps.append("BackendWin32")
 targets += [
     .target(
         name: "BackendAndroid",
-        dependencies: ["SwiftOpenUI"],
+        dependencies: ["SwiftOpenUI", "SwiftOpenUISymbols"],
         path: "Sources/Backend/Android/Rendering"
     ),
     .testTarget(

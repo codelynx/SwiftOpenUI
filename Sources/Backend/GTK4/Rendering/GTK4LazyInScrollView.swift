@@ -234,7 +234,13 @@ final class GTKLazySlice {
     private func measure(_ orientation: GtkOrientation, _ forSize: gint,
                          _ minimum: UnsafeMutablePointer<gint>?, _ natural: UnsafeMutablePointer<gint>?) {
         var least: gint = 0, liked: gint = 0
-        gtk_widget_measure(list, orientation, forSize, &least, &liked, nil, nil)
+        var across = forSize
+        if orientation == axis, across < 0 {
+            // As long as it is at the width it likes.
+            gtk_widget_measure(list, horizontal ? GTK_ORIENTATION_VERTICAL : GTK_ORIENTATION_HORIZONTAL,
+                               -1, &least, &across, nil, nil)
+        }
+        gtk_swift_list_measure(list, orientation, across, &least, &liked)
         // As long as all its rows.
         minimum?.pointee = orientation == axis ? max(least, liked) : least
         natural?.pointee = max(least, liked)

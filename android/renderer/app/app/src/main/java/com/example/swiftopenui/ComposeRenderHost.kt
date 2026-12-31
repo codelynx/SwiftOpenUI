@@ -1,5 +1,8 @@
 package com.example.swiftopenui
 
+import android.graphics.BitmapFactory
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
@@ -30,7 +33,18 @@ import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -187,6 +201,10 @@ object ComposeRenderHost {
                 "sheet" -> RenderSheet(nodeId, children, onNewJson)
                 "alert" -> RenderAlert(nodeId, props, children, onNewJson)
                 "spacer" -> Spacer(modifier = Modifier.height(0.dp))
+                "symbol" -> RenderSymbol(props)
+                "image" -> RenderImage(props)
+                "label" -> RenderLabel(children, onNewJson)
+                "picker" -> RenderPicker(props, children, onNewJson)
                 "divider" -> HorizontalDivider(color = Color(0xFFCCCCCC), thickness = 1.dp)
                 "color" -> RenderColor(props)
                 "empty" -> {}
@@ -252,6 +270,68 @@ object ComposeRenderHost {
                     }
                 }
             )
+        }
+    }
+
+    /** The icon and title of a `Label`. */
+    @Composable
+    private fun RenderLabel(children: JSONArray, onNewJson: (String) -> Unit) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            RenderChildren(children, onNewJson)
+        }
+    }
+
+    /** `Picker`: a button that opens a menu, or a row of segments. Its
+     *  children are the options; picking one is a click on its id. */
+    @Composable
+    private fun RenderPicker(props: JSONObject, children: JSONArray, onNewJson: (String) -> Unit) {
+        val options = (0 until children.length()).map { children.getJSONObject(it) }
+        val titles = options.map { it.optJSONObject("props")?.optString("label") ?: "" }
+        val selected = props.optInt("selected", 0)
+        val label = props.optString("label", "")
+        val enabled = isEnabled(props)
+        val pick = { index: Int ->
+            val id = options[index].optString("id", "0").toLongOrNull() ?: 0L
+            if (id != 0L && index != selected) onButtonClick?.invoke(id)?.let(onNewJson)
+        }
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (label.isNotEmpty()) {
+                CompositionLocalProvider(LocalContentColor provides if (enabled) LocalContentColor.current else Color.Gray) {
+                    RenderText(JSONObject().put("content", label))
+                }
+            }
+            if (props.optString("style") == "segmented") {
+                SingleChoiceSegmentedButtonRow {
+                    titles.forEachIndexed { index, title ->
+                        SegmentedButton(
+                            selected = index == selected,
+                            enabled = enabled,
+                            onClick = { pick(index) },
+                            shape = SegmentedButtonDefaults.itemShape(index, titles.size)
+                        ) { Text(title, softWrap = false) }
+                    }
+                }
+            } else {
+                var isOpen by remember { mutableStateOf(false) }
+                Box {
+                    OutlinedButton(enabled = enabled, onClick = { isOpen = true }) {
+                        Text(titles.getOrNull(selected) ?: "", modifier = Modifier.weight(1f, fill = false),
+                            maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        SymbolGlyph("arrow_drop_down", false, 20.dp, androidx.compose.material3.LocalContentColor.current)
+                    }
+                    DropdownMenu(expanded = isOpen, onDismissRequest = { isOpen = false }) {
+                        titles.forEachIndexed { index, title ->
+                            DropdownMenuItem(
+                                text = { Text(title) },
+                                trailingIcon = if (index == selected) {
+                                    { SymbolGlyph("check", false, 20.dp, androidx.compose.material3.LocalContentColor.current) }
+                                } else null,
+                                onClick = { isOpen = false; pick(index) }
+                            )
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -1315,6 +1395,63 @@ private data class TextEmphasis(
 }
 
 private val LocalTextEmphasis = compositionLocalOf { TextEmphasis() }
+
+/** `Image(systemName:)` and `Image(material:)`: as tall as the font in effect
+ *  asks for, in the color of the text around it; a resizable one is as large
+ *  as the space it's offered. */
+@Composable
+private fun RenderSymbol(props: JSONObject) {
+    val fontSize = LocalTextStyle.current.fontSize.takeIf { it.isSp } ?: 16.sp
+    val em = with(LocalDensity.current) { fontSize.toDp() } * props.optDouble("emScale", 1.0).toFloat()
+    SymbolGlyph(props.optString("name"), props.optString("filled") == "true", em, LocalContentColor.current,
+        label = props.optString("label"), fills = props.optString("resizable") == "true")
+}
+
+/** A Material Symbols glyph: its name, which the font turns into the glyph. */
+@Composable
+private fun SymbolGlyph(name: String, filled: Boolean, size: Dp, color: Color, label: String? = null, fills: Boolean = false) {
+    val assets = LocalContext.current.assets
+    val paint = remember(filled) {
+        android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+            val file = if (filled) "MaterialSymbolsRounded-Regular-Filled.ttf" else "MaterialSymbolsRounded-Regular.ttf"
+            typeface = symbolTypefaces.getOrPut(file) { android.graphics.Typeface.createFromAsset(assets, file) }
+            textAlign = android.graphics.Paint.Align.CENTER
+        }
+    }
+    val sized = if (fills) Modifier.defaultMinSize(size, size).fillMaxSize() else Modifier.size(size)
+    val described = if (label == null) sized else sized.semantics { contentDescription = label; role = Role.Image }
+    Canvas(described) {
+        paint.textSize = this.size.minDimension
+        paint.color = color.toArgb()
+        drawContext.canvas.nativeCanvas.drawText(name, center.x, center.y - (paint.ascent() + paint.descent()) / 2, paint)
+    }
+}
+
+private val symbolTypefaces = mutableMapOf<String, android.graphics.Typeface>()
+
+/** `Image(filePath:)` and `Image(resource:)`: a file, or else one of the
+ *  app's assets; one that can't be read shows a broken image. A pixel is a
+ *  point, unless the image is resizable. */
+@Composable
+private fun RenderImage(props: JSONObject) {
+    val path = props.optString("path")
+    val assets = LocalContext.current.assets
+    val bitmap = remember(path) {
+        (BitmapFactory.decodeFile(path) ?: runCatching { assets.open(path).use(BitmapFactory::decodeStream) }.getOrNull())?.asImageBitmap()
+    }
+    if (bitmap == null) {
+        SymbolGlyph("broken_image", false, 24.dp, Color.Gray, label = path.substringAfterLast("/"))
+        return
+    }
+    val mode = props.optString("contentMode")
+    val modifier = when {
+        props.optString("resizable") != "true" -> Modifier.requiredSize(bitmap.width.dp, bitmap.height.dp)
+        mode == "fit" -> Modifier.aspectRatio(props.optDouble("ratio", bitmap.width.toDouble() / bitmap.height).toFloat())
+        else -> Modifier.defaultMinSize(bitmap.width.dp, bitmap.height.dp).fillMaxSize()
+    }
+    Image(bitmap, contentDescription = null, modifier = modifier,
+        contentScale = if (mode == "fill") ContentScale.Crop else ContentScale.FillBounds)
+}
 
 /// Text that respects the local content color and text style.
 @Composable

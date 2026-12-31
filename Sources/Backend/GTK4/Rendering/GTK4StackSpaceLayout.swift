@@ -8,9 +8,10 @@ import SwiftOpenUI
 // extra, and puts its spacing between every pair of children. SwiftUI does
 // neither (#131): a Spacer keeps its `minLength` until the other flexible
 // children have what they can take, and there's no spacing beside a Spacer.
-// The fallback HStack and VStack install this layout when a Spacer or two
-// or more flexible children are present, and take each child's length along
-// the stack's axis from core's `distributeStackSpace`. A VStack with default
+// The fallback HStack installs this layout, and the VStack does when a Spacer
+// or two or more flexible children are present. Each child's length along the
+// stack's axis comes from core's `distributeStackSpace`, the widths of an
+// HStack's texts from `gtkStackShares`. A VStack with default
 // spacing always installs it: its gaps differ per pair of neighbors
 // (`gtkDefaultVStackGaps`), which a GtkBox's one spacing can't express.
 
@@ -263,6 +264,63 @@ private func gtkStackMeasureChildren(
     }
 }
 
+/// What a child of a row can take of its width.
+struct GTKStackShare {
+    let min: Int
+    /// The width it likes: more is no use to it. Nil for no limit.
+    let max: Int?
+    let priority: Double
+}
+
+/// Split `available` between a row's children as SwiftUI does: highest
+/// priority first, keeping the others' minimums, and among equals the least
+/// flexible first, each offered an equal part of what is left. So a short text
+/// stays on one line and long ones share the rest.
+func gtkStackShares(_ available: Int, _ children: [GTKStackShare]) -> [Int] {
+    // Given just what it asks for, a row gives each what it likes: an equal
+    // part could be too little for the longest.
+    let natural = children.compactMap(\.max)
+    if natural.count == children.count, natural.reduce(0, +) <= available { return natural }
+    var lengths = children.map(\.min)
+    var left = available - lengths.reduce(0, +)
+    guard left > 0 else { return lengths }
+    for priority in Set(children.map(\.priority)).sorted(by: >) {
+        func flexibility(_ index: Int) -> Int { children[index].max.map { $0 - children[index].min } ?? .max }
+        let group = children.indices.filter { children[$0].priority == priority }
+            .sorted { (flexibility($0), $0) < (flexibility($1), $1) }
+        for (position, index) in group.enumerated() {
+            // What is left includes this one's minimum and the next ones'.
+            let budget = left + group[position...].reduce(0) { $0 + children[$1].min }
+            let share = budget / (group.count - position)
+            let extra = min(left, max(0, min(share, children[index].max ?? share) - children[index].min))
+            lengths[index] += extra
+            left -= extra
+        }
+    }
+    return lengths
+}
+
+/// A row's children with the widths of its texts, and others that can be
+/// narrower than they like, decided; nil if every child fits as it is.
+private func gtkRowShares(_ measures: [StackChildMeasure], available: Int) -> [StackFlexChild]? {
+    guard measures.contains(where: { if case .fixed = $0.kind { return $0.min < $0.natural } else { return false } })
+    else { return nil }
+    let spacers = measures.reduce(0) { $0 + ($1.isSpacer ? $1.min : 0) }
+    let sharing = measures.filter { !$0.isSpacer }
+    var lengths = gtkStackShares(available - spacers, sharing.map {
+        var most: Int? = $0.natural
+        if case .flexible(_, let cap, _) = $0.kind { most = cap.map { Int($0) } }
+        return GTKStackShare(min: $0.min, max: most.map { [min = $0.min] in Swift.max($0, min) },
+                             priority: gtkLayoutPriority($0.child))
+    })[...]
+    return measures.map {
+        if $0.isSpacer { return $0.kind }
+        let length = lengths.removeFirst()
+        if case .fixed = $0.kind { return .fixed(Double(length)) }
+        return $0.kind
+    }
+}
+
 /// Each visible child's offset and length along the axis, for a stack of
 /// length `total`. Shared by allocation and height-for-width measuring.
 func gtkStackAssignLengths(
@@ -276,7 +334,8 @@ func gtkStackAssignLengths(
     guard !measures.isEmpty else { return [] }
     let gaps = gtkStackGaps(measures, spacing: spacing)
     let available = Double(total - gaps.reduce(0, +))
-    var sizes = distributeStackSpace(available, children: measures.map(\.kind))
+    let shares = horizontal ? gtkRowShares(measures, available: Int(available)) : nil
+    var sizes = distributeStackSpace(available, children: shares ?? measures.map(\.kind))
 
     // When even the minimums don't fit, the rule leaves fixed children at
     // their natural size and the stack overflows. A GTK widget can shrink to

@@ -97,6 +97,7 @@ final class GTK4LazyInScrollViewTests: XCTestCase {
             ("between views", AnyView(ScrollView { VStack { Text("header"); rows(1000); Text("footer") } }), "footer"),
             ("uneven rows", AnyView(ScrollView { VStack { Text("header"); uneven(1000); Text("footer") } }), "footer"),
             ("grid", AnyView(ScrollView { VStack { grid(1001); Text("footer") } }), "footer"),
+            ("rows that wrap", AnyView(ScrollView { VStack { wrapping(1000); Text("footer") } }), "footer"),
         ] {
             (built, appeared, disappeared) = ([], [], [])
             let window = show(view)
@@ -105,7 +106,7 @@ final class GTK4LazyInScrollViewTests: XCTestCase {
             for _ in 0..<5 { scroll(window, to: .infinity) }
             let end = visible(in: window)
             XCTAssertEqual(end.last?.text, last, name)
-            XCTAssertTrue(end.contains { $0.text == "row 999" }, "\(name): \(end.map(\.text))")
+            XCTAssertTrue(end.contains { $0.text.hasPrefix("row 999") }, "\(name): \(end.map(\.text))")
             assertEvenlySpaced(end, name)
             XCTAssertTrue(disappeared.contains(0), "\(name): row 0 is gone")
             scroll(window, to: 0)
@@ -139,6 +140,18 @@ final class GTK4LazyInScrollViewTests: XCTestCase {
             scroll(window, to: 60000)
             XCTAssertGreaterThan(visible(in: window).count, 7, name)
             XCTAssertLessThan(built.count, 800, name)
+            tearDown()
+        }
+    }
+
+    /// The box of a list is as long as its rows really are.
+    func testNoSpaceIsLeftAfterRowsThatWrap() throws {
+        for (name, view) in [("stack", AnyView(ScrollView { VStack { wrapping(6); Text("footer") } })),
+                             ("grid", AnyView(ScrollView { VStack { grid(6); Text("footer") } }))] {
+            let shown = visible(in: show(view, height: 700))
+            let (last, footer) = (try XCTUnwrap(shown.dropLast().last), try XCTUnwrap(shown.last))
+            XCTAssertEqual(footer.text, "footer", name)
+            XCTAssertLessThan(footer.y - last.y - last.height, 20, name)
             tearDown()
         }
     }
@@ -203,7 +216,7 @@ final class GTK4LazyInScrollViewTests: XCTestCase {
 
     /// No row on another, and none missing between two.
     private func assertEvenlySpaced(_ shown: [Shown], _ name: String, line: UInt = #line) {
-        let rows = shown.compactMap { Int($0.text.dropFirst(4)) }
+        let rows = shown.compactMap { $0.text.split(separator: " ").dropFirst().first.flatMap { Int($0) } }
         XCTAssertEqual(rows, Array((rows.first ?? 0)...(rows.last ?? 0)), name, line: line)
         for (a, b) in zip(shown, shown.dropFirst()) where b.y != a.y {
             XCTAssertGreaterThanOrEqual(b.y, a.y + a.height - 0.5, "\(name): \(a.text), \(b.text)", line: line)
@@ -268,6 +281,15 @@ private func columns(_ count: Int) -> some View {
 
 private func uneven(_ count: Int) -> some View {
     LazyVStack { ForEach(0..<count, id: \.self) { Row(index: $0).frame(height: CGFloat(20 + $0 % 7 * 15)) } }
+}
+
+private func wrapping(_ count: Int) -> some View {
+    LazyVStack {
+        ForEach(0..<count, id: \.self) { index in
+            Text("row \(index) " + String(repeating: "is a long one ", count: 1 + index % 5 * 2))
+                .onDisappear { disappeared.append(index) }
+        }
+    }
 }
 
 private func grid(_ count: Int) -> some View {

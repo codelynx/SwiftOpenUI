@@ -16,7 +16,7 @@ and what's shipped vs. deferred.
 | GTK4 (Linux) | Material Symbols Rounded, bundled via `SwiftOpenUISymbols` target | Yes (~1.7 MB static) |
 | Win32 (Windows) | Same as GTK4; registered process-locally with `AddFontResourceExW(FR_PRIVATE)` | Yes |
 | Web (Wasm) | Same; `web/build-wasm.sh` serves the font in `fonts/` beside the pages, registered with `FontFace` (#164) | Yes (downloaded when a page first draws a symbol) |
-| Android | Same — adoption pending | Planned |
+| Android | Same; the fonts are assets of the app (`assets.srcDir` in `build.gradle.kts`), drawn with `Typeface.createFromAsset` | Yes |
 
 macOS builds carry zero icon-font weight: SF Symbols are provided by the
 OS and the native SwiftUI path draws them directly. Non-Apple backends
@@ -172,8 +172,8 @@ live in `Sources/SwiftOpenUI/Views/Image.swift`. The GTK4 backend
 renders them via Pango markup against the `SwiftOpenUISymbols`-
 bundled font; Win32 renders them with the same font (registered with
 `AddFontResourceExW(FR_PRIVATE)`), and Web draws them through the font's
-ligatures after registering it with `FontFace` (#164). Android still
-renders a text placeholder. macOS renders a placeholder
+ligatures after registering it with `FontFace` (#164), as Android does
+from its assets. macOS renders a placeholder
 since the font is deliberately absent from macOS bundles — macOS
 consumers should write `Image(systemName:)` with SF names and wait
 for M-Symbols-3 for cross-platform portability.
@@ -295,7 +295,7 @@ Shipped 2026-12-11, after the three-way layout comparison showed
 - Backends: Win32 (#419), GTK4 (#420) and Web (#421) register both
   fonts and draw a mapped `.fill` name filled; an unmapped name's
   placeholder stays outlined. A symbol resized by `.font()` stays
-  filled on all three (GTK4 sizing: #424, fixing #422). Android when its backend is next worked on.
+  filled on all three (GTK4 sizing: #424, fixing #422). Android draws them filled too.
 - `Image(material:)` names stay outlined; there's no fill option on that
   API yet.
 
