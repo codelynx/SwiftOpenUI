@@ -38,6 +38,79 @@ backend.
   host). Web filters by placement only; Android doesn't read it.
 - **Ping:** GTK4 contributor; the Win32 owner for its switch.
 
+## 2026-12-31 — Coordinator — dialogs, sheets and lazy rows
+
+- **Shared surface (core):**
+  - `DialogButtons` (#544): the buttons an alert or confirmation dialog
+    shows, and what Return and Escape press.
+  - `.interactiveDismissDisabled()`.
+  - `lazyStackRows(_:bodies:)`: a row for every view in a row's body.
+  - A lazy row beside other views is found by its `ForEach` element's id
+    (`LazyStackRow.scrollID`).
+- **Impact:** a backend changes only when it uses them. Web, GTK4 and Win32
+  use `DialogButtons`; Android doesn't yet. Win32 differs on purpose: when
+  Return would press nothing, a task dialog's default is Cancel.
+- **Ping:** coordinator (core).
+- **Refs:** 895ac896, be72474e, 028f0f3c, 43fd8c0b.
+
+## 2026-12-31 — Coordinator — a view contributes every view in its body
+
+- **Shared surface (core, `Views/LayoutElements.swift`):**
+  `layoutElements(of:)` and `gridRowCells(of:)` are the one splitter of
+  nested lists and modified `GridRow`s. With `bodies`, they also split a
+  custom view into the views of its body. Rows and cells of a `Grid` have
+  their elements' paths.
+- **Impact:** without `bodies` nothing changes. A backend that passes it must
+  keep the state of a split view by identity.
+- **Ping:** coordinator (core).
+- **Refs:** `docs/proposals/multi-view-bodies.md`; 631006d7, 36f9a70a,
+  e092b7bb.
+
+## 2026-12-30 — Coordinator — `TimelineView`
+
+- **Shared surface (core, `Views/TimelineView.swift`):** the view, its
+  schedules, and `timelineEntry` / `TimelineEntryCursor` for backends.
+- **Impact:** a backend that doesn't drive the updates shows the content once.
+- **Ping:** coordinator (core).
+- **Refs:** `docs/proposals/timeline-view.md`; 099bd07a, a7625a31.
+
+## 2026-12-11 — Coordinator — sizes, spacing and symbols as in SwiftUI
+
+- **Shared surface (core, `SwiftOpenUISymbols`):**
+  - `ImageScale` `.small` and `.large` are 0.8 and 1.3 of `.medium` (#428).
+  - The default stack spacing depends on the neighbors:
+    `defaultStackSpacing(between:and:axis:)`; texts in a `VStack` touch.
+  - `.shadow()` offsets default to 0.
+  - A second font, `MaterialSymbolsRounded-Regular-Filled.ttf`, for SF
+    `.fill` names (`SFSymbolCompatibility.isFilled`).
+- **Impact:** every backend's layout and symbol sizes. Each one applies the
+  spacing rule to its own tree.
+- **Ping:** coordinator (core).
+- **Refs:** 8276a59f, 5bf40491, 6eca68f8, 2ec4271a.
+
+## 2026-12-09 — Coordinator — lists, lazy containers, environment and focus
+
+- **Shared surface (core):**
+  - A modifier on list content applies to each element:
+    `listElements(of:)`, `_DistributableModifierView` (#5).
+  - A container's only stack stays one child: `containerChildren(of:)` (#311).
+  - A `GridRow` outside a `Grid` acts like a `Group`: `stackElements(of:)`
+    (#261).
+  - SwiftUI's initializers for lazy stacks and grids, whose content becomes
+    `LazyStackRow`s (#296). A `Section` in one is split into header, item and
+    footer rows (#287).
+  - `Section` has `footerView`.
+  - `EnvironmentValues.imageScale` and `.textCase`.
+  - `InputKey`, to restore the focus by identity (#291). `FocusStateStorage`
+    is tracked, so a change from code reaches the view (#276).
+- **Behavior changes:** `Color(hue:)` takes 0–1 instead of degrees, and
+  `Color`'s 0–255 `Int` initializer is gone (#313).
+- **Impact:** every backend's containers. A new container must go through
+  these splitters, not `MultiChildView` directly.
+- **Ping:** coordinator (core).
+- **Refs:** a26d6cbb, 98b1d4de, 21f2378c, bfb24a65, dab0a612, 10c9712a,
+  d40b27a5, 3462b770, fbeab675, 7e903a81, ceedb4e0, b82175ba, 323fb7ee.
+
 ## 2026-12-04 — Coordinator — view identity, appearance, widget state and child state (RFC #37)
 
 - **Shared surface (core, `Sources/SwiftOpenUI/State/`):**
