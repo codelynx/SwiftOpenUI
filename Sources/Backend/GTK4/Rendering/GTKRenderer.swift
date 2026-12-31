@@ -3684,7 +3684,7 @@ private func gtkPresentConfirmationDialog(
     // see gtkDestroySheetWindow.
     g_object_set_data(UnsafeMutableRawPointer(window).assumingMemoryBound(to: GObject.self),
                       gtkDismissalConfirmationKey, Unmanaged.passUnretained(dialog).toOpaque())
-    gtk_window_present(window)
+    GTKDialog.present(window)
 }
 
 /// One presentation of a sheet, from the view that asks for it to the end of

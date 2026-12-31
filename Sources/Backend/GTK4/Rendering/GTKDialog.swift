@@ -14,12 +14,17 @@ import Foundation
 /// Here everything follows, so the text always matches what a button does.
 /// (A sheet's question wasn't measured.)
 ///
+/// Its buttons, and what Return and Escape press, are core's `DialogButtons`.
+/// No button has the focus at first: Return in GTK presses the focused one,
+/// else the window's default.
+///
 /// Its window's signal handlers hold it, or what is about to make the window.
 final class GTKDialog {
     struct Content {
         var title: String
         var showsTitle = true
         var message: String
+        /// The buttons the app gives it.
         var buttons: [AlertButton]
         var isPresented: Binding<Bool>
     }
@@ -27,6 +32,8 @@ final class GTKDialog {
 
     private let style: Style
     private var content: Content
+    /// The buttons shown.
+    private var shown: DialogButtons
     /// Called when the window closes, before `isPresented` is reset.
     private let closed: () -> Void
     /// Called after a button's action, before the window closes.
@@ -43,34 +50,42 @@ final class GTKDialog {
          closed: @escaping () -> Void = {}, answered: @escaping (AlertButton) -> Void = { _ in }) {
         self.style = style
         self.content = content
+        shown = DialogButtons(content.buttons, isConfirmationDialog: style == .confirmation)
         self.closed = closed
         self.answered = answered
     }
 
     /// The presenting view was rebuilt, with this content.
     func update(_ new: Content) {
-        let old = content
+        let old = shown
         content = new
-        guard window != nil else { return }
+        shown = DialogButtons(new.buttons, isConfirmationDialog: style == .confirmation)
+        guard let window else { return }
         showText()
-        let oldLabels = old.buttons.map(\.label), labels = new.buttons.map(\.label)
+        let oldLabels = old.buttons.map(\.label), labels = shown.buttons.map(\.label)
         // Relabelled in place, a focused or pressed button would become
         // another one if the labels had moved.
         let moved = zip(oldLabels, labels).contains { $0 != $1 && oldLabels.contains($1) }
         if labels.count == buttons.count, !moved {
-            for (index, button) in new.buttons.enumerated() {
+            for (index, button) in shown.buttons.enumerated() {
                 if oldLabels[index] != button.label { setLabel(button.label, of: buttons[index]) }
                 if old.buttons[index].role != button.role { showRole(button.role, on: buttons[index]) }
             }
         } else {
-            let focused = window.flatMap { gtk_window_get_focus(windowPointer($0)) }
+            let focused = gtk_window_get_focus(windowPointer(window))
             let focusedLabel = buttons.firstIndex { $0 == focused }.map { oldLabels[$0] }
             makeButtons()
-            if let focusedLabel {
-                let index = labels.firstIndex(of: focusedLabel) ?? 0
-                if buttons.indices.contains(index) { _ = gtk_widget_grab_focus(buttons[index]) }
-            }
+            // Gone: no other one gets the focus, and with it Return.
+            let index = focusedLabel.flatMap { labels.firstIndex(of: $0) }
+            gtk_window_set_focus(windowPointer(window), index.map { buttons[$0] })
         }
+        showDefault()
+    }
+
+    /// Show the window. GTK gives the first button the focus: take it back.
+    static func present(_ window: UnsafeMutablePointer<GtkWindow>) {
+        gtk_window_present(window)
+        gtk_window_set_focus(window, nil)
     }
 
     /// The window closed, or can't be made: it isn't presented any more.
@@ -115,6 +130,7 @@ final class GTKDialog {
 
         showText()
         makeButtons()
+        showDefault()
         // The window has these, so they can't hold the dialog.
         gtkAttachPresentedWindowKeys(to: window, scope: nil, onEscape: { [weak self] in self?.escape() })
         connect(window, "close-request", unsafeBitCast({ (_: gpointer?, userData: gpointer?) -> gboolean in
@@ -147,9 +163,12 @@ final class GTKDialog {
     }
 
     private func makeButtons() {
-        guard let buttonBox else { return }
+        guard let window, let buttonBox else { return }
+        // The window doesn't notice that its default button goes.
+        gtk_window_set_default_widget(windowPointer(window), nil)
+        gtk_window_set_focus(windowPointer(window), nil)
         for button in buttons { gtk_box_remove(boxPointer(buttonBox), button) }
-        buttons = content.buttons.enumerated().map { index, button in
+        buttons = shown.buttons.map { button in
             let widget = gtk_button_new_with_label(button.label)!
             if style == .confirmation { gtk_widget_set_hexpand(widget, 1) }
             showRole(button.role, on: widget)
@@ -160,6 +179,12 @@ final class GTKDialog {
             gtk_box_append(boxPointer(buttonBox), widget)
             return widget
         }
+    }
+
+    /// The button that Return presses.
+    private func showDefault() {
+        guard let window else { return }
+        gtk_window_set_default_widget(windowPointer(window), shown.defaultIndex.map { buttons[$0] })
     }
 
     private func setLabel(_ label: String, of button: UnsafeMutablePointer<GtkWidget>) {
@@ -179,9 +204,8 @@ final class GTKDialog {
     /// handler resets `isPresented`, as a button dismisses an alert in
     /// SwiftUI. If the action already closed the window, this does nothing.
     private func clicked(_ widget: UnsafeMutablePointer<GtkWidget>) {
-        guard let window, let index = buttons.firstIndex(of: widget),
-              content.buttons.indices.contains(index) else { return }
-        let button = content.buttons[index]
+        guard let window, let index = buttons.firstIndex(of: widget) else { return }
+        let button = shown.buttons[index]
         g_object_ref(gpointer(window))
         defer { g_object_unref(gpointer(window)) }
         button.action()
@@ -189,15 +213,10 @@ final class GTKDialog {
         gtk_window_close(windowPointer(window))
     }
 
-    /// As measured in SwiftUI on macOS 27.3.1: the cancel button if there is
-    /// one. Without, a confirmation dialog closes, and an alert with a choice
-    /// does, but one with a single button waits for it.
+    /// Without a cancel button, the dialog waits for one of its buttons.
     private func escape() {
-        if let cancel = content.buttons.firstIndex(where: { $0.role == .cancel }), buttons.indices.contains(cancel) {
-            clicked(buttons[cancel])
-        } else if style == .confirmation || content.buttons.count != 1, let window {
-            gtk_window_close(windowPointer(window))
-        }
+        guard window != nil, let cancel = shown.cancelIndex else { return }
+        clicked(buttons[cancel])
     }
 
     /// Connect `signal` to `handler` with self, held, as its data.
@@ -242,7 +261,7 @@ func gtkPresentDialog(
         let opens = presentation.openWhenShown(from: anchor) { root in
             let window = dialog.makeWindow(transientFor: root)
             presentation.setWindow(window, key: windowKey)
-            gtk_window_present(window)
+            GTKDialog.present(window)
         }
         if !opens { dialog.dismissed() }
     }).toOpaque())

@@ -5,8 +5,8 @@ import SwiftOpenUI
 import CGTK
 import CGTKBridge
 
-/// What Escape does in a sheet, cover, alert or dialog, as measured in
-/// SwiftUI on macOS 27.3.1. Real mapped windows; the key is given to their
+/// What Escape does in a sheet or cover, as measured in SwiftUI on macOS
+/// 27.3.1. (Alerts and dialogs: GTK4DialogButtonTests.) Real mapped windows; the key is given to their
 /// key controllers.
 final class GTK4EscapeTests: XCTestCase {
     override class func setUp() {
@@ -55,18 +55,6 @@ final class GTK4EscapeTests: XCTestCase {
     func testCover() {
         check("cover", closes: false, log: []) { Cover(cancel: false) }
         check("cover with a button", closes: false, log: ["cancel tapped"]) { Cover(cancel: true) }
-    }
-
-    func testAlert() {
-        check("cancel", closes: true, log: ["Cancel"]) { Alert(buttons: [button("Go"), button("Cancel", .cancel)]) }
-        check("one button", closes: false, log: []) { Alert(buttons: [button("Go")]) }
-        check("the default OK", closes: false, log: []) { Alert(buttons: nil) }
-        check("no cancel", closes: true, log: []) { Alert(buttons: [button("Go"), button("Delete", .destructive)]) }
-    }
-
-    func testConfirmationDialog() {
-        check("no cancel", closes: true, log: []) { Dialog(buttons: [button("Go")]) }
-        check("cancel", closes: true, log: ["Cancel"]) { Dialog(buttons: [button("Go"), button("Cancel", .cancel)]) }
     }
 
     /// Another shortcut in a sheet works there; Shift-Escape isn't Escape.
@@ -119,10 +107,6 @@ final class GTK4EscapeTests: XCTestCase {
         gtk_window_destroy(windowPointer(window))
         settleWindows(atLeast: 0.1)
         windows().forEach { gtk_window_destroy(windowPointer($0)) }
-    }
-
-    private func button(_ label: String, _ role: AlertButtonRole = .default) -> AlertButton {
-        AlertButton(label, role: role) { log.append(label) }
     }
 
     private func escape(_ window: Widget) { press(window, guint(GDK_KEY_Escape), state: 0) }
@@ -237,29 +221,5 @@ private struct Cover: View {
                 Text("cover")
             }
         }
-    }
-}
-
-private struct Alert: View {
-    let buttons: [AlertButton]?
-    @SwiftOpenUI.State private var isOpen = false
-    @SwiftOpenUI.ViewBuilder
-    var body: some View {
-        let _ = expose($isOpen)
-        if let buttons {
-            Text("presenter").alert("Alert", isPresented: $isOpen, actions: buttons)
-        } else {
-            Text("presenter").alert("Alert", isPresented: $isOpen, message: "message")
-        }
-    }
-}
-
-private struct Dialog: View {
-    let buttons: [AlertButton]
-    @SwiftOpenUI.State private var isOpen = false
-    var body: some View {
-        expose($isOpen)
-        return Text("presenter").confirmationDialog("Dialog", isPresented: $isOpen, titleVisibility: .visible,
-                                                    actions: buttons, message: "message")
     }
 }
