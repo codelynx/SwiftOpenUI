@@ -686,7 +686,8 @@ struct GTKObservationScope {
     fileprivate static var current: (owner: GTKViewHost?, isOpen: Bool) = (nil, false)
 
     /// How many tracking scopes, of any host, are open on the stack now.
-    /// A scope opened inside another (a child host in a Button's label) must
+    /// A scope opened inside another (a child host in an app's own
+    /// `GTKRenderable` container, which is tracked as a whole) must
     /// not read its build token: Swift would add that read to the scopes
     /// around it, and the child's next build, which changes the token,
     /// would rebuild every host around it.
