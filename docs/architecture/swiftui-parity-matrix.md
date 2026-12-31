@@ -21,7 +21,7 @@ Last updated: 2026-12-30
 | TextField | Y | Y | Y | Y | Y | Y | Single-line; Binding<String> |
 | Toggle | Y | Y | Y | Y | Y | Y | GtkCheckButton / Win32 checkbox / Web checkbox |
 | Slider | Y | Y | Y | Y | Y | Y | Debounced on GTK4; container subclass on Win32; Web range input |
-| Image | Y | Y | Y | Y | Y | - | GTK icon theme + file; Win32: WIC; Web: img tag. `Image(systemName:)` / `Image(material:)` draw Material Symbols glyphs on GTK4/Win32/Web (Web #164). `Image(resource:)` on Wasm resolves under `Resources/` (#166) |
+| Image | Y | Y | Y | Y | Y | Y | GTK icon theme + file; Win32: WIC; Web: img tag; Android: a file or one of the app's assets. `Image(systemName:)` / `Image(material:)` draw Material Symbols glyphs on GTK4/Win32/Web/Android (Web #164). `Image(resource:)` on Wasm resolves under `Resources/` (#166) |
 | Color | Y | Y | Y | Y | Y | Y | RGBA, hex, HSB constructors |
 | Spacer | Y | Y | Y | Y | Y | Y | |
 | Divider | Y | Y | Y | Y | Y | Y | |
@@ -43,7 +43,7 @@ Last updated: 2026-12-30
 | TextEditor | Y | Y | Y | Y | Y | Y | GTK: TextView+ScrolledWindow; Win32: EDIT+ES_MULTILINE; Web: textarea |
 | ProgressView | Y | Y | Y | Y | Y | Y | GTK: GtkProgressBar; Win32: msctls_progress32; Web: progress element |
 | Stepper | Y | Y | Y | Y | Y | - | Label and −/+ only, no value readout (as in SwiftUI); the button that can't move the value is disabled at a range end. GTK: linked buttons; Win32: native BUTTONs; Web: buttons. `format:` initializers not yet (RFC `docs/proposals/stepper-value-display.md`) |
-| Label | Y | Y | Y | Y | Y | - | Icon + text; the icon is a Material Symbols glyph on GTK4/Win32/Web |
+| Label | Y | Y | Y | Y | Y | Y | Icon + text; the icon is a Material Symbols glyph on GTK4/Win32/Web/Android |
 | Link | Y | Y | Y | Y | Y | - | GTK: LinkButton; Win32: ShellExecuteW; Web: anchor tag |
 | TabView | Y | Y | Y | Y | Y | - | GTK: Stack+Switcher; Win32: button bar; Web: tab bar+panels. Win32: only the selected tab's views appear, and switching tabs runs `onDisappear`/`onAppear` (#290) |
 | Grid | Y | Y | Y | Y | Y | Y | Each column as wide as its widest cell; default spacing 8 pt (#250, #257); a child that isn't a GridRow spans every column (#261). GTK: shared core layout or GtkGrid; Win32: cells placed by column; Web: CSS grid with `auto` tracks; Android: Compose grid layout (#260) |
@@ -56,7 +56,7 @@ Last updated: 2026-12-30
 | LazyHStack | Y | Y | Y | Y | Y | ~ | GTK: horizontal; Web: non-virtualized; Win32: virtualized in a horizontal `ScrollView` (items built as they scroll into view, state kept by identity, as LazyVStack; #287), eager elsewhere. SwiftUI init (#296): alignment/spacing applied on GTK, Win32 and Web. Android: every row is built |
 | LazyVGrid | Y | Y | Y | Y | Y | ~ | GTK: GtkGridView, virtualized; Win32: own grid layout, virtualized a line of cells at a time inside a vertical ScrollView (#287), eager elsewhere; Web: CSS grid, non-virtualized. SwiftUI init `(columns:alignment:spacing:pinnedViews:) { ForEach }` and `GridItem` sizes `.fixed(_:)` / `.flexible(minimum:maximum:)` / `.adaptive(minimum:maximum:)` (#296): sizes, `GridItem` spacing/alignment and the grid's alignment/spacing applied on GTK, Win32 and Web. Limits: GTK columns are equal width with one column gap (the first `GridItem`'s), capped cells don't shrink the grid, and GTK sets the adaptive column count; Web supports one `.adaptive` item per grid, and with an adaptive item mixed with others a cell's column alignment isn't applied; `pinnedViews` accepted, not applied. GTK prints a harmless cell-size warning on the console for grids with more than one column and non-zero spacing; it comes from a GTK bug (GtkGridView leaves column spacing out of its minimum width) and the final layout is correct. Android: as many columns as `GridItem`s (an adaptive one counts as those that fit 360 dp); their sizes and alignments aren't applied; every cell is built |
 | LazyHGrid | Y | Y | Y | Y | Y | ~ | GTK: horizontal GtkGridView; Win32: own grid layout, virtualized a column at a time in a horizontal `ScrollView` (#287); Web: CSS grid. SwiftUI init `(rows:alignment:spacing:pinnedViews:) { ForEach }` (#296); fills a column at a time; sizes, spacing and alignment applied on GTK, Win32 and Web, with the same limits as LazyVGrid. Android: as LazyVGrid, with rows |
-| Picker | Y | Y | Y | Y | Y | - | GTK: dropdown/segmented; Win32: ComboBox; Web: select |
+| Picker | Y | Y | Y | Y | Y | Y | GTK: dropdown/segmented; Win32: ComboBox; Web: select; Android: a button with a menu, or Material segments |
 | DatePicker | Y | Y | Y | Y | Y | - | GTK: GtkCalendar; Win32: SysDateTimePick32; Web: date input |
 | GeometryReader | Y | Y | Y | Y | Y | - | GTK: map+tick; Win32: parent rect; Web: ResizeObserver (real size since #149) |
 | ViewThatFits | Y | Y | Y | Y | ~ | ~ | Batch A fallback on Web: initial-mount first-fit selection with fallback-to-last, but no resize reevaluation yet. GTK: GtkStack + tick-driven remeasurement; Win32: WM_SIZE remeasurement. Android: always the first candidate |
@@ -87,7 +87,7 @@ Last updated: 2026-12-30
 | .offset() | Y | Y | Y | Y | Y | Y | CSS transform on GTK4; Win32: the slot keeps the content's size and the content draws from a lifted window moved by the offset (docs/proposals/win32-visual-overflow.md), so it isn't clipped, and slides under an animation; it draws above its siblings |
 | .scaleEffect() | Y | Y | Y | ~ | Y | Y | Win32: scales content drawn on a D2D surface (Text, Color, shapes, and `.padding`/`.background`/`.foregroundColor`/`.font`/`.opacity` over them) with a transform about the center, keeping the unscaled size in layout and drawing past it through a lifted layer (docs/proposals/win32-visual-overflow.md); native controls (with layered child windows) stay live in a nearly invisible window and are drawn scaled from `WM_PRINT` snapshots, clicks on the drawing reaching them |
 | .animation() | Y | Y | Y | ~ | Y | Y | GTK4: CSS transitions + descriptors; Win32: `.offset`, and `.opacity`/`.scaleEffect`/`.rotationEffect`/`.blur` radius on content drawn with Direct2D, animating from the value they had in the last pass, a stack of opacity/scale/rotation animating as one; Web: CSS transition with two-phase rebuild; Android: JSON node |
-| .imageScale() | Y | Y | Y | Y | - | - | Win32: sizes symbol images, Material Symbols glyphs and stock icons alike (small < medium < large). Small and large are 0.8 and 1.3 of medium (16 / 20 / 26), close to SwiftUI's 0.79 / 1.28 (#428). Core: a `View` modifier setting `\.imageScale` for the images below, as in SwiftUI; an image's own `.imageScale` wins |
+| .imageScale() | Y | Y | Y | Y | - | Y | Win32: sizes symbol images, Material Symbols glyphs and stock icons alike (small < medium < large). Small and large are 0.8 and 1.3 of medium (16 / 20 / 26), close to SwiftUI's 0.79 / 1.28 (#428). Core: a `View` modifier setting `\.imageScale` for the images below, as in SwiftUI; an image's own `.imageScale` wins |
 | .onTapGesture() | Y | Y | Y | Y | Y | Y | count parameter. Android: a single tap waits for a second one only if a double tap is asked for |
 | .onLongPressGesture() | Y | Y | Y | Y | Y | Y | minimumDuration |
 | .onDrag() | Y | Y | Y | Y | Y | Y | minimumDistance filtering |
@@ -127,7 +127,7 @@ Last updated: 2026-12-30
 | .contextMenu() | Y | Y | Y | Y | Y | - | GTK: GtkPopoverMenu (right-click); Win32: TrackPopupMenu (WM_RBUTTONUP); Web: CSS overlay (contextmenu event, submenus omitted) |
 | .menuStyle() | Y | Y | Y | Y | ~ | ~ | `.automatic`/`.borderlessButton` environment value; GTK4: menu-button has-frame; Win32: read by the menu trigger |
 | .popover() | Y | Y | Y | Y | Y | - | GTK: GtkPopover; Win32: popup window; Web: absolute overlay (dismiss listener leaks on non-click dismiss paths) |
-| .interactiveDismissDisabled() | Y | Y | Y | - | Y | - | The first one in the presented content decides, as in SwiftUI. GTK4: Escape and the window's close button on sheets and covers, Escape and a click outside on popovers; Web: Escape, a click outside a popover and the sheet's Close button. Win32/Android: body pass-through, so the user can still close the presentation |
+| .interactiveDismissDisabled() | Y | Y | Y | Y | Y | - | The first one in the presented content decides, as in SwiftUI. GTK4: Escape and the window's close button on sheets and covers, Escape and a click outside on popovers; Win32: the same as GTK4; Web: Escape, a click outside a popover and the sheet's Close button. Android: body pass-through, so the user can still close the presentation |
 | .fullScreenCover() | Y | Y | Y | Y | Y | - | GTK4: fullscreen modal window; Win32: WS_POPUP + WS_EX_TOPMOST + Escape hook; Web: fixed overlay. Android: no renderer |
 | .position() | Y | Y | Y | Y | Y | - | GTK: GtkFixed; Win32: SetWindowPos; Web: CSS absolute positioning |
 | .layoutPriority() | Y | Y | Y | Y | Y | - | Value stored; GTK4/Win32/Web: layout engine integration deferred. Android: a row that doesn't fit shrinks lower priorities first (#252) |
@@ -144,10 +144,10 @@ Last updated: 2026-12-30
 | .underline() | Y | Y | Y | Y | Y | Y | GTK4: Pango underline; Web: CSS underline; Win32: LOGFONTW lfUnderline. Android: Compose text style, the inner one of two wins |
 | .strikethrough() | Y | Y | Y | Y | Y | Y | GTK4: Pango strikethrough; Web: CSS line-through; Win32: LOGFONTW lfStrikeOut. Android: Compose text style, the inner one of two wins |
 | .textCase() | Y | Y | Y | Y | Y | - | GTK4: string transform (markup no-op); Web: CSS text-transform; Win32: through the environment (`\.textCase`, core), each Text cased before it's measured |
-| .aspectRatio() | Y | Y | Y | Y | Y | - | GTK4/Web: CSS aspect-ratio + object-fit; Win32: SetWindowPos |
-| .scaledToFit() | Y | Y | Y | Y | Y | - | Convenience for .aspectRatio(nil, contentMode: .fit) |
-| .scaledToFill() | Y | Y | Y | Y | Y | - | Convenience for .aspectRatio(nil, contentMode: .fill) |
-| .pickerStyle() | Y | Y | Y | Y | Y | - | .automatic (select), .segmented (button row), .palette (alias) |
+| .aspectRatio() | Y | Y | Y | Y | Y | ~ | GTK4/Web: CSS aspect-ratio + object-fit; Win32: SetWindowPos; Android: only on a resizable `Image` of a file |
+| .scaledToFit() | Y | Y | Y | Y | Y | ~ | Convenience for .aspectRatio(nil, contentMode: .fit) |
+| .scaledToFill() | Y | Y | Y | Y | Y | ~ | Convenience for .aspectRatio(nil, contentMode: .fill) |
+| .pickerStyle() | Y | Y | Y | Y | Y | Y | .automatic (select), .segmented (button row), .palette (alias) |
 | .navigationSplitViewColumnWidth() | Y | Y | Y | Y | Y | - | min/ideal/max; Web: pass-through (consumed by NavigationSplitView) |
 | .ignoresSafeArea() | Y | Y | Y | ~ | ~ | - | GTK: passthrough; Win32/Web: passthrough pending safe-area model |
 | .safeAreaInset() | Y | Y | Y | ~ | ~ | - | GTK: GtkBox reserved-space layout; Win32/Web: reservation with spacing/alignment |
@@ -210,9 +210,9 @@ Last updated: 2026-12-30
 | @FocusedValue / .focusedValue() | Y | Y | Active-window-scoped state. GTK4 + Win32. M2.1 |
 | .keyboardShortcut() | Y | Y | KeyEquivalent + EventModifiers + window-scoped registry. GTK4: GtkEventControllerKey; Win32: ACCEL. M1 |
 | .dropDestination(for:) | Y | Y | URL payloads only. GTK4: GtkDropTarget (GDK_TYPE_FILE_LIST); Win32: OLE IDropTarget. M3 |
-| Image(systemName:) | Y | ~ | macOS: native SF Symbols via SwiftUI. GTK4: bundled Material Symbols font loads process-locally (M-Symbols-1, packaging only); SF→Material name mapping phased (M-Symbols-3). Win32 and Web (#164) use the same font and map; unmapped names draw `help_outline`. `.fill` names (`heart.fill`) draw with a bundled filled companion font (M-Symbols-3b): Win32 #419, GTK4 #420, Web #421. A symbol takes its size from `.font()` × `.imageScale` (em = font size × 20/14; no font = the backend's `.body`) on Win32 (#412), GTK4 (#424) and Web (#426). A Win32 symbol is sized to its glyph, and `.font(.body)` matches no font (#412). Android packaging deferred. See `docs/architecture/icon-symbols.md` |
-| Image(material:) | N/A (SwiftOpenUI-specific) | ~ | Direct Material Symbols name rendering on non-macOS. API shipped; GTK4 renders glyphs via Pango + SwiftOpenUISymbols font. Win32 and Web (#164) render glyphs with the same font; Android renders a text placeholder. macOS renders placeholder — use `Image(systemName:)` instead. M-Symbols-2 |
-| Image(decoded:) | - (use SwiftUI `Image(decorative: cgImage)`) | ~ | In-memory pixel buffer (rgba8/bgra8, straight + premultiplied variants), for runtime-rendered content (PDF pages, generated bitmaps). **GTK4: implemented + runtime-verified** (GdkMemoryTexture → GtkPicture; honors `.resizable()`). Win32/Web: API present but **placeholder glyph** pending a platform pass (Win32: WIC/DIB bitmap; Web: `<canvas>` + ImageData). macOS: not bridged (real SwiftUI has its own CGImage init). |
+| Image(systemName:) | Y | ~ | macOS: native SF Symbols via SwiftUI. GTK4: bundled Material Symbols font loads process-locally (M-Symbols-1, packaging only); SF→Material name mapping phased (M-Symbols-3). Win32, Web (#164) and Android use the same font and map; unmapped names draw `help_outline`. `.fill` names (`heart.fill`) draw with a bundled filled companion font (M-Symbols-3b): Win32 #419, GTK4 #420, Web #421, Android. A symbol takes its size from `.font()` × `.imageScale` (em = font size × 20/14; no font = the backend's `.body`) on Win32 (#412), GTK4 (#424), Web (#426) and Android. A Win32 symbol is sized to its glyph, and `.font(.body)` matches no font (#412). On Android the fonts are assets of the app. See `docs/architecture/icon-symbols.md` |
+| Image(material:) | N/A (SwiftOpenUI-specific) | ~ | Direct Material Symbols name rendering on non-macOS. API shipped; GTK4 renders glyphs via Pango + SwiftOpenUISymbols font. Win32, Web (#164) and Android render glyphs with the same font. macOS renders placeholder — use `Image(systemName:)` instead. M-Symbols-2 |
+| Image(decoded:) | - (use SwiftUI `Image(decorative: cgImage)`) | ~ | In-memory pixel buffer (rgba8/bgra8, straight + premultiplied variants), for runtime-rendered content (PDF pages, generated bitmaps). **GTK4: implemented + runtime-verified** (GdkMemoryTexture → GtkPicture; honors `.resizable()`). Win32/Web/Android: API present but **placeholder glyph** pending a platform pass (Win32: WIC/DIB bitmap; Web: `<canvas>` + ImageData). macOS: not bridged (real SwiftUI has its own CGImage init). |
 
 ## Layout System
 <!-- Parity: Examples/Parity/ViewsLayout (Alignment, Edge, EdgeInsets, ProposedViewSize) -->

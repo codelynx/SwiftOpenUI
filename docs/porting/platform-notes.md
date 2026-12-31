@@ -225,7 +225,9 @@ already registered". On x64 machines, use `bin64` and the
 
 ### Key Quirks
 
-- A modifier without a renderer (`.overlay()`, `.cornerRadius()`, `.shadow()`, …) shows its content without the effect, and a view without one (`Label`, `Image`, `Picker`, …) shows its name, as `[Label]`; both ended the app before (#534). So `.fullScreenCover()` and `.popover()` never open
+- Symbols are drawn with the Material Symbols fonts, which `build.gradle.kts` packs as assets from `Sources/SwiftOpenUISymbols/Resources`; an app with a project of its own needs the same line
+- `Image(filePath:)` looks for a file, then for an asset of that name; `Image(decoded:)` shows a placeholder
+- A modifier without a renderer (`.overlay()`, `.cornerRadius()`, `.shadow()`, …) shows its content without the effect, and a view without one (`TabView`, `Menu`, `GeometryReader`, …) shows its name, as `[TabView]`; both ended the app before (#534). So `.fullScreenCover()` and `.popover()` never open
 - Debug APK is ~77MB due to unstripped Swift runtime `.so` files
 - Theme: `Theme.Material.Light.NoActionBar` for clean rendering
 - `fitsSystemWindows=true` on ScrollView to avoid status bar overlap
