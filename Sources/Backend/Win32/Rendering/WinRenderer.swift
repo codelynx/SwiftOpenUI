@@ -1684,7 +1684,8 @@ private func swiftDropTarget_Drop(
 
 /// Create a flat D2D-rendered button with a text label.
 func createNativeButton(title: String, action: @escaping () -> Void,
-                        style: ButtonStyleType = .automatic, context: RenderContext) -> HWND? {
+                        style: ButtonStyleType = .automatic, wrapsInListRow: Bool = false,
+                        context: RenderContext) -> HWND? {
     registerD2DSurfaceClassIfNeeded(hInstance: context.hInstance)
 
     let measured = measureText(title, hwnd: context.parent)
@@ -1701,6 +1702,7 @@ func createNativeButton(title: String, action: @escaping () -> Void,
     guard let hwnd = hwnd else { return nil }
 
     let state = FlatButtonState(hwnd: hwnd, title: title, action: action, buttonStyle: style)
+    state.wrapsInListRow = wrapsInListRow
     let ptr = Unmanaged.passRetained(state).toOpaque()
     SetWindowSubclass(hwnd, flatButtonProc, 48, DWORD_PTR(UInt(bitPattern: ptr)))
 
@@ -1715,6 +1717,12 @@ class FlatButtonState {
     var title: String
     var action: () -> Void
     let buttonStyle: ButtonStyleType
+    /// A NavigationLink's title wraps in a List row, in any style, as in
+    /// SwiftUI (#616).
+    var wrapsInListRow = false
+    /// Whether the title wraps, as with .plain, or stays on one line with
+    /// "…", as with .bordered.
+    var wrapsTitle: Bool { buttonStyle.win32IsBare || (wrapsInListRow && win32IsInListRow(hwnd)) }
     var pressed: Bool = false
     var hovered: Bool = false
     var tracking: Bool = false
@@ -1855,7 +1863,7 @@ class FlatButtonState {
             // As in SwiftUI: a bordered button keeps its title on one line,
             // cut short with "…"; a plain one wraps it, and is as tall as
             // its lines (win32FlatButtonHeight), and so does a borderless one.
-            if buttonStyle.win32IsBare {
+            if wrapsTitle {
                 D2DRenderer.shared.drawText(title, target: rt, format: fmt,
                                              brush: brush, x: 0, y: 0, width: w, height: h)
             } else {
@@ -2143,7 +2151,7 @@ extension FlatButtonState {
 /// Where a bordered flat button draws its title at its current width, and
 /// the title's whole width: nil if `hwnd` isn't one. For tests.
 func win32FlatButtonTitleBox(_ hwnd: HWND) -> (x: Float, width: Float, text: String, titleWidth: Float)? {
-    guard let state = flatButtonState(hwnd), !state.buttonStyle.win32IsBare, let fmt = state.titleFormat() else { return nil }
+    guard let state = flatButtonState(hwnd), !state.wrapsTitle, let fmt = state.titleFormat() else { return nil }
     var r = RECT()
     GetClientRect(hwnd, &r)
     let box = state.singleLineTitleBox(width: Float(r.right), format: fmt)
@@ -2163,7 +2171,7 @@ func win32FlatButtonTitleColor(_ hwnd: HWND) -> (Float, Float, Float, Float)? {
 /// adds; a bordered one keeps one line.
 func win32FlatButtonHeight(_ hwnd: HWND, width: Int32, natural: Int32) -> Int32? {
     guard let state = flatButtonState(hwnd) else { return nil }
-    guard state.buttonStyle.win32IsBare, let fmt = state.titleFormat() else { return natural }
+    guard state.wrapsTitle, let fmt = state.titleFormat() else { return natural }
     let oneLine = D2DRenderer.shared.measureText(state.title, format: fmt).1
     let wrapped = D2DRenderer.shared.measureText(state.title, format: fmt, maxWidth: Float(max(1, width))).1
     return natural + Int32(max(0, wrapped - oneLine))
@@ -2174,7 +2182,7 @@ func win32FlatButtonHeight(_ hwnd: HWND, width: Int32, natural: Int32) -> Int32?
 /// word.
 func win32FlatButtonMinWidth(_ hwnd: HWND, natural: Int32) -> Int32? {
     guard let state = flatButtonState(hwnd), let fmt = state.titleFormat() else { return nil }
-    if state.buttonStyle.win32IsBare {
+    if state.wrapsTitle {
         let longest = state.title.split(whereSeparator: \.isWhitespace)
             .map { D2DRenderer.shared.measureText(String($0), format: fmt).0 }.max() ?? 0
         return min(natural, Int32(longest.rounded(.up)) + 1)
