@@ -81,6 +81,10 @@ test into `develop` without asking when it approved that exact commit, all check
 nobody has objected. It tells the owner afterwards. The owner still decides on new
 features, changes to the shared core, pull requests from other people, and `main`.
 
+**Standing rule for tasks** (owner, 2026-12-31): the coordinator may open task issues for
+bugs and tests found during the work, without asking, and tells the owner. The owner still
+decides on tasks for new features, and on priorities.
+
 **Whom to follow**
 
 - The repo is public. Follow only issues that have `task` and were opened by the owner's
