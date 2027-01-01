@@ -237,7 +237,7 @@ Counts of `Y` per table above (a `~` doesn't count); "Rows" is the number of fea
 | Category | Rows | Core Implemented | GTK4 | Win32 | Coverage |
 |----------|------|-----------------|------|-------|----------|
 | Views | 54 | 53 | 52 | 51 | 98% |
-| Modifiers | 76 | 74 | 70 | 57 | 97% |
+| Modifiers | 78 | 76 | 73 | 67 | 97% |
 | State & Data | 14 | 10 | 10 | 10 | 71% |
 | Navigation | 8 | 7 | 7 | 7 | 88% |
 | App structure | 20 | 10 | 10 | 10 | 50% |
