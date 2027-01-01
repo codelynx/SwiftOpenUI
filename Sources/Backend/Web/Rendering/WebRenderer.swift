@@ -544,26 +544,17 @@ extension AnimatedView: WebRendersChildrenUntracked, WebRenderable {
 extension LineLimitView: WebRendersChildrenUntracked, WebRenderable {
     public func webCreateElement() -> JSValue {
         let child = webRenderView(content)
-        if webExpands(child) {
-            // A wrapper would change its size, so each text gets the limit,
-            // but one with a nearer limit, a mode, or a button's one line.
-            for text in webTexts(in: child) where webIsOutside(
-                ["[\(webLineLimitAttribute)]", "[\(webTruncationAttribute)]", "[\(webTitleAttribute)]"], text) {
-                let multiline = text.hasAttribute(webMultilineTextAttribute).boolean == true
-                webAddCSS(text, webExpandingLineLimitCSS(lineLimit, multiline: multiline))
-                _ = text.setAttribute(webLineLimitAttribute, webLineLimitKind(lineLimit))
-            }
-            return child
-        }
         let wrapper = document.createElement("div")
         // A Text with line breaks keeps them (pre-line), so one line is a
         // clamp rather than nowrap.
         let multiline = child.matches("[\(webMultilineTextAttribute)]").boolean == true
             || !child.querySelector("[\(webMultilineTextAttribute)]").isNull
         wrapper.style = .string(webLineLimitCSS(lineLimit, multiline: multiline))
-        _ = wrapper.setAttribute(webLineLimitAttribute, webLineLimitKind(lineLimit))
+        if let lineLimit, lineLimit > 1 { _ = wrapper.setAttribute(webLineClampAttribute, "") }
         _ = wrapper.appendChild(child)
-        guard lineLimit == 1 && !multiline else { return wrapper }
+        webAdoptFlexRoot(wrapper, child: child)
+        // Content that fills its space isn't a line to cut.
+        guard lineLimit == 1, !multiline, !webExpands(child) else { return wrapper }
         // One line that doesn't fit is cut with "…" instead of overflowing:
         // this grid can shrink below the line's width, so a frame or a stack
         // around it isn't widened to the whole line.
@@ -597,25 +588,13 @@ extension TruncationModeView: WebRendersChildrenUntracked, WebRenderable {
     public func webCreateElement() -> JSValue {
         let child = webRenderView(content)
         // The inner of two modes wins.
-        let texts = webTexts(in: child).filter { webIsOutside(["[\(webTruncationAttribute)]"], $0) }
-        if texts.isEmpty && child.querySelector("[\(webTruncationAttribute)]").isNull == false { return child }
+        if webTextsAreInside("[\(webTruncationAttribute)]", child) { return child }
         // A truncation mode shows one line, also of a text with a limit above 1.
-        for clamp in webElements("[\(webLineLimitAttribute)=\"lines\"]", in: child) {
+        let clamps = child.querySelectorAll("[\(webLineClampAttribute)]")
+        for clamp in [child] + (0..<Int(clamps.length.number ?? 0)).map({ clamps[$0] })
+        where clamp.hasAttribute(webLineClampAttribute).boolean == true {
             _ = clamp.style.removeProperty("white-space")
         }
-        if webExpands(child) {
-            // A wrapper would change its size, so each text gets the mode.
-            for text in texts where webIsOutside(["[\(webTitleAttribute)]"], text) {
-                let place = document.createElement("span")
-                _ = text.replaceWith(place)
-                _ = place.replaceWith(webTruncated(text))
-            }
-            return child
-        }
-        return webTruncated(child)
-    }
-
-    private func webTruncated(_ child: JSValue) -> JSValue {
         let wrapper = document.createElement("div")
         _ = wrapper.setAttribute(webTruncationAttribute, "")
         let css: String
@@ -633,46 +612,26 @@ extension TruncationModeView: WebRendersChildrenUntracked, WebRenderable {
         }
         wrapper.style = .string(css)
         _ = wrapper.appendChild(child)
+        webAdoptFlexRoot(wrapper, child: child)
         return wrapper
     }
 }
 
 private let webTruncationAttribute = "data-truncation"
-/// On what has a line limit: "lines" for more than one line, else "".
-private let webLineLimitAttribute = "data-line-limit"
+private let webLineClampAttribute = "data-line-clamp"
 
-private func webLineLimitKind(_ limit: Int?) -> String { (limit ?? 1) > 1 ? "lines" : "" }
+/// Whether `element` has texts, and all of them are inside a `selector`.
+private func webTextsAreInside(_ selector: String, _ element: JSValue) -> Bool {
+    let isText = "[data-hosted-kind=\"text\"]"
+    if element.matches(isText).boolean == true { return false }
+    let texts = element.querySelectorAll(isText)
+    let count = Int(texts.length.number ?? 0)
+    return count > 0 && (0..<count).allSatisfy { !texts[$0].closest(selector).isNull }
+}
 
 /// Whether `element` takes all the space it's offered along an axis.
 private func webExpands(_ element: JSValue) -> Bool {
     !webFlexAxes(fromAttribute: element.getAttribute(webFlexAttribute).string).isEmpty
-}
-
-/// `element` and what is in it, as far as they match `selector`.
-private func webElements(_ selector: String, in element: JSValue) -> [JSValue] {
-    let found = element.querySelectorAll(selector)
-    return (element.matches(selector).boolean == true ? [element] : [])
-        + (0..<Int(found.length.number ?? 0)).map { found[$0] }
-}
-
-private func webTexts(in element: JSValue) -> [JSValue] {
-    webElements("[data-hosted-kind=\"text\"]", in: element)
-}
-
-/// Whether neither `element` nor anything around it matches a selector.
-private func webIsOutside(_ selectors: [String], _ element: JSValue) -> Bool {
-    element.closest(selectors.joined(separator: ", ")).isNull
-}
-
-private func webAddCSS(_ element: JSValue, _ css: String) {
-    element.style.object?.cssText = .string((element.style.cssText.string ?? "") + css)
-}
-
-/// `webLineLimitCSS` for the text itself.
-func webExpandingLineLimitCSS(_ limit: Int?, multiline: Bool) -> String {
-    guard let limit else { return multiline ? "" : "white-space: normal;" }
-    if limit == 1 && !multiline { return "display: block; " + webLineLimitCSS(1) }
-    return webLineLimitCSS(limit, multiline: multiline) + (multiline ? " white-space: pre-line;" : "")
 }
 
 // MARK: - Middle truncation (#130)
@@ -700,6 +659,11 @@ func webMiddleTruncation(_ child: JSValue) -> JSValue {
     let visible = document.createElement("div")
     visible.style = .string(webMiddleTruncationVisibleCSS)
     _ = visible.appendChild(child)
+    webAdoptFlexRoot(visible, child: child)
+    if webExpands(child) {
+        _ = outer.style.setProperty("grid-template", "minmax(0, 1fr) / minmax(0, 1fr)")
+        webSetFlexAxes(outer, webFlexAxes(fromAttribute: child.getAttribute(webFlexAttribute).string))
+    }
     _ = outer.appendChild(visible)
     _ = outer.appendChild(ghostBox)
 
@@ -1350,6 +1314,12 @@ extension PopoverView: WebRendersChildrenUntracked, WebRenderable {
                 padding: 12px; box-shadow: 0 4px 12px rgba(0,0,0,0.15); \
                 z-index: 10000; min-width: 150px;
                 """)
+
+            if webFlexAxes(fromAttribute: child.getAttribute(webFlexAttribute).string).contains(.vertical) {
+                // Below a view that fills the window it would be out of sight.
+                _ = overlay.style.setProperty("top", "auto")
+                _ = overlay.style.setProperty("bottom", "4px")
+            }
 
             // Inject dismiss action
             let binding = isPresented
