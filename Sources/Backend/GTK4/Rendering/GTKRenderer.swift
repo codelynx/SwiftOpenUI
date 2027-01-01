@@ -715,6 +715,8 @@ extension Button: GTKRendersChildrenUntracked, GTKRenderable, GTKDescribable {
             }
         }
 
+        gtkKeepTitleLines(of: button, wraps: wraps)
+
         gtk_widget_set_hexpand(button, childWantsHExpand ? 1 : 0)
         gtk_widget_set_halign(button, childWantsHExpand ? GTK_ALIGN_FILL : GTK_ALIGN_START)
 
@@ -2430,10 +2432,44 @@ private func collectGtkLabels(in widget: UnsafeMutablePointer<GtkWidget>, into r
     }
 }
 
+private let gtkLineLimitKey = "swiftopenui-line-limit"
+
+/// What a label's lines are settled by, so that a `.lineLimit` further out
+/// leaves them alone.
+private enum GTKLineLimitMark: Int {
+    /// The title of a button, on one line: a limit of 1 may still cut it.
+    case title = 1
+    /// A `.lineLimit`.
+    case limit
+
+    static func of(_ label: UnsafeMutablePointer<GtkWidget>) -> Self? {
+        let object = UnsafeMutableRawPointer(label).assumingMemoryBound(to: GObject.self)
+        return g_object_get_data(object, gtkLineLimitKey).flatMap { Self(rawValue: Int(bitPattern: $0)) }
+    }
+
+    func set(on label: UnsafeMutablePointer<GtkWidget>) {
+        let object = UnsafeMutableRawPointer(label).assumingMemoryBound(to: GObject.self)
+        g_object_set_data(object, gtkLineLimitKey, gpointer(bitPattern: rawValue))
+    }
+}
+
+/// Keep the title of a Button or NavigationLink on its one line, unless it
+/// `wraps`: only a `.lineLimit` in the title gives it more (#638).
+func gtkKeepTitleLines(of button: UnsafeMutablePointer<GtkWidget>, wraps: Bool) {
+    guard !wraps else { return }
+    for label in findAllGtkLabels(in: button) where GTKLineLimitMark.of(label) == nil {
+        GTKLineLimitMark.title.set(on: label)
+    }
+}
+
 extension LineLimitView: GTKRendersChildrenUntracked, GTKRenderable {
     public func gtkCreateWidget() -> OpaquePointer {
         let widget = widgetFromOpaque(gtkRenderView(content))
         for label in findAllGtkLabels(in: widget) {
+            // The inner of two limits on a text holds.
+            let mark = GTKLineLimitMark.of(label)
+            guard mark == nil || (mark == .title && lineLimit == 1) else { continue }
+            GTKLineLimitMark.limit.set(on: label)
             let labelOp = OpaquePointer(label)
             if let limit = lineLimit {
                 if limit == 1 {

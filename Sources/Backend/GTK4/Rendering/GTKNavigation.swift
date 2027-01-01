@@ -795,6 +795,7 @@ extension NavigationLink: GTKRendersChildrenUntracked, GTKRenderable {
         } else {
             button = gtkButton(titled: label, wraps: wraps)
         }
+        gtkKeepTitleLines(of: button, wraps: wraps)
         gtkApplyButtonStyle(environment.buttonStyle, to: button)
         gtkApplyEnabledState(to: button)
 
