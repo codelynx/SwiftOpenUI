@@ -1181,11 +1181,15 @@ final class Win32LazyScrollToTests: XCTestCase {
         // Without an anchor: to the bottom of the visible area.
         try scroll(probe, to: 600, anchor: nil)
         XCTAssertEqual(probe.appeared(600), 1)
+        // (Row 600 has no padding: its text's bottom is the row's.)
+        let scrollWindow = try scrollView(in: root)
         var client = RECT()
-        GetClientRect(try scrollView(in: root), &client)
-        let bottomTop = try rowTop(600, in: root)
-        XCTAssertLessThan(bottomTop, client.bottom, "row 600 isn't in view (at \(bottomTop))")
-        XCTAssertGreaterThan(bottomTop, client.bottom / 2, "row 600 isn't at the bottom (at \(bottomTop))")
+        GetClientRect(scrollWindow, &client)
+        var r = RECT()
+        GetWindowRect(try textWindow("row 600", in: root), &r)
+        var bottom = POINT(x: r.left, y: r.bottom)
+        ScreenToClient(scrollWindow, &bottom)
+        XCTAssertLessThanOrEqual(abs(bottom.y - client.bottom), 2, "row 600 isn't at the bottom (ends at \(bottom.y))")
     }
 
     /// The last row: the scroll stops at the end, with the row in view.

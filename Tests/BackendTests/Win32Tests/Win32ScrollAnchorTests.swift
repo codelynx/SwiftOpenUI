@@ -171,6 +171,23 @@ private struct Columns: View {
     }
 }
 
+/// Scrolls to row 20 when it appears, in a scroll view 120 high (not the
+/// 200 a scroll view has before layout).
+private struct ScrollsOnAppear: View {
+    let anchor: UnitPoint?
+    var body: some View {
+        ScrollViewReader { proxy in
+            ScrollView {
+                VStack(spacing: 0) {
+                    ForEach(0..<50, id: \.self) { i in Text("row \(i)").frame(height: 40).id(i) }
+                }
+            }
+            .frame(height: 120)
+            .onAppear { proxy.scrollTo(20, anchor: anchor) }
+        }
+    }
+}
+
 /// A list inside a vertical page.
 private struct Nested: View {
     let probe: Probe
@@ -331,6 +348,20 @@ final class Win32ScrollAnchorTests: XCTestCase {
         pump()
         XCTAssertEqual(winScrollViewState(of: outer)?.scrollY, 0, "the page stays")
         XCTAssertEqual(winScrollViewState(of: inner)?.scrollY, pts(800, inner), "the list scrolls")
+    }
+
+    /// A scrollTo in `.onAppear` goes by the laid-out visible area.
+    func testOnAppear() throws {
+        for (anchor, expected) in [(nil, 720), (UnitPoint.bottom, 720), (.center, 760), (.top, 800)] as [(UnitPoint?, Int32)] {
+            let root = try show(ScrollsOnAppear(anchor: anchor))
+            let scroll = try XCTUnwrap(scrollViews(in: root).first)
+            var area = RECT()
+            GetClientRect(scroll, &area)
+            XCTAssertEqual(area.bottom, pts(120, scroll))
+            XCTAssertEqual(winScrollViewState(of: scroll)?.scrollY, pts(expected, scroll), "\(String(describing: anchor))")
+            DestroyWindow(root)
+            pump()
+        }
     }
 
     /// The offset itself.
