@@ -301,6 +301,13 @@ func gtkRenderingTitle<R>(wraps: Bool, _ body: () -> R) -> R {
     }
 }
 
+/// A click on `control` leaves the focus where it is, for example in a text
+/// field, as in SwiftUI on macOS. By default GTK moves it to the control. Tab
+/// still reaches it.
+func gtkKeepFocusOnClick(_ control: UnsafeMutablePointer<GtkWidget>) {
+    gtk_widget_set_focus_on_click(control, 0)
+}
+
 /// A button with this title.
 func gtkButton(titled title: String, wraps: Bool) -> UnsafeMutablePointer<GtkWidget> {
     let button = gtk_button_new_with_label(title)!
@@ -726,6 +733,7 @@ extension Button: GTKRendersChildrenUntracked, GTKRenderable, GTKDescribable {
         }
 
         if !wraps { GTKTextSetting.titleLine.apply(to: button) }
+        gtkKeepFocusOnClick(button)
 
         gtk_widget_set_hexpand(button, childWantsHExpand ? 1 : 0)
         gtk_widget_set_halign(button, childWantsHExpand ? GTK_ALIGN_FILL : GTK_ALIGN_START)
@@ -4229,6 +4237,8 @@ extension Stepper: GTKRenderable {
         let plus = gtk_button_new_from_icon_name("list-add-symbolic")!
         gtk_box_append(boxPointer(pair), minus)
         gtk_box_append(boxPointer(pair), plus)
+        gtkKeepFocusOnClick(minus)
+        gtkKeepFocusOnClick(plus)
 
         let binding = value
         let stepVal = step
@@ -4513,6 +4523,7 @@ extension Toggle: GTKRenderable {
         let check = label.isEmpty
             ? gtk_check_button_new()!
             : gtk_check_button_new_with_label(label)!
+        gtkKeepFocusOnClick(check)
         let checkPtr = checkButtonPointer(check)
 
         gtk_check_button_set_active(checkPtr, isOn.wrappedValue ? 1 : 0)
@@ -7015,6 +7026,7 @@ extension Picker: GTKRenderable {
 
         for option in options {
             let button = gtk_toggle_button_new_with_label(option)!
+            gtkKeepFocusOnClick(button)
 
             if let first = firstButton {
                 gtk_swift_toggle_button_set_group(button, first)
