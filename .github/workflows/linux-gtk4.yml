@@ -10,6 +10,10 @@ jobs:
   test:
     runs-on: ubuntu-24.04
     timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3, 4, 5, 6]
     env:
       # The renderer GTK 4.14 picks with a graphics card. Without one it picks
       # the older "gl", which can show the picture of a path drawn before in
@@ -43,8 +47,18 @@ jobs:
       - name: Build
         run: swift build --build-tests
 
-      - name: Test (GTK4 Stepper)
-        run: xvfb-run -a swift test --skip-build --filter GTK4StepperTests
-
-      - name: Test (all)
-        run: xvfb-run -a swift test --skip-build
+      # Each part runs every sixth test of the whole list, in one process.
+      - name: Test (part ${{ matrix.part }} of ${{ strategy.job-total }})
+        env:
+          PART: ${{ matrix.part }}
+          PARTS: ${{ strategy.job-total }}
+        run: |
+          set -o pipefail
+          swift test list --skip-build | grep -E '^[A-Za-z0-9_]+\.[A-Za-z0-9_]+/[A-Za-z0-9_]+$' | sort -u > all.txt
+          awk -v part="$PART" -v parts="$PARTS" 'NR % parts == part - 1' all.txt > part.txt
+          filter="^($(sed 's/\./[.]/' part.txt | paste -sd '|' -))\$"
+          xvfb-run -a swift test --skip-build --filter "$filter" 2>&1 | tee out.txt
+          # No test may get lost in the split.
+          ran=$(grep -oE "^Test Case '[^']+' started" out.txt | sort -u | wc -l)
+          echo "Part $PART: $ran of $(wc -l < part.txt) tests ran, $(wc -l < all.txt) in all parts"
+          [ "$ran" -gt 0 ] && [ "$ran" -eq "$(wc -l < part.txt)" ]
