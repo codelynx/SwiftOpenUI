@@ -36,6 +36,9 @@ final class GTKTimeline {
     private let start: Date
     /// The schedule, if it's `.animation`.
     private var animation: AnimationTimelineSchedule?
+    /// Any other schedule, as last taken, and whether it has no entries.
+    private var schedule: Any?
+    private var isEmpty = false
     /// The entry for a date, and the date of the next one. Any other schedule.
     private var entry: (Date) -> (current: Date, next: Date?) = { ($0, nil) }
     private var renderContent: (Date) -> OpaquePointer = { _ in fatalError("no view") }
@@ -43,6 +46,10 @@ final class GTKTimeline {
 
     /// Holds this through its build closure.
     private weak var host: GTKViewHost?
+    /// Went off screen and hasn't updated since. Its next frame shows at once.
+    private var wasHidden = false
+    /// The full rebuild that took it off screen, if one did.
+    private var rebuildThatHidIt: Int?
     private var tickCallback: guint = 0
     private var timer: guint = 0
 
@@ -72,13 +79,25 @@ final class GTKTimeline {
             if isResumed { date = now }
             return
         }
+        // The same schedule goes on where it is: a cursor walks its entries
+        // only once, and some sequences can't be walked again.
+        if let schedule, gtkIsSameSchedule(schedule, view.schedule) {
+            date = entry(now).current
+            return
+        }
+        schedule = view.schedule
         if view.schedule is PeriodicTimelineSchedule || view.schedule is EveryMinuteTimelineSchedule {
             // Their entries are on a grid, so any date gives its entry
             // directly: no walk over the ones missed while hidden or asleep.
             entry = { now in timelineEntry(view.schedule, start: now, now: now) }
         } else {
             var cursor = TimelineEntryCursor(view.schedule, start: start)
-            entry = { now in cursor.advance(to: now) }
+            // At the earliest date it gives its first entry, or that date if
+            // it has none. Then the view shows one date for good.
+            let wasEmpty = isEmpty
+            isEmpty = cursor.advance(to: .distantPast).current == .distantPast
+            let shown = wasEmpty ? date : now
+            entry = isEmpty ? { _ in (shown, nil) } : { now in cursor.advance(to: now) }
         }
         date = entry(now).current
     }
@@ -91,6 +110,10 @@ final class GTKTimeline {
     /// Update `host` from now on, while its container is on screen.
     func drive(_ host: GTKViewHost) {
         stop()
+        // A parent's full rebuild removes the old host before it makes this
+        // one. The view stays on screen.
+        if rebuildThatHidIt == GTKViewHost.widgetRebuildCount { wasHidden = false }
+        rebuildThatHidIt = nil
         self.host = host
         let onMap: @convention(c) (gpointer?, gpointer?) -> Void = { widget, timeline in
             let timeline = Unmanaged<GTKTimeline>.fromOpaque(timeline!).takeUnretainedValue()
@@ -98,7 +121,7 @@ final class GTKTimeline {
         }
         let onUnmap: @convention(c) (gpointer?, gpointer?) -> Void = { widget, timeline in
             let timeline = Unmanaged<GTKTimeline>.fromOpaque(timeline!).takeUnretainedValue()
-            if timeline.isDriving(widget) { timeline.stop() }
+            if timeline.isDriving(widget) { timeline.hide() }
         }
         for (signal, handler) in [("map", onMap), ("unmap", onUnmap)] {
             g_signal_connect_data(
@@ -139,6 +162,13 @@ final class GTKTimeline {
         })
     }
 
+    private func hide() {
+        stop()
+        guard !wasHidden else { return }
+        wasHidden = true
+        rebuildThatHidIt = GTKViewHost.fullRebuildDepth > 0 ? GTKViewHost.widgetRebuildCount : nil
+    }
+
     private func stop() {
         stopTimer()
         if tickCallback != 0, let host, host.isAlive {
@@ -161,7 +191,9 @@ final class GTKTimeline {
             guard date.timeIntervalSince(time) > 1 else { return }
             lastUpdate = nil
         }
+        if wasHidden { lastUpdate = nil }
         guard animation?.shouldUpdate(at: time, lastUpdate: lastUpdate) == true else { return }
+        wasHidden = false
         show(time)
     }
 
@@ -229,6 +261,19 @@ extension TimelineView: GTKRendersChildrenUntracked, GTKRenderable, GTKDescribab
         node.isEnoughOnlyDuringDrag = GTKDescribing.isInsideOtherHost
         return node
     }
+}
+
+/// Whether `new` gives the same entries as `old`, as far as their values tell:
+/// two values that can't be compared count as different.
+func gtkIsSameSchedule(_ old: Any, _ new: Any) -> Bool {
+    func isEqual<T: Equatable>(_ old: T, _ new: Any) -> Bool { old == new as? T }
+    guard type(of: old) == type(of: new) else { return false }
+    if let old = old as? any Equatable { return isEqual(old, new) }
+    let (olds, news) = (Mirror(reflecting: old), Mirror(reflecting: new))
+    if olds.displayStyle == .class { return (old as AnyObject) === (new as AnyObject) }
+    // Most schedules are structs that aren't Equatable: by their properties.
+    guard olds.displayStyle == .struct, olds.children.count == news.children.count else { return false }
+    return zip(olds.children, news.children).allSatisfy { gtkIsSameSchedule($0.value, $1.value) }
 }
 
 /// Hand `descriptor`'s view to the timeline whose host is at `slotID`.

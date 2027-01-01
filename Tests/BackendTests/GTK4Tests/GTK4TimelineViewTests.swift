@@ -364,6 +364,56 @@ final class GTK4TimelineViewTests: XCTestCase {
         XCTAssertEqual(labels(in: window), ["60 ms n 1"])
     }
 
+    /// The same schedule goes on where it is, also in a full rebuild of the
+    /// parent. Another one starts.
+    func testSameScheduleIsNotReadAgain() {
+        for rebuildsInFull in [false, true] {
+            let window = show(Parent { n in
+                VStack {
+                    TimelineView(Countdown(step: n < 2 ? 0.02 : 0.03)) { Text("\(time($0)) n \(n)") }
+                    if rebuildsInFull, n == 1 { Text("new") }
+                }
+            })
+            defer { close(window) }
+            advance(to: 45)
+            XCTAssertEqual(probe.reads, 1)
+            set(1)
+            XCTAssertEqual(labels(in: window).first, "40 ms n 1")
+            XCTAssertEqual(probe.reads, 1, "in full: \(rebuildsInFull)")
+            set(2)
+            XCTAssertEqual(labels(in: window).first, "30 ms n 2")
+            XCTAssertEqual(probe.reads, 2, "in full: \(rebuildsInFull)")
+            now = start
+        }
+    }
+
+    /// It never has another entry, so it keeps the date it was first shown with.
+    func testEmptyScheduleKeepsItsDate() throws {
+        let window = show(Parent { n in TimelineView(.explicit([Date]())) { Text("\(time($0)) n \(n)") } })
+        defer { close(window) }
+        advance(to: 50)
+        set(1)
+        XCTAssertEqual(labels(in: window), ["0 ms n 1"])
+        let content = try XCTUnwrap(gtk_window_get_child(windowPointer(window)))
+        gtk_widget_set_visible(content, 0)
+        advance(to: 100)
+        gtk_widget_set_visible(content, 1)
+        settle()
+        XCTAssertEqual(labels(in: window), ["0 ms n 1"])
+    }
+
+    func testSchedulesAreComparedByValue() {
+        final class Shared {}
+        struct WithObject { let object: Shared }
+        struct WithClosure { let dates: () -> [Date] }
+        let shared = Shared()
+        XCTAssertTrue(gtkIsSameSchedule(ExplicitTimelineSchedule([start]), ExplicitTimelineSchedule([start])))
+        XCTAssertFalse(gtkIsSameSchedule(ExplicitTimelineSchedule([start]), ExplicitTimelineSchedule([now, now])))
+        XCTAssertTrue(gtkIsSameSchedule(WithObject(object: shared), WithObject(object: shared)))
+        XCTAssertFalse(gtkIsSameSchedule(WithObject(object: shared), WithObject(object: Shared())))
+        XCTAssertFalse(gtkIsSameSchedule(WithClosure { [] }, WithClosure { [] }))
+    }
+
     // MARK: - Where it is
 
     /// A button with a timeline in its label acts on its new values.
@@ -436,6 +486,31 @@ final class GTK4TimelineViewTests: XCTestCase {
             advance(to: 120)
             XCTAssertEqual(labels(in: window), ["120 ms"], "animates: \(animates)")
         }
+    }
+
+    /// Shown again, it doesn't wait for the rest of a long interval. A rebuild
+    /// of its parent does.
+    func testLongIntervalUpdatesWhenShownAgain() throws {
+        let window = show(Parent { n in
+            VStack {
+                TimelineView(.animation(minimumInterval: 60)) { Text(time($0)) }
+                if n == 1 { Text("new") }
+            }
+        })
+        defer { close(window) }
+        advance(to: 50)
+        set(1)
+        XCTAssertEqual(labels(in: window), ["0 ms", "new"])
+        let content = try XCTUnwrap(gtk_window_get_child(windowPointer(window)))
+        gtk_widget_set_visible(content, 0)
+        set(2) // a rebuild while hidden doesn't count as being shown
+        advance(to: 100)
+        gtk_widget_set_visible(content, 1)
+        settle()
+        XCTAssertEqual(labels(in: window), ["100 ms"])
+        set(1)
+        advance(to: 150)
+        XCTAssertEqual(labels(in: window), ["100 ms", "new"])
     }
 
     /// Its own content hides it, in the middle of an update.
@@ -528,6 +603,7 @@ private final class Probe {
     var parents = 0
     var siblings = 0
     var contents = 0
+    var reads = 0
     var events: [String] = []
 }
 
@@ -571,8 +647,11 @@ private struct Counter: View {
 
 /// Entries 0, 20, 40, 60 and 80 ms after it starts.
 private struct Countdown: TimelineSchedule {
+    var step = 0.02
+
     func entries(from startDate: Date, mode: TimelineScheduleMode) -> [Date] {
-        (0..<5).map { startDate.addingTimeInterval(Double($0) * 0.02) }
+        probe.reads += 1
+        return (0..<5).map { startDate.addingTimeInterval(Double($0) * step) }
     }
 }
 

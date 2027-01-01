@@ -1293,7 +1293,7 @@ public class GTKViewHost: AnyViewHost, DependencyTrackingHost {
     private static var runningAnimation: Animation?
 
     /// How many times any host has replaced its widgets. Render thread only.
-    private static var widgetRebuildCount = 0
+    private(set) static var widgetRebuildCount = 0
     /// That count when `retainedExecutor`'s slots were last known current.
     private var slotsRebuildCount = 0
 
