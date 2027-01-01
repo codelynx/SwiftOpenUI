@@ -54,21 +54,27 @@ final class GTK4TextFormattingTests: XCTestCase {
                        "lineLimit(2) should enable end ellipsis")
     }
 
-    func testLineLimitNilResetsInnerLineLimit() throws {
+    /// Of two limits the inner one holds (#638), also if it is no limit.
+    func testInnerLineLimitHolds() throws {
         try requireGTK()
 
-        // Inner lineLimit(1) sets lines=1 and ellipsize=END.
-        // Outer lineLimit(nil) should undo both.
-        let widget = widgetFromOpaque(gtkRenderView(
+        let limited = try findLabel(in: widgetFromOpaque(gtkRenderView(
             Text("Hello world").lineLimit(1).lineLimit(nil)
+        )))
+        XCTAssertEqual(gtk_label_get_wrap(limited), 0)
+        XCTAssertEqual(gtk_label_get_lines(limited), 1)
+        XCTAssertEqual(gtk_label_get_ellipsize(limited), PANGO_ELLIPSIZE_END)
+
+        let widget = widgetFromOpaque(gtkRenderView(
+            Text("Hello world").lineLimit(nil).lineLimit(1)
         ))
         let label = try findLabel(in: widget)
         XCTAssertNotEqual(gtk_label_get_wrap(label), 0,
                           "lineLimit(nil) should enable wrapping")
         XCTAssertEqual(gtk_label_get_lines(label), -1,
-                       "lineLimit(nil) should reset lines to unlimited (-1)")
+                       "lineLimit(nil) should leave lines unlimited (-1)")
         XCTAssertEqual(gtk_label_get_ellipsize(label), PANGO_ELLIPSIZE_NONE,
-                       "lineLimit(nil) should clear ellipsize")
+                       "lineLimit(nil) should not ellipsize")
     }
 
     // MARK: - TruncationModeView
