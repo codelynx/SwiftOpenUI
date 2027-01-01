@@ -268,6 +268,37 @@ final class Win32OuterLineLimitTests: XCTestCase {
         XCTAssertGreaterThan(height(try text(long + " 2", in: root)), line)
     }
 
+    /// A changed limit around a LazyVStack reaches its kept rows: their
+    /// texts take it. (A kept row isn't measured again, so its height
+    /// stays; that was so before #637.)
+    func testALazyStackKeepsItsRows() throws {
+        let probe = Probe()
+        let root = try show(LazyRows(probe: probe), width: 200, height: 400)
+        let first = try text(long, in: root)
+        XCTAssertEqual(win32LineLimit(first), 1)
+        probe.limit?.wrappedValue = nil
+        pump(timeoutMs: 60)
+        let kept = try text(long, in: root)
+        XCTAssertEqual(kept, first, "the row wasn't kept: the test doesn't test what it says")
+        XCTAssertNil(win32LineLimit(kept), "no limit")
+        probe.limit?.wrappedValue = 2
+        pump(timeoutMs: 60)
+        XCTAssertEqual(win32LineLimit(try text(long, in: root)), 2, "limit 2")
+    }
+
+    /// .plain with .lineLimit(2): two lines at most, cut short with "…".
+    func testAPlainTitleWithTwoLines() throws {
+        let root = try show(VStack {
+            Button(long + " " + long) {}.buttonStyle(.plain).lineLimit(2)
+            Button("two\nlines") {}.buttonStyle(.plain)
+            Spacer()
+        }, width: 200, height: 400)
+        let titles = flatButtons(in: root)
+        XCTAssertEqual(titles.count, 2)
+        XCTAssertEqual(height(titles[0]), height(titles[1]), "not two lines")
+        XCTAssertTrue(win32FlatButtonShownTitle(titles[0])?.hasSuffix("…") == true, "not cut short")
+    }
+
     /// A rebuild that changes the limit or the style.
     func testARebuild() throws {
         let line = try lineHeight()
@@ -307,6 +338,19 @@ private struct Rebuilt: View {
                     .styled(plain ? .plain : .bordered)
             }
             .lineLimit(limit)
+            Spacer()
+        }
+    }
+}
+
+private struct LazyRows: View {
+    let probe: Probe
+    @State var limit: Int? = 1
+    var body: some View {
+        let _ = { probe.limit = $limit }()
+        VStack {
+            ScrollView { LazyVStack { ForEach(0..<1, id: \.self) { _ in Text(long) } } }
+                .lineLimit(limit)
             Spacer()
         }
     }

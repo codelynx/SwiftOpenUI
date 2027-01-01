@@ -22,7 +22,6 @@ private func makeWrapPropName(_ name: String) -> UnsafePointer<WCHAR> {
 }
 
 private let lineLimitPropName = makeWrapPropName("SwiftUI_LineLimit")
-private let lineLimitSetPropName = makeWrapPropName("SwiftUI_LineLimitSet")
 private let fixedSizePropName = makeWrapPropName("SwiftUI_FixedSizeH")
 private let lineSpacingPropName = makeWrapPropName("SwiftUI_LineSpacing")
 private let titleTextPropName = makeWrapPropName("SwiftUI_TitleText")
@@ -39,21 +38,13 @@ func win32LineSpacing(_ label: HWND) -> Int32 {
 }
 
 /// `.lineLimit(n)` on a text label: at most `n` lines (stored as n + 1, so
-/// 0 means "no prop"). `nil` removes the limit. Either way the label's
-/// limit is decided: a `.lineLimit` further out doesn't change it, as the
-/// limit is an environment value and the inner one wins (#637).
+/// 0 means "no prop"). `nil` removes the limit.
 func win32SetLineLimit(_ label: HWND, _ limit: Int?) {
-    SetPropW(label, lineLimitSetPropName, HANDLE(bitPattern: 1))
     if let limit, limit > 0 {
         SetPropW(label, lineLimitPropName, HANDLE(bitPattern: limit + 1))
     } else {
         RemovePropW(label, lineLimitPropName)
     }
-}
-
-/// Whether a `.lineLimit` was set on `label` (also `nil`).
-func win32HasLineLimit(_ label: HWND) -> Bool {
-    GetPropW(label, lineLimitSetPropName) != nil
 }
 
 func win32LineLimit(_ label: HWND) -> Int? {

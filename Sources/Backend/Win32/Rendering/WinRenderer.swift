@@ -1876,7 +1876,7 @@ class FlatButtonState {
             // cut short with "…"; a plain one wraps it, and is as tall as
             // its lines (win32FlatButtonHeight), and so does a borderless one.
             if wrapsTitle {
-                D2DRenderer.shared.drawText(title, target: rt, format: fmt,
+                D2DRenderer.shared.drawText(limitedTitle(width: w, format: fmt), target: rt, format: fmt,
                                              brush: brush, x: 0, y: 0, width: w, height: h)
             } else {
                 let box = singleLineTitleBox(width: w, format: fmt)
@@ -2172,6 +2172,36 @@ extension FlatButtonState {
         customTextFormat ?? D2DRenderer.shared.textFormat(
             fontSize: Float(defaultBodyFontSize) * Float(dpiScaleFactor(for: hwnd)))
     }
+}
+
+extension FlatButtonState {
+    /// A wrapping title as drawn at `width`: cut short with "…" to the
+    /// lines a `.lineLimit` around it allows (#637).
+    func limitedTitle(width: Float, format fmt: DWriteTextFormat) -> String {
+        guard let limit = win32LineLimit(hwnd), limit > 1 else { return title }
+        let r = D2DRenderer.shared
+        let oneLine = r.measureText(title, format: fmt).1
+        let most = oneLine * Float(limit) + 0.5
+        func fits(_ s: String) -> Bool { r.measureText(s, format: fmt, maxWidth: max(1, width)).1 <= most }
+        if fits(title) { return title }
+        let chars = Array(title)
+        var low = 0, high = chars.count
+        while low < high {
+            let mid = (low + high + 1) / 2
+            if fits(String(chars[..<mid]) + "…") { low = mid } else { high = mid - 1 }
+        }
+        var end = low
+        while end > 0, chars[end - 1] == " " { end -= 1 }
+        return String(chars[..<end]) + "…"
+    }
+}
+
+/// The title a flat button draws, nil if `hwnd` isn't one. For tests.
+func win32FlatButtonShownTitle(_ hwnd: HWND) -> String? {
+    guard let state = flatButtonState(hwnd), let fmt = state.titleFormat() else { return nil }
+    var r = RECT()
+    GetClientRect(hwnd, &r)
+    return state.wrapsTitle ? state.limitedTitle(width: Float(r.right), format: fmt) : state.title
 }
 
 /// Where a bordered flat button draws its title at its current width, and
@@ -10292,6 +10322,10 @@ private func findAllStaticLabels(in hwnd: HWND) -> [HWND] {
     return result
 }
 
+/// The labels a `.lineLimit` decided in the outermost one's build; nil
+/// outside it. Rendering is on the UI thread.
+nonisolated(unsafe) private var lineLimitDecided: Set<HWND>?
+
 /// The flat buttons (string titles) at and under `hwnd`.
 private func findAllFlatButtons(in hwnd: HWND) -> [HWND] {
     var result: [HWND] = []
@@ -10331,13 +10365,19 @@ private func className(of hwnd: HWND) -> String {
 
 extension LineLimitView: WinRendersChildrenUntracked, WinRenderable {
     public func winCreateWidget(in context: RenderContext) -> HWND? {
+        // The limit is an environment value: one set further in, in this
+        // build, wins, and a one-line (no style, .bordered) button label
+        // doesn't take it, as in SwiftUI (#637). What a limit decides is
+        // kept for the outermost one's build only: a kept lazy row takes a
+        // changed limit around it again.
+        let outermost = lineLimitDecided == nil
+        if outermost { lineLimitDecided = [] }
+        defer { if outermost { lineLimitDecided = nil } }
         let hwnd = winRenderView(content, in: context)
         guard let hwnd else { return hwnd }
-        // The limit is an environment value: one set further in wins, and
-        // a one-line (no style, .bordered) button label doesn't take it,
-        // as in SwiftUI (#637).
+        func decide(_ h: HWND) -> Bool { lineLimitDecided!.insert(h).inserted }
         for label in findAllStaticLabels(in: hwnd)
-        where !win32HasLineLimit(label) && !win32IsMarkedTitleText(label) {
+        where !win32IsMarkedTitleText(label) && decide(label) {
             if hostedNodeKind(of: label) == .text {
                 // A Text wraps by itself (#342): record the limit, which its
                 // height for a width and its wrap style read.
@@ -10348,12 +10388,12 @@ extension LineLimitView: WinRendersChildrenUntracked, WinRenderable {
             }
         }
         // Selectable text (an Edit): the limit caps its height for a width.
-        for edit in win32SelectableTextLabels(in: hwnd) where !win32HasLineLimit(edit) {
+        for edit in win32SelectableTextLabels(in: hwnd) where decide(edit) {
             win32SetLineLimit(edit, lineLimit)
         }
         // A string title that wraps (.plain, .borderless, a link in a List
         // row) takes it too; a one-line one ignores it.
-        for button in findAllFlatButtons(in: hwnd) where !win32HasLineLimit(button) {
+        for button in findAllFlatButtons(in: hwnd) where decide(button) {
             win32SetLineLimit(button, lineLimit)
         }
         return hwnd
