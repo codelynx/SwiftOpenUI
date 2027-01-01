@@ -2,62 +2,70 @@
 
 ## How animation works on GTK4
 
-GTK4 animation uses CSS transitions. The pipeline has two paths:
-
-1. **Initial render** �� `AnimatedView.gtkCreateWidget()` applies `transition: all <duration>s <timing>;` to the widget via inline CSS. This primes the widget so that any subsequent property change (opacity, transform) is interpolated by GTK's CSS engine.
-
-2. **Rebuild with `withAnimation`** — `GTKViewHost.rebuild()` captures old animatable state before teardown, builds the new widget tree, sets old values on the new widget, adds the CSS transition property, then schedules an idle callback (`g_idle_add`) to apply the new values on the next frame. GTK's CSS engine interpolates between old and new.
+`withAnimation` animates four effects: `.opacity`, `.offset`, `.scaleEffect` and `.rotationEffect`. A change rebuilds the host's widgets, so the new widget of a view takes over what the old one showed, and a frame clock callback sets the values in between. The code is in `GTKEffects.swift`.
 
 ```
 withAnimation(.easeInOut) { someState.toggle() }
         │
         ▼
-setPendingAnimation(.easeInOut)
-scheduleRebuild() → g_idle_add(rebuild)
-        │
+GTKViewHost.rebuild():
+  1. take the animation of this rebuild
+  2. GTKEffectStates(of: host, animation)   what each view's effects show
+  3. replace the widgets
+  4. oldEffects.animate(in: container)      for each view that is still there:
+        │                                   add a change from old to new
         ▼
-rebuild():
-  1. animation = consumePendingAnimation()
-  2. capture old: opacity, offsetX/Y, scaleX/Y, rotation
-  3. remove old children
-  4. build new widget tree
-  5. read new: opacity, offsetX/Y, scaleX/Y, rotation
-  6. apply old values to new widget
-  7. apply CSS transition property
-  8. g_idle_add → apply new values (triggers CSS interpolation)
+tick callback on the widget, each frame:
+  opacity     → gtk_widget_set_opacity
+  transforms  → a CSS provider for this widget only
 ```
 
-## Transform composition model
+### Which view is which
 
-Offset, scale, and rotation share a single CSS `transform` property. The `buildTransformCSS()` function composes them in a fixed order:
+A widget with an effect carries the identity of its view (`GTKEffectKey`): the structural path, the type of the effect view, and the lifecycle it is rendered in. Views with the same identity before and after a rebuild are the same view, wherever they are. An element of a `ForEach` that moves keeps its animation.
+
+A view is in its place at once, without an animation, if
+
+- it is new, or has another `.id`;
+- it has other effect modifiers than before;
+- two views have the same identity, as with a repeated `ForEach` id.
+
+A row of a lazy list that is built after the rebuild, because it is further down, takes its state from `effectsLeft` of its lifecycle.
+
+### A change in the middle of another
+
+Each value keeps its running changes (`GTKChanges`). A newer one doesn't replace the older one, but runs on top of it:
 
 ```
-transform: translate(Xpx, Ypx) rotate(Ndeg) scale(sx, sy);
+value = old(t) + (target − old(t)) · curve(progress)
 ```
 
-Order matters — CSS transforms apply right-to-left, so the effective order is: scale first, then rotate, then translate. This matches SwiftUI's behavior where offset moves the already-rotated-and-scaled view.
+`old(t)` is what the older changes show at that moment. A change that ends takes the older ones with it. This is what SwiftUI does on macOS (measured). CSS transitions would start anew instead, and end with their widget.
 
-Each animatable value is stored on the widget via GObject data keys:
-- `gtk-swift-offset-x`, `gtk-swift-offset-y`
-- `gtk-swift-scale-x`, `gtk-swift-scale-y`
-- `gtk-swift-rotation`
+A rebuild for another reason doesn't end or restart an animation. A change of the value without an animation ends it.
 
-This storage is necessary because:
-- Multiple modifier views compose onto the same inner widget (e.g. `Text("Hi").offset(x: 10).scaleEffect(2).rotationEffect(45)`)
-- Each modifier reads the others' stored values to build the combined transform
-- The ViewHost needs to read these values from the old widget before teardown
+Nothing is animated when the desktop's animations are switched off.
 
-Opacity is separate — it uses `gtk_widget_set_opacity()` directly, not CSS transform.
+## Transform composition
 
-## Why RotationView no longer wraps in a GtkBox
+Offset, scale and rotation share the CSS `transform` property of one widget. They apply in the order they are written, each to the result of those further in, as in SwiftUI. In CSS the outermost is first:
 
-Previously, `RotationView` created a wrapper `GtkBox`, appended the content, and applied `transform: rotate()` to the wrapper. This broke transform composition: offset and scale were stored on the inner widget, but rotation lived on the outer wrapper. The ViewHost could not capture rotation from the same widget as offset/scale.
+```
+.offset(x: 5).scaleEffect(2).offset(x: 9)
+transform: translate(9px, 0px) scale(2, 2) translate(5px, 0px);     → 19 to the right
+```
 
-Now `RotationView` applies the rotation directly to the content widget (same as `OffsetView` and `ScaleEffectView`), stores the angle via GObject data, and calls `buildTransformCSS` with all three transforms combined.
+Each widget keeps its list of transforms (`GTKEffects.transforms`, innermost first). Two neighbors of one kind are merged into one. An animation goes from each transform to the one in its position, so a transform that changes nothing stays in the list.
+
+Opacity is separate: `gtk_widget_set_opacity()`, and two multiply.
+
+## `.animation(_:)`
+
+`AnimatedView` sets `transition: all <duration>s <timing>;` on its widget. That doesn't animate a change of state: a rebuild makes a new widget, and a CSS transition needs the old one. While an effect is animated by `withAnimation`, its transform has no transition, which would lag behind.
 
 ## Descriptor conformance and the narrow-mutation path
 
-All five animation views (`OpacityView`, `OffsetView`, `ScaleEffectView`, `RotationView`, `AnimatedView`) now conform to `GTKDescribable`. This has two effects:
+All five animation views (`OpacityView`, `OffsetView`, `ScaleEffectView`, `RotationView`, `AnimatedView`) conform to `GTKDescribable`. This has two effects:
 
 1. **Subtree reuse** — When the animation wrapper's props haven't changed, the descriptor plan marks it as `reuse`. Child nodes (e.g. a `Text` underneath) can then take the narrow-mutation path for supported updates (text content, color fill, slider value, canvas redraw, padding layout) without triggering a full rebuild of the host.
 
@@ -66,6 +74,8 @@ All five animation views (`OpacityView`, `OffsetView`, `ScaleEffectView`, `Rotat
 `AnimatedView` records the animation's curve (as a string) and duration in its descriptor. `.animation(nil)` emits `.none` props, distinguishing it from any non-nil animation.
 
 ## Timing curve mapping
+
+`gtkCurveValue` computes the curves with the points of the CSS timing functions:
 
 | SwiftUI curve | CSS timing function |
 |---------------|-------------------|
@@ -81,6 +91,8 @@ The spring approximation is a single cubic-bezier that overshoots. It does not m
 
 - **No transition API** — Views appearing/disappearing (via conditionals) cannot animate their entry/exit. This requires identity tracking and a host container redesign (see `docs/plans/animation-gtk4-plan.md` Batch B).
 - **No in-place mutation for animation properties** — Changing opacity, offset, scale, or rotation still triggers a full rebuild. The descriptor infrastructure is in place but the mutation gate needs extension.
-- **Single CSS transition property** — `transition: all` animates every CSS property change. There is no per-property transition control.
+- **`.animation(_:value:)` alone animates nothing** — Only `withAnimation` does. The shared core doesn't keep the `value` either.
+- **Only the four effects are animated** — A change of layout, such as an element that moves in a list, or of a color or size isn't.
+- **Lazy rows** — A row that is scrolled away during an animation can be at its end when it comes back.
 - **Spring is approximate** — The cubic-bezier spring does not support configurable damping, stiffness, or mass.
 - **No `Animatable` protocol** — Custom view properties cannot opt into animation interpolation.
