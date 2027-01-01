@@ -2237,8 +2237,7 @@ extension BackgroundView: GTKRendersChildrenUntracked, GTKRenderable, GTKDescrib
 
     public func gtkCreateWidget() -> OpaquePointer {
         if let color = background as? Color {
-            let widget = widgetFromOpaque(gtkRenderView(content))
-            applyCSSToWidget(widget, properties: "background-color: \(color.hex);")
+            let widget = gtkAddBackground(color, to: widgetFromOpaque(gtkRenderView(content)))
             // A color change takes the full rebuild (`.backgroundColor` isn't
             // a narrow intent), so this marker is never left stale.
             if color.alpha > 0 {
@@ -2337,6 +2336,7 @@ private func gtkRenderFilledShapeBackground(
     applyCSSToWidget(wrapper, properties: css)
     gtkMarkLayoutTraitsPassthrough(wrapper)
     gtk_box_append(boxPointer(wrapper), contentWidget)
+    gtkRecordBackground(color, rounded: cornerRadius > 0, of: wrapper)
     return opaqueFromWidget(wrapper)
 }
 
@@ -2389,7 +2389,7 @@ extension BorderView: GTKRendersChildrenUntracked, GTKRenderable, GTKDescribable
 
     public func gtkCreateWidget() -> OpaquePointer {
         let widget = widgetFromOpaque(gtkRenderView(content))
-        applyCSSToWidget(widget, properties: "border: \(width)px solid \(color.hex);")
+        gtkAddBorder(color: color.hex, width: Double(width), to: widget)
         return opaqueFromWidget(widget)
     }
 }
@@ -3139,9 +3139,7 @@ extension HiddenView: GTKRendersChildrenUntracked, GTKRenderable {
 extension BlurView: GTKRendersChildrenUntracked, GTKRenderable {
     public func gtkCreateWidget() -> OpaquePointer {
         let widget = widgetFromOpaque(gtkRenderView(content))
-        if radius > 0 {
-            applyCSSToWidget(widget, properties: "filter: blur(\(radius)px);")
-        }
+        gtkAddBlur(radius: radius, to: widget)
         return opaqueFromWidget(widget)
     }
 }
@@ -3552,11 +3550,11 @@ extension DragGestureView: GTKRendersChildrenUntracked, GTKRenderable, GTKDescri
 // MARK: - Animation & Transform GTK extensions
 
 /// GObject data keys for storing animatable state on widgets.
-private let gtkSwiftOffsetXKey = "gtk-swift-offset-x"
-private let gtkSwiftOffsetYKey = "gtk-swift-offset-y"
-private let gtkSwiftScaleXKey = "gtk-swift-scale-x"
-private let gtkSwiftScaleYKey = "gtk-swift-scale-y"
-private let gtkSwiftRotationKey = "gtk-swift-rotation"
+let gtkSwiftOffsetXKey = "gtk-swift-offset-x"
+let gtkSwiftOffsetYKey = "gtk-swift-offset-y"
+let gtkSwiftScaleXKey = "gtk-swift-scale-x"
+let gtkSwiftScaleYKey = "gtk-swift-scale-y"
+let gtkSwiftRotationKey = "gtk-swift-rotation"
 
 /// Box for storing a Double in GObject data without losing 0.0 as nil.
 private final class WidgetDoubleBox {
@@ -3565,7 +3563,7 @@ private final class WidgetDoubleBox {
 }
 
 /// Store a Double value on a widget via GObject data (bit-pattern encoded).
-private func setWidgetDouble(_ widget: UnsafeMutablePointer<GtkWidget>, key: String, value: Double) {
+func setWidgetDouble(_ widget: UnsafeMutablePointer<GtkWidget>, key: String, value: Double) {
     let gobject = UnsafeMutableRawPointer(widget).assumingMemoryBound(to: GObject.self)
     let retained = Unmanaged.passRetained(WidgetDoubleBox(value)).toOpaque()
     g_object_set_data_full(gobject, key, retained) { userData in
@@ -3607,7 +3605,7 @@ extension OpacityView: GTKRendersChildrenUntracked, GTKRenderable, GTKDescribabl
 
     public func gtkCreateWidget() -> OpaquePointer {
         let widget = widgetFromOpaque(gtkRenderView(content))
-        gtk_widget_set_opacity(widget, opacity)
+        gtkAddOpacity(opacity, to: widget)
         return opaqueFromWidget(widget)
     }
 }
@@ -3622,14 +3620,7 @@ extension OffsetView: GTKRendersChildrenUntracked, GTKRenderable, GTKDescribable
 
     public func gtkCreateWidget() -> OpaquePointer {
         let widget = widgetFromOpaque(gtkRenderView(content))
-        setWidgetDouble(widget, key: gtkSwiftOffsetXKey, value: x)
-        setWidgetDouble(widget, key: gtkSwiftOffsetYKey, value: y)
-        if x != 0 || y != 0 {
-            let scaleX = getWidgetDouble(widget, key: gtkSwiftScaleXKey) ?? 1
-            let scaleY = getWidgetDouble(widget, key: gtkSwiftScaleYKey) ?? 1
-            let rotation = getWidgetDouble(widget, key: gtkSwiftRotationKey) ?? 0
-            applyCSSToWidget(widget, properties: buildTransformCSS(offsetX: x, offsetY: y, scaleX: scaleX, scaleY: scaleY, rotation: rotation))
-        }
+        gtkAddTransform(offsetX: x, offsetY: y, to: widget)
         return opaqueFromWidget(widget)
     }
 }
@@ -3644,14 +3635,7 @@ extension ScaleEffectView: GTKRendersChildrenUntracked, GTKRenderable, GTKDescri
 
     public func gtkCreateWidget() -> OpaquePointer {
         let widget = widgetFromOpaque(gtkRenderView(content))
-        setWidgetDouble(widget, key: gtkSwiftScaleXKey, value: scaleX)
-        setWidgetDouble(widget, key: gtkSwiftScaleYKey, value: scaleY)
-        if scaleX != 1 || scaleY != 1 {
-            let offsetX = getWidgetDouble(widget, key: gtkSwiftOffsetXKey) ?? 0
-            let offsetY = getWidgetDouble(widget, key: gtkSwiftOffsetYKey) ?? 0
-            let rotation = getWidgetDouble(widget, key: gtkSwiftRotationKey) ?? 0
-            applyCSSToWidget(widget, properties: buildTransformCSS(offsetX: offsetX, offsetY: offsetY, scaleX: scaleX, scaleY: scaleY, rotation: rotation))
-        }
+        gtkAddTransform(scaleX: scaleX, scaleY: scaleY, to: widget)
         return opaqueFromWidget(widget)
     }
 }
@@ -4474,7 +4458,7 @@ extension Label: GTKRenderable {
 extension CornerRadiusView: GTKRendersChildrenUntracked, GTKRenderable {
     public func gtkCreateWidget() -> OpaquePointer {
         let widget = widgetFromOpaque(gtkRenderView(content))
-        applyCSSToWidget(widget, properties: "border-radius: \(Int(radius))px;")
+        gtkAddCornerRadius(radius, to: widget)
         return opaqueFromWidget(widget)
     }
 }
@@ -4560,7 +4544,7 @@ extension ClipShapeView: GTKRendersChildrenUntracked, GTKRenderable {
 extension ShadowView: GTKRendersChildrenUntracked, GTKRenderable {
     public func gtkCreateWidget() -> OpaquePointer {
         let widget = widgetFromOpaque(gtkRenderView(content))
-        applyCSSToWidget(widget, properties: gtkShadowCSS(color: color, radius: radius, x: x, y: y))
+        gtkAddShadow(gtkShadowValue(color: color, radius: radius, x: x, y: y), to: widget)
         return opaqueFromWidget(widget)
     }
 }
@@ -4578,12 +4562,16 @@ extension ShadowView: GTKRendersChildrenUntracked, GTKRenderable {
 /// its content, a scroll viewport or the window edge, which clip in SwiftUI
 /// too.
 func gtkShadowCSS(color: Color, radius: Double, x: Double, y: Double) -> String {
+    "box-shadow: \(gtkShadowValue(color: color, radius: radius, x: x, y: y));"
+}
+
+private func gtkShadowValue(color: Color, radius: Double, x: Double, y: Double) -> String {
     let r = Int(color.red * 255)
     let g = Int(color.green * 255)
     let b = Int(color.blue * 255)
     let a = String(format: "%.2f", color.alpha)
     let blur = Int((2 * max(radius, 0)).rounded())
-    return "box-shadow: \(Int(x))px \(Int(y))px \(blur)px rgba(\(r),\(g),\(b),\(a));"
+    return "\(Int(x))px \(Int(y))px \(blur)px rgba(\(r),\(g),\(b),\(a))"
 }
 
 // MARK: - Rotation GTK extension
@@ -4598,12 +4586,7 @@ extension RotationView: GTKRendersChildrenUntracked, GTKRenderable, GTKDescribab
 
     public func gtkCreateWidget() -> OpaquePointer {
         let widget = widgetFromOpaque(gtkRenderView(content))
-        setWidgetDouble(widget, key: gtkSwiftRotationKey, value: angle)
-        let offsetX = getWidgetDouble(widget, key: gtkSwiftOffsetXKey) ?? 0
-        let offsetY = getWidgetDouble(widget, key: gtkSwiftOffsetYKey) ?? 0
-        let scaleX = getWidgetDouble(widget, key: gtkSwiftScaleXKey) ?? 1
-        let scaleY = getWidgetDouble(widget, key: gtkSwiftScaleYKey) ?? 1
-        applyCSSToWidget(widget, properties: buildTransformCSS(offsetX: offsetX, offsetY: offsetY, scaleX: scaleX, scaleY: scaleY, rotation: angle))
+        gtkAddTransform(rotation: angle, to: widget)
         return opaqueFromWidget(widget)
     }
 }
