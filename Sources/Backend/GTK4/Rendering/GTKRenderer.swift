@@ -717,57 +717,7 @@ extension Button: GTKRendersChildrenUntracked, GTKRenderable, GTKDescribable {
         gtk_widget_set_hexpand(button, childWantsHExpand ? 1 : 0)
         gtk_widget_set_halign(button, childWantsHExpand ? GTK_ALIGN_FILL : GTK_ALIGN_START)
 
-        // Apply button style from environment
-        switch buttonStyleType {
-        case .borderless:
-            gtkMakeBorderless(button)
-        case .plain:
-            applyCSSToWidget(button, properties: """
-                border: none; background: none; padding: 0;
-                min-height: 0; min-width: 0;
-                """)
-        case .borderedProminent:
-            // Concrete macOS-like accent blue with explicit overrides of
-            // GTK's default button gradient and inset shadow, both of which
-            // stack on top of `background-color` and render it invisible
-            // otherwise. App-configurable tint via a future `.tint()`
-            // modifier; theme-aware tint via `@theme_selected_bg_color` /
-            // `@accent_bg_color` is a future refinement — a previous attempt
-            // at a CSS cascade `background-color: X; background-color: Y;`
-            // made the button vanish (GTK CSS doesn't skip undefined-named-
-            // color declarations gracefully), so that's parked.
-            //
-            // Disabled state: use a faded translucent blue with muted text
-            // so .disabled() has a visual signal. Without this override, our
-            // base rules apply even when the button is insensitive, so a
-            // .borderedProminent + .disabled() button looks identical to the
-            // enabled version (only click handling differs).
-            applyCSSToWidget(
-                button,
-                properties: """
-                    background-color: #3584e4;
-                    background-image: none;
-                    color: white;
-                    border: none;
-                    border-radius: 6px;
-                    padding: 6px 12px;
-                    box-shadow: none;
-                    text-shadow: none;
-                    min-height: 0;
-                    """,
-                disabledProperties: """
-                    background-color: rgba(53, 132, 228, 0.4);
-                    color: rgba(255, 255, 255, 0.7);
-                    """
-            )
-        case .bordered:
-            applyCSSToWidget(button, properties: """
-                border: 1px solid @borders; border-radius: 6px;
-                padding: 6px 12px;
-                """)
-        case .automatic:
-            break // default GTK button styling
-        }
+        gtkApplyButtonStyle(buttonStyleType, to: button)
 
         let buttonBox = GTKButtonBox(button: button, action: action)
         gtkMarkHostedNodeKind(button, kind: .button)
@@ -810,6 +760,60 @@ extension Button: GTKRendersChildrenUntracked, GTKRenderable, GTKDescribable {
 
         gtkApplyEnabledState(to: button)
         return opaqueFromWidget(button)
+    }
+}
+
+/// The look of a Button or NavigationLink in `style`.
+func gtkApplyButtonStyle(_ style: ButtonStyleType, to button: UnsafeMutablePointer<GtkWidget>) {
+    switch style {
+    case .borderless:
+        gtkMakeBorderless(button)
+    case .plain:
+        applyCSSToWidget(button, properties: """
+            border: none; background: none; box-shadow: none; padding: 0;
+            min-height: 0; min-width: 0;
+            """)
+    case .borderedProminent:
+        // Concrete macOS-like accent blue with explicit overrides of
+        // GTK's default button gradient and inset shadow, both of which
+        // stack on top of `background-color` and render it invisible
+        // otherwise. App-configurable tint via a future `.tint()`
+        // modifier; theme-aware tint via `@theme_selected_bg_color` /
+        // `@accent_bg_color` is a future refinement — a previous attempt
+        // at a CSS cascade `background-color: X; background-color: Y;`
+        // made the button vanish (GTK CSS doesn't skip undefined-named-
+        // color declarations gracefully), so that's parked.
+        //
+        // Disabled state: use a faded translucent blue with muted text
+        // so .disabled() has a visual signal. Without this override, our
+        // base rules apply even when the button is insensitive, so a
+        // .borderedProminent + .disabled() button looks identical to the
+        // enabled version (only click handling differs).
+        applyCSSToWidget(
+            button,
+            properties: """
+                background-color: #3584e4;
+                background-image: none;
+                color: white;
+                border: none;
+                border-radius: 6px;
+                padding: 6px 12px;
+                box-shadow: none;
+                text-shadow: none;
+                min-height: 0;
+                """,
+            disabledProperties: """
+                background-color: rgba(53, 132, 228, 0.4);
+                color: rgba(255, 255, 255, 0.7);
+                """
+        )
+    case .bordered:
+        applyCSSToWidget(button, properties: """
+            border: 1px solid @borders; border-radius: 6px;
+            padding: 6px 12px;
+            """)
+    case .automatic:
+        break // default GTK button styling
     }
 }
 

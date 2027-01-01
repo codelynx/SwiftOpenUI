@@ -773,10 +773,8 @@ extension NavigationLink: GTKRendersChildrenUntracked, GTKRenderable {
         } else {
             button = gtkButton(titled: label, wraps: wraps)
         }
-        if environment.buttonStyle == .borderless {
-            gtkMakeBorderless(button)
-            gtkApplyEnabledState(to: button)
-        }
+        gtkApplyButtonStyle(environment.buttonStyle, to: button)
+        gtkApplyEnabledState(to: button)
 
         // Capture context strongly at render time
         guard let context = getCurrentNavigationContext() else {
