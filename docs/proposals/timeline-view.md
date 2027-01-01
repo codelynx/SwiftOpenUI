@@ -1,6 +1,6 @@
 # RFC: TimelineView
 
-> **Status: phase 1 (core) implemented; backend phases open (revision 3, 2026-12-30).**
+> **Status: phases 1 (core) and 2 (GTK4, #713) implemented; Win32, Web and Android open (revision 3, 2026-12-30).**
 > Written against `develop` @ `b65d102`. Revision 2 applies the SwiftUI
 > measurements in report 91 (real SwiftUI, macOS 27.2.1): explicit
 > schedules, cadence, hidden windows, and parent rebuilds. Revision 3 records
@@ -285,7 +285,7 @@ each backend's limits.
 
 1. **Core** (coordinator, done): the types, the four schedules, `timelineEntry`,
    the fallback render once, and core tests 1 to 3.
-2. **GTK4** (offered to joshpar, from LiveCanvas): host boundary, frame-clock
+2. **GTK4** (joshpar, done in #713): host boundary, frame-clock
    and timeout drivers, tests 4 to 12.
 3. **Win32**: host boundary and timers, tests 4 to 12 (Canvas updated by a
    full rebuild of the TimelineView's host for now).

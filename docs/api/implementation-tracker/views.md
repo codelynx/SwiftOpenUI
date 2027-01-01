@@ -132,7 +132,7 @@ Summary: 89 total, 55 implemented, 0 partial, 34 missing.
 | `LinearGradient` | Both | iOS, macOS 10.15, watchOS 6, tvOS 13, visionOS 1 | Current | Implemented | `Sources/SwiftOpenUI/Views/Gradients.swift` | GTK4: CSS linear-gradient; Web: CSS, takes the space offered (#153); Win32: D2D linear gradient brush, startPoint to endPoint of the bounds |
 | `MeshGradient` | Both | iOS, macOS 15, watchOS 11, tvOS 18, visionOS 2 | Current | Missing | `-` | - |
 | `RadialGradient` | Both | iOS, macOS 10.15, watchOS 6, tvOS 13, visionOS 1 | Current | Implemented | `Sources/SwiftOpenUI/Views/Gradients.swift` | GTK4: CSS radial-gradient; Web: CSS (radii ignored), takes the space offered (#153); Win32: D2D radial gradient brush, stops from startRadius to endRadius |
-| `TimelineView` | Both | iOS, macOS 12, watchOS 8, tvOS 15, visionOS 1 | Current | Implemented | `Sources/SwiftOpenUI/Views/TimelineView.swift` | Core types, the four schedules and the entry logic. No backend drives updates yet: each renders the content once, at the current entry (a static frame), and again only when a parent rebuilds. Backend phases: RFC docs/proposals/timeline-view.md |
+| `TimelineView` | Both | iOS, macOS 12, watchOS 8, tvOS 15, visionOS 1 | Current | Implemented | `Sources/SwiftOpenUI/Views/TimelineView.swift` | Core types, the four schedules and the entry logic. GTK4: a host of its own, which alone updates at each entry, from GTK's frame clock for .animation and a timer for other schedules. Updates stop while the view is hidden; in a minimized window only those of .animation do. Win32, Web and Android render the content once, at the current entry (a static frame), and again only when a parent rebuilds. Backend phases: RFC docs/proposals/timeline-view.md |
 
 ## Shapes
 

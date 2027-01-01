@@ -2,7 +2,7 @@
 
 Comparison of SwiftUI features and their SwiftOpenUI implementation status across backends.
 
-Last updated: 2026-12-30
+Last updated: 2027-01-01
 
 ## Legend
 
@@ -68,7 +68,7 @@ Last updated: 2026-12-30
 | RoundedRectangle | Y | Y | Y | Y | Y | Y | cornerRadius + RoundedCornerStyle; GTK4: Cairo; Win32: D2D; Web: SVG |
 | Capsule | Y | Y | Y | Y | Y | Y | GTK4: Cairo; Win32: D2D; Web: SVG |
 | Ellipse | Y | Y | Y | Y | Y | Y | GTK4: Cairo; Win32: D2D; Web: SVG |
-| TimelineView | Y | Y | ~ | ~ | ~ | ~ | Core types, the four schedules and the entry logic. No backend drives updates yet: each renders the content once, at the current entry (a static frame), and again only when a parent rebuilds. Backend phases: RFC `docs/proposals/timeline-view.md` |
+| TimelineView | Y | Y | Y | ~ | ~ | ~ | Core types, the four schedules and the entry logic. GTK4: a host of its own, which alone updates at each entry, from GTK's frame clock for `.animation` and a timer for other schedules. Updates stop while the view is hidden; in a minimized window only those of `.animation` do. Win32, Web and Android render the content once, at the current entry (a static frame), and again only when a parent rebuilds. Backend phases: RFC `docs/proposals/timeline-view.md` |
 | Map | Y | - | - | - | - | - | No core type defined; needs external map library |
 
 ## Modifiers
@@ -100,7 +100,7 @@ Last updated: 2026-12-30
 | .focused() | Y | Y | Y | Y | Y | Y | Focus changes from code and from the user (click, Tab, blur) reach the view on GTK4, Win32 and Web (#276); a rebuild keeps the focused field's state. After a rebuild, Win32 and GTK4 give the focus back to the control of the same view (each text field also gets its selection back), or to none when it's gone, as on macOS (#291); Web still matches by position. Web: DOM focus/blur |
 | .modifier() | Y | Y | Y | Y | Y | Y | Custom ViewModifier |
 | withAnimation() | Y | Y | Y | Y | Y | ~ | GTK4/Win32/Web: working; Android: partial |
-| .clipShape() | Y | Y | Y | Y | Y | Y | GTK: CSS border-radius + overflow; Win32: SetWindowRgn, made again on every resize; Web: CSS clip-path. Custom shapes: Win32 and Web clip to the path, also after a resize; GTK: rectangular fallback |
+| .clipShape() | Y | Y | Y | Y | Y | Y | GTK: CSS border-radius + overflow; Win32: SetWindowRgn, made again on every resize; Web: CSS clip-path. Custom shapes: GTK, Win32 and Web clip to the path, also after a resize; GTK needs 4.14 when building (a rectangle before that), and clipped-away parts inside the view still take clicks |
 | .clipped() | Y | Y | Y | Y | Y | - | GTK/Web: overflow hidden; Win32: CreateRectRgn |
 | .hidden() | Y | Y | Y | Y | Y | Y | GTK: wrapper with opacity 0 + interaction disabled (layout preserved); Win32: ShowWindow(SW_HIDE) (layout preservation observed but not explicitly guaranteed); Web: visibility hidden + pointer-events none. Android: measured but not placed |
 | .blur() | Y | Y | Y | ~ | Y | - | GTK/Web: CSS filter blur; Win32: content drawn with Direct2D (Text, Color, Divider, `.padding`/`.background`/`.foregroundColor`/`.font` and the effects over them, and a fixed centered `.frame(width:height:)` around them) is blurred on the CPU and spreads 3 radii past its bounds (with layered child windows, subsystem 6.2: drawn with alpha into a see-through halo window, so views beside it show through; otherwise over a copy of the background in a lifted layer, docs/proposals/win32-visual-overflow.md), clicks in the spread passing through, and a changed radius animates; native controls and other content (with layered child windows) stay live in a nearly invisible window and are drawn blurred from `WM_PRINT` snapshots refreshed when they repaint, otherwise shown unblurred |
@@ -237,7 +237,7 @@ Counts of `Y` per table above (a `~` doesn't count); "Rows" is the number of fea
 
 | Category | Rows | Core Implemented | GTK4 | Win32 | Coverage |
 |----------|------|-----------------|------|-------|----------|
-| Views | 54 | 53 | 52 | 51 | 98% |
+| Views | 54 | 53 | 53 | 51 | 98% |
 | Modifiers | 78 | 76 | 73 | 67 | 97% |
 | State & Data | 14 | 10 | 10 | 10 | 71% |
 | Navigation | 8 | 7 | 7 | 7 | 88% |
