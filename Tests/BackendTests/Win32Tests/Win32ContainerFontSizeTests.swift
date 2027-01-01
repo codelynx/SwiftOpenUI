@@ -289,6 +289,29 @@ final class Win32ContainerFontSizeTests: XCTestCase {
         XCTAssertEqual(c.1, d.1, "List: row height")
     }
 
+    /// Under a container that doesn't take part (a Grid, a Form, a
+    /// Toggle's label), the text keeps the size its font needs: its
+    /// container may be too small, but the text isn't cut down.
+    func testUnderAContainerThatDoesNotTakePart() throws {
+        let needed = try sizes(VStack { Text("Hello world").font(.title) }).text
+        func textSize(_ view: some View) throws -> (Int32, Int32) {
+            let root = try show(VStack { view; Spacer() })
+            defer { DestroyWindow(root); pump() }
+            // A Toggle's label is its checkbox's own text.
+            return size(try XCTUnwrap(all(root).first { windowText(of: $0) == "Hello world" }, "no \"Hello world\""))
+        }
+        for (name, view) in [
+            ("Grid", AnyView(Grid { GridRow { Text("Hello world") } }.font(.title))),
+            ("Form", AnyView(Form { Text("Hello world") }.font(.title))),
+            ("Toggle label", AnyView(Toggle("Hello world", isOn: .constant(true)).font(.title))),
+            ("stack with a Grid", AnyView(VStack { Text("other"); Grid { GridRow { Text("Hello world") } } }.font(.title))),
+        ] {
+            let got = try textSize(view)
+            XCTAssertGreaterThanOrEqual(got.0, needed.0, "\(name): text width")
+            XCTAssertGreaterThanOrEqual(got.1, needed.1, "\(name): text height")
+        }
+    }
+
     /// A stack with a size of its own keeps it.
     func testAFixedFrameKeepsItsSize() throws {
         let root = try show(VStack { VStack { Text("Hello world") }.frame(width: 60, height: 20).font(.title); Spacer() })

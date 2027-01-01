@@ -267,6 +267,14 @@ private func propagateNaturalSizes(_ changes: [(HWND, WinSize)], within root: HW
         while node != root { guard let p = parentOf[node] else { return false }; node = p }
         return true
     }
+    // A changed window no layout here reaches (a container above it
+    // doesn't take part: a Grid, a Form) gets its new size back: too large
+    // for that container, as before, not cut off (#654 review).
+    defer {
+        for (leaf, size) in changes where !reachesRoot(leaf) {
+            SetWindowPos(leaf, nil, 0, 0, size.width, size.height, UINT(SWP_NOZORDER | SWP_NOMOVE | SWP_NOACTIVATE))
+        }
+    }
     guard let top = natural[root] else { return }
     SetWindowPos(root, nil, 0, 0, top.width, top.height, UINT(SWP_NOZORDER | SWP_NOMOVE | SWP_NOACTIVATE))
     var childrenOf: [HWND: [HWND]] = [:]
