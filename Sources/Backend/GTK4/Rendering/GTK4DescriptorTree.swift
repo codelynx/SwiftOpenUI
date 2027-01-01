@@ -31,6 +31,7 @@ public enum GTK4DescriptorKind: Equatable {
     case padding
     case slider
     case spacer
+    case timeline
     case vStack
     case zStack
     /// A value-carrying passthrough modifier (`.textSelection` /
@@ -242,6 +243,14 @@ public struct GTK4ButtonDescriptor: Equatable {
     }
 }
 
+/// A TimelineView, for the timeline that shows it. Its content closure can't be
+/// compared, so it is handed over on every narrow pass.
+public struct GTK4TimelineDescriptor: Equatable {
+    let replace: (GTKTimeline) -> Void
+
+    public static func == (lhs: Self, rhs: Self) -> Bool { true }
+}
+
 /// Type names of a description's nodes, in order, with their child counts and
 /// properties. A view with its own host counts as one node: what it shows
 /// depends on its live state, which the fresh copy described here doesn't have.
@@ -254,8 +263,8 @@ func gtkStructure(of node: GTK4DescriptorNode) -> [String] {
 /// Whether everything a label that isn't described shows is compared through
 /// `gtkStructure`, so its widgets can be left out of slot matching. Not when
 /// it contains:
-/// - a canvas's drawing, a slider's binding or a button's action, which
-///   aren't values;
+/// - a canvas's drawing, a slider's binding, a button's action or a
+///   timeline's content, which aren't values;
 /// - a node that leaves out what it shows (`leavesOutProperties`);
 /// - a view with its own host, which needs new inputs from its parent.
 /// Then the label's widgets stay in, and the host rebuilds on any change.
@@ -269,7 +278,7 @@ func gtkLabelIsComparedByValue(_ node: GTK4DescriptorNode) -> Bool {
         return false
     }
     switch node.kind {
-    case .canvas, .slider, .button: return false
+    case .canvas, .slider, .button, .timeline: return false
     default: return node.children.allSatisfy(gtkLabelIsComparedByValue)
     }
 }
@@ -309,6 +318,7 @@ public enum GTK4DescriptorProps: Equatable {
     case padding(GTK4PaddingDescriptor)
     case slider(GTK4SliderDescriptor)
     case spacer(GTK4SpacerDescriptor)
+    case timeline(GTK4TimelineDescriptor)
     case vStack(GTK4VStackDescriptor)
     case safeAreaInset(GTK4SafeAreaInsetDescriptor)
     case safeAreaPadding(GTK4SafeAreaPaddingDescriptor)
@@ -491,6 +501,7 @@ public enum GTK4DescriptorUpdateIntent: Equatable {
     case backgroundColor
     case borderStyle
     case canvasContent
+    case timelineContent
     case colorFill
     case fontStyle
     case frameLayout
@@ -861,7 +872,7 @@ public func gtkPlanDescriptorTree(old: GTK4RetainedDescriptorNode?,
         gtkPlanDescriptorTree(old: oldChild, new: newChild)
     }
     let localKind: GTK4DescriptorPlanKind
-    if new.descriptor.kind == .canvas || new.descriptor.kind == .button {
+    if [.canvas, .button, .timeline].contains(new.descriptor.kind) {
         // Closures can't be compared, so these are refreshed on every pass.
         localKind = .update
     } else {
@@ -893,6 +904,7 @@ private func gtkUpdateIntent(old: GTK4DescriptorNode,
         }
     case .border:        return .borderStyle
     case .canvas:        return .canvasContent
+    case .timeline:      return .timelineContent
     case .color:         return .colorFill
     case .frame:         return .frameLayout
     case .foregroundColor: return .foregroundColor
@@ -1041,6 +1053,7 @@ func gtkCanApplyTextColorHostMutation(plan: GTK4DescriptorPlan, duringDrag: Bool
     case .update:
         guard plan.updateIntent == .textContent || plan.updateIntent == .colorFill
                 || plan.updateIntent == .canvasContent
+                || plan.updateIntent == .timelineContent
                 || plan.updateIntent == .buttonContent
                 || plan.updateIntent == .sliderValue
                 || plan.updateIntent == .paddingLayout else {
@@ -1062,7 +1075,7 @@ func gtkCanApplyTextColorHostMutation(plan: GTK4DescriptorPlan, duringDrag: Bool
 /// leaves the view's widgets alone. A button there is always planned as an
 /// update (its action can't be compared), but isn't matched to a live
 /// widget (`GTKButtonBox.foreignSlotID`), so with an unchanged title its
-/// update writes nothing.
+/// update writes nothing. A timeline there is the same.
 func gtkPlanLeavesStatefulViewsAlone(_ plan: GTK4DescriptorPlan,
                                      insideStatefulView: Bool = false) -> Bool {
     let inside = insideStatefulView || plan.newDescriptor.holdsState
@@ -1071,7 +1084,7 @@ func gtkPlanLeavesStatefulViewsAlone(_ plan: GTK4DescriptorPlan,
         case .create, .replace:
             return false
         case .update:
-            guard plan.newDescriptor.kind == .button,
+            guard plan.newDescriptor.kind == .button || plan.newDescriptor.kind == .timeline,
                   plan.oldDescriptor?.props == plan.newDescriptor.props else { return false }
         case .reuse:
             break
@@ -1110,6 +1123,8 @@ private func gtkUpdateHook(action: GTK4ExecutorAction,
         return gtkColorFillHook(action: action, performMutation: performMutation)
     case .canvasContent:
         return gtkCanvasContentHook(action: action, performMutation: performMutation)
+    case .timelineContent:
+        return gtkTimelineContentHook(action: action, performMutation: performMutation)
     case .buttonContent:
         return gtkButtonContentHook(action: action, performMutation: performMutation)
     case .sliderValue:
@@ -1155,6 +1170,21 @@ private func gtkButtonContentHook(action: GTK4ExecutorAction,
         mutationSucceeded = false
     }
     return gtkUpdatedHookResult(action: action, intent: .buttonContent,
+                                 performMutation: performMutation,
+                                 mutationSucceeded: mutationSucceeded)
+}
+
+private func gtkTimelineContentHook(action: GTK4ExecutorAction,
+                                     performMutation: Bool) -> GTK4HookResult {
+    var mutationSucceeded = true
+    if performMutation,
+       case let .timeline(timeline) = action.currentDescriptor.props,
+       let slotID = action.resultingNode.nativeSlotID ?? action.previousNode?.nativeSlotID {
+        mutationSucceeded = gtkSetTimelineContent(slotID: slotID, timeline: timeline)
+    } else if performMutation {
+        mutationSucceeded = false
+    }
+    return gtkUpdatedHookResult(action: action, intent: .timelineContent,
                                  performMutation: performMutation,
                                  mutationSucceeded: mutationSucceeded)
 }
@@ -1316,6 +1346,7 @@ public enum GTK4HostedNodeKind: String {
     case slider
     case padding
     case button
+    case timeline
     case unknown
 }
 
@@ -1339,6 +1370,8 @@ public func gtkMarkHostedNodeKind(_ widget: UnsafeMutablePointer<GtkWidget>,
         g_object_set_data(gobject, gtkHostedKindKey, UnsafeMutableRawPointer(mutating: gtkHostedKindPaddingPtr))
     case .button:
         g_object_set_data(gobject, gtkHostedKindKey, UnsafeMutableRawPointer(mutating: gtkHostedKindButtonPtr))
+    case .timeline:
+        g_object_set_data(gobject, gtkHostedKindKey, UnsafeMutableRawPointer(mutating: gtkHostedKindTimelinePtr))
     case .unknown:
         break
     }
@@ -1354,6 +1387,7 @@ public func gtkHostedNodeKind(of widget: UnsafeMutablePointer<GtkWidget>) -> GTK
     if raw == UnsafeMutableRawPointer(mutating: gtkHostedKindSliderPtr) { return .slider }
     if raw == UnsafeMutableRawPointer(mutating: gtkHostedKindPaddingPtr) { return .padding }
     if raw == UnsafeMutableRawPointer(mutating: gtkHostedKindButtonPtr) { return .button }
+    if raw == UnsafeMutableRawPointer(mutating: gtkHostedKindTimelinePtr) { return .timeline }
     return .unknown
 }
 
@@ -1394,6 +1428,12 @@ private let gtkHostedKindButtonPtr: UnsafePointer<CChar> = {
     return UnsafePointer(p)
 }()
 
+private let gtkHostedKindTimelinePtr: UnsafePointer<CChar> = {
+    let p = UnsafeMutablePointer<CChar>.allocate(capacity: 1)
+    p.pointee = 7
+    return UnsafePointer(p)
+}()
+
 /// Map descriptor kind to hosted kind (nil = not supported for mutation).
 public func gtkHostedKindForDescriptor(_ kind: GTK4DescriptorKind) -> GTK4HostedNodeKind? {
     switch kind {
@@ -1403,6 +1443,7 @@ public func gtkHostedKindForDescriptor(_ kind: GTK4DescriptorKind) -> GTK4Hosted
     case .slider: return .slider
     case .padding: return .padding
     case .button: return .button
+    case .timeline: return .timeline
     default: return nil
     }
 }
@@ -1534,6 +1575,15 @@ private func gtkCollectSupportedHostedWidgets(
     into result: inout [GTK4HostedWidget]
 ) {
     let kind = gtkHostedNodeKind(of: widget)
+    if kind == .timeline {
+        // The container of the timeline's own host, which stays when the host
+        // rebuilds. What is in it isn't described. In a stateful view, as for a
+        // button, a described copy's content must not replace the live one.
+        result.append(GTK4HostedWidget(
+            kind: kind, slotID: underStatefulHost ? GTKButtonBox.foreignSlotID : gtkNativeSlotID(for: widget),
+            isUnderHost: underHost, isNestedLabelPart: insideLabel && underHost))
+        return
+    }
     let nested = GTKViewHost.owner(ofContainer: widget)
     let underHost = underHost || nested != nil
     let underStatefulHost = underStatefulHost || nested?.holdsState == true
@@ -1579,6 +1629,7 @@ private func gtkCollectHostedKinds(
 ) {
     let kind = gtkHostedNodeKind(of: widget)
     if kind != .unknown { result.append(kind) }
+    if kind == .timeline { return }
     var child = gtk_widget_get_first_child(widget)
     while let c = child {
         gtkCollectHostedKinds(from: c, into: &result)
@@ -1614,8 +1665,13 @@ public func gtkAllSlotsValid(action: GTK4ExecutorAction) -> Bool {
                 return false
             }
         }
+        if action.updateIntent == .timelineContent,
+           (action.resultingNode.nativeSlotID ?? action.previousNode?.nativeSlotID) == GTKButtonBox.foreignSlotID {
+            break
+        }
         if action.updateIntent == .textContent || action.updateIntent == .colorFill
             || action.updateIntent == .canvasContent
+            || action.updateIntent == .timelineContent
             || action.updateIntent == .sliderValue
             || action.updateIntent == .paddingLayout {
             guard let slotID = action.resultingNode.nativeSlotID ?? action.previousNode?.nativeSlotID,

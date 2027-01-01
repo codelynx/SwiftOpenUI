@@ -120,6 +120,10 @@ final class GTKDescribing {
 
     private init(_ lifecycle: GTKLifecycle?) { self.lifecycle = lifecycle }
 
+    /// Whether the view described now is in another host than the described
+    /// one: a view of a new copy, not of the one shown.
+    static var isInsideOtherHost: Bool { current.map { $0.lifecycle == nil } ?? false }
+
     /// Describe a host's content.
     static func content(of lifecycle: GTKLifecycle, _ describe: () -> GTK4DescriptorNode) -> GTK4DescriptorNode {
         // For the paths, as in the host's pass. Nothing is recorded in it.

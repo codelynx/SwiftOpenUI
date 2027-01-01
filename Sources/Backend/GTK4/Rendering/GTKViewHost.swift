@@ -34,6 +34,8 @@ final class GTKLifecycle {
     var presentations: [ViewIdentity: GTKPresentationState] = [:]
     /// For a GeometryReader's content: the size it was last built for.
     var geometrySize: GeometrySize?
+    /// For a TimelineView: its schedule and the entry it shows.
+    var timeline: GTKTimeline?
     /// In a lazy row: what its views showed in the last rebuild that removed
     /// them without building the row again, for when it is built (#677).
     var effectsLeft: [GTKEffectStates.Spot: GTKEffectStates.State] = [:]
@@ -992,6 +994,15 @@ public class GTKViewHost: AnyViewHost, DependencyTrackingHost {
         if hasNewLook { isLookReplaced = true }
         lock.unlock()
         scheduleRebuildInside()
+    }
+
+    /// Show new content at once: a TimelineView's next entry, in the frame
+    /// it is for. In place if that's enough.
+    func showReplacedContent() {
+        lock.lock()
+        isContentReplaced = true
+        lock.unlock()
+        rebuild()
     }
 
     /// Schedule a rebuild that is part of the one running now, and so has its
