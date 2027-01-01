@@ -47,6 +47,22 @@ backend.
 - Ping: lorypelli
 - Refs: branch `feat/menubarextra`
 
+## 2026-12-31 — GTK4 (contributor) — `@AppStorage`
+
+- **Shared surface (core, `State/AppStorage.swift`):**
+  - New `@AppStorage` with SwiftUI's value types and optionals, and
+    `store:`. Values are in `UserDefaults`; the view keeps nothing.
+  - Except on Apple platforms and Web, each write is also saved to disk
+    at once (`synchronize()`): Foundation doesn't do it by itself there.
+  - New `AppStorageStorage`, an `AnyStateStorage` whose generation is its
+    key's: a write rebuilds the hosts of every storage with the same key,
+    in any window, through the view host's `scheduleRebuild()`.
+- **Impact:** every backend that hosts `AnyStateStorage` (all of them) gets
+  it without changes; GTK4 is covered by `GTK4AppStorageTests`. On Web,
+  `UserDefaults` isn't kept across reloads, so values last for the page
+  only until the backend mirrors them to `localStorage`.
+- **Ping:** GTK4 contributor; Web owner for `localStorage`.
+
 ## 2026-12-31 — Core / GTK4 / Win32 — `.tint(_:)` for `ProgressView`
 
 - **Shared surface (core):** `EnvironmentValues.tint` (`TintKey`, a `Color?`,

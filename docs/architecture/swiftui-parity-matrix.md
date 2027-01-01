@@ -171,7 +171,7 @@ Last updated: 2027-01-01
 | @Observable | Y | Y | Swift Observation framework, withObservationTracking |
 | ObservableObject | Y | Y | Protocol marker |
 | OpenWindowAction (env) | Y | ~ | Environment key for opening Window scenes by ID. GTK/Win32: functional. Web: resolves to no-op default. |
-| @AppStorage | Y | - | |
+| @AppStorage | Y | Y | `UserDefaults` (`.standard` or `store:`), through swift-corelibs-foundation on Linux and Windows, where each write is saved to disk at once. A write rebuilds every view with the same key, in any window. A write straight to `UserDefaults`, not through `@AppStorage`, doesn't. Web: not kept across reloads yet (`localStorage` planned) |
 | @SceneStorage | Y | - | |
 | @FetchRequest | Y | - | Core Data specific |
 
@@ -239,7 +239,7 @@ Counts of `Y` per table above (a `~` doesn't count); "Rows" is the number of fea
 |----------|------|-----------------|------|-------|----------|
 | Views | 54 | 53 | 53 | 51 | 98% |
 | Modifiers | 78 | 76 | 73 | 67 | 97% |
-| State & Data | 14 | 10 | 10 | 10 | 71% |
+| State & Data | 14 | 11 | 11 | 11 | 79% |
 | Navigation | 8 | 7 | 7 | 7 | 88% |
 | App structure | 21 | 10 | 10 | 10 | 48% |
 | Layout system | 9 | 7 | 7 | 7 | 78% |
