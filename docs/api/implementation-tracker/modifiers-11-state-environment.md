@@ -12,7 +12,7 @@ Summary: 34 total, 11 implemented, 0 partial, 23 missing.
 | `environment` | Both | iOS 13 / macOS 10.15 / watchOS 6 / tvOS 13 / visionOS 1 | Current | Implemented | `Sources/SwiftOpenUI/Modifiers/EnvironmentModifiers.swift` | KeyPath + Value |
 | `environmentObject` | Both | iOS 13 / macOS 10.15 / watchOS 6 / tvOS 13 / visionOS 1 | Current | Implemented | `Sources/SwiftOpenUI/Modifiers/EnvironmentModifiers.swift` | ObservableObject |
 | `equatable` | Both | iOS 13 / macOS 10.15 / watchOS 6 / tvOS 13 / visionOS 1 | Current | Missing | `-` | - |
-| `id` | Both | iOS 13 / macOS 10.15 / watchOS 6 / tvOS 13 / visionOS 1 | Current | Implemented | `Sources/SwiftOpenUI/Views/ScrollViewReader.swift` | Global ID registry for ScrollViewReader; Web: an attribute on the element |
+| `id` | Both | iOS 13 / macOS 10.15 / watchOS 6 / tvOS 13 / visionOS 1 | Current | Implemented | `Sources/SwiftOpenUI/Views/ScrollViewReader.swift` | A target for scrollTo(_:anchor:) of the ScrollViewReader around it (#599) |
 | `modelContainer` | Curated only | iOS 17 / macOS 14 / watchOS 10 / tvOS 17 / visionOS 1 | Current | Missing | `-` | New iOS 17 |
 | `modelContext` | Curated only | iOS 17 / macOS 14 / watchOS 10 / tvOS 17 / visionOS 1 | Current | Missing | `-` | New iOS 17 |
 | `onPreferenceChange` | Both | iOS 13 / macOS 10.15 / watchOS 6 / tvOS 13 / visionOS 1 | Current | Missing | `-` | - |
