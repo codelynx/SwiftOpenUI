@@ -190,6 +190,10 @@ public final class AppStorageStorage<Value>: AnyStateStorage, GenerationTracked 
         } else {
             store.removeObject(forKey: key)
         }
+        #if !canImport(Darwin) && !os(WASI)
+        // Foundation writes to disk by itself only on Apple's platforms.
+        _ = store.synchronize()
+        #endif
         AppStorageRegistry.shared.didWrite(key)
     }
 

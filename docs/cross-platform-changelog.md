@@ -38,6 +38,8 @@ backend.
 - **Shared surface (core, `State/AppStorage.swift`):**
   - New `@AppStorage` with SwiftUI's value types and optionals, and
     `store:`. Values are in `UserDefaults`; the view keeps nothing.
+  - Except on Apple platforms and Web, each write is also saved to disk
+    at once (`synchronize()`): Foundation doesn't do it by itself there.
   - New `AppStorageStorage`, an `AnyStateStorage` whose generation is its
     key's: a write rebuilds the hosts of every storage with the same key,
     in any window, through the view host's `scheduleRebuild()`.

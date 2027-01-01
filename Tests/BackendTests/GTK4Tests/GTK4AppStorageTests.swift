@@ -14,8 +14,15 @@ final class GTK4AppStorageTests: XCTestCase {
         if gtk_is_initialized() == 0 { _ = gtk_init_check() }
     }
 
+    override func setUp() {
+        super.setUp()
+        // The store is on disk: nothing may be left from an earlier run.
+        testStore.removeObject(forKey: "count")
+    }
+
     override func tearDown() {
         testStore.removePersistentDomain(forName: testSuiteName)
+        _ = testStore.synchronize()
         super.tearDown()
     }
 

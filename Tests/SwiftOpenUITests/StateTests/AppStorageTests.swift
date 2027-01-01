@@ -16,9 +16,39 @@ final class AppStorageTests: XCTestCase {
 
     override func tearDown() {
         store.removePersistentDomain(forName: suiteName)
+        #if os(Linux)
+        try? FileManager.default.removeItem(at: file)
+        #endif
         store = nil
         super.tearDown()
     }
+
+    #if os(Linux)
+    /// Where Foundation keeps the store.
+    private var file: URL {
+        let config = ProcessInfo.processInfo.environment["XDG_CONFIG_HOME"].map { URL(fileURLWithPath: $0) }
+            ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".config")
+        return config.appendingPathComponent(suiteName + ".plist")
+    }
+
+    /// Foundation writes it only when it is told to, so the values would be
+    /// gone after a relaunch.
+    func testWritesReachTheDisk() throws {
+        func saved() throws -> [String: Any] {
+            let data = try Data(contentsOf: file)
+            return try XCTUnwrap(PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any])
+        }
+        let count = AppStorage(wrappedValue: 3, "count", store: store)
+        let name = AppStorage<String?>("name", store: store)
+
+        count.wrappedValue = 8
+        name.wrappedValue = "Anna"
+        XCTAssertEqual(try saved()["count"] as? Int, 8)
+        XCTAssertEqual(try saved()["name"] as? String, "Anna")
+        name.wrappedValue = nil
+        XCTAssertNil(try saved()["name"])
+    }
+    #endif
 
     // MARK: - Reading and writing
 
