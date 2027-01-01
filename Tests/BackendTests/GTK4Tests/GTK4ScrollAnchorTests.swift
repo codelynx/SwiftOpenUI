@@ -202,6 +202,33 @@ final class GTK4ScrollAnchorTests: XCTestCase {
         }
     }
 
+    /// GTK's own scrolling can leave the list without rows for a moment, or end
+    /// far from the target: all rows higher than the view, and blocks of high
+    /// and low ones.
+    func testRowsGTKMisjudges() throws {
+        let heights: [(String, (Int) -> CGFloat)] = [("high", { _ in 300 }), ("blocks", { $0 / 20 % 2 == 0 ? 800 : 30 })]
+        for (name, height) in heights {
+            for isWhole in [true, false] {
+                for (from, row) in [(0, 250), (0, 490), (0.5, 10), (1, 10), (1, 250)] as [(Double, Int)] {
+                    func rows() -> some View {
+                        ForEach(0..<500, id: \.self) { Text("row \($0)").frame(width: 100, height: height($0)) }
+                    }
+                    show(Reading {
+                        if isWhole { ScrollView { LazyVStack(spacing: 0) { rows() } } }
+                        else { ScrollView { VStack(spacing: 0) { LazyVStack(spacing: 0) { rows() } } } }
+                    }.frame(width: 200, height: 200))
+                    let adjustment = try adjustment()
+                    gtk_adjustment_set_value(adjustment, from * gtk_adjustment_get_upper(adjustment))
+                    settleWindows(atLeast: 0.1)
+                    proxy?.scrollTo(row, anchor: .center)
+                    settleWindows(atLeast: 0.3)
+                    XCTAssertEqual(try middle("row \(row)"), 100, accuracy: 1.5, "\(name), row \(row), whole \(isWhole), from \(from)")
+                    tearDown()
+                }
+            }
+        }
+    }
+
     /// A view with an id deep in a lazy row that is longer than the view.
     func testAViewInALongLazyRow() throws {
         for isWhole in [true, false] {
@@ -216,10 +243,10 @@ final class GTK4ScrollAnchorTests: XCTestCase {
             }.frame(width: 200, height: 200))
             for (from, anchor, item, expected) in [
                 (0.0, .top, 12, 600.0), (0, .center, 12, 525), (0, nil, 12, 450), (900, nil, 12, 600), (900, .bottom, 2, 0),
-                (500, nil, 12, 500), (0, .top, 0, 0), (700, nil, 2, 100),
+                (500, nil, 12, 500), (0, .top, 0, 0), (700, nil, 2, 100), (900, .top, 23, 1150), (900, .center, 23, 1075),
             ] as [(Double, UnitPoint?, Int, Double)] {
                 try setOffset(from)
-                proxy?.scrollTo("0 \(item)", anchor: anchor)
+                proxy?.scrollTo("\(item / 20) \(item % 20)", anchor: anchor)
                 settleWindows(atLeast: 0.15)
                 XCTAssertEqual(try offset(), expected, accuracy: 1,
                                "whole \(isWhole), item \(item), from \(from), \(String(describing: anchor))")
