@@ -6379,6 +6379,17 @@ private let inheritedBackgroundProc: SUBCLASSPROC = { (hwnd, uMsg, wParam, lPara
     }
 }
 
+/// The unfilled part of a tinted bar. Without its visual style a bar paints it
+/// in the window's color, which hides how full the bar is: mix in some of the
+/// text's color, so it shows in every color scheme.
+func win32TintedBarTrackColor() -> COLORREF {
+    let face = GetSysColor(COLOR_BTNFACE), text = GetSysColor(COLOR_BTNTEXT)
+    func mix(_ channel: (COLORREF) -> BYTE) -> BYTE {
+        BYTE(Double(channel(face)) * 0.9 + Double(channel(text)) * 0.1)
+    }
+    return win32_RGB(mix(win32_GetRValue), mix(win32_GetGValue), mix(win32_GetBValue))
+}
+
 extension ProgressView: WinRenderable {
     public func winCreateWidget(in context: RenderContext) -> HWND? {
         let progressClass: [WCHAR] = Array("msctls_progress32".utf16) + [0]
@@ -6388,18 +6399,18 @@ extension ProgressView: WinRenderable {
         }
         guard let hwnd = hwnd else { return nil }
         if let tint = getCurrentEnvironment().tint {
-            // COLORREF has no alpha: blend a translucent tint with the track,
-            // which an unthemed progress bar paints in COLOR_BTNFACE.
-            let track = GetSysColor(COLOR_BTNFACE)
+            // COLORREF has no alpha: blend a translucent tint with the track.
+            let track = win32TintedBarTrackColor()
             func blend(_ channel: Double, over under: BYTE) -> BYTE {
                 BYTE(channel * 255 * tint.alpha + Double(under) * (1 - tint.alpha))
             }
-            win32_SetProgressBarColor(
+            win32_SetProgressBarColors(
                 hwnd,
                 win32_RGB(
                     blend(tint.red, over: win32_GetRValue(track)),
                     blend(tint.green, over: win32_GetGValue(track)),
-                    blend(tint.blue, over: win32_GetBValue(track))))
+                    blend(tint.blue, over: win32_GetBValue(track))),
+                track)
         }
         if let val = value {
             SendMessageW(hwnd, UINT(PBM_SETRANGE32), 0, 1000)

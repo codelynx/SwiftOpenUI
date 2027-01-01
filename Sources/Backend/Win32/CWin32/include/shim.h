@@ -71,10 +71,11 @@ static inline COLORREF win32_RGB(BYTE r, BYTE g, BYTE b) {
     return RGB(r, g, b);
 }
 
-static inline void win32_SetProgressBarColor(HWND hwnd, COLORREF color) {
+static inline void win32_SetProgressBarColors(HWND hwnd, COLORREF color, COLORREF track) {
     SetWindowTheme(hwnd, L"", L"");
     SetWindowLongPtrW(hwnd, GWL_STYLE, GetWindowLongPtrW(hwnd, GWL_STYLE) | PBS_SMOOTH);
     SendMessageW(hwnd, PBM_SETBARCOLOR, 0, (LPARAM)color);
+    SendMessageW(hwnd, PBM_SETBKCOLOR, 0, (LPARAM)track);
 }
 
 static inline BYTE win32_GetRValue(COLORREF color) {

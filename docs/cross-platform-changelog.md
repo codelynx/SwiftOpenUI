@@ -31,7 +31,7 @@ backend.
   do not read it yet. Win32 drops the visual style of a tinted bar, because a
   themed progress bar ignores `PBM_SETBARCOLOR`. `CWin32` now links `uxtheme`.
   Win32 colors have no alpha, so a translucent tint is blended with the bar's
-  track color (`COLOR_BTNFACE`).
+  track, which is a little darker or lighter than the window.
 - **Ping:** coordinator (core); Web and Android owners for adoption.
 - **Refs:** #564.
 
