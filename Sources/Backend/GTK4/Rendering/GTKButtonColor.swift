@@ -48,7 +48,8 @@ func gtkColorTitle(of button: UnsafeMutablePointer<GtkWidget>) {
     gtk_widget_add_css_class(button, gtkHasColorClass)
 }
 
-/// On a button that has the color set around it. A `.foregroundColor` on the
-/// button itself leaves it alone: its CSS would win, as it's added later, over
-/// the color of a disabled button and over a nearer color.
+/// On a widget that has a color: from a `.foregroundColor` directly on it, or a
+/// button with the one around it. An outer `.foregroundColor` on the same
+/// widget leaves it alone (#634): its CSS is added later and would win over the
+/// nearer color, and over that of a disabled button.
 let gtkHasColorClass = "gtk-swift-has-color"
