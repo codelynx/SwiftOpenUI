@@ -7,7 +7,7 @@ import Foundation
 ///
 /// The value isn't kept by the view: every read goes to the store, so it
 /// survives rebuilds and relaunches. Writing it rebuilds every view that
-/// declares the same key in the same store.
+/// declares the same key.
 ///
 /// Supported values, as in SwiftUI: `Bool`, `Int`, `Double`, `String`,
 /// `URL`, `Data`, `Date`, `RawRepresentable` types whose raw value is `Int`
@@ -154,9 +154,9 @@ private func appStorageURL(_ stored: Any) -> URL? {
 // MARK: - Storage
 
 /// The backing storage for `@AppStorage`. It reads through to the store,
-/// and a write rebuilds the hosts of every storage with the same key and
-/// store. Its generation is the key's, so a child that read the key is
-/// rebuilt when any view writes it.
+/// and a write rebuilds the hosts of every storage with the same key. Its
+/// generation is the key's, so a child that read the key is rebuilt when any
+/// view writes it.
 public final class AppStorageStorage<Value>: AnyStateStorage, GenerationTracked {
     let key: String
     let store: UserDefaults
@@ -165,7 +165,7 @@ public final class AppStorageStorage<Value>: AnyStateStorage, GenerationTracked 
     private let write: (Value) -> Any?
 
     public weak var host: AnyViewHost? {
-        didSet { if host != nil { AppStorageRegistry.shared.register(self, key: registryKey) } }
+        didSet { if host != nil { AppStorageRegistry.shared.register(self, key: key) } }
     }
 
     init(key: String, store: UserDefaults, defaultValue: Value,
@@ -177,11 +177,7 @@ public final class AppStorageStorage<Value>: AnyStateStorage, GenerationTracked 
         self.write = write
     }
 
-    private var registryKey: AppStorageRegistry.Key {
-        AppStorageRegistry.Key(store: ObjectIdentifier(store), key: key)
-    }
-
-    public var generation: UInt64 { AppStorageRegistry.shared.generation(of: registryKey) }
+    public var generation: UInt64 { AppStorageRegistry.shared.generation(of: key) }
 
     public var value: Value {
         recordDependencyRead(self)
@@ -194,7 +190,7 @@ public final class AppStorageStorage<Value>: AnyStateStorage, GenerationTracked 
         } else {
             store.removeObject(forKey: key)
         }
-        AppStorageRegistry.shared.didWrite(registryKey)
+        AppStorageRegistry.shared.didWrite(key)
     }
 
     public func restoreValue(from other: AnyStateStorage) {
@@ -208,24 +204,23 @@ public final class AppStorageStorage<Value>: AnyStateStorage, GenerationTracked 
 
 /// The live `@AppStorage` storages by key, so a write reaches every view
 /// that shows the key, and each key's write count (its generation).
+///
+/// The store isn't compared: two `UserDefaults` objects can be the same
+/// suite, and they don't tell its name. So a view with the same key in
+/// another store is rebuilt too, which changes nothing it shows.
 final class AppStorageRegistry: @unchecked Sendable {
-    struct Key: Hashable {
-        let store: ObjectIdentifier
-        let key: String
-    }
-
     static let shared = AppStorageRegistry()
 
     private let lock = NSLock()
-    private var storages: [Key: [WeakStorage]] = [:]
-    private var generations: [Key: UInt64] = [:]
+    private var storages: [String: [WeakStorage]] = [:]
+    private var generations: [String: UInt64] = [:]
 
     private struct WeakStorage {
         weak var storage: AnyObject?
         let notify: (AnyObject) -> Void
     }
 
-    func register<Value>(_ storage: AppStorageStorage<Value>, key: Key) {
+    func register<Value>(_ storage: AppStorageStorage<Value>, key: String) {
         lock.lock()
         defer { lock.unlock() }
         var live = (storages[key] ?? []).filter { $0.storage != nil }
@@ -234,13 +229,13 @@ final class AppStorageRegistry: @unchecked Sendable {
         storages[key] = live
     }
 
-    func generation(of key: Key) -> UInt64 {
+    func generation(of key: String) -> UInt64 {
         lock.lock()
         defer { lock.unlock() }
         return generations[key] ?? 0
     }
 
-    func didWrite(_ key: Key) {
+    func didWrite(_ key: String) {
         lock.lock()
         generations[key, default: 0] += 1
         let live = (storages[key] ?? []).filter { $0.storage != nil }

@@ -146,19 +146,34 @@ final class AppStorageTests: XCTestCase {
         XCTAssertEqual(b.wrappedValue, 1)
     }
 
-    func testSameKeyInAnotherStoreIsNotRebuilt() throws {
+    /// Each view may open the store itself, so there is an object for each.
+    func testWriteReachesAnotherObjectOfTheSameStore() throws {
+        let a = AppStorage(wrappedValue: 0, "count", store: store)
+        let b = AppStorage(wrappedValue: 0, "count", store: try XCTUnwrap(UserDefaults(suiteName: suiteName)))
+        XCTAssertFalse(a.storage.store === b.storage.store)
+        let hostB = CountingHost()
+        a.anyStorage.host = CountingHost()
+        b.anyStorage.host = hostB
+        let before = b.storage.generation
+
+        a.wrappedValue = 1
+
+        XCTAssertEqual(hostB.rebuilds, 1)
+        XCTAssertEqual(b.storage.generation, before + 1)
+        XCTAssertEqual(b.wrappedValue, 1)
+    }
+
+    func testSameKeyInAnotherStoreKeepsItsValue() throws {
         let otherSuite = "AppStorageTests-other-\(UUID().uuidString)"
         let otherStore = try XCTUnwrap(UserDefaults(suiteName: otherSuite))
         defer { otherStore.removePersistentDomain(forName: otherSuite) }
         let a = AppStorage(wrappedValue: 0, "count", store: store)
-        let b = AppStorage(wrappedValue: 0, "count", store: otherStore)
-        let hostB = CountingHost()
-        a.anyStorage.host = CountingHost()
-        b.anyStorage.host = hostB
+        let b = AppStorage(wrappedValue: 5, "count", store: otherStore)
 
         a.wrappedValue = 1
 
-        XCTAssertEqual(hostB.rebuilds, 0)
+        XCTAssertEqual(b.wrappedValue, 5)
+        XCTAssertNil(otherStore.object(forKey: "count"))
     }
 
     func testGenerationIsTheKeysWriteCount() throws {
