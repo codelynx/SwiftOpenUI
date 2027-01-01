@@ -1143,7 +1143,7 @@ extension BoldView: WebRendersChildrenUntracked, WebRenderable {
     public func webCreateElement() -> JSValue {
         let child = webRenderView(content)
         let wrapper = document.createElement("span")
-        wrapper.style = .string("font-weight: bold;")
+        wrapper.style = .string(webTextWeightCSS(700))
         webSetSpacingRole(wrapper, .content)
         _ = wrapper.appendChild(child)
         webAdoptFlexRoot(wrapper, child: child)
@@ -1167,19 +1167,7 @@ extension FontWeightView: WebRendersChildrenUntracked, WebRenderable {
     public func webCreateElement() -> JSValue {
         let child = webRenderView(content)
         let wrapper = document.createElement("span")
-        let w: Int
-        switch weight {
-        case .ultraLight: w = 100
-        case .thin:       w = 200
-        case .light:      w = 300
-        case .regular:    w = 400
-        case .medium:     w = 500
-        case .semibold:   w = 600
-        case .bold:       w = 700
-        case .heavy:      w = 800
-        case .black:      w = 900
-        }
-        wrapper.style = .string("font-weight: \(w);")
+        wrapper.style = .string(webTextWeightCSS(webFontWeight(weight)))
         webSetSpacingRole(wrapper, .content)
         _ = wrapper.appendChild(child)
         webAdoptFlexRoot(wrapper, child: child)
@@ -3257,27 +3245,38 @@ extension BackgroundView: WebRendersChildrenUntracked, WebRenderable, WebDescrib
 
 /// The CSS for a `.font(_:)`: its size, and its weight. As in SwiftUI,
 /// every text style is regular weight except `.headline`, which is
-/// semibold; a custom font takes the weight it names.
+/// semibold; a custom font takes the weight it names. A `.bold()` or
+/// `.fontWeight(_:)` on the same text or around it replaces it.
 func webFontCSS(_ font: Font) -> String {
     switch font {
     case .headline:
-        return "font-size: \(Int(webFontPointSize(font)))px; font-weight: 600;"
+        return "font-size: \(Int(webFontPointSize(font)))px; font-weight: var(\(webTextWeightProperty), 600);"
     case .largeTitle, .title, .title2, .title3, .subheadline, .body, .callout, .footnote, .caption, .caption2:
-        return "font-size: \(Int(webFontPointSize(font)))px;"
+        return "font-size: \(Int(webFontPointSize(font)))px; font-weight: var(\(webTextWeightProperty), 400);"
     case .custom(let size, let weight, _):
-        let w: String
-        switch weight {
-        case .ultraLight: w = "100"
-        case .thin:       w = "200"
-        case .light:      w = "300"
-        case .regular:    w = "400"
-        case .medium:     w = "500"
-        case .semibold:   w = "600"
-        case .bold:       w = "700"
-        case .heavy:      w = "800"
-        case .black:      w = "900"
-        }
-        return "font-size: \(size)px; font-weight: \(w);"
+        return "font-size: \(size)px; font-weight: var(\(webTextWeightProperty), \(webFontWeight(weight)));"
+    }
+}
+
+/// The weight set by `.bold()` or `.fontWeight(_:)`. A font reads it, as such
+/// a weight, inside or around the font, replaces the font's own (#659).
+let webTextWeightProperty = "--swiftopenui-weight"
+
+func webTextWeightCSS(_ weight: Int) -> String {
+    "font-weight: \(weight); \(webTextWeightProperty): \(weight);"
+}
+
+func webFontWeight(_ weight: FontWeight) -> Int {
+    switch weight {
+    case .ultraLight: return 100
+    case .thin:       return 200
+    case .light:      return 300
+    case .regular:    return 400
+    case .medium:     return 500
+    case .semibold:   return 600
+    case .bold:       return 700
+    case .heavy:      return 800
+    case .black:      return 900
     }
 }
 

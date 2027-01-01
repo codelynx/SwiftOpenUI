@@ -532,7 +532,7 @@ final class AndroidRenderTests: XCTestCase {
         let node = androidRenderView(view)
         XCTAssertEqual(node.type, "font")
         XCTAssertEqual(node.props["size"], "28")
-        XCTAssertEqual(node.props["weight"], "bold")
+        XCTAssertEqual(node.props["weight"], "400")
     }
 
     func testForegroundColorModifier() {

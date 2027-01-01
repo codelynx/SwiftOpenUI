@@ -24,19 +24,21 @@ extension ItalicView: AndroidRenderable {
 
 extension FontWeightView: AndroidRenderable {
     public func androidCreateNode() -> RenderNode {
-        let value: Int
-        switch weight {
-        case .ultraLight: value = 100
-        case .thin:       value = 200
-        case .light:      value = 300
-        case .regular:    value = 400
-        case .medium:     value = 500
-        case .semibold:   value = 600
-        case .bold:       value = 700
-        case .heavy:      value = 800
-        case .black:      value = 900
-        }
-        return androidTextStyleNode(content, "weight", "\(value)")
+        androidTextStyleNode(content, "weight", "\(androidFontWeight(weight))")
+    }
+}
+
+func androidFontWeight(_ weight: FontWeight) -> Int {
+    switch weight {
+    case .ultraLight: return 100
+    case .thin:       return 200
+    case .light:      return 300
+    case .regular:    return 400
+    case .medium:     return 500
+    case .semibold:   return 600
+    case .bold:       return 700
+    case .heavy:      return 800
+    case .black:      return 900
     }
 }
 

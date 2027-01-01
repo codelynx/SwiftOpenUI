@@ -704,27 +704,25 @@ extension BackgroundView: AndroidRenderable {
 extension FontModifiedView: AndroidRenderable {
     public func androidCreateNode() -> RenderNode {
         let node = RenderNode(type: "font")
+        // As in SwiftUI, of the text styles only a headline isn't regular.
+        var weightValue = font == .headline ? 600 : 400
         switch font {
-        case .largeTitle: node.props["size"] = "34"; node.props["weight"] = "bold"
-        case .title:      node.props["size"] = "28"; node.props["weight"] = "bold"
-        case .title2:     node.props["size"] = "22"; node.props["weight"] = "bold"
-        case .title3:     node.props["size"] = "20"; node.props["weight"] = "semibold"
-        case .headline:   node.props["size"] = "17"; node.props["weight"] = "semibold"
-        case .subheadline: node.props["size"] = "15"; node.props["weight"] = "normal"
-        case .body:       node.props["size"] = "17"; node.props["weight"] = "normal"
-        case .callout:    node.props["size"] = "16"; node.props["weight"] = "normal"
-        case .footnote:   node.props["size"] = "13"; node.props["weight"] = "normal"
-        case .caption:    node.props["size"] = "12"; node.props["weight"] = "normal"
-        case .caption2:   node.props["size"] = "11"; node.props["weight"] = "normal"
+        case .largeTitle: node.props["size"] = "34"
+        case .title:      node.props["size"] = "28"
+        case .title2:     node.props["size"] = "22"
+        case .title3:     node.props["size"] = "20"
+        case .headline:   node.props["size"] = "17"
+        case .subheadline: node.props["size"] = "15"
+        case .body:       node.props["size"] = "17"
+        case .callout:    node.props["size"] = "16"
+        case .footnote:   node.props["size"] = "13"
+        case .caption:    node.props["size"] = "12"
+        case .caption2:   node.props["size"] = "11"
         case .custom(let size, let weight, _):
             node.props["size"] = "\(size)"
-            switch weight {
-            case .bold: node.props["weight"] = "bold"
-            case .semibold: node.props["weight"] = "semibold"
-            case .light: node.props["weight"] = "light"
-            default: node.props["weight"] = "normal"
-            }
+            weightValue = androidFontWeight(weight)
         }
+        node.props["weight"] = "\(weightValue)"
         node.children = [androidRenderView(content)]
         return node
     }
