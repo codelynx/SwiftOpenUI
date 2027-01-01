@@ -34,6 +34,18 @@ gtk_swift_remove_css_provider_from_display(GdkDisplay *display,
         display, GTK_STYLE_PROVIDER(provider));
 }
 
+/// A provider for one widget, without its children. Deprecated in GTK 4.10,
+/// but nothing else changes the style of one widget on its own.
+static inline void
+gtk_swift_add_css_provider_to_widget(GtkWidget *widget,
+                                     GtkCssProvider *provider,
+                                     guint priority) {
+    G_GNUC_BEGIN_IGNORE_DEPRECATIONS
+    gtk_style_context_add_provider(gtk_widget_get_style_context(widget),
+                                   GTK_STYLE_PROVIDER(provider), priority);
+    G_GNUC_END_IGNORE_DEPRECATIONS
+}
+
 /// Remove a CSS provider using gpointer (Swift-friendly).
 static inline void
 gtk_swift_remove_css_provider_gp(gpointer display, gpointer provider) {

@@ -78,11 +78,11 @@ final class GTK4AnimationTests: XCTestCase {
 
     func testWhatAnimates() {
         let offset = GTKTransform.offset(x: 1, y: 0), scale = GTKTransform.scale(x: 2, y: 2)
-        XCTAssertTrue(gtkAnimates(from: [offset, scale], to: [.offset(x: 9, y: 0), scale]))
-        XCTAssertFalse(gtkAnimates(from: [offset, scale], to: [offset, scale]))
-        XCTAssertFalse(gtkAnimates(from: [offset], to: [offset, scale]))
-        XCTAssertFalse(gtkAnimates(from: [offset, scale], to: [scale, offset]))
-        XCTAssertFalse(gtkAnimates(from: [], to: [offset]))
+        XCTAssertTrue(gtkAreAlike([offset, scale], [.offset(x: 9, y: 0), scale]))
+        XCTAssertTrue(gtkAreAlike([offset, scale], [offset, scale]))
+        XCTAssertFalse(gtkAreAlike([offset], [offset, scale]))
+        XCTAssertFalse(gtkAreAlike([offset, scale], [scale, offset]))
+        XCTAssertFalse(gtkAreAlike([], [offset]))
     }
 
     func testTransformsOfAKindMerge() throws {

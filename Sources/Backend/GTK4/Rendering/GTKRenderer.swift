@@ -105,6 +105,10 @@ public func gtkRenderView<V: View>(_ view: V) -> OpaquePointer {
         if view is GTKKeyedInput {
             gtkKeyInput(widgetFromOpaque(widget), V.self)
         }
+        // And an effect, for animations across rebuilds (#677).
+        if view is GTKAnimatedEffect {
+            gtkKeyEffects(widgetFromOpaque(widget), V.self)
+        }
         return widget
     }
 
@@ -6218,6 +6222,7 @@ final class GTKDeferredRenderContext {
                 _ makeRow: @escaping () -> OpaquePointer) -> UnsafeMutablePointer<GtkWidget> {
         guard let lifecycle = rows?.row(at: path, index: index) else { return render(makeRow) }
         let widget = render { gtkBuildLazyRow(lifecycle, makeRow) }
+        GTKEffectStates.animateLate(row: widget)
         // A row shown again without being bound again renders again in
         // place, so its views appear (#218).
         lifecycle.rowAppearance?.rendered(widget) { [weak self] in
