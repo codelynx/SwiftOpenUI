@@ -329,6 +329,7 @@ final class GTK4ScrollReaderScopeTests: XCTestCase {
         XCTAssertTrue(try isShown("shown 70"))
     }
 
+    /// Only the innermost one moves, also if the target stays out of view (#703).
     func testScrollViewsInScrollViews() throws {
         let probe = Probe()
         show(Reader("it", probe) {
@@ -340,12 +341,7 @@ final class GTK4ScrollReaderScopeTests: XCTestCase {
         })
         try scroll(probe["it"], to: 50)
         XCTAssertTrue(try isShown("in 50"))
-        let inner = try scrolledWindow(XCTUnwrap(label("in 50")))
-        let outer = try scrolledWindow(XCTUnwrap(gtk_widget_get_parent(inner)))
-        var origin = graphene_point_t(x: 0, y: 0), point = graphene_point_t()
-        XCTAssertNotEqual(gtk_widget_compute_point(inner, outer, &origin, &point), 0)
-        XCTAssertGreaterThanOrEqual(point.y, -1)
-        XCTAssertLessThanOrEqual(point.y + Float(gtk_widget_get_height(inner)), Float(gtk_widget_get_height(outer)) + 1)
+        XCTAssertEqual(gtk_adjustment_get_value(try outerAdjustment(of: "in 50")), 0)
         tearDown()
 
         // An inner one taller than the outer, whose target is already in view.
@@ -360,7 +356,8 @@ final class GTK4ScrollReaderScopeTests: XCTestCase {
         try scroll(probe["it"], to: 2)
         XCTAssertEqual(gtk_adjustment_get_value(try outerAdjustment(of: "tall 2")), 0)
         try scroll(probe["it"], to: 50)
-        XCTAssertTrue(try isInWindow("tall 50"))
+        XCTAssertTrue(try isShown("tall 50"))
+        XCTAssertEqual(gtk_adjustment_get_value(try outerAdjustment(of: "tall 50")), 0)
         tearDown()
 
         // Down in across in down.
@@ -372,7 +369,8 @@ final class GTK4ScrollReaderScopeTests: XCTestCase {
             } }
         })
         try scroll(probe["it"], to: 50)
-        XCTAssertTrue(try isInWindow("deep 50"))
+        XCTAssertTrue(try isShown("deep 50"))
+        XCTAssertFalse(try isInWindow("deep 50"))
         tearDown()
 
         // Across in down.
@@ -384,7 +382,9 @@ final class GTK4ScrollReaderScopeTests: XCTestCase {
             } } }
         })
         try scroll(probe["it"], to: "20 25")
-        XCTAssertTrue(try isInWindow("cell 20 25"))
+        XCTAssertEqual(gtk_adjustment_get_value(try outerAdjustment(of: "cell 20 25")), 0)
+        let row = try scrolledWindow(XCTUnwrap(label("cell 20 25")))
+        XCTAssertGreaterThan(gtk_adjustment_get_value(gtk_scrolled_window_get_hadjustment(OpaquePointer(row))), 1000)
     }
 
     /// The content's padding and border count.

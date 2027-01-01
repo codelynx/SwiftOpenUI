@@ -37,17 +37,20 @@ final class GTKLazyScrollTarget {
     private static let key = "gtk-swift-lazy-scroll-target"
     private let ids: [[AnyHashable]]
     private let scroll: (Widget, Int) -> Void
+    /// The rows of a `List` have padding, which is part of them.
+    let isList: Bool
 
-    private init(ids: [[AnyHashable]], scroll: @escaping (Widget, Int) -> Void) {
+    private init(ids: [[AnyHashable]], isList: Bool, scroll: @escaping (Widget, Int) -> Void) {
         self.ids = ids
+        self.isList = isList
         self.scroll = scroll
     }
 
     /// `scroll` brings the row with an index into view.
-    static func mark(_ view: Widget, ids: [[AnyHashable]], scroll: @escaping (Widget, Int) -> Void) {
+    static func mark(_ view: Widget, ids: [[AnyHashable]], isList: Bool = false, scroll: @escaping (Widget, Int) -> Void) {
         g_object_set_data_full(
             UnsafeMutableRawPointer(view).assumingMemoryBound(to: GObject.self), key,
-            Unmanaged.passRetained(GTKLazyScrollTarget(ids: ids, scroll: scroll)).toOpaque(),
+            Unmanaged.passRetained(GTKLazyScrollTarget(ids: ids, isList: isList, scroll: scroll)).toOpaque(),
             { Unmanaged<GTKLazyScrollTarget>.fromOpaque($0!).release() })
     }
 
@@ -60,6 +63,32 @@ final class GTKLazyScrollTarget {
     static func of(_ widget: Widget) -> GTKLazyScrollTarget? {
         g_object_get_data(UnsafeMutableRawPointer(widget).assumingMemoryBound(to: GObject.self), key)
             .map { Unmanaged<GTKLazyScrollTarget>.fromOpaque($0).takeUnretainedValue() }
+    }
+
+    private static let indexKey = "gtk-swift-lazy-row-index"
+
+    /// `cell`, the child of a list item, shows the row `index` now; nil: none.
+    static func setRow(_ index: Int?, of cell: Widget) {
+        g_object_set_data(UnsafeMutableRawPointer(cell).assumingMemoryBound(to: GObject.self), indexKey,
+                          gpointer(bitPattern: index.map { $0 + 1 } ?? 0))
+    }
+
+    static func row(ofCell cell: Widget) -> Int? {
+        g_object_get_data(UnsafeMutableRawPointer(cell).assumingMemoryBound(to: GObject.self), indexKey)
+            .map { Int(bitPattern: $0) - 1 }
+    }
+
+    /// The rows that are built, in `view`, with their widgets.
+    func builtRows(in view: Widget) -> [(index: Int, widget: Widget)] {
+        var rows: [(Int, Widget)] = []
+        var item = gtk_widget_get_first_child(view)
+        while let current = item {
+            if let cell = gtk_widget_get_first_child(current), let index = Self.row(ofCell: cell) {
+                rows.append((index, isList ? current : cell))
+            }
+            item = gtk_widget_get_next_sibling(current)
+        }
+        return rows
     }
 
     /// The first row with `id`.
