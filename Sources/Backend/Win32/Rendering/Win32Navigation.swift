@@ -806,7 +806,8 @@ extension NavigationLink: WinRendersChildrenUntracked, WinRenderable {
                 navCtx?.pushValue(value)
             }
             if label.isEmpty {
-                return createCustomLabelButton(label: labelView, action: action, style: style, context: context)
+                return createCustomLabelButton(label: labelView, action: action, style: style, isLink: true,
+                                               context: context)
             }
             return createNativeButton(title: label, action: action, style: style, wrapsInListRow: true,
                                       context: context)
@@ -824,7 +825,8 @@ extension NavigationLink: WinRendersChildrenUntracked, WinRenderable {
             })
         }
         if label.isEmpty {
-            return createCustomLabelButton(label: labelView, action: action, style: style, context: context)
+            return createCustomLabelButton(label: labelView, action: action, style: style, isLink: true,
+                                               context: context)
         }
         return createNativeButton(title: label, action: action, style: style, wrapsInListRow: true,
                                       context: context)

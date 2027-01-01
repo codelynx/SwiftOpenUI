@@ -2057,7 +2057,8 @@ let flatButtonProc: SUBCLASSPROC = { (hwnd, uMsg, wParam, lParam, uIdSubclass, d
 /// Create a clickable container that renders a custom label view inside.
 /// This handles Button(action:) { HStack { Text("★").foregroundColor(.yellow); Text("Star") } }
 func createCustomLabelButton<Label: View>(label: Label, action: @escaping () -> Void,
-                                         style: ButtonStyleType = .automatic, context: RenderContext) -> HWND? {
+                                         style: ButtonStyleType = .automatic, isLink: Bool = false,
+                                         context: RenderContext) -> HWND? {
     registerCustomButtonClassIfNeeded(hInstance: context.hInstance)
 
     // Create a clickable container with WS_TABSTOP for keyboard focus
@@ -2091,6 +2092,18 @@ func createCustomLabelButton<Label: View>(label: Label, action: @escaping () -> 
         childHwnd = winRenderView(label, in: childContext)
     }
 
+    // As in SwiftUI, its texts stay on one line with "…", as a string title
+    // does, unless the button is .plain or .borderless, or is a link in a
+    // List row (#626, #616). A .lineLimit in the label wins.
+    let wraps = style.win32IsBare || (isLink && win32IsInListRow(container))
+    if !wraps, let child = childHwnd {
+        let isButton: (HWND) -> Bool = {
+            win32CustomLabelButtonChildNatural($0) != nil || win32FlatButtonTitleColor($0) != nil
+        }
+        if hostedNodeKind(of: child) == .text { win32MarkTitleTexts(in: container, isButton: isButton) }
+        else { win32MarkTitleTexts(in: child, isButton: isButton) }
+    }
+
     // Size the container to fit the label + button padding
     var naturalW: Int32 = 24
     var naturalH: Int32 = 12
@@ -2122,6 +2135,7 @@ func createCustomLabelButton<Label: View>(label: Label, action: @escaping () -> 
 
     // Install click handler
     let btnInfo = CustomButtonInfo(action: action, child: childHwnd)
+    btnInfo.childNatural = (naturalW, naturalH)
     btnInfo.borderless = borderless
     btnInfo.bare = style.win32IsBare
     btnInfo.dimmed = dimmed
@@ -2314,10 +2328,53 @@ private class CustomButtonInfo {
     /// their own are dimmed.
     var dimmed = false
     var backgroundCache = InheritedBackgroundCache()
+    /// The label's natural size.
+    var childNatural: Win32NaturalPair = (0, 0)
     init(action: @escaping () -> Void, child: HWND?) {
         self.action = action
         self.child = child
     }
+}
+
+/// A button with a view as its label: its height at `width`, from its
+/// label's. Nil if `hwnd` isn't one.
+func win32CustomLabelButtonHeight(_ hwnd: HWND, width: Int32) -> Int32? {
+    var ref: DWORD_PTR = 0
+    guard GetWindowSubclass(hwnd, customButtonProc, 30, &ref), ref != 0 else { return nil }
+    let info = Unmanaged<CustomButtonInfo>.fromOpaque(UnsafeMutableRawPointer(bitPattern: UInt(ref))!)
+        .takeUnretainedValue()
+    guard let child = info.child else { return nil }
+    return win32HeightForWidth(child, min(width, info.childNatural.width), natural: info.childNatural)
+}
+
+/// A button with a view as its label: its label's natural size, which is
+/// its own. Nil if `hwnd` isn't one.
+func win32CustomLabelButtonChildNatural(_ hwnd: HWND) -> Win32NaturalPair? {
+    var ref: DWORD_PTR = 0
+    guard GetWindowSubclass(hwnd, customButtonProc, 30, &ref), ref != 0 else { return nil }
+    return Unmanaged<CustomButtonInfo>.fromOpaque(UnsafeMutableRawPointer(bitPattern: UInt(ref))!)
+        .takeUnretainedValue().childNatural
+}
+
+/// Record a new natural size of a button's label (its state changed).
+/// False if `hwnd` isn't a button with a view as its label.
+func win32SetCustomLabelButtonChildNatural(_ hwnd: HWND, _ natural: Win32NaturalPair) -> Bool {
+    var ref: DWORD_PTR = 0
+    guard GetWindowSubclass(hwnd, customButtonProc, 30, &ref), ref != 0 else { return false }
+    Unmanaged<CustomButtonInfo>.fromOpaque(UnsafeMutableRawPointer(bitPattern: UInt(ref))!)
+        .takeUnretainedValue().childNatural = natural
+    return true
+}
+
+/// A button with a view as its label: as narrow as its label can be. Nil
+/// if `hwnd` isn't one.
+func win32CustomLabelButtonMinWidth(_ hwnd: HWND) -> Int32? {
+    var ref: DWORD_PTR = 0
+    guard GetWindowSubclass(hwnd, customButtonProc, 30, &ref), ref != 0 else { return nil }
+    let info = Unmanaged<CustomButtonInfo>.fromOpaque(UnsafeMutableRawPointer(bitPattern: UInt(ref))!)
+        .takeUnretainedValue()
+    guard let child = info.child else { return nil }
+    return win32MinWidth(child, natural: info.childNatural)
 }
 
 /// Whether `hwnd` is a borderless button with a view as its label.
@@ -2502,11 +2559,11 @@ private let customButtonProc: SUBCLASSPROC = { (hwnd, uMsg, wParam, lParam, uIdS
         if let child = info.child {
             var containerRect = RECT()
             GetClientRect(hwnd, &containerRect)
-            var childRect = RECT()
-            GetWindowRect(child, &childRect)
-            let cw = childRect.right - childRect.left
-            let ch = childRect.bottom - childRect.top
+            // The label gets the width the button has, up to its own: its
+            // texts wrap, or are cut short with "…" (#626).
             let containerW = containerRect.right - containerRect.left
+            let cw = min(info.childNatural.width, max(0, containerW))
+            let ch = win32HeightForWidth(child, cw, natural: info.childNatural)
             let containerH = containerRect.bottom - containerRect.top
             let x = (containerW - cw) / 2
             let y = (containerH - ch) / 2
