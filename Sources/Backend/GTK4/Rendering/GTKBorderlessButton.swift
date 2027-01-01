@@ -44,8 +44,20 @@ func gtkRenderButtonLabel<V: View>(_ label: V) -> OpaquePointer {
     let previous = getCurrentEnvironment()
     var environment = previous
     environment.gtkBorderlessLabelIsEnabled = previous.buttonStyle == .borderless ? previous.isEnabled : nil
+    let color = _gtkCurrentForegroundColor
+    if previous.buttonStyle.gtkTitleTakesColor, !previous.isEnabled {
+        environment.gtkFadesColors = previous.gtkFadesColors || previous.buttonStyle == .plain
+        if !previous.gtkColorIsFaded, let faded = previous.gtkForegroundColor?.gtkFaded {
+            environment.gtkForegroundColor = faded
+            environment.gtkColorIsFaded = true
+            gtkSetCurrentForegroundColor(faded) // shapes
+        }
+    }
     setCurrentEnvironment(environment)
-    defer { setCurrentEnvironment(previous) }
+    defer {
+        setCurrentEnvironment(previous)
+        gtkSetCurrentForegroundColor(color)
+    }
     return gtkRenderView(label)
 }
 
@@ -55,6 +67,7 @@ func gtkWithoutColorAround<R>(_ body: () -> R) -> R {
     let previous = getCurrentEnvironment()
     var environment = previous
     (environment.gtkForegroundColor, environment.gtkBorderlessLabelIsEnabled) = (nil, nil)
+    (environment.gtkFadesColors, environment.gtkColorIsFaded) = (false, false)
     setCurrentEnvironment(environment)
     defer { setCurrentEnvironment(previous) }
     return body()
@@ -64,10 +77,12 @@ func gtkWithoutColorAround<R>(_ body: () -> R) -> R {
 func gtkMakeBorderless(_ button: UnsafeMutablePointer<GtkWidget>) {
     gtkEnsureBorderlessCSS(button)
     gtk_widget_add_css_class(button, "gtk-swift-borderless")
+    gtkMarkIconsAsFaded(in: button)
     let environment = getCurrentEnvironment()
     var color = ""
     if let set = environment.gtkForegroundColor {
         color = "color: \(set.hex);"
+        gtk_widget_add_css_class(button, gtkHasColorClass)
     } else if let outerIsEnabled = environment.gtkBorderlessLabelIsEnabled {
         // In a label that is dimmed already.
         gtk_widget_add_css_class(button, outerIsEnabled && !environment.isEnabled
@@ -77,6 +92,13 @@ func gtkMakeBorderless(_ button: UnsafeMutablePointer<GtkWidget>) {
         border: none; background: none; box-shadow: none; padding: 0;
         min-height: 0; min-width: 0; \(color)
         """)
+}
+
+/// The text color in `widget` is already that of a disabled view, or stays as
+/// strong: the theme doesn't fade its icons too.
+func gtkMarkIconsAsFaded(in widget: UnsafeMutablePointer<GtkWidget>) {
+    gtkEnsureBorderlessCSS(widget)
+    gtk_widget_add_css_class(widget, "gtk-swift-faded")
 }
 
 /// The text color at `widget`.
@@ -95,15 +117,16 @@ private func gtkEnsureBorderlessCSS(_ widget: UnsafeMutablePointer<GtkWidget>) {
     let provider = gtk_css_provider_new()!
     // Below the priority of `applyCSSToWidget`: a color set wins. In `color`,
     // currentColor is the color around the button. The theme fades a disabled
-    // icon by itself: kept in a popover on the button.
+    // icon by itself: kept in a popover on the widget.
+    let faded = ".gtk-swift-faded"
     gtk_css_provider_load_from_string(provider, """
         \(button) { color: alpha(currentColor, 0.5); }
         \(button):disabled { color: alpha(currentColor, 0.25); -gtk-icon-filter: none; }
         \(button).gtk-swift-dimmed-again, \(button).gtk-swift-dimmed-again:disabled { color: alpha(currentColor, 0.5); }
         \(button).gtk-swift-as-around, \(button).gtk-swift-as-around:disabled { color: inherit; }
-        \(button) image:disabled { -gtk-icon-filter: none; }
-        \(button) popover image:disabled { -gtk-icon-filter: opacity(0.5); }
-        \(button) popover \(button) image:disabled { -gtk-icon-filter: none; }
+        \(faded) image:disabled, image\(faded):disabled { -gtk-icon-filter: none; }
+        \(faded) popover image:disabled { -gtk-icon-filter: opacity(0.5); }
+        \(faded) popover \(faded) image:disabled, \(faded) popover image\(faded):disabled { -gtk-icon-filter: none; }
         """)
     gtk_swift_add_css_provider_to_display(display, provider, UInt32(GTK_STYLE_PROVIDER_PRIORITY_APPLICATION))
     g_object_unref(gpointer(provider))
