@@ -1278,6 +1278,52 @@ private func webScrollTarget(_ id: AnyHashable, in content: JSValue?) -> JSValue
     return nil
 }
 
+/// Where a scroll view showing `viewport` points from `offset` goes for a view
+/// of `length` at `start` of its content. As in SwiftUI (measured, #705): with
+/// an anchor, that point of the view meets the same point of the visible area;
+/// without one it moves as little as needed, and stays if the view is visible
+/// or fills the area. The browser keeps the result within the content.
+func webScrollOffset(from offset: Double, viewport: Double, to start: Double, length: Double, anchor: Double?) -> Double {
+    if let anchor { return start + anchor * (length - viewport) }
+    let end = start + length
+    let startIsIn = start >= offset, endIsIn = end <= offset + viewport
+    if startIsIn == endIsIn { return offset }
+    return startIsIn == (length <= viewport) ? end - viewport : start
+}
+
+/// Scroll the innermost scroll view around `element` to it, and none further
+/// out, as in SwiftUI. One whose content fits it is passed over: without a
+/// limit to its height, it's the one around it that scrolls.
+private func webScrollToElement(_ element: JSValue, anchor: UnitPoint?) {
+    func number(_ value: JSValue) -> Double { value.number ?? 0 }
+    var parent: JSValue = element.parentElement
+    while !parent.isNull, !parent.isUndefined {
+        let style = JSObject.global.getComputedStyle!(parent)
+        func scrolls(_ overflow: JSValue, _ content: JSValue, _ visible: JSValue) -> Bool {
+            ["auto", "scroll"].contains(overflow.string) && number(content) > number(visible)
+        }
+        let vertical = scrolls(style.overflowY, parent.scrollHeight, parent.clientHeight)
+        let horizontal = scrolls(style.overflowX, parent.scrollWidth, parent.clientWidth)
+        guard vertical || horizontal else { parent = parent.parentElement; continue }
+        let target = element.getBoundingClientRect(), around = parent.getBoundingClientRect()
+        if vertical {
+            let offset = number(parent.scrollTop)
+            parent.scrollTop = .number(webScrollOffset(
+                from: offset, viewport: number(parent.clientHeight),
+                to: number(target.top) - number(around.top) - number(parent.clientTop) + offset,
+                length: number(target.height), anchor: anchor?.y))
+        }
+        if horizontal {
+            let offset = number(parent.scrollLeft)
+            parent.scrollLeft = .number(webScrollOffset(
+                from: offset, viewport: number(parent.clientWidth),
+                to: number(target.left) - number(around.left) - number(parent.clientLeft) + offset,
+                length: number(target.width), anchor: anchor?.x))
+        }
+        return
+    }
+}
+
 /// A reader's content, which its proxy searches: made after the proxy. Kept
 /// by the reader's identity, so a proxy from before a rebuild (in a `Task`)
 /// finds the new content.
@@ -1293,7 +1339,6 @@ extension ScrollViewReader: WebRendersChildrenUntracked, WebRenderable {
         lifecycle?.restorable.set(rendered, for: identity)
         var proxy = ScrollViewProxy()
         proxy.scrollToAction = { anyID, anchor in
-            // scrollIntoView is the simplest and most reliable Web API.
             func scroll() -> Bool {
                 guard var element = webScrollTarget(anyID, in: rendered.element) else { return false }
                 // A Group has no box of its own to scroll to.
@@ -1301,8 +1346,8 @@ extension ScrollViewReader: WebRendersChildrenUntracked, WebRenderable {
                       !element.firstElementChild.isNull {
                     element = element.firstElementChild
                 }
-                guard element.scrollIntoView.function != nil else { return false }
-                _ = element.scrollIntoView()
+                guard element.getBoundingClientRect.function != nil else { return false }
+                webScrollToElement(element, anchor: anchor)
                 return true
             }
             // A scrollTo made while a body is built (from onAppear or
