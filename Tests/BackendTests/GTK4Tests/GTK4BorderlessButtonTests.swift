@@ -169,7 +169,7 @@ final class GTK4BorderlessButtonTests: XCTestCase {
         XCTAssertEqual(alpha(try icon(label, off: true)) / alpha(try icon(label, off: false)), 0.5, accuracy: 0.03)
     }
 
-    /// A popover on the button isn't its label.
+    /// A popover on the button isn't its label, but has the color around it.
     func testAPopoverOnTheButton() throws {
         let open = Binding.constant(true)
         show(VStack {
@@ -179,9 +179,7 @@ final class GTK4BorderlessButtonTests: XCTestCase {
         }.buttonStyle(.borderless).foregroundColor(Self.red))
         settleWindows(atLeast: 0.3)
         try assertColor("button", rgba(1, 0, 0), 1)
-        try assertColor("on", try color("text"), 0.5)
-        try assertColor("off", try color("text"), 0.25)
-        // Not in a borderless label: as before.
+        for title in ["text", "on", "off"] { try assertColor(title, rgba(1, 0, 0), 1) }
         assertClose(try center(of: XCTUnwrap(all("GtkDrawingArea").first)), [1, 0, 0, 1], "the shape")
     }
 
@@ -361,8 +359,8 @@ final class GTK4BorderlessButtonTests: XCTestCase {
         XCTAssertEqual(try color("tool").alpha, 0.5, accuracy: 0.01)
     }
 
-    /// A color set outside a sheet or popover isn't its texts' color, nor
-    /// its buttons'; one set in it is.
+    /// A color set outside a sheet or popover is that of its texts and buttons
+    /// (#694); one set in it wins.
     func testInASheetAndAPopover() throws {
         let open = Binding.constant(true)
         let content = VStack {
@@ -373,8 +371,7 @@ final class GTK4BorderlessButtonTests: XCTestCase {
             // With a host, as in an app: it closes the sheet with its window.
             show(Changing { _ in view.foregroundColor(Self.red) })
             settleWindows(atLeast: 0.3)
-            XCTAssertNotEqual(try color("text").red, 1, name)
-            try assertColor("button", try color("text"), 0.5, name)
+            for title in ["text", "button"] { try assertColor(title, rgba(1, 0, 0), 1, name) }
             try assertColor("colored", rgba(0, 0, 1), 1, name)
             tearDown()
         }

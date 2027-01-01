@@ -178,7 +178,7 @@ final class GTK4LaterTextSettingsTests: XCTestCase {
         XCTAssertEqual(try size(), expected)
     }
 
-    /// What is shown elsewhere doesn't get them, as before.
+    /// A sheet gets them too (#694).
     func testASheet() throws {
         model.n = 0
         show(VStack { Following(model: model) { Text("page").sheet(isPresented: shown) { Child(model: model, rebuilds: true) } } }.lineLimit(1).textCase(.uppercase))
@@ -186,11 +186,11 @@ final class GTK4LaterTextSettingsTests: XCTestCase {
         settleWindows(atLeast: 0.4)
         let found = try label(Self.long, anywhere: true)
         tearDown()
-        show(VStack { Text(Self.long) })
-        XCTAssertEqual(found.prefix(60), try label(Self.long).prefix(60))
+        show(VStack { Text(Self.long) }.lineLimit(1).textCase(.uppercase))
+        XCTAssertEqual(found, try label(Self.long))
     }
 
-    /// Nor a popover or a menu, which are children of the button they are on.
+    /// So does a popover, but not a menu. Both are children of their button.
     func testAPopover() throws {
         func found(_ view: some View, _ text: String = Self.long) throws -> String {
             model.n = 0
@@ -201,7 +201,8 @@ final class GTK4LaterTextSettingsTests: XCTestCase {
             return try label(text, anywhere: true, mapped: false)
         }
         let opener = VStack { Opener(model: model) }, menu = VStack { Menu("menu") { Text(Self.long) } }
-        XCTAssertEqual(try found(opener.lineLimit(1).textCase(.uppercase).underline()), try found(opener))
+        let expected = try found(VStack { Text(Self.long) }.lineLimit(1).textCase(.uppercase).underline())
+        XCTAssertEqual(try found(opener.lineLimit(1).textCase(.uppercase).underline()), expected)
         XCTAssertEqual(try found(menu.lineLimit(1).textCase(.uppercase).underline()), try found(menu))
         // The button itself does.
         XCTAssertTrue(try found(opener.textCase(.uppercase), "open").hasPrefix("OPEN"))

@@ -277,8 +277,9 @@ extension EnvironmentValues {
 
     /// For content shown elsewhere than the view that opens it: a page, a
     /// sheet, a window. It isn't scrolled by the List or ScrollView that view
-    /// is in (#558), nor in its List's row, its toolbar or its button. A
-    /// color set around that view doesn't reach its texts.
+    /// is in (#558), nor in its List's row, its toolbar or its button. The
+    /// color, font and text settings around that view are left out too; a
+    /// page, sheet, cover or popover puts back those it has.
     var gtkShownElsewhere: EnvironmentValues {
         var result = self
         (result.gtkScrollAxes, result.gtkListIsScrollViewsContent) = ([], false)
@@ -2655,9 +2656,7 @@ extension BoldView: GTKRendersChildrenUntracked, GTKRenderable {
 
 extension ItalicView: GTKRendersChildrenUntracked, GTKRenderable {
     public func gtkCreateWidget() -> OpaquePointer {
-        let widget = widgetFromOpaque(gtkRenderView(content))
-        applyCSSToWidget(widget, properties: "font-style: italic;")
-        return opaqueFromWidget(widget)
+        opaqueFromWidget(gtkRenderItalic(content))
     }
 }
 

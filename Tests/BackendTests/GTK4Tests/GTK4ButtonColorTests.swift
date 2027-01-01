@@ -209,8 +209,9 @@ final class GTK4ButtonColorTests: XCTestCase {
 
     // MARK: - Elsewhere
 
-    /// Not from outside a sheet, a popover, a menu or a title bar.
-    func testNotFromOutside() throws {
+    /// Not from outside a menu or a title bar, but from outside a sheet or a
+    /// popover (#694).
+    func testFromOutside() throws {
         let theme = try themeColor(off: false)
         show(NavigationStack {
             VStack { Menu("menu") { Button("item") {}.buttonStyle(.plain) }; Button("root") {} }
@@ -228,7 +229,7 @@ final class GTK4ButtonColorTests: XCTestCase {
                     : AnyView(root.popover(isPresented: Binding.constant(true)) { content })).foregroundColor(Self.red)
             })
             settleWindows(atLeast: 0.5)
-            try assertColor("inside", theme, 1, "sheet: \(sheet)")
+            try assertColor("inside", rgba(1, 0, 0), 1, "sheet: \(sheet)")
             try assertColor("own", rgba(0, 0, 1), 1, "sheet: \(sheet)")
             tearDown()
         }

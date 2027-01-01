@@ -48,7 +48,7 @@ struct GTKTextSettings: OptionSet {
 
 /// A text modifier, for all labels in a widget that no such modifier further in
 /// has decided.
-enum GTKTextSetting {
+enum GTKTextSetting: Equatable {
     case lineLimit(Int?)
     /// The title of a Button or NavigationLink keeps its one line: only a
     /// `.lineLimit` in the title gives it more (#638).
@@ -177,11 +177,12 @@ private func gtkSetLineLimit(_ lineLimit: Int?, of label: UnsafeMutablePointer<G
 }
 
 /// The font, weight and other text settings around a view.
-struct GTKFontAround {
+struct GTKFontAround: Equatable {
     var font: Font?
     /// Of `.bold()` or `.fontWeight(_:)`. It is used for any font, as in
     /// `.font(.headline).fontWeight(.light)`.
     var weight: Int?
+    var isItalic = false
     /// The outermost first.
     var settings: [GTKTextSetting] = []
 }
@@ -223,6 +224,24 @@ func gtkRender(_ content: some View, _ setting: GTKTextSetting) -> OpaquePointer
 /// a page. To be called in the environment it is built in.
 func gtkApplyTextSettingsAround(to widget: UnsafeMutablePointer<GtkWidget>) {
     for setting in getCurrentEnvironment().gtkFontAround.settings.reversed() { setting.apply(to: widget) }
+}
+
+/// The color and font in `environment` as CSS, for the content of a sheet, cover
+/// or popover: it doesn't inherit them from the view that opens it (#694).
+func gtkInheritedCSS(in environment: EnvironmentValues) -> String {
+    let around = environment.gtkFontAround
+    let font = around.font.map { gtkFontCSS($0) }
+    return [font?.size,
+            around.weight.map { "font-weight: \($0);" } ?? font?.weight,
+            around.isItalic ? "font-style: italic;" : nil,
+            environment.gtkForegroundColor.map { "color: \($0.hex);" }].compactMap { $0 }.joined(separator: " ")
+}
+
+/// Render `content` in italics.
+func gtkRenderItalic(_ content: some View) -> UnsafeMutablePointer<GtkWidget> {
+    let widget = gtkWithFontAround { $0.isItalic = true } _: { widgetFromOpaque(gtkRenderView(content)) }
+    applyCSSToWidget(widget, properties: "font-style: italic;")
+    return widget
 }
 
 /// Render `content` in `font`.

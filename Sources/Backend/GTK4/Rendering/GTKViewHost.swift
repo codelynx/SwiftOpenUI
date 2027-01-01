@@ -861,6 +861,7 @@ public class GTKViewHost: AnyViewHost, DependencyTrackingHost {
     private var fullRebuildRequested = false
     /// See `contentReplaced(environment:)`.
     private var isContentReplaced = false
+    private var isLookReplaced = false
     /// True when this host's view owns `@State`-like storage.
     var holdsState = false
     var capturedEnvironment: EnvironmentValues
@@ -979,14 +980,16 @@ public class GTKViewHost: AnyViewHost, DependencyTrackingHost {
 
     /// What the body shows was replaced from outside (an open sheet's
     /// content, by its presenting view's rebuild): rebuild, though no state
-    /// the body read changed. In place if that's enough.
-    func contentReplaced(environment: EnvironmentValues) {
+    /// the body read changed. In place if that's enough, which it isn't for
+    /// another color, font or text setting around it (`hasNewLook`).
+    func contentReplaced(environment: EnvironmentValues, hasNewLook: Bool) {
         capturedEnvironment = environment
         // The objects the last body read may have been replaced too; those
         // from outside the body are in `environment`.
         capturedInjectedObjects = [:]
         lock.lock()
         isContentReplaced = true
+        if hasNewLook { isLookReplaced = true }
         lock.unlock()
         scheduleRebuildInside()
     }
@@ -1302,6 +1305,8 @@ public class GTKViewHost: AnyViewHost, DependencyTrackingHost {
         fullRebuildRequested = false
         let hasNewContent = isContentReplaced
         isContentReplaced = false
+        let hasNewLook = isLookReplaced
+        isLookReplaced = false
         lock.unlock()
 
         let animationAround = GTKViewHost.runningAnimation
@@ -1331,7 +1336,8 @@ public class GTKViewHost: AnyViewHost, DependencyTrackingHost {
         //   away, a leaf without a description such as a Toggle or TextField,
         //   a modifier other than text, color, padding or slider value).
         let duringDrag = fromObservation && hasDragInFlight()
-        if !forceFull, !fromObservation || duringDrag,
+        // A new look waits for the drag to end too.
+        if !forceFull, !fromObservation || duringDrag, !hasNewLook || hasDragInFlight(),
            let describeBody = describeBody,
            let oldRetained = lastRetainedDescriptor,
            let retainedExecutor,
@@ -1375,7 +1381,7 @@ public class GTKViewHost: AnyViewHost, DependencyTrackingHost {
                         self.retainedExecutor = action.resultingNode
                         slotsRebuildCount = GTKViewHost.widgetRebuildCount
                         updateHostsInside()
-                        if duringDrag {
+                        if duringDrag || hasNewLook {
                             GTKViewHost.hostsToReconcile[ObjectIdentifier(self)] = self
                         }
                         return
@@ -1415,6 +1421,7 @@ public class GTKViewHost: AnyViewHost, DependencyTrackingHost {
             if fromObservation { observationDidFire = true }
             if forceFull { fullRebuildRequested = true }
             if hasNewContent { isContentReplaced = true }
+            if hasNewLook { isLookReplaced = true }
             if pendingAnimation == nil { pendingAnimation = animation }
             if !shouldRestoreFocus { suppressFocusRestoreOnce = true }
             lock.unlock()
