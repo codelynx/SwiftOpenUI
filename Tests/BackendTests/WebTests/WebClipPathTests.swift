@@ -33,6 +33,29 @@ final class WebClipPathTests: XCTestCase {
         }.hasSuffix("ZL5.0 5.0"))
     }
 
+    /// As in SwiftUI: an ellipse leaves its rightmost point as the current one.
+    func testALineAfterAnEllipseStartsThere() {
+        XCTAssertTrue(data {
+            $0.addEllipse(in: CGRect(x: 0, y: 0, width: 20, height: 20))
+            $0.addLine(to: CGPoint(x: 40, y: 50))
+        }.hasSuffix("20.0 10.0ZL40.0 50.0"))
+    }
+
+    func testLinesAndCurvesWithoutAStartAddNothing() {
+        XCTAssertEqual(data {
+            $0.addLine(to: CGPoint(x: 40, y: 50))
+            $0.addCurve(to: CGPoint(x: 9, y: 8), control1: .zero, control2: .zero)
+            $0.addLine(to: CGPoint(x: 0, y: 50))
+        }, "M0 0")
+    }
+
+    func testHugeValuesStayValidCSS() {
+        XCTAssertEqual(data {
+            $0.move(to: CGPoint(x: -CGFloat.infinity, y: CGFloat.nan))
+            $0.addLine(to: CGPoint(x: CGFloat.greatestFiniteMagnitude, y: 50))
+        }, "M0 0M-1000000.0 0L1000000.0 50.0")
+    }
+
     func testAnArcIsJoinedToThePointBefore() {
         let arc = data {
             $0.move(to: .zero)

@@ -12,21 +12,21 @@ import SwiftOpenUI
 /// area it is one point, as an empty one wouldn't clip.
 func webSVGPathData(_ path: Path) -> String {
     var data = "M0 0"
-    /// After a closed subpath a line or curve starts from its start.
+    /// Without a point to start from, a line or curve adds nothing.
     var hasPoint = false
     func text(_ point: CGPoint) -> String {
         func number(_ value: CGFloat) -> String {
-            value.isFinite ? "\((Double(value) * 1000).rounded() / 1000)" : "0"
+            // CSS has no infinity.
+            value.isNaN ? "0" : "\((min(max(Double(value), -1e6), 1e6) * 1000).rounded() / 1000)"
         }
         return "\(number(point.x)) \(number(point.y))"
     }
     func move(_ point: CGPoint) { data += "M" + text(point); hasPoint = true }
-    func line(_ point: CGPoint) { if hasPoint { data += "L" + text(point) } else { move(point) } }
     func arc(_ center: CGPoint, _ rx: CGFloat, _ ry: CGFloat, from start: CGFloat, sweep: CGFloat) {
         func point(_ angle: CGFloat, _ t: CGFloat) -> CGPoint {
             CGPoint(x: center.x + rx * (cos(angle) - t * sin(angle)), y: center.y + ry * (sin(angle) + t * cos(angle)))
         }
-        line(point(start, 0))
+        if hasPoint { data += "L" + text(point(start, 0)) } else { move(point(start, 0)) }
         let pieces = Int((abs(sweep) / (.pi / 2)).rounded(.up))
         guard pieces > 0 else { return }
         let step = sweep / CGFloat(pieces), t = 4 / 3 * tan(step / 4)
@@ -38,16 +38,16 @@ func webSVGPathData(_ path: Path) -> String {
     for element in path.elements {
         switch element {
         case .moveTo(let point): move(point)
-        case .lineTo(let point): line(point)
+        case .lineTo(let point):
+            if hasPoint { data += "L" + text(point) }
         case .curve(let end, let c1, let c2):
-            if hasPoint { data += "C" + text(c1) + " " + text(c2) + " " + text(end) } else { move(end) }
+            if hasPoint { data += "C" + text(c1) + " " + text(c2) + " " + text(end) }
         case .arc(let center, let radius, let start, let end, let clockwise):
             arc(center, radius, radius, from: start, sweep: webArcSweep(from: start, to: end, clockwise: clockwise))
         case .ellipse(let center, let rx, let ry):
             move(CGPoint(x: center.x + rx, y: center.y))
             arc(center, rx, ry, from: 0, sweep: 2 * .pi)
             data += "Z"
-            hasPoint = false
         case .closeSubpath:
             if hasPoint { data += "Z" }
         }
@@ -77,17 +77,13 @@ func webClip(_ element: JSValue, to shape: some Shape) {
         _ = element.style.setProperty("clip-path", "path(\"\(webSVGPathData(path))\")")
     }
     var lastSize = (-1.0, -1.0)
-    var observer: JSValue = .undefined
     let callback = webMakeClosure { entries in
-        guard element.isConnected.boolean == true else {
-            _ = observer.disconnect()
-            return .undefined
-        }
-        guard let size = webObservedContentSize(entries), size != lastSize else { return .undefined }
+        // Detached, it has no size, but a page of a NavigationStack comes back.
+        guard element.isConnected.boolean == true,
+              let size = webObservedContentSize(entries), size != lastSize else { return .undefined }
         lastSize = size
         clip(size.width, size.height)
         return .undefined
     }
-    observer = JSObject.global.ResizeObserver.function!.new(callback).jsValue
-    _ = observer.observe(element)
+    _ = JSObject.global.ResizeObserver.function!.new(callback).observe!(element)
 }
