@@ -1116,7 +1116,9 @@ object ComposeRenderHost {
             // As wide as offered, up to the maximum.
             if (props.has("maxWidth")) modifier = modifier.fillMaxWidth()
         }
-        val hasHeight = height > 0 || LocalHasHeight.current
+        // Where nothing gives a height, a maximum is the height of what fills.
+        val fillsMaximum = limit("maxHeight").value.isFinite() && children.length() > 0 && fillsHeight(children.getJSONObject(0))
+        val hasHeight = height > 0 || LocalHasHeight.current || fillsMaximum
         if (height > 0) {
             modifier = modifier.height(height.dp)
         } else {
