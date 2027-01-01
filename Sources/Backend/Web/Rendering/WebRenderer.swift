@@ -1293,36 +1293,50 @@ func webScrollOffset(from offset: Double, viewport: Double, to start: Double, le
 
 /// Scroll the innermost scroll view around `element` to it, and none further
 /// out, as in SwiftUI. One whose content fits it is passed over: without a
-/// limit to its height, it's the one around it that scrolls.
+/// limit to its height, it's the one around it, or the page, that scrolls.
 private func webScrollToElement(_ element: JSValue, anchor: UnitPoint?) {
-    func number(_ value: JSValue) -> Double { value.number ?? 0 }
-    var parent: JSValue = element.parentElement
-    while !parent.isNull, !parent.isUndefined {
-        let style = JSObject.global.getComputedStyle!(parent)
-        func scrolls(_ overflow: JSValue, _ content: JSValue, _ visible: JSValue) -> Bool {
-            ["auto", "scroll"].contains(overflow.string) && number(content) > number(visible)
+    // In a tab that isn't shown it has no place.
+    guard webNumber(element.getClientRects().length) > 0 else { return }
+    var horizontalIsDone = false
+
+    /// Whether `view` scrolled, and there's nothing to do further out.
+    func scroll(_ view: JSValue, isPage: Bool = false) -> Bool {
+        let style = JSObject.global.getComputedStyle!(view)
+        func canScroll(_ overflow: JSValue) -> Bool { isPage || ["auto", "scroll"].contains(overflow.string) }
+        let vertical = canScroll(style.overflowY) && webNumber(view.scrollHeight) > webNumber(view.clientHeight)
+        let horizontal = !horizontalIsDone && canScroll(style.overflowX) && webNumber(view.scrollWidth) > webNumber(view.clientWidth)
+        let target = element.getBoundingClientRect(), box = view.getBoundingClientRect()
+        /// Along one axis. The boxes are as shown, so under a `.scaleEffect`.
+        func scroll(_ offset: JSValue, _ viewport: JSValue, _ border: JSValue, _ start: JSValue, _ length: JSValue,
+                    _ boxStart: JSValue, _ boxLength: JSValue, _ unscaled: JSValue, _ anchor: Double?) -> JSValue {
+            let scale = isPage || webNumber(unscaled) == 0 || webNumber(boxLength) == 0 ? 1 : webNumber(boxLength) / webNumber(unscaled)
+            let inView = isPage ? webNumber(start) : (webNumber(start) - webNumber(boxStart)) / scale - webNumber(border)
+            return .number(webScrollOffset(from: webNumber(offset), viewport: webNumber(viewport), to: inView + webNumber(offset),
+                                           length: webNumber(length) / scale, anchor: anchor))
         }
-        let vertical = scrolls(style.overflowY, parent.scrollHeight, parent.clientHeight)
-        let horizontal = scrolls(style.overflowX, parent.scrollWidth, parent.clientWidth)
-        guard vertical || horizontal else { parent = parent.parentElement; continue }
-        let target = element.getBoundingClientRect(), around = parent.getBoundingClientRect()
         if vertical {
-            let offset = number(parent.scrollTop)
-            parent.scrollTop = .number(webScrollOffset(
-                from: offset, viewport: number(parent.clientHeight),
-                to: number(target.top) - number(around.top) - number(parent.clientTop) + offset,
-                length: number(target.height), anchor: anchor?.y))
+            view.scrollTop = scroll(view.scrollTop, view.clientHeight, view.clientTop, target.top, target.height,
+                                    box.top, box.height, view.offsetHeight, anchor?.y)
         }
         if horizontal {
-            let offset = number(parent.scrollLeft)
-            parent.scrollLeft = .number(webScrollOffset(
-                from: offset, viewport: number(parent.clientWidth),
-                to: number(target.left) - number(around.left) - number(parent.clientLeft) + offset,
-                length: number(target.width), anchor: anchor?.x))
+            view.scrollLeft = scroll(view.scrollLeft, view.clientWidth, view.clientLeft, target.left, target.width,
+                                     box.left, box.width, view.offsetWidth, anchor?.x)
+            horizontalIsDone = true
         }
-        return
+        // A List can have a row that is too wide, and its height from its rows.
+        return vertical || horizontal && !canScroll(style.overflowY)
     }
+
+    var view: JSValue = element.parentElement
+    while !view.isNull, !view.isUndefined, view != document.body, view != document.documentElement {
+        // What is behind a sheet or popover isn't around its content.
+        if scroll(view) || view.matches("[\(webModalAttribute)], [\(webPopoverAttribute)]").boolean == true { return }
+        view = view.parentElement
+    }
+    _ = scroll(document.scrollingElement, isPage: true)
 }
+
+private func webNumber(_ value: JSValue) -> Double { value.number ?? 0 }
 
 /// A reader's content, which its proxy searches: made after the proxy. Kept
 /// by the reader's identity, so a proxy from before a rebuild (in a `Task`)
