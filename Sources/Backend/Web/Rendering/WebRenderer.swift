@@ -1732,7 +1732,8 @@ private class WebNavigationContext {
         _ = header.appendChild(backButton)
 
         headerTitle = doc.createElement("span")
-        headerTitle.style = "font-weight: bold; font-size: 17px;"
+        // Wraps before the toolbar's titles get narrower.
+        headerTitle.style = "font-weight: bold; font-size: 17px; flex-shrink: 1000000;"
         _ = header.appendChild(headerTitle)
 
         // Spacer pushes toolbar to the right
@@ -2331,22 +2332,16 @@ func webButtonCSS(_ style: ButtonStyleType, disabled: Bool) -> String {
 /// Marks a button with such a title: "button" or "link".
 let webTitleAttribute = "data-title"
 
-/// The longest word of the title, which the button is never narrower than.
-private let webTitleWordAttribute = "data-title-word"
-
-/// The word of `title` that needs the most room, going by its length.
-func webLongestWord(_ title: String) -> String {
-    let words: [Substring] = title.split(whereSeparator: { $0.isWhitespace })
-    return words.max { $0.count < $1.count }.map { String($0) } ?? ""
-}
+/// The title again, for its narrowest width.
+private let webTitleTextAttribute = "data-title-text"
 
 /// The grid lets a title get narrower than its line, and with it the stacks
-/// around the button, down to its longest word: an unseen copy of that word in
-/// the same cell. What a List row presents is inside it, but not in the row.
+/// around the button, but not than it would be if it wrapped as much as it can:
+/// that is the width of an unseen copy in the same cell. What a List row presents is inside it, but not in the row.
 let webTitleStyles = """
     [\(webTitleAttribute)] { white-space: nowrap; }
     [\(webTitleAttribute)] > * { grid-area: 1 / 1; overflow: hidden; text-overflow: ellipsis; }
-    [\(webTitleAttribute)]::after { content: attr(\(webTitleWordAttribute)); grid-area: 1 / 1; height: 0; visibility: hidden; }
+    [\(webTitleAttribute)]::after { content: attr(\(webTitleTextAttribute)); grid-area: 1 / 1; white-space: normal; width: min-content; height: 0; visibility: hidden; }
     .swiftopenui-list-row [\(webTitleAttribute)="link"] { white-space: normal; }
     :is([data-modal], [data-popover]) [\(webTitleAttribute)="link"] { white-space: nowrap; }
     :is([data-modal], [data-popover]) .swiftopenui-list-row [\(webTitleAttribute)="link"] { white-space: normal; }
@@ -2362,7 +2357,7 @@ private func webMarkTitle(_ title: String, of button: JSValue, isLink: Bool) {
         _ = document.head.appendChild(style)
     }
     _ = button.setAttribute(webTitleAttribute, isLink ? "link" : "button")
-    _ = button.setAttribute(webTitleWordAttribute, webLongestWord(title))
+    _ = button.setAttribute(webTitleTextAttribute, title)
     _ = button.style.setProperty("display", "grid")
     _ = button.style.setProperty("grid-template-columns", "minmax(auto, max-content)")
 }
@@ -3438,7 +3433,9 @@ extension ScrollView: WebRendersChildrenUntracked, WebRenderable {
             _ = div.style.setProperty("align-items", "flex-start")
             _ = child.style.setProperty("flex-shrink", "0")
             // One-line titles would rather get narrower than scroll.
-            if webHasTitle(child), child.style.getPropertyValue("min-width").string?.isEmpty ?? true {
+            if webHasTitle(child), ["min-width", "width", "max-width"].allSatisfy({
+                child.style.getPropertyValue($0).string?.isEmpty ?? true
+            }) {
                 _ = child.style.setProperty("min-width", "max-content")
             }
             // Content that expands vertically (a LazyHGrid) fills the height
