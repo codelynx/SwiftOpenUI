@@ -168,14 +168,20 @@ final class GTK4InnerTextSettingsTests: XCTestCase {
     /// What is shown elsewhere doesn't inherit the font, nor does a font in it
     /// take that into account: a toolbar item, a sheet and a popover.
     func testShownElsewhere() throws {
-        let headline = Text("text").font(.headline), on = Binding.constant(true)
+        try checkShownElsewhere(Text("text").font(.headline))
+        try checkShownElsewhere(Text("text"))
+    }
+
+    private func checkShownElsewhere(_ text: some View) throws {
+        let on = Binding.constant(true)
         func views(_ around: @escaping Setting) -> [(name: String, view: AnyView)] {
-            [("toolbar", around(AnyView(NavigationStack { Text("page").toolbar { ToolbarItem { headline } } }))),
-             ("split view", around(AnyView(NavigationSplitView { Text("side") } detail: { Text("page").toolbar { ToolbarItem { headline } } }))),
-             ("sheet", around(AnyView(Text("page").sheet(isPresented: on) { headline }))),
-             ("popover", around(AnyView(Text("page").popover(isPresented: on) { headline })))]
+            [("toolbar", around(AnyView(NavigationStack { Text("page").toolbar { ToolbarItem { text } } }))),
+             ("split view", around(AnyView(NavigationSplitView { Text("side") } detail: { Text("page").toolbar { ToolbarItem { text } } }))),
+             ("sheet", around(AnyView(Text("page").sheet(isPresented: on) { text }))),
+             ("popover", around(AnyView(Text("page").popover(isPresented: on) { text })))]
         }
-        let arounds: [Setting] = [{ $0 }, { AnyView($0.fontWeight(.light)) }, { AnyView($0.font(.largeTitle)) }]
+        let arounds: [Setting] = [{ $0 }, { AnyView($0.fontWeight(.light)) }, { AnyView($0.font(.largeTitle)) },
+                                  { AnyView($0.font(.system(size: 20, weight: .black))) }]
         let fonts = try arounds.map { around in
             try views(around).map { name, view in
                 show(Changing { _ in view })
@@ -186,6 +192,7 @@ final class GTK4InnerTextSettingsTests: XCTestCase {
         }
         XCTAssertEqual(fonts[1], fonts[0])
         XCTAssertEqual(fonts[2], fonts[0])
+        XCTAssertEqual(fonts[3], fonts[0])
     }
 
     // MARK: - Helpers

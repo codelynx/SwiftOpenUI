@@ -43,6 +43,69 @@ final class GTK4FontWeightTests: XCTestCase {
         }
     }
 
+    /// A font made with a weight is drawn in it (#685).
+    func testAFontWithAWeight() throws {
+        let weights: [(FontWeight, Int)] = [
+            (.ultraLight, 100), (.thin, 200), (.light, 300), (.regular, 400), (.medium, 500),
+            (.semibold, 600), (.bold, 700), (.heavy, 800), (.black, 900),
+        ]
+        for (weight, expected) in weights {
+            for font in [Font.system(size: 20, weight: weight), .subheadline.weight(weight), .headline.weight(weight)] {
+                let label = try render(Text("Weight").font(font))
+                defer { g_object_unref(gpointer(label)) }
+                XCTAssertEqual(try labelWeight(label), expected, "\(font)")
+            }
+        }
+        XCTAssertEqual(gtkFontCSS(.system(size: 20, weight: .bold)).size, "font-size: 20px;")
+        XCTAssertNil(gtkFontCSS(.system(size: 20)).weight)
+    }
+
+    /// What replaces the weight of a font, and what doesn't.
+    func testAWeightAroundOrInAFont() throws {
+        let text = Text("Weight"), bold = Font.system(size: 20, weight: .bold), light = Font.system(size: 20, weight: .light)
+        let views: [(String, AnyView, Int)] = [
+            ("light around", AnyView(text.font(bold).fontWeight(.light)), 300),
+            ("light inside", AnyView(text.fontWeight(.light).font(bold)), 300),
+            ("bold() around", AnyView(text.font(light).bold()), 700),
+            ("bold() inside", AnyView(text.bold().font(light)), 700),
+            ("regular around", AnyView(text.font(bold).fontWeight(.regular)), 400),
+            ("regular inside", AnyView(text.fontWeight(.regular).font(bold)), 400),
+            ("light around, stack", AnyView(VStack { text.font(bold) }.fontWeight(.light)), 300),
+            ("light inside, stack", AnyView(VStack { text.fontWeight(.light) }.font(bold)), 300),
+            ("the font around a stack", AnyView(VStack { text }.font(bold)), 700),
+            ("light in bold", AnyView(text.font(light).font(bold)), 300),
+            ("light in bold, stack", AnyView(VStack { text.font(light) }.font(bold)), 300),
+            ("regular in bold, stack", AnyView(VStack { text.font(.system(size: 20)) }.font(bold)), 400),
+            ("regular in headline", AnyView(text.font(.system(size: 20)).font(.headline)), 400),
+            ("regular in headline, stack", AnyView(VStack { text.font(.system(size: 20)) }.font(.headline)), 400),
+            ("light in headline, stack", AnyView(VStack { text.font(light) }.font(.headline)), 300),
+            ("title in bold, stack", AnyView(VStack { text.font(.title) }.font(bold)), 400),
+            ("headline in light, stack", AnyView(VStack { text.font(.headline) }.font(light)), 700),
+            ("bold in title, stack", AnyView(VStack { text.font(bold) }.font(.title)), 700),
+            ("light in bold in title", AnyView(VStack { VStack { text.font(light) }.font(bold) }.font(.title)), 300),
+            ("title in bold in light weight", AnyView(VStack { VStack { text.font(.title) }.font(bold) }.fontWeight(.light)), 300),
+            ("title in light weight in bold", AnyView(VStack { VStack { text.font(.title) }.fontWeight(.light) }.font(bold)), 300),
+            ("a button's title", AnyView(Button("Weight") {}.font(bold)), 700),
+        ]
+        for (name, view, expected) in views {
+            let widget = try render(view)
+            defer { g_object_unref(gpointer(widget)) }
+            XCTAssertEqual(try labelWeight(widget), expected, name)
+        }
+    }
+
+    /// Only the weight of the font changes.
+    func testAWeightChangedByState() throws {
+        fontBinding = nil
+        let root = try render(FontSwitcher())
+        defer { g_object_unref(gpointer(root)) }
+        for (weight, expected) in [(FontWeight.bold, 700), (.light, 300), (.regular, 400), (.bold, 700)] {
+            fontBinding?.wrappedValue = .system(size: 20, weight: weight)
+            for _ in 0..<50 { _ = g_main_context_iteration(nil, 0) }
+            XCTAssertEqual(try labelWeight(try label(in: root)), expected)
+        }
+    }
+
     /// The sizes are unchanged.
     func testSizesAreUnchanged() {
         let sizes: [(Font, Int)] = [
@@ -109,6 +172,8 @@ private func render<V: View>(_ view: V) throws -> Widget {
     return widget
 }
 
+private struct NoLabel: Error {}
+
 private func label(in root: Widget) throws -> Widget {
     if gtk_swift_is_label(root) != 0 { return root }
     var child = gtk_widget_get_first_child(root)
@@ -116,7 +181,7 @@ private func label(in root: Widget) throws -> Widget {
         if let found = try? label(in: c) { return found }
         child = gtk_widget_get_next_sibling(c)
     }
-    throw XCTSkip("no label")
+    throw NoLabel()
 }
 
 /// The weight Pango draws the label with, from its CSS.

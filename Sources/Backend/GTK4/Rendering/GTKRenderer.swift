@@ -2756,19 +2756,7 @@ extension ItalicView: GTKRendersChildrenUntracked, GTKRenderable {
 
 extension FontWeightView: GTKRendersChildrenUntracked, GTKRenderable {
     public func gtkCreateWidget() -> OpaquePointer {
-        let css: Int
-        switch weight {
-        case .ultraLight: css = 100
-        case .thin:       css = 200
-        case .light:      css = 300
-        case .regular:    css = 400
-        case .medium:     css = 500
-        case .semibold:   css = 600
-        case .bold:       css = 700
-        case .heavy:      css = 800
-        case .black:      css = 900
-        }
-        return opaqueFromWidget(gtkRender(content, weight: css))
+        return opaqueFromWidget(gtkRender(content, weight: gtkCSSWeight(weight)))
     }
 }
 
