@@ -1478,7 +1478,10 @@ extension ContextMenuView: WebRendersChildrenUntracked, WebRenderable {
 
         // Build menu overlay (initially hidden)
         let menu = document.createElement("div")
-        menu.style = .string("display: none; position: fixed; background: #2a2a2a; color: white; border-radius: 6px; padding: 4px 0; min-width: 140px; box-shadow: 0 4px 12px rgba(0,0,0,0.3); z-index: 10000; font-size: 14px;")
+        // In the browser's top layer while it is open: a shadow, blur or
+        // rotation around the view would place and draw it as a part of it.
+        _ = menu.setAttribute("popover", "manual")
+        menu.style = .string("display: none; position: fixed; right: auto; bottom: auto; margin: 0; border: none; background: #2a2a2a; color: white; border-radius: 6px; padding: 4px 0; min-width: 140px; box-shadow: 0 4px 12px rgba(0,0,0,0.3); z-index: 10000; font-size: 14px;")
 
         for element in menuElements {
             switch element {
@@ -1525,6 +1528,7 @@ extension ContextMenuView: WebRendersChildrenUntracked, WebRenderable {
             menu.style.object?.left = .string("\(Int(x))px")
             menu.style.object?.top = .string("\(Int(y))px")
             menu.style.object?.display = .string("block")
+            _ = menu.togglePopover(true)
             return .undefined
         }
         _ = wrapper.addEventListener("contextmenu", showHandler)
@@ -1532,6 +1536,8 @@ extension ContextMenuView: WebRendersChildrenUntracked, WebRenderable {
         // Dismiss on outside click
         let dismissHandler = webMakeClosure { _ in
             menu.style.object?.display = .string("none")
+            // Throws once the view is gone; its menu went with it.
+            if menu.isConnected.boolean == true { _ = menu.togglePopover(false) }
             return .undefined
         }
         _ = JSObject.global.document.addEventListener("click", dismissHandler)
@@ -3742,17 +3748,38 @@ extension HelpView: WebRendersChildrenUntracked, WebRenderable {
     }
 }
 
-/// The CSS `box-shadow` for `.shadow(color:radius:x:y:)`. SwiftUI's radius is
-/// about the blur's standard deviation, and a CSS blur length is twice it.
-func webBoxShadowCSS(x: Double, y: Double, radius: Double, color: Color) -> String {
-    "\(x)px \(y)px \(2 * radius)px \(color.cssColor)"
+/// The CSS `filter` for `.shadow(color:radius:x:y:)`: as in SwiftUI, the
+/// shadow of what the view draws, such as the letters of a text, not of its
+/// box. SwiftUI's radius is about the blur's standard deviation, and so is
+/// this filter's (a `box-shadow` takes twice that).
+func webShadowCSS(x: Double, y: Double, radius: Double, color: Color) -> String {
+    "drop-shadow(\(x)px \(y)px \(radius)px \(color.cssColor))"
 }
+
+/// On the wrapper of a shadowed view, and on a `Menu`'s dropdown while open.
+private let webShadowAttribute = "data-swiftopenui-shadow"
+private let webOpenMenuAttribute = "data-swiftopenui-open-menu"
+
+/// A filter keeps the z-index of what is in it to itself, so the view comes
+/// before its siblings while a menu or popover in it is open.
+private let webShadowStyles = """
+    [\(webShadowAttribute)]:has([\(webOpenMenuAttribute)], [\(webPopoverAttribute)]) { position: relative; z-index: 10000; }
+    """
+
+private var _webShadowStylesInstalled = false
 
 extension ShadowView: WebRendersChildrenUntracked, WebRenderable {
     public func webCreateElement() -> JSValue {
+        if !_webShadowStylesInstalled {
+            _webShadowStylesInstalled = true
+            let style = document.createElement("style")
+            style.textContent = .string(webShadowStyles)
+            _ = document.head.appendChild(style)
+        }
         let child = webRenderView(content)
         let wrapper = document.createElement("div")
-        wrapper.style = .string("display: inline-block; box-shadow: \(webBoxShadowCSS(x: x, y: y, radius: radius, color: color));")
+        _ = wrapper.setAttribute(webShadowAttribute, "")
+        wrapper.style = .string("display: inline-block; filter: \(webShadowCSS(x: x, y: y, radius: radius, color: color));")
         _ = wrapper.appendChild(child)
         webAdoptFlexRoot(wrapper, child: child)
         return wrapper
@@ -5268,6 +5295,7 @@ extension Menu: WebRendersChildrenUntracked, WebRenderable {
         let toggleHandler = webMakeClosure { _ in
             let current = dropdown.style.object?.display.string ?? "none"
             dropdown.style.object?.display = .string(current == "none" ? "block" : "none")
+            _ = dropdown.toggleAttribute(webOpenMenuAttribute, current == "none")
             return .undefined
         }
         btn.onclick = .object(toggleHandler)
@@ -5280,6 +5308,7 @@ extension Menu: WebRendersChildrenUntracked, WebRenderable {
             // Check if click is outside the container
             if container.contains(target).boolean != true {
                 dropdownRef.style.object?.display = .string("none")
+                _ = dropdownRef.removeAttribute(webOpenMenuAttribute)
             }
             return .undefined
         }
