@@ -12,9 +12,34 @@ final class WebTextFormattingTests: XCTestCase {
         XCTAssertTrue(css.contains("overflow: hidden"), "lineLimit(1) should set overflow hidden")
     }
 
-    func testLineLimitNilCSS() {
-        let css = webLineLimitCSS(nil)
-        XCTAssertTrue(css.contains("white-space: normal"), "lineLimit(nil) should set normal wrapping")
+    /// Each text takes the limit and the mode from the environment (#651).
+    func testTextCut() {
+        func cut(_ limit: Int?, _ mode: TruncationMode? = nil, multiline: Bool = false) -> WebTextCut {
+            webTextCut(limit: limit, mode: mode, multiline: multiline)
+        }
+        XCTAssertEqual(cut(nil), .none)
+        XCTAssertEqual(cut(1), .oneLine(.tail))
+        XCTAssertEqual(cut(3), .lines(3))
+        // Its first line, with "…".
+        XCTAssertEqual(cut(1, multiline: true), .lines(1))
+        XCTAssertEqual(cut(nil, .tail), .oneLine(.tail))
+        XCTAssertEqual(cut(1, .head), .oneLine(.head))
+        XCTAssertEqual(cut(2, .tail), .lines(2))
+        XCTAssertEqual(cut(2, .middle), .oneLine(.middle))
+    }
+
+    /// Around a ForEach each view gets it, so a row stays a row.
+    func testLimitAndModeGoToEachViewOfAList() {
+        let tags = ForEach(["a", "b"], id: \.self) { Text($0) }
+        XCTAssertEqual(listElements(of: tags.lineLimit(1))?.compactMap { ($0.view as? LineLimitView<Text>)?.lineLimit }, [1, 1])
+        XCTAssertEqual(listElements(of: tags.truncationMode(.head))?.count, 2)
+        XCTAssertNil(listElements(of: Text("a").lineLimit(1)))
+    }
+
+    func testLimitAndModeAreUnsetByDefault() {
+        let environment = EnvironmentValues()
+        XCTAssertNil(environment.webLineLimit)
+        XCTAssertNil(environment.webTruncationMode)
     }
 
     func testLineLimitMultiLineCSS() {
@@ -29,7 +54,7 @@ final class WebTextFormattingTests: XCTestCase {
         XCTAssertTrue(css.contains("-webkit-line-clamp: 2"))
     }
 
-    /// Inside a one-line limit, which sets nowrap (#647).
+    /// Inside a one-line title, which sets nowrap (#647).
     func testLineLimitOfMoreLinesWraps() {
         XCTAssertTrue(webLineLimitCSS(2).contains("white-space: normal"))
         XCTAssertFalse(webLineLimitCSS(1).contains("white-space: normal"))
@@ -109,10 +134,8 @@ final class WebTextFormattingTests: XCTestCase {
     func testLineLimitCSSHelperIsAccessible() {
         // Verify the helper function is public/internal and callable
         let css1 = webLineLimitCSS(1)
-        let cssNil = webLineLimitCSS(nil)
         let css5 = webLineLimitCSS(5)
         XCTAssertFalse(css1.isEmpty)
-        XCTAssertFalse(cssNil.isEmpty)
         XCTAssertFalse(css5.isEmpty)
     }
 

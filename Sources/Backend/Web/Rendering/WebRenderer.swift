@@ -258,7 +258,7 @@ extension Text: WebRendersChildrenUntracked, WebRenderable, WebDescribable {
             _ = span.style.setProperty("white-space", whiteSpace)
             _ = span.setAttribute(webMultilineTextAttribute, "")
         }
-        return span
+        return webLimitedText(span)
     }
 
     public func webDescribeNode() -> WebDescriptorNode {
@@ -541,29 +541,131 @@ extension AnimatedView: WebRendersChildrenUntracked, WebRenderable {
 
 // MARK: - Text formatting Web extensions
 
-extension LineLimitView: WebRendersChildrenUntracked, WebRenderable {
-    public func webCreateElement() -> JSValue {
-        let child = webRenderView(content)
-        let wrapper = document.createElement("div")
-        // A Text with line breaks keeps them (pre-line), so one line is a
-        // clamp rather than nowrap.
-        let multiline = child.matches("[\(webMultilineTextAttribute)]").boolean == true
-            || !child.querySelector("[\(webMultilineTextAttribute)]").isNull
-        wrapper.style = .string(webLineLimitCSS(lineLimit, multiline: multiline))
-        if let lineLimit, lineLimit > 1 { _ = wrapper.setAttribute(webLineClampAttribute, "") }
-        _ = wrapper.appendChild(child)
-        webAdoptFlexRoot(wrapper, child: child)
-        // Content that fills its space isn't a line to cut.
-        guard lineLimit == 1, !multiline, !webExpands(child) else { return wrapper }
-        // One line that doesn't fit is cut with "…" instead of overflowing:
-        // this grid can shrink below the line's width, so a frame or a stack
-        // around it isn't widened to the whole line.
-        let shrinkable = document.createElement("div")
-        shrinkable.style = .string(webShrinkableLineCSS)
-        _ = shrinkable.appendChild(wrapper)
-        return shrinkable
+// As in SwiftUI, both are environment values, which each text reads as it is
+// built: the inner one wins, and a view that rebuilds itself keeps them (#651).
+
+private struct WebLineLimitKey: EnvironmentKey { static var defaultValue: Int? { nil } }
+private struct WebTruncationModeKey: EnvironmentKey { static var defaultValue: TruncationMode? { nil } }
+private struct WebInListRowKey: EnvironmentKey { static var defaultValue: Bool { false } }
+
+extension EnvironmentValues {
+    var webLineLimit: Int? {
+        get { self[WebLineLimitKey.self] }
+        set { self[WebLineLimitKey.self] = newValue }
+    }
+    var webTruncationMode: TruncationMode? {
+        get { self[WebTruncationModeKey.self] }
+        set { self[WebTruncationModeKey.self] = newValue }
+    }
+    /// In a List row a link's title wraps, so it takes the limit around it.
+    var webInListRow: Bool {
+        get { self[WebInListRowKey.self] }
+        set { self[WebInListRowKey.self] = newValue }
     }
 }
+
+private func webRendering<R>(with change: (inout EnvironmentValues) -> Void, _ body: () -> R) -> R {
+    let previous = getCurrentEnvironment()
+    var environment = previous
+    change(&environment)
+    setCurrentEnvironment(environment)
+    defer { setCurrentEnvironment(previous) }
+    return body()
+}
+
+extension LineLimitView: WebRendersChildrenUntracked, WebRenderable {
+    public func webCreateElement() -> JSValue {
+        webRendering(with: { $0.webLineLimit = lineLimit }) { webRenderView(content) }
+    }
+}
+
+extension TruncationModeView: WebRendersChildrenUntracked, WebRenderable {
+    public func webCreateElement() -> JSValue {
+        webRendering(with: { $0.webTruncationMode = mode }) { webRenderView(content) }
+    }
+}
+
+// Around a ForEach or Group each view gets the setting, and stays a view of
+// the stack it is in.
+extension LineLimitView: _DistributableModifierView {
+    public var _distributableContent: any View { content }
+    public func _applied(to child: any View) -> any View {
+        func wrap<C: View>(_ c: C) -> any View { c.lineLimit(lineLimit) }
+        return wrap(child)
+    }
+}
+
+extension TruncationModeView: _DistributableModifierView {
+    public var _distributableContent: any View { content }
+    public func _applied(to child: any View) -> any View {
+        func wrap<C: View>(_ c: C) -> any View { c.truncationMode(mode) }
+        return wrap(child)
+    }
+}
+
+/// How a text's lines are cut.
+enum WebTextCut: Equatable { case none, oneLine(TruncationMode), lines(Int) }
+
+/// A truncation mode shows one line, but for `.tail` with more lines allowed.
+/// A Text with line breaks is cut by lines.
+func webTextCut(limit: Int?, mode: TruncationMode?, multiline: Bool) -> WebTextCut {
+    if let mode, mode != .tail || (limit ?? 1) == 1 { return .oneLine(mode) }
+    guard let limit else { return .none }
+    return limit == 1 && !multiline ? .oneLine(.tail) : .lines(limit)
+}
+
+/// A string that isn't a `Text`, such as the title of a Label.
+private func webPlainText(_ string: String) -> JSValue {
+    let text = document.createElement("span")
+    text.textContent = .string(string)
+    _ = text.setAttribute(webPlainTextAttribute, "")
+    return text
+}
+
+/// `text`, an element that shows a string, cut as the environment says.
+func webLimitedText(_ text: JSValue) -> JSValue {
+    let limited = webCutText(text)
+    if text.hasAttribute("data-hosted-kind").boolean == true, limited != text {
+        // A stack spaces it as the Text it is.
+        webSetSpacingRole(limited, .text)
+    }
+    return limited
+}
+
+private func webCutText(_ text: JSValue) -> JSValue {
+    let environment = getCurrentEnvironment()
+    let cut = webTextCut(limit: environment.webLineLimit, mode: environment.webTruncationMode,
+                         multiline: text.hasAttribute(webMultilineTextAttribute).boolean == true)
+    let line = document.createElement("div")
+    switch cut {
+    case .none:
+        return text
+    case .lines(let limit):
+        line.style = .string(webLineLimitCSS(limit, multiline: true))
+        _ = line.appendChild(text)
+        return line
+    case .oneLine(.middle):
+        // CSS can't cut in the middle: fit "prefix…suffix" by measuring.
+        let outer = webMiddleTruncation(text)
+        _ = outer.setAttribute(webOneLineAttribute, "")
+        return outer
+    case .oneLine(let mode):
+        // A right-to-left line has its "…" at the start.
+        line.style = .string(webLineLimitCSS(1) + (mode == .head ? " direction: rtl;" : ""))
+        _ = line.appendChild(text)
+    }
+    // One line that doesn't fit is cut with "…" instead of overflowing:
+    // this grid can shrink below the line's width, so a frame or a stack
+    // around it isn't widened to the whole line.
+    let shrinkable = document.createElement("div")
+    shrinkable.style = .string(webShrinkableLineCSS)
+    _ = shrinkable.setAttribute(webOneLineAttribute, "")
+    _ = shrinkable.appendChild(line)
+    return shrinkable
+}
+
+/// On a text kept to one line: in a row it shares the width (`webShareRowWidth`).
+private let webOneLineAttribute = "data-one-line"
 
 /// A container as wide as its one line of content, or narrower when that
 /// doesn't fit: its column is at least 0 and at most the line's width.
@@ -571,67 +673,13 @@ let webShrinkableLineCSS = "display: grid; grid-template-columns: minmax(0, max-
 
 /// CSS for `.lineLimit(limit)`. A multiline Text (with "\n") limited to one
 /// line shows its first line with an ellipsis, as in SwiftUI.
-func webLineLimitCSS(_ limit: Int?, multiline: Bool = false) -> String {
-    guard let limit else {
-        // nil = unlimited wrapping
-        return "display: inline-block; white-space: normal;"
-    }
+func webLineLimitCSS(_ limit: Int, multiline: Bool = false) -> String {
     if limit == 1 && !multiline {
         // Inside webShrinkableLineCSS, which sets its width.
         return "white-space: nowrap; overflow: hidden; text-overflow: ellipsis;"
     }
-    // Multi-line clamp; it wraps in a one-line limit further out too.
+    // Multi-line clamp; it wraps in a one-line title too.
     return "white-space: normal; display: -webkit-box; -webkit-line-clamp: \(limit); -webkit-box-orient: vertical; overflow: hidden;"
-}
-
-extension TruncationModeView: WebRendersChildrenUntracked, WebRenderable {
-    public func webCreateElement() -> JSValue {
-        let child = webRenderView(content)
-        // The inner of two modes wins.
-        if webTextsAreInside("[\(webTruncationAttribute)]", child) { return child }
-        // A truncation mode shows one line, also of a text with a limit above 1.
-        let clamps = child.querySelectorAll("[\(webLineClampAttribute)]")
-        for clamp in [child] + (0..<Int(clamps.length.number ?? 0)).map({ clamps[$0] })
-        where clamp.hasAttribute(webLineClampAttribute).boolean == true {
-            _ = clamp.style.removeProperty("white-space")
-        }
-        let wrapper = document.createElement("div")
-        _ = wrapper.setAttribute(webTruncationAttribute, "")
-        let css: String
-        switch mode {
-        case .tail:
-            css = "display: inline-block; direction: ltr; text-overflow: ellipsis; overflow: hidden; white-space: nowrap;"
-        case .head:
-            // CSS hack: rtl direction places ellipsis at start
-            css = "display: inline-block; direction: rtl; text-overflow: ellipsis; overflow: hidden; white-space: nowrap;"
-        case .middle:
-            // CSS can't cut in the middle: fit "prefix…suffix" by measuring.
-            let line = webMiddleTruncation(child)
-            _ = line.setAttribute(webTruncationAttribute, "")
-            return line
-        }
-        wrapper.style = .string(css)
-        _ = wrapper.appendChild(child)
-        webAdoptFlexRoot(wrapper, child: child)
-        return wrapper
-    }
-}
-
-private let webTruncationAttribute = "data-truncation"
-private let webLineClampAttribute = "data-line-clamp"
-
-/// Whether `element` has texts, and all of them are inside a `selector`.
-private func webTextsAreInside(_ selector: String, _ element: JSValue) -> Bool {
-    let isText = "[data-hosted-kind=\"text\"]"
-    if element.matches(isText).boolean == true { return false }
-    let texts = element.querySelectorAll(isText)
-    let count = Int(texts.length.number ?? 0)
-    return count > 0 && (0..<count).allSatisfy { !texts[$0].closest(selector).isNull }
-}
-
-/// Whether `element` takes all the space it's offered along an axis.
-private func webExpands(_ element: JSValue) -> Bool {
-    !webFlexAxes(fromAttribute: element.getAttribute(webFlexAttribute).string).isEmpty
 }
 
 // MARK: - Middle truncation (#130)
@@ -659,20 +707,12 @@ func webMiddleTruncation(_ child: JSValue) -> JSValue {
     let visible = document.createElement("div")
     visible.style = .string(webMiddleTruncationVisibleCSS)
     _ = visible.appendChild(child)
-    webAdoptFlexRoot(visible, child: child)
-    if webExpands(child) {
-        _ = outer.style.setProperty("grid-template", "minmax(0, 1fr) / minmax(0, 1fr)")
-        webSetFlexAxes(outer, webFlexAxes(fromAttribute: child.getAttribute(webFlexAttribute).string))
-    }
     _ = outer.appendChild(visible)
     _ = outer.appendChild(ghostBox)
 
-    // The Text to cut: the one text span, without line breaks.
-    let text = child.matches("[data-hosted-kind=\"text\"]").boolean == true
-        ? child : child.querySelector("[data-hosted-kind=\"text\"]")
-    guard text.object != nil,
-          visible.querySelectorAll("[data-hosted-kind=\"text\"]").length.number == 1,
-          text.hasAttribute(webMultilineTextAttribute).boolean != true,
+    // One with line breaks isn't cut in the middle.
+    let text = child
+    guard text.hasAttribute(webMultilineTextAttribute).boolean != true,
           let full = text.textContent.string else { return outer }
 
     var lastWidth = -1.0
@@ -999,6 +1039,7 @@ extension FullScreenCoverView: WebRendersChildrenUntracked, WebRenderable {
             var env = getCurrentEnvironment()
             env.dismiss = DismissAction { binding.wrappedValue = false }
             env.webSheetDismiss = nil
+            env.webInListRow = false
             let prevEnv = getCurrentEnvironment()
             setCurrentEnvironment(env)
             let coverChild = withViewPathComponent(.child(1)) { webRenderView(coverContent) }
@@ -1326,6 +1367,7 @@ extension PopoverView: WebRendersChildrenUntracked, WebRenderable {
             var env = getCurrentEnvironment()
             env.dismiss = DismissAction { binding.wrappedValue = false }
             env.webSheetDismiss = nil
+            env.webInListRow = false
             let prevEnv = getCurrentEnvironment()
             setCurrentEnvironment(env)
             let popChild = withViewPathComponent(.child(1)) { webRenderView(popoverContent) }
@@ -1425,7 +1467,7 @@ extension FixedSizeView: WebRendersChildrenUntracked, WebRenderable {
         let wrapper = document.createElement("div")
         var css = "display: inline-block;"
         if horizontal {
-            css += " flex-shrink: 0; white-space: nowrap;"
+            css += " flex-shrink: 0; width: max-content; white-space: nowrap;"
         }
         if vertical {
             css += " flex-shrink: 0;"
@@ -2448,7 +2490,13 @@ private func webStyledButton<Label: View>(_ label: Label, title: String?, isLink
     button.style = .string(webButtonCSS(style, disabled: disabled))
     if let title, !webTitleWraps(style) { webMarkTitle(title, of: button, isLink: isLink) }
     if disabled { button.disabled = .boolean(true) }
-    _ = button.appendChild(webRenderView(label))
+    // A label is one line, whatever the limit around the button, as in
+    // SwiftUI. Without a limit one that isn't just a title still wraps.
+    _ = button.appendChild(webRendering(with: {
+        if !webTitleWraps(style) && !(isLink && $0.webInListRow) {
+            $0.webLineLimit = title == nil && $0.webLineLimit != nil ? 1 : nil
+        }
+    }) { webRenderView(label) })
     let handler = webMakeClosure { _ in
         action()
         return .undefined
@@ -2579,9 +2627,9 @@ func webApplyLayoutPriorities(_ children: [JSValue], sharing: [JSValue] = []) {
     }
 }
 
-/// Whether `element` is, or has in it, a button with a one-line title.
-func webHasTitle(_ element: JSValue) -> Bool {
-    let title = "[\(webTitleAttribute)]"
+/// Whether `element` is, or has in it, a one-line title or text.
+func webHasOneLineText(_ element: JSValue) -> Bool {
+    let title = "[\(webTitleAttribute)], [\(webOneLineAttribute)]"
     return element.matches(title).boolean == true || !element.querySelector(title).isNull
 }
 
@@ -2590,7 +2638,7 @@ func webHasTitle(_ element: JSValue) -> Bool {
 /// from the views in proportion: "Save" beside a paragraph would get narrower
 /// too. Returns the views it did this for.
 func webShareRowWidth(_ children: [JSValue]) -> [JSValue] {
-    guard children.contains(where: webHasTitle) else { return [] }
+    guard children.contains(where: webHasOneLineText) else { return [] }
     // A TextField is as wide as it can be.
     func fills(_ child: JSValue) -> Bool { child.style.width.string == "100%" }
     let sharing = children.filter { child in
@@ -3397,6 +3445,7 @@ extension Toggle: WebRenderable {
             input.style = .string("appearance: none; -webkit-appearance: none; width: 40px; height: 22px; background: #ccc; border-radius: 11px; position: relative; cursor: pointer; transition: background 0.2s;")
             // TODO: add ::before pseudo-element for the knob via CSS class
         }
+        _ = input.style.setProperty("flex-shrink", "0")
         input.checked = .boolean(isOn.wrappedValue)
         if disabled { input.disabled = .boolean(true) }
 
@@ -3407,7 +3456,7 @@ extension Toggle: WebRenderable {
         }
         _ = input.addEventListener("change", handler)
 
-        let text = document.createTextNode(label)
+        let text = webLimitedText(webPlainText(label))
         _ = container.appendChild(input)
         _ = container.appendChild(text)
         return container
@@ -3507,7 +3556,7 @@ extension ScrollView: WebRendersChildrenUntracked, WebRenderable {
             _ = div.style.setProperty("align-items", "flex-start")
             _ = child.style.setProperty("flex-shrink", "0")
             // One-line titles would rather get narrower than scroll.
-            if webHasTitle(child), ["min-width", "width", "max-width"].allSatisfy({
+            if webHasOneLineText(child), ["min-width", "width", "max-width"].allSatisfy({
                 child.style.getPropertyValue($0).string?.isEmpty ?? true
             }) {
                 _ = child.style.setProperty("min-width", "max-content")
@@ -3602,7 +3651,7 @@ extension Link: WebRenderable {
         a.target = "_blank"
         a.textContent = .string(title)
         a.style = "color: #0a84ff; text-decoration: underline; text-decoration-line: underline var(--swiftopenui-strikethrough,); cursor: pointer;"
-        return a
+        return webLimitedText(a)
     }
 }
 
@@ -3637,8 +3686,7 @@ extension Section: WebRendersChildrenUntracked, WebRenderable {
                     }
                 }
             } else if let text {
-                part.textContent = .string(text)
-                _ = part.setAttribute(webPlainTextAttribute, "")
+                _ = part.appendChild(webLimitedText(webPlainText(text)))
             }
             _ = div.appendChild(part)
         }
@@ -3748,14 +3796,14 @@ extension List: WebRendersChildrenUntracked, WebRenderable {
         // rebuilds, as a ScrollView's does (#216 / #220 on GTK4 / Win32).
         webKeepScrollOffset(div, of: Self.self)
 
-        webRenderChildren(content) { child in
+        webRendering(with: { $0.webInListRow = true }) { webRenderChildren(content) { child in
             let row = document.createElement("div")
             // Use CSS to add border to all but the last item
             row.style = "padding: 8px 12px;"
             row.className = "swiftopenui-list-row"
             _ = row.appendChild(child)
             _ = div.appendChild(row)
-        }
+        } }
 
         // Add a global style tag for the list row borders if not already present
         webEnsureListRowStyles()
@@ -3949,7 +3997,7 @@ extension Stepper: WebRenderable {
         if !label.isEmpty {
             let labelSpan = document.createElement("label")
             labelSpan.textContent = .string(label)
-            _ = container.appendChild(labelSpan)
+            _ = container.appendChild(webLimitedText(labelSpan))
         }
 
         let binding = value
@@ -4004,16 +4052,15 @@ extension SwiftOpenUI.Label: WebRenderable {
         if let path = imagePath {
             let img = document.createElement("img")
             img.src = .string(path)
-            img.style = "width: 16px; height: 16px; object-fit: contain;"
+            img.style = "width: 16px; height: 16px; flex-shrink: 0; object-fit: contain;"
             _ = container.appendChild(img)
         } else if let sysName = systemImage {
-            _ = container.appendChild(webSystemSymbolElement(sysName, scale: .medium))
+            let symbol = webSystemSymbolElement(sysName, scale: .medium)
+            _ = symbol.style.setProperty("flex-shrink", "0")
+            _ = container.appendChild(symbol)
         }
 
-        let text = document.createElement("span")
-        text.textContent = .string(title)
-        _ = text.setAttribute(webPlainTextAttribute, "")
-        _ = container.appendChild(text)
+        _ = container.appendChild(webLimitedText(webPlainText(title)))
         return container
     }
 }
@@ -4054,9 +4101,12 @@ extension DisclosureGroup: WebRendersChildrenUntracked, WebRenderable {
         let summary = document.createElement("summary")
         switch webDisclosureSummary(title: title, hasLabelView: labelView != nil) {
         case .title(let text):
-            summary.textContent = .string(text)
             summary.style = .string("cursor: pointer; font-weight: 600; padding: 4px 0;")
-            _ = summary.setAttribute(webPlainTextAttribute, "")
+            // Beside the disclosure marker, also when it is cut.
+            let label = document.createElement("span")
+            label.style = "display: inline-flex; vertical-align: middle; max-width: calc(100% - 1.5em);"
+            _ = label.appendChild(webLimitedText(webPlainText(text)))
+            _ = summary.appendChild(label)
         case .labelView:
             // DisclosureGroup(content:label:), and every OutlineGroup parent
             // row: the label view, beside the disclosure marker, as GTK4 and
@@ -4102,7 +4152,7 @@ extension Picker: WebRenderable {
         if !label.isEmpty {
             let labelEl = document.createElement("label")
             labelEl.textContent = .string(label)
-            _ = container.appendChild(labelEl)
+            _ = container.appendChild(webLimitedText(labelEl))
         }
 
         switch style {
@@ -4178,7 +4228,7 @@ extension DatePicker: WebRenderable {
         if !title.isEmpty {
             let labelEl = document.createElement("label")
             labelEl.textContent = .string(title)
-            _ = container.appendChild(labelEl)
+            _ = container.appendChild(webLimitedText(labelEl))
         }
 
         let input = document.createElement("input")
@@ -5345,6 +5395,7 @@ private func webMakeSheet(_ content: any View, close: @escaping () -> Void) -> J
     var env = previousEnv
     env.dismiss = DismissAction { askOrClose() }
     env.webSheetDismiss = close
+    env.webInListRow = false
     setCurrentEnvironment(env)
     let contentEl = withViewPathComponent(.child(1)) { webRenderAnyView(content) }
     setCurrentEnvironment(previousEnv)
