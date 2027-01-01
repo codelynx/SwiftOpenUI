@@ -28,6 +28,14 @@ final class WebTextFormattingTests: XCTestCase {
         XCTAssertEqual(cut(2, .middle), .oneLine(.middle))
     }
 
+    /// Around a ForEach each view gets it, so a row stays a row.
+    func testLimitAndModeGoToEachViewOfAList() {
+        let tags = ForEach(["a", "b"], id: \.self) { Text($0) }
+        XCTAssertEqual(listElements(of: tags.lineLimit(1))?.compactMap { ($0.view as? LineLimitView<Text>)?.lineLimit }, [1, 1])
+        XCTAssertEqual(listElements(of: tags.truncationMode(.head))?.count, 2)
+        XCTAssertNil(listElements(of: Text("a").lineLimit(1)))
+    }
+
     func testLimitAndModeAreUnsetByDefault() {
         let environment = EnvironmentValues()
         XCTAssertNil(environment.webLineLimit)

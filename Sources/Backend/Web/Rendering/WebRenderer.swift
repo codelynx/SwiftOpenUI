@@ -585,6 +585,24 @@ extension TruncationModeView: WebRendersChildrenUntracked, WebRenderable {
     }
 }
 
+// Around a ForEach or Group each view gets the setting, and stays a view of
+// the stack it is in.
+extension LineLimitView: _DistributableModifierView {
+    public var _distributableContent: any View { content }
+    public func _applied(to child: any View) -> any View {
+        func wrap<C: View>(_ c: C) -> any View { c.lineLimit(lineLimit) }
+        return wrap(child)
+    }
+}
+
+extension TruncationModeView: _DistributableModifierView {
+    public var _distributableContent: any View { content }
+    public func _applied(to child: any View) -> any View {
+        func wrap<C: View>(_ c: C) -> any View { c.truncationMode(mode) }
+        return wrap(child)
+    }
+}
+
 /// How a text's lines are cut.
 enum WebTextCut: Equatable { case none, oneLine(TruncationMode), lines(Int) }
 
@@ -606,6 +624,15 @@ private func webPlainText(_ string: String) -> JSValue {
 
 /// `text`, an element that shows a string, cut as the environment says.
 func webLimitedText(_ text: JSValue) -> JSValue {
+    let limited = webCutText(text)
+    if text.hasAttribute("data-hosted-kind").boolean == true, limited != text {
+        // A stack spaces it as the Text it is.
+        webSetSpacingRole(limited, .text)
+    }
+    return limited
+}
+
+private func webCutText(_ text: JSValue) -> JSValue {
     let environment = getCurrentEnvironment()
     let cut = webTextCut(limit: environment.webLineLimit, mode: environment.webTruncationMode,
                          multiline: text.hasAttribute(webMultilineTextAttribute).boolean == true)
@@ -1012,6 +1039,7 @@ extension FullScreenCoverView: WebRendersChildrenUntracked, WebRenderable {
             var env = getCurrentEnvironment()
             env.dismiss = DismissAction { binding.wrappedValue = false }
             env.webSheetDismiss = nil
+            env.webInListRow = false
             let prevEnv = getCurrentEnvironment()
             setCurrentEnvironment(env)
             let coverChild = withViewPathComponent(.child(1)) { webRenderView(coverContent) }
@@ -1339,6 +1367,7 @@ extension PopoverView: WebRendersChildrenUntracked, WebRenderable {
             var env = getCurrentEnvironment()
             env.dismiss = DismissAction { binding.wrappedValue = false }
             env.webSheetDismiss = nil
+            env.webInListRow = false
             let prevEnv = getCurrentEnvironment()
             setCurrentEnvironment(env)
             let popChild = withViewPathComponent(.child(1)) { webRenderView(popoverContent) }
@@ -1438,7 +1467,7 @@ extension FixedSizeView: WebRendersChildrenUntracked, WebRenderable {
         let wrapper = document.createElement("div")
         var css = "display: inline-block;"
         if horizontal {
-            css += " flex-shrink: 0; white-space: nowrap;"
+            css += " flex-shrink: 0; width: max-content; white-space: nowrap;"
         }
         if vertical {
             css += " flex-shrink: 0;"
@@ -2461,9 +2490,12 @@ private func webStyledButton<Label: View>(_ label: Label, title: String?, isLink
     button.style = .string(webButtonCSS(style, disabled: disabled))
     if let title, !webTitleWraps(style) { webMarkTitle(title, of: button, isLink: isLink) }
     if disabled { button.disabled = .boolean(true) }
-    // Only a limit in the label changes a one-line title, as in SwiftUI.
+    // A label is one line, whatever the limit around the button, as in
+    // SwiftUI. Without a limit one that isn't just a title still wraps.
     _ = button.appendChild(webRendering(with: {
-        if !webTitleWraps(style) && !(isLink && $0.webInListRow) { $0.webLineLimit = nil }
+        if !webTitleWraps(style) && !(isLink && $0.webInListRow) {
+            $0.webLineLimit = title == nil && $0.webLineLimit != nil ? 1 : nil
+        }
     }) { webRenderView(label) })
     let handler = webMakeClosure { _ in
         action()
@@ -3413,6 +3445,7 @@ extension Toggle: WebRenderable {
             input.style = .string("appearance: none; -webkit-appearance: none; width: 40px; height: 22px; background: #ccc; border-radius: 11px; position: relative; cursor: pointer; transition: background 0.2s;")
             // TODO: add ::before pseudo-element for the knob via CSS class
         }
+        _ = input.style.setProperty("flex-shrink", "0")
         input.checked = .boolean(isOn.wrappedValue)
         if disabled { input.disabled = .boolean(true) }
 
@@ -4019,10 +4052,12 @@ extension SwiftOpenUI.Label: WebRenderable {
         if let path = imagePath {
             let img = document.createElement("img")
             img.src = .string(path)
-            img.style = "width: 16px; height: 16px; object-fit: contain;"
+            img.style = "width: 16px; height: 16px; flex-shrink: 0; object-fit: contain;"
             _ = container.appendChild(img)
         } else if let sysName = systemImage {
-            _ = container.appendChild(webSystemSymbolElement(sysName, scale: .medium))
+            let symbol = webSystemSymbolElement(sysName, scale: .medium)
+            _ = symbol.style.setProperty("flex-shrink", "0")
+            _ = container.appendChild(symbol)
         }
 
         _ = container.appendChild(webLimitedText(webPlainText(title)))
@@ -5360,6 +5395,7 @@ private func webMakeSheet(_ content: any View, close: @escaping () -> Void) -> J
     var env = previousEnv
     env.dismiss = DismissAction { askOrClose() }
     env.webSheetDismiss = close
+    env.webInListRow = false
     setCurrentEnvironment(env)
     let contentEl = withViewPathComponent(.child(1)) { webRenderAnyView(content) }
     setCurrentEnvironment(previousEnv)
