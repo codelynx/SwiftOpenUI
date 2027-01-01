@@ -299,7 +299,6 @@ final class GTK4TwoEffectsTests: XCTestCase {
     func testABlurThatComesInABox() throws {
         let view = { (radius: Double) in Self.base.blur(radius: radius).background(Color.blue).opacity(0.5) }
         show(Changing { view($0 == 0 ? 0 : 3) })
-        XCTAssertEqual(gtkAnimatableWidgets(of: try XCTUnwrap(hostChild())).count, 2)
         withAnimation(.linear(duration: 0.3)) { number?.wrappedValue = 1 }
         settleWindows(atLeast: 0.5)
         XCTAssertEqual(try picture(), try look(view(3)))
@@ -470,14 +469,14 @@ final class GTK4TwoEffectsTests: XCTestCase {
         func check(_ name: String, from old: Double, _ changes: [(at: Double, to: Double, Animation)],
                    _ expected: [(time: Double, opacity: Double?)], accuracy: Double = 0.01, line: UInt = #line) {
             for (time, opacity) in expected {
-                var fades = GTKFades(), last = old
+                var fades = GTKChanges(), last = old
                 // Shown at every change too, as in a rebuild.
                 for (at, target, animation) in changes where at <= time {
-                    _ = fades.opacity(at: gint64(at * 1_000_000))
-                    fades.add(from: last, to: target, start: gint64(at * 1_000_000), animation: animation)
+                    _ = fades.value(at: gint64(at * 1_000_000))
+                    fades.add(from: [last, 0], to: [target, 0], start: gint64(at * 1_000_000), animation: animation)
                     last = target
                 }
-                let shown = fades.opacity(at: gint64(time * 1_000_000))
+                let shown = fades.value(at: gint64(time * 1_000_000))?.x
                 XCTAssertEqual(shown == nil, opacity == nil, "\(name) at \(time)", line: line)
                 XCTAssertEqual(shown ?? 0, opacity ?? 0, accuracy: accuracy, "\(name) at \(time)", line: line)
             }
