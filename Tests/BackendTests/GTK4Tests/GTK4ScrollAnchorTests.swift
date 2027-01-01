@@ -175,6 +175,59 @@ final class GTK4ScrollAnchorTests: XCTestCase {
         }
     }
 
+    /// Never built before: GTK takes it for as long as the others.
+    func testARowHigherThanTheViewNeverBuilt() throws {
+        func content(_ tall: Int) -> some View {
+            ForEach(0..<100, id: \.self) { n in Text("row \(n)").frame(width: 100, height: n == tall ? 300 : 50) }
+        }
+        for row in [10, 60] {
+            for isWhole in [true, false] {
+                for from in [0.0, 4000] {
+                    for anchor in [.top, .center, .bottom, nil] as [UnitPoint?] {
+                        show(Reading {
+                            if isWhole { ScrollView { LazyVStack(spacing: 0) { content(row) } } }
+                            else { ScrollView { VStack(spacing: 0) { LazyVStack(spacing: 0) { content(row) } } } }
+                        }.frame(width: 200, height: 200))
+                        try setOffset(from)
+                        proxy?.scrollTo(row, anchor: anchor)
+                        settleWindows(atLeast: 0.3)
+                        let text = "row \(row), whole \(isWhole), from \(from), \(String(describing: anchor))"
+                        // Its middle in the view: the offset may still be an estimate.
+                        let part = anchor?.y ?? (from == 0 ? 0 : 1)
+                        XCTAssertEqual(try middle("row \(row)"), 150 - part * 100, accuracy: 1.5, text)
+                        tearDown()
+                    }
+                }
+            }
+        }
+    }
+
+    /// A view with an id deep in a lazy row that is longer than the view.
+    func testAViewInALongLazyRow() throws {
+        for isWhole in [true, false] {
+            func sections() -> some View {
+                ForEach(0..<8, id: \.self) { section in VStack(spacing: 0) { ForEach(0..<20, id: \.self) { n in
+                    Text("item \(section) \(n)").frame(width: 100, height: 50).id("\(section) \(n)")
+                } } }
+            }
+            show(Reading {
+                if isWhole { ScrollView { LazyVStack(spacing: 0) { sections() } } }
+                else { ScrollView { VStack(spacing: 0) { LazyVStack(spacing: 0) { sections() } } } }
+            }.frame(width: 200, height: 200))
+            for (from, anchor, item, expected) in [
+                (0.0, .top, 12, 600.0), (0, .center, 12, 525), (0, nil, 12, 450), (900, nil, 12, 600), (900, .bottom, 2, 0),
+                (500, nil, 12, 500), (0, .top, 0, 0), (700, nil, 2, 100),
+            ] as [(Double, UnitPoint?, Int, Double)] {
+                try setOffset(from)
+                proxy?.scrollTo("0 \(item)", anchor: anchor)
+                settleWindows(atLeast: 0.15)
+                XCTAssertEqual(try offset(), expected, accuracy: 1,
+                               "whole \(isWhole), item \(item), from \(from), \(String(describing: anchor))")
+            }
+            tearDown()
+        }
+    }
+
     func testHorizontally() throws {
         func rows() -> some View { ForEach(0..<50, id: \.self) { Text("row \($0)").frame(width: 40, height: 100) } }
         for (name, view) in [("HStack", AnyView(ScrollView(.horizontal) { HStack(spacing: 0) { rows() } })),
@@ -384,6 +437,16 @@ final class GTK4ScrollAnchorTests: XCTestCase {
         gtk_adjustment_set_value(try adjustment(axis), offset)
         settleWindows(atLeast: 0.05)
         XCTAssertEqual(try self.offset(axis), offset, accuracy: 1, "can't start there")
+    }
+
+    /// The middle of a label, from the top of the scroll view it is in.
+    private func middle(_ text: String) throws -> Double {
+        let label = try XCTUnwrap(self.label(text), "no \(text)")
+        XCTAssertNotEqual(gtk_widget_get_mapped(label), 0, "\(text) is out of view")
+        var bounds = graphene_rect_t()
+        XCTAssertNotEqual(gtk_widget_compute_bounds(label, try XCTUnwrap(gtk_widget_get_ancestor(label, gtk_scrolled_window_get_type())),
+                                                    &bounds), 0)
+        return Double(bounds.origin.y + bounds.size.height / 2)
     }
 
     private func label(_ text: String) -> Widget? {

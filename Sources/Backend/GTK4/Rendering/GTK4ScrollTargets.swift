@@ -399,13 +399,14 @@ private struct GTKScrollArea {
         return false
     }
 
-    /// A page on from where the list `view` is.
-    func scrollAPage(back: Bool, _ axis: Axis, around view: Widget) {
-        guard let adjustment = adjustment(axis) else { return }
-        let ahead = GTKLazySlice.ahead(around: view, in: scrollable), page = gtk_adjustment_get_page_size(adjustment)
-        gtk_adjustment_set_value(adjustment, gtk_adjustment_get_value(adjustment)
-            + (axis == .vertical ? ahead.y : ahead.x) + (back ? -page : page))
+    /// As far as `distance` and half a page on from where the list `view` is. Returns whether that moved it.
+    func scroll(by distance: Double, back: Bool, _ axis: Axis, around view: Widget) -> Bool {
+        guard let adjustment = adjustment(axis) else { return false }
+        let moved = GTKLazySlice.ahead(around: view, in: scrollable), ahead = axis == .vertical ? moved.y : moved.x
+        let before = gtk_adjustment_get_value(adjustment), distance = distance + gtk_adjustment_get_page_size(adjustment) / 2
+        gtk_adjustment_set_value(adjustment, before + ahead + (back ? -distance : distance))
         GTKLazySlice.place(around: view, in: scrollable)
+        return abs(gtk_adjustment_get_value(adjustment) - before - ahead) > 0.5
     }
 
     /// Don't put an offset from before a rebuild back any more.
@@ -433,6 +434,9 @@ private final class GTKLazyScroll {
     private let weakArea = GTKWeakWidget()
     private let weakContainer = GTKWeakWidget()
     private var isPlaced = false
+    private var hasGoneOn = false
+    private var wentBack: Bool?
+    private var reach = 1.0
     private var layouts = 0, heldLayouts = 0, asked = 0
     private var clock: gpointer?
     private var handler: gulong = 0
@@ -468,8 +472,14 @@ private final class GTKLazyScroll {
         return view
     }
 
+    /// A view in a row has its place once the row is in view: the row can be
+    /// longer than that.
+    private var rowWidget: Widget? {
+        GTKLazyScrollTarget.of(container)?.builtRows(in: container).first { $0.index == row }?.widget
+    }
+
     func begin() {
-        if let view, gtk_widget_get_mapped(view) != 0, area.shows(view) {
+        if let view, gtk_widget_get_mapped(view) != 0, area.shows(rowWidget ?? view) {
             // Scrolled to after the layout: the offset may be newer than this one.
             isPlaced = true
         } else {
@@ -516,10 +526,10 @@ private final class GTKLazyScroll {
         guard weakArea.with({ _ in }) != nil, weakContainer.with({ _ in }) != nil else { return finish() }
         layouts += 1
         guard layouts < 30 else { return finish() }
-        guard let view, gtk_widget_get_mapped(view) != 0, isPlaced || isBroughtIn(view) else {
-            if goOnFromNeighbor() { return }
-            // Not there after a few layouts: GTK's estimate was off.
-            if layouts % 4 == 0, asked < 4 { ask() }
+        guard let view, gtk_widget_get_mapped(view) != 0, isPlaced || isBroughtIn(rowWidget ?? view) else {
+            // GTK would go back to where it stopped.
+            if goOnFromRowsInView() { hasGoneOn = true }
+            else if !hasGoneOn, layouts % 4 == 0, asked < 4 { ask() }
             return
         }
         isPlaced = true
@@ -527,17 +537,33 @@ private final class GTKLazyScroll {
         if heldLayouts >= 2 { finish() }
     }
 
-    /// For a row longer than the view, GTK 4.14 can stop right before or after
-    /// it: a page further it is in view.
-    private func goOnFromNeighbor() -> Bool {
+    /// GTK doesn't get to a row that is longer than it had estimated, or stops
+    /// right before it: go on from the rows in view, as far as the target is
+    /// by their length. Returns whether that scrolled.
+    private func goOnFromRowsInView() -> Bool {
         guard let row, let rows = GTKLazyScrollTarget.of(container)?.builtRows(in: container) else { return false }
-        let shown = rows.filter { gtk_widget_get_mapped($0.widget) != 0 && isBroughtIn($0.widget) }.map(\.index)
-        guard let first = shown.min(), let last = shown.max(), row < first || row > last,
-              row >= first - shown.count, row <= last + shown.count else { return false }
+        let shown = rows.filter { gtk_widget_get_mapped($0.widget) != 0 && isBroughtIn($0.widget) }
+        guard let first = shown.map(\.index).min(), let last = shown.map(\.index).max(),
+              row < first || row > last else { return false }
         let isVertical = gtk_orientable_get_orientation(OpaquePointer(container)) == GTK_ORIENTATION_VERTICAL
         let isMirrored = !isVertical && gtk_widget_get_direction(container) == GTK_TEXT_DIR_RTL
-        area.scrollAPage(back: (row < first) != isMirrored, isVertical ? .vertical : .horizontal, around: container)
-        return true
+        let isBack = (row < first) != isMirrored
+        var start = Double.infinity, end = -Double.infinity
+        for (_, widget) in shown {
+            var bounds = graphene_rect_t()
+            guard gtk_widget_compute_bounds(widget, container, &bounds) != 0 else { continue }
+            let origin = Double(isVertical ? bounds.origin.y : bounds.origin.x)
+            start = min(start, origin)
+            end = max(end, origin + Double(isVertical ? bounds.size.height : bounds.size.width))
+        }
+        guard start < end else { return false }
+        // Past it and back: the rows differ much in length, so go less far.
+        if let wentBack, wentBack != isBack { reach /= 2 }
+        wentBack = isBack
+        let between = Double(row < first ? first - row - 1 : row - last - 1)
+        let extent = Double(isVertical ? gtk_widget_get_height(container) : gtk_widget_get_width(container))
+        let distance = max(0, isBack ? -start : end - extent) + between * (end - start) / Double(shown.count) * reach
+        return area.scroll(by: distance, back: isBack, isVertical ? .vertical : .horizontal, around: container)
     }
 
     /// Whether the container shows it: GTK may keep a row elsewhere built.
