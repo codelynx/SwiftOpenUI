@@ -243,6 +243,16 @@ final class Win32NativeEffect {
             let inner = SaveDC(hdc)
             SetViewportOrgEx(hdc, 0, 0, nil)
             IntersectClipRect(hdc, at.x, at.y, at.x + r.right - r.left, at.y + r.bottom - r.top)
+            // A window region (.clipShape, .cornerRadius, .clipped) clips
+            // what it and everything in it print, as on screen: WM_PRINT
+            // doesn't apply it (#680).
+            if let region = CreateRectRgn(0, 0, 0, 0) {
+                if GetWindowRgn(c, region) != ERROR {
+                    OffsetRgn(region, at.x, at.y)
+                    ExtSelectClipRgn(hdc, region, RGN_AND)
+                }
+                DeleteObject(region)
+            }
             printTree(c, into: hdc, at: at)
             RestoreDC(hdc, inner)
         }
