@@ -62,12 +62,13 @@ func gtkRenderButtonLabel<V: View>(_ label: V) -> OpaquePointer {
 }
 
 /// Render `body`, a title bar's item or a menu's content, whose texts don't
-/// get the color set around the view it belongs to.
+/// get the color or font set around the view it belongs to.
 func gtkWithoutColorAround<R>(_ body: () -> R) -> R {
     let previous = getCurrentEnvironment()
     var environment = previous
     (environment.gtkForegroundColor, environment.gtkBorderlessLabelIsEnabled) = (nil, nil)
     (environment.gtkFadesColors, environment.gtkColorIsFaded) = (false, false)
+    environment.gtkFontAround = GTKFontAround()
     setCurrentEnvironment(environment)
     defer { setCurrentEnvironment(previous) }
     return body()

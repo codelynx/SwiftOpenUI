@@ -185,8 +185,9 @@ class GTKNavigationContext {
 
     private var pageEnvironment: EnvironmentValues {
         var result = surrounding.gtkShownElsewhere
-        // The color set around the stack: its pages' texts have it by CSS.
+        // The color and font set around the stack: its pages' texts have them by CSS.
         result.gtkForegroundColor = surrounding.gtkForegroundColor
+        result.gtkFontAround = surrounding.gtkFontAround
         result[NavigateKey.self] = NavigateAction(
             push: { [weak self] value in self?.pushValue(value) },
             pop: { [weak self] in self?.pop() },
