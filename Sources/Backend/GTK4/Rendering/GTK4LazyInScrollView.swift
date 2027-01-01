@@ -246,6 +246,56 @@ final class GTKLazySlice {
             .map { Unmanaged<GTKLazySlice>.fromOpaque($0).takeUnretainedValue() }
     }
 
+    static func isSlice(_ widget: Widget?) -> Bool { of(widget) != nil }
+
+    /// How far the lists around `view`, in `area`, have moved themselves since
+    /// they were placed: the ScrollView is still to follow.
+    static func ahead(around view: Widget, in area: Widget) -> (x: Double, y: Double) {
+        var distance = (x: 0.0, y: 0.0)
+        forEach(around: view, in: area) { slice in
+            let moved = gtk_adjustment_get_value(slice.inner) - slice.lastStart
+            if slice.horizontal { distance.x += moved } else { distance.y += moved }
+        }
+        return distance
+    }
+
+    /// The ScrollView is where it should be: put the lists around `view` back
+    /// to what it shows of them.
+    static func place(around view: Widget, in area: Widget) {
+        forEach(around: view, in: area) { slice in
+            slice.ahead = 0
+            slice.scrolled()
+        }
+    }
+
+    /// Whether the one in `box` is out of view, before what is shown or after
+    /// it; nil: it's in view.
+    static func isBeforeView(_ box: Widget?) -> Bool? {
+        guard let last = of(box)?.last else { return nil }
+        if last.position >= last.page { return false }
+        return last.position + last.length <= 0 ? true : nil
+    }
+
+    /// Out of view a list has no room to scroll in: bring the nearer end of the
+    /// one in `box` into view.
+    static func reveal(_ box: Widget?) {
+        guard let slice = of(box), let last = slice.last, let outer = slice.outer else { return }
+        let end = last.position + last.length
+        var distance = 0
+        if last.position >= last.page { distance = last.position - last.page + min(last.page, last.length) }
+        if end <= 0 { distance = end - min(last.page, last.length) }
+        guard distance != 0 else { return }
+        gtk_adjustment_set_value(outer, last.offset + Double(distance))
+    }
+
+    private static func forEach(around view: Widget, in area: Widget, _ body: (GTKLazySlice) -> Void) {
+        var ancestor: Widget? = view
+        while let current = ancestor, current != area {
+            if let slice = of(current) { body(slice) }
+            ancestor = gtk_widget_get_parent(current)
+        }
+    }
+
     private func install() {
         let scrollable = OpaquePointer(list)
         if horizontal {

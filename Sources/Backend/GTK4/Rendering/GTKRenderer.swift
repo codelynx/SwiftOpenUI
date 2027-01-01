@@ -2700,7 +2700,7 @@ extension ScrollViewReader: GTKRendersChildrenUntracked, GTKRenderable {
         let kept = isOnlyOne ? lifecycle?.restorable.value(GTKReaderContent.self, for: identity) : nil
         let content = kept ?? GTKReaderContent()
         lifecycle?.restorable.set(content, for: identity)
-        proxy.scrollToAction = { id, _ in content.scroll(to: id) }
+        proxy.scrollToAction = { id, anchor in content.scroll(to: id, anchor: anchor) }
         let widget = gtkRenderView(gtkTrackOwnReads { self.content(proxy) })
         content.set(widgetFromOpaque(widget))
         return widget
@@ -6257,14 +6257,16 @@ private func gtkCreateLazyListWidget(
     if orientation == GTK_ORIENTATION_HORIZONTAL {
         gtk_scrollable_set_hscroll_policy(OpaquePointer(listView), GTK_SCROLL_NATURAL)
     }
-    GTKLazyScrollTarget.mark(listView, ids: context.scrollIDs) {
+    GTKLazyScrollTarget.mark(listView, ids: context.scrollIDs, isList: style == .list) {
         gtk_list_view_scroll_to(OpaquePointer($0), guint($1), GTK_LIST_SCROLL_NONE, nil)
     }
 
     if style == .transparent {
         // Transparent background so parent shows through
         applyCSSToWidget(listView, properties: "background-color: transparent;")
-        let rowCSS = "listview.gtk-swift-lazy-transparent row { background-color: transparent; }"
+        // The theme's padding would make the rows, and the offsets, longer.
+        let rowCSS = "listview.gtk-swift-lazy-transparent.gtk-swift-lazy-stack row { padding: 0; } "
+            + "listview.gtk-swift-lazy-transparent row { background-color: transparent; }"
         let rowProvider = gtk_css_provider_new()!
         gtk_css_provider_load_from_string(rowProvider, rowCSS)
         gtk_swift_add_css_provider_to_display(
@@ -6274,6 +6276,7 @@ private func gtkCreateLazyListWidget(
         )
         g_object_unref(gpointer(rowProvider))
         gtk_widget_add_css_class(listView, "gtk-swift-lazy-transparent")
+        gtk_widget_add_css_class(listView, "gtk-swift-lazy-stack")
         // In a ScrollView it doesn't scroll by itself.
         if let widget = gtkLazyListInScrollView(listView, orientation) { return opaqueFromWidget(widget) }
     }
@@ -6343,6 +6346,7 @@ private let lazyListBindCallback: @convention(c) (
         gtk_box_remove(boxPointer(box), child)
     }
     context.layout.layOut(box, index: index)
+    GTKLazyScrollTarget.setRow(index, of: box)
     gtk_box_append(boxPointer(box), context.renderItem(index))
 }
 
@@ -6355,6 +6359,7 @@ private let lazyListUnbindCallback: @convention(c) (
 
 private func lazyListClearChild(_ listItem: gpointer) {
     guard let box = gtk_swift_list_item_get_child(listItem) else { return }
+    GTKLazyScrollTarget.setRow(nil, of: box)
     while let child = gtk_widget_get_first_child(box) {
         gtk_box_remove(boxPointer(box), child)
     }
@@ -6865,6 +6870,7 @@ private let lazyGridBindCallback: @convention(c) (
         gtk_box_remove(boxPointer(box), child)
     }
     gtkSetLazyGridCell(box, context.layout.cell(at: index))
+    GTKLazyScrollTarget.setRow(index, of: box)
     gtk_box_append(boxPointer(box), context.renderItem(index))
 }
 
@@ -6877,6 +6883,7 @@ private let lazyGridUnbindCallback: @convention(c) (
 
 private func lazyGridClearChild(_ listItem: gpointer) {
     guard let box = gtk_swift_list_item_get_child(listItem) else { return }
+    GTKLazyScrollTarget.setRow(nil, of: box)
     while let child = gtk_widget_get_first_child(box) {
         gtk_box_remove(boxPointer(box), child)
     }
