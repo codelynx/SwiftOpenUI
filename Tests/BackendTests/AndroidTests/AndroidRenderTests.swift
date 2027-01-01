@@ -533,6 +533,7 @@ final class AndroidRenderTests: XCTestCase {
         XCTAssertEqual(props(Text("a").frame(maxWidth: .infinity)), ["maxWidth": "infinity"])
         XCTAssertEqual(props(Text("a").frame(maxWidth: 200))["maxWidth"], "200.0")
         XCTAssertTrue(props(Text("a").frame(maxWidth: .infinity, alignment: .leading))["alignment"]?.contains("leading") == true)
+        XCTAssertEqual(props(Text("a").frame(width: 80, height: 60, alignment: .bottomTrailing))["alignment"], "bottomTrailing")
         XCTAssertEqual(props(Text("a").frame(width: 80)), ["width": "80.0"])
     }
 
