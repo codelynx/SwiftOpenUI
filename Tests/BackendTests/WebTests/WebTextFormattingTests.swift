@@ -29,6 +29,27 @@ final class WebTextFormattingTests: XCTestCase {
         XCTAssertTrue(css.contains("-webkit-line-clamp: 2"))
     }
 
+    /// Inside a one-line limit, which sets nowrap (#647).
+    func testLineLimitOfMoreLinesWraps() {
+        XCTAssertTrue(webLineLimitCSS(2).contains("white-space: normal"))
+        XCTAssertFalse(webLineLimitCSS(1).contains("white-space: normal"))
+    }
+
+    // MARK: - Settings that undo one further out (#647)
+
+    func testDecorationsSetVariablesTheTextsRead() {
+        for name in ["underline", "strikethrough"] {
+            XCTAssertTrue(webDecorationStyles.contains("[data-\(name)=\"false\"] { --swiftopenui-\(name): ; }"))
+            XCTAssertTrue(webDecorationStyles.contains("var(--swiftopenui-\(name),)"))
+        }
+    }
+
+    func testTextCaseNilUndoesOneFurtherOut() {
+        XCTAssertEqual(webTextTransform(nil), "none")
+        XCTAssertEqual(webTextTransform(.uppercase), "uppercase")
+        XCTAssertEqual(webTextTransform(.lowercase), "lowercase")
+    }
+
     // MARK: - TruncationModeView
 
     func testTruncationModeTailCSS() {
