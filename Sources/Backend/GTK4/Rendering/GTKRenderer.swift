@@ -8414,7 +8414,7 @@ private func gtkRenderStatefulView<V: View>(_ view: V) -> OpaquePointer {
     // pass; a lazy row has a pass of its own (#192), the innermost while
     // it builds.
     let lifecycle = gtkCurrentPassLifecycle()?.adoptChild(view)
-    let host = GTKViewHost(buildBody: {
+    let host = GTKViewHost(buildBody: gtkWithStackAndColorAround {
         gtkRenderView(gtkTrackOwnReads { view.body })
     }, lifecycle: lifecycle)
     host.tracksOwnReads = true

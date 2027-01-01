@@ -159,11 +159,27 @@ class GTKNavigationContext {
         memory.setPopSnapshot(gtkFreezeWidget(top.widget))
     }
 
-    /// The environment of each page this stack shows, its root included, from
-    /// the one around the stack, the link or the `.navigationDestination`.
-    func pageEnvironment(_ surrounding: EnvironmentValues) -> EnvironmentValues {
+    /// Build a page of this stack, its root and toolbar items included. A page
+    /// has only the environment around the whole stack, as in SwiftUI (#629):
+    /// what is set on its link, on a container in the stack or around the
+    /// `.navigationDestination` doesn't reach it.
+    func buildPage<R>(_ body: () -> R) -> R {
+        let previous = (getCurrentNavigationContext(), getCurrentEnvironment(), _gtkCurrentForegroundColor)
+        setCurrentNavigationContext(self)
+        setCurrentEnvironment(pageEnvironment)
+        gtkSetCurrentForegroundColor(shapeColor)
+        defer {
+            setCurrentNavigationContext(previous.0)
+            setCurrentEnvironment(previous.1)
+            gtkSetCurrentForegroundColor(previous.2)
+        }
+        return body()
+    }
+
+    private var pageEnvironment: EnvironmentValues {
         var result = surrounding.gtkShownElsewhere
-        result.gtkForegroundColor = foregroundColor
+        // The color set around the stack: its pages' texts have it by CSS.
+        result.gtkForegroundColor = surrounding.gtkForegroundColor
         result[NavigateKey.self] = NavigateAction(
             push: { [weak self] value in self?.pushValue(value) },
             pop: { [weak self] in self?.pop() },
@@ -172,8 +188,30 @@ class GTKNavigationContext {
         return result
     }
 
-    /// The color set around the stack: its pages' texts have it.
-    private let foregroundColor = getCurrentEnvironment().gtkForegroundColor
+    /// Around the stack.
+    private let surrounding = getCurrentEnvironment()
+    private let shapeColor = _gtkCurrentForegroundColor
+
+    /// Build a pushed page from its view.
+    func buildDestination<V: View>(_ view: () -> V) -> GTKResolvedDestination {
+        buildPage {
+            let (view, title) = gtkTrackOwnReads {
+                let view = view()
+                return (view, gtkExtractTitle(from: view))
+            }
+            let (toolbarItems, isHidden) = gtkApplyToolbarConfiguration(
+                items: gtkExtractToolbarItems(from: view),
+                configuration: gtkExtractToolbarConfiguration(from: view))
+            return GTKResolvedDestination(widget: gtkRenderRoot(view), title: title, toolbarItems: isHidden ? [] : toolbarItems)
+        }
+    }
+
+    /// A page's toolbar item. Its links open pages in this stack.
+    func buildToolbarItem(_ item: AnyToolbarItem) -> UnsafeMutablePointer<GtkWidget> {
+        buildPage {
+            widgetFromOpaque(gtkWithTextOnOneLine { gtkWithoutColorAround { gtkRenderAnyView(item.wrapped) } })
+        }
+    }
 
     init(stack: OpaquePointer, headerBar: OpaquePointer, backButton: UnsafeMutablePointer<GtkWidget>) {
         self.stack = stack
@@ -196,7 +234,7 @@ class GTKNavigationContext {
 
         // Install new toolbar items into header bar
         for item in toolbarItems {
-            let itemWidget = widgetFromOpaque(gtkWithTextOnOneLine { gtkWithoutColorAround { gtkRenderAnyView(item.wrapped) } })
+            let itemWidget = buildToolbarItem(item)
             switch item.placement.barEdge {
             case .leading:
                 gtk_header_bar_pack_start(headerBar, itemWidget)
@@ -661,17 +699,12 @@ extension NavigationStack: GTKRendersChildrenUntracked, GTKRenderable {
             GConnectFlags(rawValue: 0)
         )
 
-        // Set context for render pass
-        setCurrentNavigationContext(context)
-        let prevEnv = getCurrentEnvironment()
-        let env = context.pageEnvironment(prevEnv)
-        setCurrentEnvironment(env)
-        // Reads what the title's own body reads: the header shows it.
-        let title = gtkTrackOwnReads { gtkExtractTitle(from: content) }
-        // The root page is page 0; pages pushed for the path are 1, 2, …
-        let rootWidget = widgetFromOpaque(withViewPathComponent(.child(0)) { gtkRenderView(content) })
-        setCurrentEnvironment(prevEnv)
-        setCurrentNavigationContext(nil)
+        let (title, rootWidget) = context.buildPage {
+            // Reads what the title's own body reads: the header shows it.
+            (gtkTrackOwnReads { gtkExtractTitle(from: content) },
+             // The root page is page 0; pages pushed for the path are 1, 2, …
+             widgetFromOpaque(withViewPathComponent(.child(0)) { gtkRenderView(content) }))
+        }
 
         // Extract and install root toolbar items
         let (rawToolbarItems, toolbarConfig) = gtkTrackOwnReads {
@@ -681,7 +714,7 @@ extension NavigationStack: GTKRendersChildrenUntracked, GTKRenderable {
         var rootEntry = GTKNavigationEntry(title: title, name: "nav-root", widget: rootWidget)
         if !toolbarHidden {
         for item in toolbarItems {
-            let itemWidget = widgetFromOpaque(gtkWithTextOnOneLine { gtkWithoutColorAround { gtkRenderAnyView(item.wrapped) } })
+            let itemWidget = context.buildToolbarItem(item)
             switch item.placement.barEdge {
             case .leading:
                 gtk_header_bar_pack_start(headerBarOp, itemWidget)
@@ -706,13 +739,9 @@ extension NavigationStack: GTKRendersChildrenUntracked, GTKRenderable {
             let path = gtkTrackOwnReads { pathBinding.wrappedValue }
             if !path.isEmpty {
                 context.beginSync()
-                setCurrentNavigationContext(context)
-                setCurrentEnvironment(env)
                 for element in path.elements {
                     context.pushValue(element)
                 }
-                setCurrentEnvironment(prevEnv)
-                setCurrentNavigationContext(nil)
                 context.endSync()
             }
         }
@@ -720,15 +749,8 @@ extension NavigationStack: GTKRendersChildrenUntracked, GTKRenderable {
         // From here on, pushes and pops write the count through.
         context.memory = memory
 
-        // Then the pages the path doesn't own (#193), under this stack's
-        // navigation context and environment, as the path's pages.
-        if let memory, !memory.pages.isEmpty {
-            setCurrentNavigationContext(context)
-            setCurrentEnvironment(env)
-            context.replayMemory()
-            setCurrentEnvironment(prevEnv)
-            setCurrentNavigationContext(nil)
-        }
+        // Then the pages the path doesn't own (#193).
+        if let memory, !memory.pages.isEmpty { context.replayMemory() }
 
         if let memory {
             let snapshot = memory.takePopSnapshot()
@@ -778,7 +800,6 @@ extension NavigationLink: GTKRendersChildrenUntracked, GTKRenderable {
 
         gtkColorTitle(of: button)
 
-        // Capture context strongly at render time
         guard let context = getCurrentNavigationContext() else {
             // Not inside a NavigationStack — render as plain button
             return opaqueFromWidget(button)
@@ -812,39 +833,18 @@ extension NavigationLink: GTKRendersChildrenUntracked, GTKRenderable {
         // Destination-based NavigationLink
         let dest = self.destination
 
-        // Capture the render-time environment so the deferred click callback
-        // restores the correct ancestor environment (not whatever is ambient
-        // at dispatch time). See deferred-callback-environment-binding.md.
-        let capturedEnv = getCurrentEnvironment()
-
         // The page's builder takes the stack that shows it: the stack
         // remembers the page, and a rebuild that recreates the stack builds
         // it again for the new one (#193).
         let make: (GTKNavigationContext) -> GTKResolvedDestination = { stack in
-            let prevContext = getCurrentNavigationContext()
-            let prevEnv = getCurrentEnvironment()
-            setCurrentNavigationContext(stack)
-            setCurrentEnvironment(stack.pageEnvironment(capturedEnv))
-            defer {
-                setCurrentEnvironment(prevEnv)
-                setCurrentNavigationContext(prevContext)
-            }
-            let (destView, extracted) = gtkTrackOwnReads {
-                let view = dest()
-                return (view, gtkExtractTitle(from: view))
-            }
-            let finalTitle = extracted.isEmpty ? destTitle : extracted
-            let rawItems = gtkExtractToolbarItems(from: destView)
-            let destConfig = gtkExtractToolbarConfiguration(from: destView)
-            let (toolbarItems, destHidden) = gtkApplyToolbarConfiguration(items: rawItems, configuration: destConfig)
-            return GTKResolvedDestination(
-                widget: gtkRenderRoot(destView),
-                title: finalTitle,
-                toolbarItems: destHidden ? [] : toolbarItems)
+            let page = stack.buildDestination(dest)
+            guard page.title.isEmpty else { return page }
+            return GTKResolvedDestination(widget: page.widget, title: destTitle, toolbarItems: page.toolbarItems)
         }
 
-        let box = Unmanaged.passRetained(ClosureBox {
-            context.pushRemembered(.destination(make: make))
+        // Weak: the context keeps its toolbar's links.
+        let box = Unmanaged.passRetained(ClosureBox { [weak context] in
+            context?.pushRemembered(.destination(make: make))
         }).toOpaque()
 
         g_signal_connect_data(
@@ -870,24 +870,9 @@ extension NavigationDestinationModifier: GTKRendersChildrenUntracked, GTKRendera
         // Register the destination factory on the current context
         if let context = getCurrentNavigationContext() {
             let destinationBuilder = destination
-            // Capture render-time environment for the deferred factory callback.
-            let capturedEnv = getCurrentEnvironment()
-            // Weak: the context keeps the registry, and so this closure.
-            context.destinationRegistry.register(for: dataType) { [weak context] value in
-                setCurrentNavigationContext(context)
-                let prevEnv = getCurrentEnvironment()
-                setCurrentEnvironment(context?.pageEnvironment(capturedEnv) ?? capturedEnv)
-                let (destView, title) = gtkTrackOwnReads {
-                    let view = destinationBuilder(value)
-                    return (view, gtkExtractTitle(from: view))
-                }
-                let rawItems = gtkExtractToolbarItems(from: destView)
-                let destConfig = gtkExtractToolbarConfiguration(from: destView)
-                let (filteredItems, destHidden) = gtkApplyToolbarConfiguration(items: rawItems, configuration: destConfig)
-                let widget = gtkRenderRoot(destView)
-                setCurrentEnvironment(prevEnv)
-                setCurrentNavigationContext(nil)
-                return GTKResolvedDestination(widget: widget, title: title, toolbarItems: destHidden ? [] : filteredItems)
+            // Unowned: the context keeps the registry, and so this closure.
+            context.destinationRegistry.register(for: dataType) { [unowned context] value in
+                context.buildDestination { destinationBuilder(value) }
             }
         }
 

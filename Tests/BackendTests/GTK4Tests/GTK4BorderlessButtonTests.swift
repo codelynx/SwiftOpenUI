@@ -370,7 +370,8 @@ final class GTK4BorderlessButtonTests: XCTestCase {
         }.buttonStyle(.borderless)
         for (name, view) in [("sheet", AnyView(VStack { Text("under").sheet(isPresented: open) { content } })),
                              ("popover", AnyView(VStack { Text("under").popover(isPresented: open) { content } }))] {
-            show(view.foregroundColor(Self.red))
+            // With a host, as in an app: it closes the sheet with its window.
+            show(Changing { _ in view.foregroundColor(Self.red) })
             settleWindows(atLeast: 0.3)
             XCTAssertNotEqual(try color("text").red, 1, name)
             try assertColor("button", try color("text"), 0.5, name)

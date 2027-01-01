@@ -78,9 +78,18 @@ func gtkRenderRoot<V: View>(_ view: V) -> OpaquePointer {
     if GTKViewHost.hostAround != nil || (!gtkIsDrawn(view) && hasReactiveProperties(view)) {
         return gtkRenderView(view)
     }
+    let host = GTKViewHost(buildBody: gtkWithStackAndColorAround { gtkRenderView(view) })
+    host.tracksOwnReads = true
+    host.describeBody = { gtkDescribeView(view) }
+    return gtkBuildNewHost(host)
+}
+
+/// `build` for a host that rebuilds on its own, later: with the navigation
+/// stack and the shapes' color that are around it now, so that its links still
+/// open pages. Its host keeps the environment.
+func gtkWithStackAndColorAround(_ build: @escaping () -> OpaquePointer) -> () -> OpaquePointer {
     let foreground = _gtkCurrentForegroundColor
-    let host = GTKViewHost(buildBody: { [weak navigation = getCurrentNavigationContext()] in
-        // What is around the content, as for a GeometryReader's.
+    return { [weak navigation = getCurrentNavigationContext()] in
         let previousForeground = _gtkCurrentForegroundColor
         let previousNavigation = getCurrentNavigationContext()
         gtkSetCurrentForegroundColor(foreground)
@@ -89,11 +98,8 @@ func gtkRenderRoot<V: View>(_ view: V) -> OpaquePointer {
             gtkSetCurrentForegroundColor(previousForeground)
             setCurrentNavigationContext(previousNavigation)
         }
-        return gtkRenderView(view)
-    })
-    host.tracksOwnReads = true
-    host.describeBody = { gtkDescribeView(view) }
-    return gtkBuildNewHost(host)
+        return build()
+    }
 }
 
 // MARK: - Describing
