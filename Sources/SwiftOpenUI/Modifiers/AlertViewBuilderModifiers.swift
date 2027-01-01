@@ -31,13 +31,14 @@ extension View {
         isPresented: Binding<Bool>,
         @ViewBuilder actions: () -> A
     ) -> AlertModifierView<Self> {
-        AlertModifierView(
+        let actions = actions()
+        return AlertModifierView(
             content: self,
             isPresented: isPresented,
             title: title,
             message: "",
-            buttons: alertButtons(from: actions()),
-            textFields: alertTextFields(from: actions())
+            buttons: alertButtons(from: actions),
+            textFields: alertTextFields(from: actions)
         )
     }
 
@@ -49,13 +50,14 @@ extension View {
         @ViewBuilder actions: () -> A,
         @ViewBuilder message: () -> M
     ) -> AlertModifierView<Self> {
-        AlertModifierView(
+        let actions = actions()
+        return AlertModifierView(
             content: self,
             isPresented: isPresented,
             title: title,
             message: alertMessage(from: message()),
-            buttons: alertButtons(from: actions()),
-            textFields: alertTextFields(from: actions())
+            buttons: alertButtons(from: actions),
+            textFields: alertTextFields(from: actions)
         )
     }
 
@@ -67,13 +69,14 @@ extension View {
         presenting data: T?,
         @ViewBuilder actions: (T) -> A
     ) -> AlertModifierView<Self> {
-        AlertModifierView(
+        let actions = data.map(actions)
+        return AlertModifierView(
             content: self,
             isPresented: presentedBinding(isPresented, whileNotNil: data),
             title: title,
             message: "",
-            buttons: data.map { alertButtons(from: actions($0)) } ?? [],
-            textFields: data.map { alertTextFields(from: actions($0)) } ?? []
+            buttons: actions.map { alertButtons(from: $0) } ?? [],
+            textFields: actions.map { alertTextFields(from: $0) } ?? []
         )
     }
 
@@ -86,13 +89,14 @@ extension View {
         @ViewBuilder actions: (T) -> A,
         @ViewBuilder message: (T) -> M
     ) -> AlertModifierView<Self> {
-        AlertModifierView(
+        let actions = data.map(actions)
+        return AlertModifierView(
             content: self,
             isPresented: presentedBinding(isPresented, whileNotNil: data),
             title: title,
             message: data.map { alertMessage(from: message($0)) } ?? "",
-            buttons: data.map { alertButtons(from: actions($0)) } ?? [],
-            textFields: data.map { alertTextFields(from: actions($0)) } ?? []
+            buttons: actions.map { alertButtons(from: $0) } ?? [],
+            textFields: actions.map { alertTextFields(from: $0) } ?? []
         )
     }
 

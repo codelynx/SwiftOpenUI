@@ -190,6 +190,23 @@ final class AlertViewBuilderTests: XCTestCase {
         XCTAssertFalse(shown)
     }
 
+    func testActionsAreBuiltOnce() {
+        var builds = 0
+        func actions() -> some View {
+            builds += 1
+            return Button("OK") {}
+        }
+
+        _ = Text("x").alert("A", isPresented: binding()) { actions() }
+        XCTAssertEqual(builds, 1)
+        _ = Text("x").alert("A", isPresented: binding()) { actions() } message: { Text("m") }
+        XCTAssertEqual(builds, 2)
+        _ = Text("x").alert("A", isPresented: binding(), presenting: 1) { _ in actions() }
+        XCTAssertEqual(builds, 3)
+        _ = Text("x").alert("A", isPresented: binding(), presenting: 1) { _ in actions() } message: { _ in Text("m") }
+        XCTAssertEqual(builds, 4)
+    }
+
     func testArrayFormStillWorks() {
         let alert = Text("x").alert("Old", isPresented: binding(), actions: [AlertButton("Fine")])
 
