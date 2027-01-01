@@ -10,6 +10,7 @@ import CGTKBridge
 final class GTK4TwoEffectsTests: XCTestCase {
     private typealias Widget = UnsafeMutablePointer<GtkWidget>
     private var windows: [UnsafeMutablePointer<GtkWindow>] = []
+    private var stalled = false
 
     override func setUpWithError() throws {
         try XCTSkipIf(gtk_is_initialized() == 0 && gtk_init_check() == 0, "GTK could not initialize in this environment.")
@@ -239,14 +240,17 @@ final class GTK4TwoEffectsTests: XCTestCase {
         func check(_ name: String, _ view: @escaping (Int) -> some View,
                    _ last: GTKTransform?) throws {
             let end = try look(view(1))
-            let host = Changing { view($0) }
-            show(host)
-            // Until the window is still: then nothing draws a frame by itself.
-            settleWindows(atLeast: 0.3)
-            let start = try picture()
-            withAnimation(.linear(duration: 0.6)) { number?.wrappedValue = 1 }
-            settleWindows(atLeast: 0.25)
-            let between = try picture()
+            let (start, between) = try steadily {
+                show(Changing { view($0) })
+                // Until the window is still: then nothing draws a frame by itself.
+                settleWindows(atLeast: 0.3)
+                let start = try picture(), before = Date()
+                withAnimation(.linear(duration: 0.6)) { number?.wrappedValue = 1 }
+                settleWindows(atLeast: 0.25)
+                let between = try picture()
+                if Date().timeIntervalSince(before) > 0.45 { stalled = true }
+                return (start, between)
+            }
             if name.contains("offset") {
                 let columns = try [start, between, end].map { try XCTUnwrap(redColumn(in: $0)) }
                 XCTAssertTrue(min(columns[0], columns[2])...max(columns[0], columns[2]) ~= columns[1], "\(name): \(columns)")
@@ -337,12 +341,26 @@ final class GTK4TwoEffectsTests: XCTestCase {
         var out: [(Double, Double)] = []
         let end = Date().addingTimeInterval(seconds)
         while Date() < end {
+            let before = Date()
             settleWindows(atLeast: 0.01)
+            if Date().timeIntervalSince(before) > 0.1 { stalled = true }
             let widget = try XCTUnwrap(hostChild())
             let frame = gdk_frame_clock_get_frame_time(gtk_widget_get_frame_clock(widget))
             out.append((Double(frame - start) / 1_000_000, gtk_widget_get_opacity(widget)))
         }
         return out
+    }
+
+    /// `sample`, again if the machine stood still meanwhile: too little of an
+    /// animation is seen then.
+    private func steadily<T>(_ sample: () throws -> T) rethrows -> T {
+        for _ in 0..<5 {
+            stalled = false
+            let result = try sample()
+            if !stalled { return result }
+            tearDown()
+        }
+        return try sample()
     }
 
     private func change(to n: Int, _ animation: Animation?) {
@@ -355,10 +373,12 @@ final class GTK4TwoEffectsTests: XCTestCase {
         defer { if let animations { _ = setAnimationsEnabled(animations) } }
         for (name, animation) in [("linear", Animation.linear(duration: 0.8)), ("ease in", .easeIn(duration: 0.8)), ("ease out", .easeOut(duration: 0.8))] {
             for (from, to) in [(1.0, 0.2), (0.2, 0.9)] {
-                show(Changing { Self.base.opacity($0 == 0 ? from : to) })
-                settleWindows(atLeast: 0.3)
-                change(to: 1, animation)
-                let shown = try opacities(for: 1)
+                let shown = try steadily {
+                    show(Changing { Self.base.opacity($0 == 0 ? from : to) })
+                    settleWindows(atLeast: 0.3)
+                    change(to: 1, animation)
+                    return try opacities(for: 1)
+                }
                 for (time, opacity) in shown {
                     // The fade starts at the rebuild, a little later.
                     let values = [time - 0.1, time].map { from + (to - from) * gtkCurveValue(animation.curve, at: min(max($0 / 0.8, 0), 1)) }
@@ -444,21 +464,57 @@ final class GTK4TwoEffectsTests: XCTestCase {
         XCTAssertEqual(try picture(), try look(Self.base))
     }
 
-    /// A new change starts from what is shown.
+    /// A new change goes from what the older one shows at each moment, as
+    /// measured in SwiftUI (#673).
+    func testChangesInTheMiddleOfAFade() {
+        func check(_ name: String, from old: Double, _ changes: [(at: Double, to: Double, Animation)],
+                   _ expected: [(time: Double, opacity: Double?)], accuracy: Double = 0.01, line: UInt = #line) {
+            for (time, opacity) in expected {
+                var fades = GTKFades(), last = old
+                // Shown at every change too, as in a rebuild.
+                for (at, target, animation) in changes where at <= time {
+                    _ = fades.opacity(at: gint64(at * 1_000_000))
+                    fades.add(from: last, to: target, start: gint64(at * 1_000_000), animation: animation)
+                    last = target
+                }
+                let shown = fades.opacity(at: gint64(time * 1_000_000))
+                XCTAssertEqual(shown == nil, opacity == nil, "\(name) at \(time)", line: line)
+                XCTAssertEqual(shown ?? 0, opacity ?? 0, accuracy: accuracy, "\(name) at \(time)", line: line)
+            }
+        }
+        let linear = Animation.linear(duration: 0.8), ease = Animation.easeInOut(duration: 0.8)
+        check("there and back", from: 1, [(0, 0, linear), (0.4, 1, linear)],
+              [(0.2, 0.75), (0.4, 0.5), (0.5, 0.45), (0.6, 0.44), (0.78, 0.49), (0.9, 0.62), (1.2, nil)])
+        check("there and back, eased", from: 1, [(0, 0, ease), (0.4, 1, ease)], [(0.6, 0.24), (1.2, nil)])
+        // When the short one ends, the long one under it no longer counts.
+        check("a short one in a long one", from: 0.5, [(0, 0, .linear(duration: 5)), (0.05, 0.5, .linear(duration: 0.1))],
+              [(0.05, 0.495), (0.16, nil), (1, nil)])
+        // The third applies to the result of the first two.
+        check("three", from: 1, [(0, 0, linear), (0.4, 1, linear), (0.6, 0, linear)], [(0.6, 0.4375), (0.7, 0.3965), (1.4, nil)],
+              accuracy: 0.0001)
+        // A change after the end starts from there.
+        check("one after another", from: 1, [(0, 0, linear), (1, 1, linear)], [(0.9, nil), (1.4, 0.5)])
+    }
+
     func testAChangeInTheMiddleOfAFade() throws {
         let animations = setAnimationsEnabled(true)
         defer { if let animations { _ = setAnimationsEnabled(animations) } }
-        show(Changing { Self.base.opacity($0 == 0 ? 1 : 0).offset(x: Double($0) * 20) })
-        settleWindows(atLeast: 0.3)
-        change(to: 1, .linear(duration: 0.8))
-        let down = try opacities(for: 0.4).map(\.opacity)
+        let (down, back) = try steadily {
+            show(Changing { Self.base.opacity($0 == 0 ? 1 : 0).offset(x: Double($0) * 20) })
+            settleWindows(atLeast: 0.3)
+            change(to: 1, .linear(duration: 0.8))
+            let down = try opacities(for: 0.4).map(\.opacity)
+            change(to: 0, .linear(duration: 0.8))
+            return (down, try opacities(for: 1).map(\.opacity))
+        }
+        XCTAssertEqual(down, down.sorted(by: >))
         let middle = try XCTUnwrap(down.last)
         XCTAssertTrue(0.05...0.95 ~= middle, "\(middle)")
-        change(to: 0, .linear(duration: 0.8))
-        let up = try opacities(for: 1).map(\.opacity)
-        XCTAssertEqual(try XCTUnwrap(up.first), middle, accuracy: 0.1)
-        XCTAssertEqual(down, down.sorted(by: >))
-        XCTAssertEqual(up, up.sorted())
+        XCTAssertEqual(try XCTUnwrap(back.first), middle, accuracy: 0.1)
+        // It goes on down a little first, as the older one runs on.
+        let turn = try XCTUnwrap(back.firstIndex(of: try XCTUnwrap(back.min())))
+        XCTAssertEqual(Array(back[...turn]), back[...turn].sorted(by: >))
+        XCTAssertEqual(Array(back[turn...]), back[turn...].sorted())
         XCTAssertEqual(try picture(), try look(Self.base.opacity(1).offset(x: 0)))
     }
 

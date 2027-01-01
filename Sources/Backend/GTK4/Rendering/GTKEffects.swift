@@ -11,8 +11,8 @@ import SwiftOpenUI
 /// The effects on one widget. Of each list, the innermost is first.
 private final class GTKEffects {
     var opacity: Double?
-    /// What is left on the way to `opacity`.
-    var fades: [GTKFade] = []
+    /// On the way to `opacity`.
+    var fades = GTKFades()
     var transforms: [GTKTransform] = []
     var shadows: [String] = []
     var blurs: [String] = []
@@ -191,8 +191,9 @@ private extension Color {
 
 // MARK: - Animations
 
-/// Whether a rebuild animates a widget's transforms from `old` to `new`. With other modifiers, or none, it isn't the same
-/// view, so it is in its new place at once.
+/// Whether a rebuild animates a widget's transforms from `old` to `new`. With
+/// other modifiers, or none, it isn't the same view, so it is in its new place
+/// at once.
 func gtkAnimates(from old: [GTKTransform], to new: [GTKTransform]) -> Bool {
     old != new && old.count == new.count && zip(old, new).allSatisfy { $0.merged(with: $1) != nil }
 }
@@ -205,28 +206,44 @@ func gtkAnimatableWidgets(of widget: UnsafeMutablePointer<GtkWidget>) -> [Unsafe
     return widgets
 }
 
-/// One animated change of an opacity. A change in the middle of another one
-/// adds to it, as in SwiftUI: both run to their end, so the opacity doesn't
-/// stand still however often it changes. CSS transitions start anew instead,
-/// and don't tell what is shown.
-struct GTKFade {
-    /// The new value less the old one.
-    let change: Double
-    /// In µs, as the time of a frame clock.
-    let start, duration: gint64
-    let curve: Animation.Curve
-
-    init(change: Double, start: gint64, animation: Animation) {
-        (self.change, self.start, curve) = (change, start, animation.curve)
-        // Not a number is no time; a day is for ever.
-        duration = animation.duration > 0 ? gint64(min(animation.duration, 86_400) * 1_000_000) : 0
+/// The animated changes of an opacity that are running, the oldest first. One
+/// in the middle of another goes from the value that has at each moment to its
+/// own target, while the older one runs on underneath, as in SwiftUI
+/// (measured, #673). So an opacity that changes all the time keeps moving. CSS
+/// transitions start anew instead, and don't tell what is shown.
+struct GTKFades {
+    private struct Fade {
+        let target: Double
+        /// In µs, as the time of a frame clock.
+        let start, duration: gint64
+        let curve: Animation.Curve
     }
 
-    /// The part of the change that is still to come, or nil at the end.
-    func rest(at time: gint64) -> Double? {
-        let passed = max(time - start, 0)
-        guard passed < duration else { return nil }
-        return change * (1 - gtkCurveValue(curve, at: Double(passed) / Double(duration)))
+    /// The value the oldest one starts from.
+    private var from = 0.0
+    private var fades: [Fade] = []
+
+    /// Go from `old`, or from what the running ones show, to `target`.
+    mutating func add(from old: Double, to target: Double, start: gint64, animation: Animation) {
+        if fades.isEmpty { from = old }
+        // Not a number is no time; a day is for ever.
+        let duration = animation.duration > 0 ? gint64(min(animation.duration, 86_400) * 1_000_000) : 0
+        fades.append(Fade(target: target, start: start, duration: duration, curve: animation.curve))
+    }
+
+    /// The opacity at `time`, or nil if the newest one has ended. One that has
+    /// ended takes the older ones with it.
+    mutating func opacity(at time: gint64) -> Double? {
+        if let ended = fades.lastIndex(where: { time - $0.start >= $0.duration }) {
+            from = fades[ended].target
+            fades.removeSubrange(...ended)
+        }
+        if fades.isEmpty { return nil }
+        let value = fades.reduce(from) { old, fade in
+            let passed = Double(max(time - fade.start, 0)) / Double(fade.duration)
+            return old + (fade.target - old) * gtkCurveValue(fade.curve, at: passed)
+        }
+        return min(max(value, 0), 1)
     }
 }
 
@@ -255,7 +272,7 @@ func gtkCurveValue(_ curve: Animation.Curve, at time: Double) -> Double {
 /// What a rebuild takes over from a widget to fade the one in its place.
 struct GTKOpacityState {
     let target: Double?
-    let fades: [GTKFade]
+    let fades: GTKFades
 
     init(of widget: UnsafeMutablePointer<GtkWidget>) {
         let effects = GTKEffects.of(widget)
@@ -274,7 +291,8 @@ func gtkFade(_ widget: UnsafeMutablePointer<GtkWidget>, from old: GTKOpacityStat
     if target == oldTarget {
         effects.fades = old.fades
     } else if let animation {
-        effects.fades = old.fades + [GTKFade(change: target - oldTarget, start: now, animation: animation)]
+        effects.fades = old.fades
+        effects.fades.add(from: oldTarget, to: target, start: now, animation: animation)
     }
     guard gtkShowOpacity(of: widget, at: now) else { return }
     gtk_widget_add_tick_callback(widget, { widget, clock, _ in
@@ -285,10 +303,9 @@ func gtkFade(_ widget: UnsafeMutablePointer<GtkWidget>, from old: GTKOpacityStat
 /// Set the opacity that `widget` has at `time`. False if its fades are over.
 private func gtkShowOpacity(of widget: UnsafeMutablePointer<GtkWidget>, at time: gint64) -> Bool {
     let effects = GTKEffects.of(widget)
-    effects.fades.removeAll { $0.rest(at: time) == nil }
-    let rest = effects.fades.reduce(0) { $0 + ($1.rest(at: time) ?? 0) }
-    gtk_widget_set_opacity(widget, min(max((effects.opacity ?? 1) - rest, 0), 1))
-    return !effects.fades.isEmpty
+    let shown = effects.fades.opacity(at: time)
+    gtk_widget_set_opacity(widget, shown ?? effects.opacity ?? 1)
+    return shown != nil
 }
 
 /// The desktop's setting, which CSS transitions follow too.
