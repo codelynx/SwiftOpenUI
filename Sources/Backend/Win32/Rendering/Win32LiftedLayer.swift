@@ -29,7 +29,14 @@ struct Win32LiftGeometry: Equatable {
     /// through: the lifted window's region leaves out their windows there,
     /// as a child window can't be see-through.
     var outsetYieldsToNeighbors = false
+    /// Lifted layers inside the content are lifted into this one, not
+    /// past it: an effect drawn from snapshots of the lifted window (a
+    /// native effect) then sees what they draw (#665).
+    var holdsNestedLayers = false
 }
+
+/// Lifted windows that are lift roots for the layers inside them.
+private var nestingLiftedWindows: Set<HWND> = []
 
 final class Win32LiftedLayer {
     let placeholder: HWND
@@ -131,6 +138,7 @@ func win32CreateLiftedLayer(in context: RenderContext, geometry: Win32LiftGeomet
 
     let layer = Win32LiftedLayer(placeholder: placeholder, lifted: lifted, geometry: geometry)
     liftedLayers[placeholder] = layer
+    if geometry.holdsNestedLayers { nestingLiftedWindows.insert(lifted) }
 
     if let content = render(RenderContext(parent: lifted, hInstance: context.hInstance)) {
         layer.content = content
@@ -158,6 +166,7 @@ func win32LiftRoot(for placeholder: HWND) -> HWND {
 private func isLiftRoot(_ hwnd: HWND) -> Bool {
     // A top-level window (no WS_CHILD) ends the chain.
     if win32_GetWindowLongPtrW(hwnd, GWL_STYLE) & LONG_PTR(WS_CHILD) == 0 { return true }
+    if nestingLiftedWindows.contains(hwnd) { return true }
     let name = className(of: hwnd)
     if name == "SwiftUIContainer" { return true }
     if let parent = GetParent(hwnd), className(of: parent) == "SwiftUIScrollView" { return true }
@@ -389,6 +398,7 @@ private let liftPlaceholderWndProc: WNDPROC = { (hwnd, uMsg, wParam, lParam) in
         return DefWindowProcW(hwnd, uMsg, wParam, lParam)
     case UINT(WM_NCDESTROY):
         if let hwnd, let layer = liftedLayers.removeValue(forKey: hwnd) {
+            nestingLiftedWindows.remove(layer.lifted)
             if IsWindow(layer.lifted) { DestroyWindow(layer.lifted) }
             if let halo = layer.halo?.hwnd, IsWindow(halo) { DestroyWindow(halo) }
         }
@@ -515,6 +525,7 @@ nonisolated(unsafe) var win32HaloPushCount = 0
 func win32PushHalo(_ halo: Win32LiftHalo, pixels: [UInt32], width: Int, height: Int) {
     guard IsWindow(halo.hwnd), width > 0, height > 0, pixels.count == width * height else { return }
     win32HaloPushCount += 1
+    let changed = halo.lastPushed.width != width || halo.lastPushed.pixels != pixels
     halo.lastPushed = (pixels, width)
     var pixels = pixels
     let full = SIZE(cx: LONG(width), cy: LONG(height))
@@ -539,6 +550,44 @@ func win32PushHalo(_ halo: Win32LiftHalo, pixels: [UInt32], width: Int, height: 
     var blend = BLENDFUNCTION(BlendOp: BYTE(AC_SRC_OVER), BlendFlags: 0, SourceConstantAlpha: 255,
                               AlphaFormat: BYTE(AC_SRC_ALPHA))
     UpdateLayeredWindow(halo.hwnd, screen, nil, &bitmapSize, memory, &source, 0, &blend, DWORD(ULW_ALPHA))
+    // An effect around it draws from snapshots: it needs a new one. Not
+    // for a push made while a snapshot is printed, which would ask again.
+    if changed, win32SnapshotTarget == nil, let parent = GetParent(halo.hwnd) { win32SubtreeChanged(parent) }
+}
+
+/// Draws the halo's last pixels into `hdc`, for an outer effect's
+/// snapshot (a layered window's pixels aren't printed otherwise).
+private func printHalo(_ hwnd: HWND, into hdc: HDC?) {
+    guard let hdc, let halo = haloForWindow(hwnd) else { return }
+    let (pixels, width) = halo.lastPushed
+    guard width > 0, !pixels.isEmpty else { return }
+    let height = pixels.count / width
+    guard let memory = CreateCompatibleDC(hdc) else { return }
+    defer { DeleteDC(memory) }
+    var info = BITMAPINFO()
+    info.bmiHeader.biSize = DWORD(MemoryLayout<BITMAPINFOHEADER>.size)
+    info.bmiHeader.biWidth = LONG(width)
+    info.bmiHeader.biHeight = -LONG(height)
+    info.bmiHeader.biPlanes = 1
+    info.bmiHeader.biBitCount = 32
+    info.bmiHeader.biCompression = DWORD(BI_RGB)
+    var bits: UnsafeMutableRawPointer?
+    guard let dib = CreateDIBSection(memory, &info, UINT(DIB_RGB_COLORS), &bits, nil, 0), let bits else { return }
+    defer { DeleteObject(dib) }
+    var copy = pixels
+    copy.withUnsafeMutableBytes { bits.copyMemory(from: $0.baseAddress!, byteCount: $0.count) }
+    let previous = SelectObject(memory, dib)
+    defer { SelectObject(memory, previous) }
+    let blend = BLENDFUNCTION(BlendOp: BYTE(AC_SRC_OVER), BlendFlags: 0, SourceConstantAlpha: 255,
+                              AlphaFormat: BYTE(AC_SRC_ALPHA))
+    _ = GdiAlphaBlend(hdc, 0, 0, Int32(width), Int32(height), memory, 0, 0, Int32(width), Int32(height), blend)
+}
+
+/// Whether `hwnd` is a lifted layer's halo.
+func win32IsLiftHalo(_ hwnd: HWND) -> Bool { haloForWindow(hwnd) != nil }
+
+private func haloForWindow(_ hwnd: HWND) -> Win32LiftHalo? {
+    liftedLayers.values.first { $0.halo?.hwnd == hwnd }?.halo
 }
 
 private let liftHaloWndProc: WNDPROC = { (hwnd, uMsg, wParam, lParam) in
@@ -548,6 +597,9 @@ private let liftHaloWndProc: WNDPROC = { (hwnd, uMsg, wParam, lParam) in
         // (Win32NativeEffect.swift); the halo itself only draws.
         if let hwnd { win32NativeEffectHaloHitTest(hwnd, lParam: lParam) }
         return LRESULT(HTTRANSPARENT)
+    case UINT(WM_PRINT), UINT(WM_PRINTCLIENT):
+        if let hwnd { printHalo(hwnd, into: HDC(bitPattern: Int(bitPattern: UInt(wParam)))) }
+        return 0
     default:
         return DefWindowProcW(hwnd, uMsg, wParam, lParam)
     }
