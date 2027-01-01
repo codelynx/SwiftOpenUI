@@ -129,6 +129,7 @@ targets += [
             .linkedLibrary("ole32"),
             .linkedLibrary("oleacc"),
             .linkedLibrary("oleaut32"),
+            .linkedLibrary("uxtheme"),
         ]
     ),
     .target(

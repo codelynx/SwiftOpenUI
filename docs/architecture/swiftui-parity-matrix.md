@@ -80,6 +80,7 @@ Last updated: 2026-12-30
 | .frame() | Y | Y | Y | Y | Y | Y | width/height/min/max |
 | .foregroundColor() | Y | Y | Y | Y | Y | Y | |
 | .foregroundStyle() | Y | Y | Y | Y | Y | Y | Color only (no gradients) |
+| .tint() | Y | ~ | ~ | ~ | - | - | `Color?` only, kept in the environment. Colors the bar of a `ProgressView`; other controls ignore it. Win32: a tinted bar is drawn without its visual style, and a translucent tint is blended with the track's color. Web and Android don't read it yet |
 | .background() | Y | Y | Y | Y | Y | Y | Color and arbitrary view overloads |
 | .font() | Y | Y | Y | Y | Y | Y | Preset + custom |
 | .border() | Y | Y | Y | Y | Y | Y | |
@@ -236,7 +237,7 @@ Counts of `Y` per table above (a `~` doesn't count); "Rows" is the number of fea
 | Category | Rows | Core Implemented | GTK4 | Win32 | Coverage |
 |----------|------|-----------------|------|-------|----------|
 | Views | 54 | 53 | 52 | 51 | 98% |
-| Modifiers | 76 | 74 | 70 | 57 | 97% |
+| Modifiers | 78 | 76 | 73 | 67 | 97% |
 | State & Data | 14 | 10 | 10 | 10 | 71% |
 | Navigation | 8 | 7 | 7 | 7 | 88% |
 | App structure | 20 | 10 | 10 | 10 | 50% |

@@ -21,6 +21,20 @@ backend.
 
 ---
 
+## 2026-12-31 — Core / GTK4 / Win32 — `.tint(_:)` for `ProgressView`
+
+- **Shared surface (core):** `EnvironmentValues.tint` (`TintKey`, a `Color?`,
+  `nil` by default) and `View.tint(_:)`, which sets it through
+  `EnvironmentModifierView`.
+- **Impact:** GTK4 and Win32 color a `ProgressView`'s bar with it; other
+  controls ignore it, and an untinted bar renders as before. Web and Android
+  do not read it yet. Win32 drops the visual style of a tinted bar, because a
+  themed progress bar ignores `PBM_SETBARCOLOR`. `CWin32` now links `uxtheme`.
+  Win32 colors have no alpha, so a translucent tint is blended with the bar's
+  track, which is a little darker or lighter than the window.
+- **Ping:** coordinator (core); Web and Android owners for adoption.
+- **Refs:** #564.
+
 ## 2026-12-31 — Coordinator — the view id registry is gone (#599)
 
 - **Shared surface (core, `Views/ScrollViewReader.swift`):** `registerViewID`,
