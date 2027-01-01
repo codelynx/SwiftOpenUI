@@ -33,6 +33,15 @@ final class MenuBarExtraTests: XCTestCase {
         XCTAssertTrue(extra.menuBarExtraStyle(.window).isWindowStyle)
     }
 
+    func testSystemImageIsKeptByTheModifiers() {
+        let extra = MenuBarExtra("App", systemImage: "star.fill") { Button("Quit") {} }
+            .menuBarExtraStyle(.window)
+            .defaultWindowSize(width: 320, height: 480)
+        XCTAssertEqual(extra.systemImage, "star.fill")
+        XCTAssertTrue(extra.isWindowStyle)
+        XCTAssertNil(MenuBarExtra("App", image: "tray") { Button("Quit") {} }.systemImage)
+    }
+
     func testWindowKeepsSizeAndStaysClosedAtLaunch() {
         let window = MenuBarExtra("App", image: "tray") { Text("Hello") }
             .menuBarExtraStyle(.window)

@@ -1130,7 +1130,8 @@ class Win32WindowRegistry {
     /// Track whether a WindowGroup main window is alive.
     var hasMainWindow: Bool = false
 
-    /// A `MenuBarExtra` keeps the app running with no window open.
+    /// A `MenuBarExtra` whose icon is in the tray keeps the app running with
+    /// no window open.
     var hasStatusItem = false
 
     func liveWindow(id: String) -> HWND? {

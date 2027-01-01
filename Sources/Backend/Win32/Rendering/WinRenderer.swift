@@ -4158,7 +4158,8 @@ private func keepingDecidedStyle(of hwnd: HWND, in hfont: HFONT) -> HFONT {
 private let iconFontCleanupSubclassID: UINT_PTR = 21
 
 /// Creates the bundled Material Symbols font at `pixelHeight`.
-private func createMaterialSymbolsFont(pixelHeight: Int32, filled: Bool = false) -> HFONT? {
+func createMaterialSymbolsFont(pixelHeight: Int32, filled: Bool = false,
+                               quality: Int32 = Int32(CLEARTYPE_QUALITY)) -> HFONT? {
     MaterialSymbolsResources.familyName(filled: filled).withCString(encodedAs: UTF16.self) { namePtr in
         CreateFontW(
             -pixelHeight, 0, 0, 0,
@@ -4167,7 +4168,7 @@ private func createMaterialSymbolsFont(pixelHeight: Int32, filled: Bool = false)
             DWORD(DEFAULT_CHARSET),
             DWORD(OUT_DEFAULT_PRECIS),
             DWORD(CLIP_DEFAULT_PRECIS),
-            DWORD(CLEARTYPE_QUALITY),
+            DWORD(quality),
             DWORD(DEFAULT_PITCH) | DWORD(FF_DONTCARE),
             namePtr
         )

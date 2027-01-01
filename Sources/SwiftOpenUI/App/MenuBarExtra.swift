@@ -28,19 +28,27 @@ public struct MenuBarExtra<Content: View>: Scene {
     public typealias Body = Never
 
     public let title: String
+    /// A PNG in `Resources/`, or a path to one. Empty with a `systemImage`.
     public let image: String
+    /// The SF Symbol shown as the icon, if it isn't an `image`.
+    public let systemImage: String?
     public let content: Content
     public let isWindowStyle: Bool
     public let defaultWindowWidth: Double?
     public let defaultWindowHeight: Double?
 
     public init(_ title: String, image: String, @ViewBuilder content: () -> Content) {
-        self.init(title: title, image: image, content: content(), isWindowStyle: false)
+        self.init(title: title, image: image, systemImage: nil, content: content(), isWindowStyle: false)
+    }
+
+    public init(_ title: String, systemImage: String, @ViewBuilder content: () -> Content) {
+        self.init(title: title, image: "", systemImage: systemImage, content: content(), isWindowStyle: false)
     }
 
     private init(
         title: String,
         image: String,
+        systemImage: String?,
         content: Content,
         isWindowStyle: Bool,
         defaultWindowWidth: Double? = nil,
@@ -48,6 +56,7 @@ public struct MenuBarExtra<Content: View>: Scene {
     ) {
         self.title = title
         self.image = image
+        self.systemImage = systemImage
         self.content = content
         self.isWindowStyle = isWindowStyle
         self.defaultWindowWidth = defaultWindowWidth
@@ -58,7 +67,7 @@ public struct MenuBarExtra<Content: View>: Scene {
 
     public func menuBarExtraStyle<S: MenuBarExtraStyle>(_ style: S) -> MenuBarExtra<Content> {
         MenuBarExtra(
-            title: title, image: image, content: content,
+            title: title, image: image, systemImage: systemImage, content: content,
             isWindowStyle: style is WindowMenuBarExtraStyle,
             defaultWindowWidth: defaultWindowWidth, defaultWindowHeight: defaultWindowHeight
         )
@@ -66,7 +75,8 @@ public struct MenuBarExtra<Content: View>: Scene {
 
     public func defaultWindowSize(width: Double, height: Double) -> MenuBarExtra<Content> {
         MenuBarExtra(
-            title: title, image: image, content: content, isWindowStyle: isWindowStyle,
+            title: title, image: image, systemImage: systemImage, content: content,
+            isWindowStyle: isWindowStyle,
             defaultWindowWidth: width, defaultWindowHeight: height
         )
     }
