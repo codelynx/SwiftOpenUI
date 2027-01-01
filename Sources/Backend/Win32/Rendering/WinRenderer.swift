@@ -10017,8 +10017,10 @@ extension ClipShapeView: WinRendersChildrenUntracked, WinRenderable {
                 return CreateRectRgn(0, 0, w, h)
             } else {
                 // Generic shape: build path and create polygon region
-                let rect = CGRect(x: 0, y: 0, width: CGFloat(w), height: CGFloat(h))
-                return createRegionFromPath(shape.path(in: rect), width: w, height: h)
+                // Its path in points, as SwiftUI gives it, made pixels.
+                let scale = dpiScaleFactor(for: hwnd)
+                let rect = CGRect(x: 0, y: 0, width: CGFloat(Double(w) / scale), height: CGFloat(Double(h) / scale))
+                return win32RegionFromPath(shape.path(in: rect), scale: scale)
             }
         }
         let state = Win32ClipShapeState(makeRegion)
@@ -10029,56 +10031,102 @@ extension ClipShapeView: WinRendersChildrenUntracked, WinRenderable {
     }
 }
 
-/// Build a Win32 region from a Path by sampling points along the path elements.
-private func createRegionFromPath(_ path: Path, width: Int32, height: Int32) -> HRGN? {
-    var points: [POINT] = []
+/// The signed sweep of an arc from `start` to `end`, as SwiftUI draws it:
+/// in (0, 2π] in the direction asked (negative when `clockwise`, in y-down
+/// coordinates), so an arc from 0 to 2π is a full circle, not none (#687).
+func win32ArcSweep(from start: CGFloat, to end: CGFloat, clockwise: Bool) -> CGFloat {
+    let raw = clockwise ? start - end : end - start
+    guard raw != 0 else { return 0 }
+    var sweep = raw.truncatingRemainder(dividingBy: 2 * .pi)
+    if sweep <= 0 { sweep += 2 * .pi }
+    return clockwise ? -sweep : sweep
+}
 
-    for element in path.elements {
-        switch element {
-        case .moveTo(let pt):
-            points.append(POINT(x: Int32(pt.x), y: Int32(pt.y)))
-        case .lineTo(let pt):
-            points.append(POINT(x: Int32(pt.x), y: Int32(pt.y)))
-        case .curve(let to, _, _):
-            // Approximate curve endpoint (full bezier subdivision
-            // would be needed for pixel-perfect clipping)
-            points.append(POINT(x: Int32(to.x), y: Int32(to.y)))
-        case .arc(let center, let radius, let startAngle, let endAngle, let clockwise):
-            // Sample arc as line segments
-            let sweep: CGFloat
-            if clockwise {
-                sweep = -(((startAngle - endAngle).truncatingRemainder(dividingBy: 2 * .pi) + 2 * .pi)
-                    .truncatingRemainder(dividingBy: 2 * .pi))
-            } else {
-                sweep = ((endAngle - startAngle).truncatingRemainder(dividingBy: 2 * .pi) + 2 * .pi)
-                    .truncatingRemainder(dividingBy: 2 * .pi)
-            }
-            let segments = max(8, Int(abs(sweep) / (CGFloat.pi / 16)))
-            let step = sweep / CGFloat(segments)
-            for i in 0...segments {
-                let angle = startAngle + step * CGFloat(i)
-                let px = center.x + radius * cos(angle)
-                let py = center.y + radius * sin(angle)
-                points.append(POINT(x: Int32(px), y: Int32(py)))
-            }
-        case .ellipse(let center, let radiusX, let radiusY):
-            // Approximate ellipse as polygon
-            let segments = 32
-            for i in 0..<segments {
-                let angle = CGFloat(i) * 2 * .pi / CGFloat(segments)
-                let px = center.x + radiusX * cos(angle)
-                let py = center.y + radiusY * sin(angle)
-                points.append(POINT(x: Int32(px), y: Int32(py)))
-            }
-        case .closeSubpath:
-            break
+/// A window region of `path`, given in points, at `scale` pixels per
+/// point, for `.clipShape` with a shape of its own (#687). GDI builds it
+/// as it fills a path: curves are flattened at device resolution, each
+/// subpath is a figure of its own, and overlaps fill by the nonzero rule,
+/// `.clipShape`'s default. An empty or degenerate path is an empty
+/// region: nothing shows.
+func win32RegionFromPath(_ path: Path, scale: Double) -> HRGN? {
+    let empty = { CreateRectRgn(0, 0, 0, 0) }
+    guard let hdc = CreateCompatibleDC(nil) else { return empty() }
+    defer { DeleteDC(hdc) }
+    SetPolyFillMode(hdc, WINDING)
+    let k = CGFloat(scale)
+    func device(_ pt: CGPoint) -> POINT {
+        POINT(x: Int32((pt.x * k).rounded()), y: Int32((pt.y * k).rounded()))
+    }
+
+    var figureOpen = false
+    var figureStart: CGPoint?
+    func move(_ pt: CGPoint) {
+        if figureOpen { CloseFigure(hdc) }
+        let d = device(pt)
+        MoveToEx(hdc, d.x, d.y, nil)
+        figureOpen = true
+        figureStart = pt
+    }
+    /// After a closed subpath a line or curve starts from its start.
+    func ensureOpen(_ orStartAt: CGPoint) -> Bool {
+        if figureOpen { return true }
+        if let start = figureStart { move(start); return true }
+        move(orStartAt)
+        return false
+    }
+    func line(_ pt: CGPoint) {
+        guard ensureOpen(pt) else { return }
+        let d = device(pt)
+        LineTo(hdc, d.x, d.y)
+    }
+    func bezier(_ c1: CGPoint, _ c2: CGPoint, _ end: CGPoint) {
+        var points = [device(c1), device(c2), device(end)]
+        PolyBezierTo(hdc, &points, 3)
+    }
+    /// An elliptical arc as cubic Béziers of at most a quarter turn each.
+    func arc(_ c: CGPoint, _ rx: CGFloat, _ ry: CGFloat, from start: CGFloat, sweep: CGFloat) {
+        let pieces = max(1, Int((abs(sweep) / (.pi / 2)).rounded(.up)))
+        let step = sweep / CGFloat(pieces)
+        let t = 4.0 / 3.0 * tan(step / 4)
+        var a0 = start
+        for _ in 0..<pieces {
+            let a1 = a0 + step
+            bezier(CGPoint(x: c.x + rx * (cos(a0) - t * sin(a0)), y: c.y + ry * (sin(a0) + t * cos(a0))),
+                   CGPoint(x: c.x + rx * (cos(a1) + t * sin(a1)), y: c.y + ry * (sin(a1) - t * cos(a1))),
+                   CGPoint(x: c.x + rx * cos(a1), y: c.y + ry * sin(a1)))
+            a0 = a1
         }
     }
 
-    guard points.count >= 3 else { return nil }
-    return points.withUnsafeMutableBufferPointer { buf in
-        CreatePolygonRgn(buf.baseAddress, Int32(buf.count), WINDING)
+    BeginPath(hdc)
+    for element in path.elements {
+        switch element {
+        case .moveTo(let pt):
+            move(pt)
+        case .lineTo(let pt):
+            line(pt)
+        case .curve(let end, let c1, let c2):
+            if ensureOpen(end) { bezier(c1, c2, end) }
+        case .arc(let center, let radius, let startAngle, let endAngle, let clockwise):
+            // A line from the current point to the arc's start, as SwiftUI.
+            let start = CGPoint(x: center.x + radius * cos(startAngle), y: center.y + radius * sin(startAngle))
+            if figureOpen { line(start) } else { move(start) }
+            arc(center, radius, radius, from: startAngle,
+                sweep: win32ArcSweep(from: startAngle, to: endAngle, clockwise: clockwise))
+        case .ellipse(let center, let rx, let ry):
+            // A closed figure of its own.
+            move(CGPoint(x: center.x + rx, y: center.y))
+            arc(center, rx, ry, from: 0, sweep: 2 * .pi)
+            CloseFigure(hdc)
+            figureOpen = false
+            figureStart = nil
+        case .closeSubpath:
+            if figureOpen { CloseFigure(hdc); figureOpen = false }
+        }
     }
+    if figureOpen { CloseFigure(hdc) }
+    EndPath(hdc)
+    return PathToRegion(hdc) ?? empty()
 }
 
 /// Property name for shadow info on container HWNDs.
