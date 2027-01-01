@@ -527,6 +527,15 @@ final class AndroidRenderTests: XCTestCase {
         XCTAssertEqual(node.children[0].type, "text")
     }
 
+    /// A stack is as wide as its content, so a frame has to say it fills (#662).
+    func testFlexibleFrame() {
+        func props(_ view: some View) -> [String: String] { androidRenderView(view).props }
+        XCTAssertEqual(props(Text("a").frame(maxWidth: .infinity)), ["maxWidth": "infinity"])
+        XCTAssertEqual(props(Text("a").frame(maxWidth: 200))["maxWidth"], "200.0")
+        XCTAssertTrue(props(Text("a").frame(maxWidth: .infinity, alignment: .leading))["alignment"]?.contains("leading") == true)
+        XCTAssertEqual(props(Text("a").frame(width: 80)), ["width": "80.0"])
+    }
+
     func testFontModifier() {
         let view = Text("Title").font(.title)
         let node = androidRenderView(view)
