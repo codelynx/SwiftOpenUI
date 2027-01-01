@@ -9683,6 +9683,14 @@ extension CornerRadiusView: WinRendersChildrenUntracked, WinRenderable {
             let rx = px(Double(radius), for: hwnd)
             let ry = rx
             let rgn = CreateRoundRectRgn(0, 0, w + 1, h + 1, rx * 2, ry * 2)
+            // A .cornerRadius further in on the same window: both clip, as
+            // in SwiftUI (#655), so keep what both let through.
+            if let existing = CreateRectRgn(0, 0, 0, 0) {
+                if GetWindowRgn(hwnd, existing) != 0 /* ERROR */ {
+                    CombineRgn(rgn, rgn, existing, RGN_AND)
+                }
+                DeleteObject(existing)
+            }
             // SetWindowRgn takes ownership of the region — do not delete
             SetWindowRgn(hwnd, rgn, true)
         }
@@ -11703,8 +11711,37 @@ private struct BlurValue: Equatable {
     let radius: Double
 }
 
+/// A `.blur` inside another: the two are drawn as one, as two Gaussian
+/// blurs make one of radius √(a² + b²). An outer one drawn from a snapshot
+/// of the inner one's lifted layer would see nothing of it (#655).
+protocol _Win32BlurFolding {
+    func _createFoldedBlur(outerRadius: Double, in context: RenderContext) -> HWND?
+}
+
+extension BlurView: _Win32BlurFolding {
+    func _createFoldedBlur(outerRadius: Double, in context: RenderContext) -> HWND? {
+        let combined = (radius * radius + outerRadius * outerRadius).squareRoot()
+        if let inner = content as? any _Win32BlurFolding {
+            return inner._createFoldedBlur(outerRadius: combined, in: context)
+        }
+        return win32CreateBlur(content: content, radius: combined, kept: Self.self, in: context)
+    }
+}
+
 extension BlurView: WinRendersChildrenUntracked, WinRenderable {
     public func winCreateWidget(in context: RenderContext) -> HWND? {
+        if let inner = content as? any _Win32BlurFolding {
+            return inner._createFoldedBlur(outerRadius: radius, in: context)
+        }
+        return win32CreateBlur(content: content, radius: radius, kept: Self.self, in: context)
+    }
+}
+
+/// `content` blurred by `radius`; `kept` is the type its last radius is
+/// kept under.
+private func win32CreateBlur<Content: View, Kept>(content: Content, radius: Double, kept: Kept.Type,
+                                                  in context: RenderContext) -> HWND? {
+    do {
         // Content drawn with Direct2D (Text, Color, Divider and the
         // modifiers over them) is drawn on a surface that blurs its pixels.
         // Native controls can't be redrawn blurred: they're shown as is.
@@ -11715,8 +11752,10 @@ extension BlurView: WinRendersChildrenUntracked, WinRenderable {
         // The last radius is kept by identity, so a change under an
         // animation blurs or sharpens from it; the spread has room for
         // the larger of the two.
-        guard isD2DRenderable(content) else { return winCreateNativeBlur(in: context) }
-        let previous = win32SwapKeptValue(Self.self, BlurValue(radius: radius))?.radius
+        guard isD2DRenderable(content) else {
+            return win32CreateNativeBlur(content: content, radius: radius, kept: kept, in: context)
+        }
+        let previous = win32SwapKeptValue(kept, BlurValue(radius: radius))?.radius
         let largest = max(radius, previous ?? 0)
         guard largest > 0 else { return winRenderView(content, in: context) }
         let spread = 3 * largest
@@ -11747,17 +11786,16 @@ extension BlurView: WinRendersChildrenUntracked, WinRenderable {
     }
 }
 
-extension BlurView {
-    /// Native controls: live in a nearly invisible lifted window, drawn
-    /// blurred from snapshots in its halo (Win32NativeBlur.swift). Without
-    /// layered child windows they're shown unblurred.
-    fileprivate func winCreateNativeBlur(in context: RenderContext) -> HWND? {
-        guard win32LayeredChildrenSupported else { return winRenderView(content, in: context) }
-        let previous = win32SwapKeptValue(Self.self, BlurValue(radius: radius))?.radius
-        guard max(radius, previous ?? 0) > 0 else { return winRenderView(content, in: context) }
-        return win32NativeEffectLayer(content: content, target: D2DEffectValues(blur: Float(radius)),
-                                      from: previous.map { D2DEffectValues(blur: Float($0)) }, in: context)
-    }
+/// Native controls: live in a nearly invisible lifted window, drawn
+/// blurred from snapshots in its halo (Win32NativeBlur.swift). Without
+/// layered child windows they're shown unblurred.
+private func win32CreateNativeBlur<Content: View, Kept>(content: Content, radius: Double, kept: Kept.Type,
+                                                        in context: RenderContext) -> HWND? {
+    guard win32LayeredChildrenSupported else { return winRenderView(content, in: context) }
+    let previous = win32SwapKeptValue(kept, BlurValue(radius: radius))?.radius
+    guard max(radius, previous ?? 0) > 0 else { return winRenderView(content, in: context) }
+    return win32NativeEffectLayer(content: content, target: D2DEffectValues(blur: Float(radius)),
+                                  from: previous.map { D2DEffectValues(blur: Float($0)) }, in: context)
 }
 
 // MARK: - Gesture Win32 extensions
