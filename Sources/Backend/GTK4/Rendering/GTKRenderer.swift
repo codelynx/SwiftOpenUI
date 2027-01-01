@@ -7989,8 +7989,7 @@ private class ShapeDrawBox {
     let pathGenerator: (CGRect) -> Path
     let mode: Mode
     /// Device-independent pixels the drawing area extends past the shape's
-    /// frame on every side (see `gtkWrapShapeWithOutset`). The path is
-    /// generated in the frame's rect, inset by this much from the area.
+    /// frame on every side (see `gtkWrapShapeWithOutset`).
     let outset: Int
 
     init(pathGenerator: @escaping (CGRect) -> Path, mode: Mode, outset: Int = 0) {
@@ -8031,7 +8030,9 @@ private func gtkCreateShapeWidget(box: ShapeDrawBox) -> OpaquePointer {
             guard let cr = cr, let userData = userData else { return }
             let box = Unmanaged<ShapeDrawBox>.fromOpaque(userData).takeUnretainedValue()
             let o = CGFloat(box.outset)
-            let rect = CGRect(x: o, y: o, width: CGFloat(w) - 2 * o, height: CGFloat(h) - 2 * o)
+            // A shape gets a rect at (0, 0), as in SwiftUI.
+            cairo_translate(cr, Double(box.outset), Double(box.outset))
+            let rect = CGRect(x: 0, y: 0, width: CGFloat(w) - 2 * o, height: CGFloat(h) - 2 * o)
             let path = box.pathGenerator(rect)
             let context = DrawingContext(cr: cr)
 

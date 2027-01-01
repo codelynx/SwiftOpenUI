@@ -145,14 +145,45 @@ final class GTK4ClipPathTests: XCTestCase {
             return path
         }
         XCTAssertEqual(try draw(lines.stroke(Color.red, style: style).frame(width: 100, height: 80)).area, 0)
-        let ellipses = Custom { rect in
-            var path = Path(ellipseIn: CGRect(x: rect.minX + 5, y: rect.minY + 25, width: 30, height: 30))
-            path.addEllipse(in: CGRect(x: rect.minX + 65, y: rect.minY + 25, width: 30, height: 30))
+        let ellipses = Custom { _ in
+            var path = Path(ellipseIn: CGRect(x: 5, y: 25, width: 30, height: 30))
+            path.addEllipse(in: CGRect(x: 65, y: 25, width: 30, height: 30))
             return path
         }
         let picture = try draw(ellipses.stroke(Color.red, style: style).frame(width: 100, height: 80))
         XCTAssertEqual(picture.shown([(34, 40), (65, 40), (20, 25), (80, 54)]), [true, true, true, true])
         XCTAssertEqual(picture.shown([(50, 40), (20, 40), (80, 40)]), [false, false, false], "a line between them")
+    }
+
+    /// The rect of a shape is at (0, 0), however wide the line is (#715).
+    func testAStrokeIsWhereItsShapeIs() throws {
+        var rects: Set<String> = []
+        let shape = Custom { rect in
+            rects.insert("\(rect.minX) \(rect.minY) \(rect.width) \(rect.height)")
+            return Path(CGRect(x: 0, y: 0, width: rect.width, height: rect.height))
+        }
+        for width in [1.0, 4, 12] {
+            let style = StrokeStyle(lineWidth: width)
+            let custom = try draw(shape.stroke(Color.red, style: style).frame(width: 100, height: 80))
+            let builtIn = try draw(Rectangle().stroke(Color.red, style: style).frame(width: 100, height: 80))
+            XCTAssertTrue(custom.bytes == builtIn.bytes, "\(width)")
+            XCTAssertTrue(builtIn.bytes.contains { $0 != 0 }, "\(width)")
+            guard width > 1 else { continue }
+            // Half of the line is outside the view.
+            XCTAssertEqual(builtIn.box?.width, 100 + Int(width), "\(width)")
+            XCTAssertEqual(builtIn.box?.height, 80 + Int(width), "\(width)")
+            let half = Int(width) / 2
+            XCTAssertEqual(builtIn.shown([(-half, 40), (half - 1, 40), (100 - half, 40), (99 + half, 40), (50, -half), (50, 79 + half)]),
+                           [true, true, true, true, true, true], "\(width)")
+            XCTAssertEqual(builtIn.shown([(-half - 1, 40), (half, 40), (99 - half, 40), (100 + half, 40), (50, -half - 1), (50, 80 + half)]),
+                           [false, false, false, false, false, false], "\(width)")
+        }
+        XCTAssertEqual(rects, ["0.0 0.0 100.0 80.0"])
+        // Inside the view, as before.
+        let border = try draw(Rectangle().strokeBorder(Color.red, lineWidth: 4).frame(width: 100, height: 80))
+        XCTAssertEqual(border.box?.width, 100)
+        XCTAssertEqual(border.box?.height, 80)
+        XCTAssertEqual(border.shown([(3, 40), (4, 40), (96, 40), (95, 40)]), [true, false, true, false])
     }
 
     // MARK: - Size
