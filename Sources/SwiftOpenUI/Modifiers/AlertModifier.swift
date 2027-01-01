@@ -33,6 +33,22 @@ public struct AlertButton {
     }
 }
 
+/// A text field in an alert, as a `TextField` or `SecureField` in SwiftUI's
+/// view-builder alert actions.
+public struct AlertTextField {
+    /// The placeholder.
+    public let title: String
+    public let text: Binding<String>
+    /// Whether it hides what is typed (a `SecureField`).
+    public let isSecure: Bool
+
+    public init(_ title: String, text: Binding<String>, isSecure: Bool = false) {
+        self.title = title
+        self.text = text
+        self.isSecure = isSecure
+    }
+}
+
 /// A modifier that presents an alert dialog when a binding becomes true.
 public struct AlertModifierView<Content: View>: View {
     public typealias Body = Never
@@ -42,6 +58,10 @@ public struct AlertModifierView<Content: View>: View {
     public let title: String
     public let message: String
     public let buttons: [AlertButton]
+    /// Text fields shown above the buttons, from a `TextField` or
+    /// `SecureField` in the view-builder actions. A backend that doesn't
+    /// show them yet leaves them out.
+    public var textFields: [AlertTextField] = []
 
     public var body: Never { fatalError("AlertModifierView is a primitive view") }
 }

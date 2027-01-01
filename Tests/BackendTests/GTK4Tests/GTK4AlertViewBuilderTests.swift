@@ -1,5 +1,6 @@
 import XCTest
 import Foundation
+import Observation
 import SwiftOpenUI
 @testable import BackendGTK4
 import CGTK
@@ -47,6 +48,150 @@ final class GTK4AlertViewBuilderTests: XCTestCase {
 
         let dialog = try XCTUnwrap(openDialogs(in: root).first, "alert not presented")
         XCTAssertEqual(buttons(in: dialog).map(\.label), ["OK"])
+    }
+
+    func testAlertTextFieldsShowAndWriteTheirBindings() throws {
+        let state = PresentationState()
+        var title = "Lesson 1"
+        var password = ""
+        var renamedTo: String?
+        let view = Text("anchor").alert("Rename", isPresented: state.binding) {
+            TextField("Title", text: Binding(get: { title }, set: { title = $0 }))
+            SecureField("Password", text: Binding(get: { password }, set: { password = $0 }))
+            Button("Rename") { renamedTo = title }
+        } message: {
+            Text("presented")
+        }
+        let (window, root) = try presented(view)
+        defer { closeDialogs(root); close(window) }
+
+        let dialog = try XCTUnwrap(openDialogs(in: root).first, "alert not presented")
+        let fields = editables(in: dialog)
+        XCTAssertEqual(fields.count, 2)
+        XCTAssertEqual(fields.map(\.text), ["Lesson 1", ""])
+        XCTAssertEqual(fields.map(\.isPassword), [false, true])
+
+        gtk_editable_set_text(OpaquePointer(fields[0].widget), "Lesson 2")
+        gtk_editable_set_text(OpaquePointer(fields[1].widget), "secret")
+        XCTAssertEqual(title, "Lesson 2")
+        XCTAssertEqual(password, "secret")
+
+        let rename = try XCTUnwrap(buttons(in: dialog).first { $0.label == "Rename" })
+        gtk_widget_activate(rename.widget)
+        spin()
+        XCTAssertEqual(renamedTo, "Lesson 2")
+    }
+
+    func testAlertTextFieldsAreKeptAcrossUpdatesAndTakeTheFocus() throws {
+        let (window, _) = try presented(Text("anchor"))
+        defer { close(window) }
+        var first = "", second = "", replaced = ""
+        var renamed = 0
+        func content(_ text: Binding<String>, title: String = "Title") -> GTKDialog.Content {
+            GTKDialog.Content(title: "Rename", message: "presented",
+                              buttons: [AlertButton("Rename") { renamed += 1 }, AlertButton("Cancel", role: .cancel)],
+                              isPresented: .constant(true),
+                              textFields: [AlertTextField(title, text: text),
+                                           AlertTextField("Password", text: Binding(get: { second }, set: { second = $0 }),
+                                                          isSecure: true)])
+        }
+        let dialog = GTKDialog(.alert, content(Binding(get: { first }, set: { first = $0 })))
+        let dialogWindow = dialog.makeWindow(transientFor: windowPointer(window))
+        GTKDialog.present(dialogWindow)
+        dialog.focusFirstField()
+        defer { dialog.close(); spin() }
+        spin()
+        let root = UnsafeMutableRawPointer(dialogWindow).assumingMemoryBound(to: GtkWidget.self)
+
+        let before = editables(in: root)
+        XCTAssertEqual(before.count, 2)
+        // GTK gives the focus to the entry's text widget inside it.
+        let focus = try XCTUnwrap(gtk_window_get_focus(dialogWindow), "nothing has the focus")
+        XCTAssertTrue(focus == before[0].widget || gtk_widget_is_ancestor(focus, before[0].widget) != 0,
+                      "the first field has the focus")
+
+        gtk_editable_set_text(OpaquePointer(before[0].widget), "typed")
+        XCTAssertEqual(first, "typed")
+
+        // A rebuild hands over new bindings and a new placeholder.
+        dialog.update(content(Binding(get: { replaced.isEmpty ? "typed" : replaced }, set: { replaced = $0 }),
+                              title: "New Title"))
+        let after = editables(in: root)
+        XCTAssertEqual(after.map(\.widget), before.map(\.widget), "the same kinds keep their entries")
+        XCTAssertEqual(after.map(\.text), ["typed", ""])
+        gtk_editable_set_text(OpaquePointer(after[0].widget), "again")
+        XCTAssertEqual(replaced, "again", "typing goes to the current binding")
+        XCTAssertEqual(first, "typed")
+
+        // Return in a field presses the default button. Return activates the
+        // entry's text widget, which emits the entry's "activate".
+        let text = try XCTUnwrap(gtk_editable_get_delegate(OpaquePointer(after[1].widget)))
+        emitActivate(UnsafeMutableRawPointer(text).assumingMemoryBound(to: GtkWidget.self))
+        spin()
+        XCTAssertEqual(renamed, 1)
+    }
+
+    /// What is typed can add a button or a field, and the app can change it.
+    func testTypingGoesOnWhileTheAlertChanges() throws {
+        let (window, _) = try presented(Text("anchor"))
+        defer { close(window) }
+        var name = "", written: [String] = []
+        func content(buttons: [String] = ["Cancel"], secure: [Bool] = [false]) -> GTKDialog.Content {
+            GTKDialog.Content(title: "Rename", message: "presented", buttons: buttons.map { AlertButton($0) },
+                              isPresented: .constant(true),
+                              textFields: secure.map { isSecure in
+                                  AlertTextField("Title", text: Binding(get: { name }, set: { name = $0; written.append($0) }),
+                                                 isSecure: isSecure)
+                              })
+        }
+        let dialog = GTKDialog(.alert, content())
+        let dialogWindow = dialog.makeWindow(transientFor: windowPointer(window))
+        GTKDialog.present(dialogWindow)
+        dialog.focusFirstField()
+        defer { dialog.close(); spin() }
+        spin()
+        let root = UnsafeMutableRawPointer(dialogWindow).assumingMemoryBound(to: GtkWidget.self)
+        let field = try XCTUnwrap(editables(in: root).first).widget
+        let focus = try XCTUnwrap(gtk_window_get_focus(dialogWindow))
+
+        var position: gint = 0
+        gtk_editable_insert_text(OpaquePointer(field), "abcd", -1, &position)
+        gtk_editable_set_position(OpaquePointer(field), 2)
+        dialog.update(content(buttons: ["Cancel", "Rename"]))
+        XCTAssertEqual(buttons(in: root).map(\.label), ["Cancel", "Rename"])
+        XCTAssertEqual(gtk_window_get_focus(dialogWindow), focus, "a button was added")
+        dialog.update(content(buttons: ["Cancel"], secure: [false, true]))
+        XCTAssertEqual(editables(in: root).map(\.isPassword), [false, true])
+        XCTAssertEqual(editables(in: root).first?.widget, field)
+        XCTAssertEqual(gtk_window_get_focus(dialogWindow), focus, "a field was added")
+        XCTAssertEqual(gtk_editable_get_position(OpaquePointer(field)), 2)
+
+        written = []
+        name = "ABC"
+        dialog.update(content())
+        XCTAssertEqual(editables(in: root).map(\.text), ["ABC"])
+        XCTAssertEqual(written, [], "the app's own change was written back")
+        XCTAssertEqual(gtk_editable_get_position(OpaquePointer(field)), 2)
+        name = ""
+        dialog.update(content())
+        XCTAssertEqual(gtk_editable_get_position(OpaquePointer(field)), 0)
+        XCTAssertEqual(gtk_window_get_focus(dialogWindow), focus)
+    }
+
+    /// Only the field reads the model.
+    func testTextFieldFollowsAnObservableModel() throws {
+        let model = NameModel()
+        let (window, root) = try presented(RenameView(model: model))
+        defer { closeDialogs(root); close(window) }
+        let dialog = try XCTUnwrap(openDialogs(in: root).first, "alert not presented")
+        XCTAssertEqual(editables(in: dialog).map(\.text), ["first"])
+
+        for name in ["second", "third"] {
+            model.name = name
+            spin()
+            XCTAssertEqual(editables(in: dialog).map(\.text), [name])
+        }
+        XCTAssertEqual(openDialogs(in: root), [dialog], "reopened")
     }
 
     func testConfirmationDialogAddsCancel() throws {
@@ -164,6 +309,48 @@ private func buttons(in dialog: Widget) -> [DialogButton] {
                                   isDestructive: gtk_widget_has_css_class(w, "destructive-action") != 0))
     }
     return found
+}
+
+@Observable private final class NameModel { var name = "first" }
+
+private struct RenameView: View {
+    let model: NameModel
+    @State private var isPresented = true
+    var body: some View {
+        Text("anchor").alert("Rename", isPresented: $isPresented) {
+            TextField("Title", text: Binding(get: { model.name }, set: { model.name = $0 }))
+        } message: {
+            Text("presented")
+        }
+    }
+}
+
+private struct DialogField {
+    let widget: Widget
+    let text: String
+    let isPassword: Bool
+}
+
+/// The GtkEntry and GtkPasswordEntry widgets in `dialog`, in tree order.
+private func editables(in dialog: Widget) -> [DialogField] {
+    var found: [DialogField] = []
+    walk(dialog) { w in
+        let type = String(cString: g_type_name(gtk_swift_get_widget_type(w)))
+        guard type == "GtkEntry" || type == "GtkPasswordEntry" else { return }
+        found.append(DialogField(widget: w, text: String(cString: gtk_editable_get_text(OpaquePointer(w))!),
+                                 isPassword: type == "GtkPasswordEntry"))
+    }
+    return found
+}
+
+/// Emit `activate` on `widget`, as Return in a text widget does.
+private func emitActivate(_ widget: Widget) {
+    let type = gtk_swift_get_widget_type(widget)
+    var value = GValue()
+    g_value_init(&value, type)
+    g_value_set_object(&value, gpointer(widget))
+    g_signal_emitv(&value, g_signal_lookup("activate", type), 0, nil)
+    g_value_unset(&value)
 }
 
 private func closeDialogs(_ root: Widget) {
