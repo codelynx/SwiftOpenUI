@@ -121,6 +121,7 @@ targets += [
         publicHeadersPath: "include",
         linkerSettings: [
             .linkedLibrary("comctl32"),
+            .linkedLibrary("advapi32"),
             .linkedLibrary("user32"),
             .linkedLibrary("gdi32"),
             .linkedLibrary("d2d1"),

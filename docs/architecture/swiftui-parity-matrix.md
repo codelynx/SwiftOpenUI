@@ -198,6 +198,7 @@ Last updated: 2026-12-30
 | Scene protocol | Y | Y | |
 | Window | Y | Y | Single-instance identified scene; GTK4 + Win32 render it and support openWindow(id:) (`OpenWindowAction`) |
 | WindowGroup | Y | Y | Title + content. Centers its root view on each axis where the view doesn't expand (Win32; GTK4 #137; Web #147) |
+| MenuBarExtra | Y | ~ | A tray icon on GTK4 (`StatusNotifierItem` over D-Bus) and Win32 (`Shell_NotifyIconW`), with `.menu` and `.window` styles. The icon is a PNG (`image:`) or a symbol (`systemImage:`). Without a tray at launch (GNOME needs its AppIndicator extension), or if Windows doesn't take the icon, the content opens in a window. On GNOME a click opens the menu in both styles, and a double click shows or hides the `.window` style's window. No `isInserted:`, no label view, and a `Toggle` isn't a checked menu item. Web and Android skip the scene |
 | @SceneBuilder | Y | Y | Two-scene overload (TupleScene). Web shows the first WindowGroup; a `Window(id:)` isn't shown at launch, a second WindowGroup is skipped with a warning (#152) |
 | @ViewBuilder | Y | Y | Up to 12 children |
 | .defaultWindowSize() | Y | ~ | GTK4 + Win32 implemented; maps to native initial size |
@@ -240,5 +241,5 @@ Counts of `Y` per table above (a `~` doesn't count); "Rows" is the number of fea
 | Modifiers | 78 | 76 | 73 | 67 | 97% |
 | State & Data | 14 | 10 | 10 | 10 | 71% |
 | Navigation | 8 | 7 | 7 | 7 | 88% |
-| App structure | 20 | 10 | 10 | 10 | 50% |
+| App structure | 21 | 10 | 10 | 10 | 48% |
 | Layout system | 9 | 7 | 7 | 7 | 78% |

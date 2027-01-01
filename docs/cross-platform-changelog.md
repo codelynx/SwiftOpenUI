@@ -21,6 +21,18 @@ backend.
 
 ---
 
+## 2026-12-31 — GTK4 and Win32 — `MenuBarExtra` as a system tray icon (#579)
+- Shared surface: new `MenuBarExtra` scene (`App/MenuBarExtra.swift`) and
+  `menuEntries(from:)` (`Views/MenuEntries.swift`), moved out of `Win32Menu.swift`.
+- Impact: Win32 `Menu` content now also expands views the app composed and
+  applies environment modifiers. Closing the Win32 main window no longer quits
+  an app that has a `MenuBarExtra`. Web and Android ignore the scene.
+- The icon is a PNG (`image:`) or an SF Symbol (`systemImage:`). Without a tray
+  at launch, or if Windows doesn't take the icon, the content opens in a window, and the
+  app quits when it closes. `CWin32` now links `advapi32`.
+- Ping: lorypelli
+- Refs: branch `feat/menubarextra`
+
 ## 2026-12-31 — Core / GTK4 / Win32 — `.tint(_:)` for `ProgressView`
 
 - **Shared surface (core):** `EnvironmentValues.tint` (`TintKey`, a `Color?`,
