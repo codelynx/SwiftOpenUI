@@ -3996,8 +3996,60 @@ let backgroundShapeProc: SUBCLASSPROC = { (hwnd, uMsg, wParam, lParam, uIdSubcla
     }
 }
 
+// MARK: - Two text modifiers of one kind (#646)
+//
+// A text modifier sets its attribute on the windows its content built,
+// after they are built, so the outer one would win. In SwiftUI these are
+// environment values and the inner one wins. So the text modifiers of one
+// build share a scope: each records which attribute of which window it set,
+// and one further out leaves those alone.
+
+enum Win32TextAttribute: Hashable {
+    case font, weight, italic, underline, strikeout, alignment, truncation
+}
+
+/// What the text modifiers of the outermost one's build set; nil outside
+/// it. Rendering is on the UI thread.
+nonisolated(unsafe) private var textAttributesDecided: [HWND: Set<Win32TextAttribute>]?
+
+/// Build a text modifier's content and apply it in one scope.
+func win32WithTextModifierScope<T>(_ body: () -> T) -> T {
+    let outermost = textAttributesDecided == nil
+    if outermost { textAttributesDecided = [:] }
+    defer { if outermost { textAttributesDecided = nil } }
+    return body()
+}
+
+/// Set `attribute` of `hwnd` here: false if a modifier further in did.
+func win32DecideText(_ hwnd: HWND, _ attribute: Win32TextAttribute) -> Bool {
+    guard textAttributesDecided != nil else { return true }
+    return textAttributesDecided![hwnd, default: []].insert(attribute).inserted
+}
+
+/// Whether a modifier further in set `attribute` of `hwnd`.
+private func isTextDecided(_ hwnd: HWND, _ attribute: Win32TextAttribute) -> Bool {
+    textAttributesDecided?[hwnd]?.contains(attribute) == true
+}
+
+/// Fonts made from a LOGFONT, shared and kept: a style added to a font
+/// (`.bold()`, `.underline()`) is one of few.
+nonisolated(unsafe) private var styledFonts: [[UInt8]: HFONT] = [:]
+
+private func styledFont(_ lf: LOGFONTW) -> HFONT? {
+    var lf = lf
+    let key = withUnsafeBytes(of: &lf) { Array($0) }
+    if let font = styledFonts[key] { return font }
+    guard let font = CreateFontIndirectW(&lf) else { return nil }
+    styledFonts[key] = font
+    return font
+}
+
 extension FontModifiedView: WinRendersChildrenUntracked, WinRenderable {
     public func winCreateWidget(in context: RenderContext) -> HWND? {
+        win32WithTextModifierScope { createWithFont(in: context) }
+    }
+
+    private func createWithFont(in context: RenderContext) -> HWND? {
         guard let hwnd = winRenderView(content, in: context) else { return nil }
 
         // Create and apply HFONT
@@ -4036,14 +4088,17 @@ let iconFontLockedPropName: UnsafePointer<WCHAR> = {
 /// Apply WM_SETFONT to an HWND and all its descendants.
 /// Re-measures text-bearing controls so layout picks up the new size.
 private func applyFontRecursively(hwnd: HWND, hfont: HFONT) {
-    // Icon controls keep their Material Symbols font (else the glyph
-    // becomes a notdef dot) and take only the size.
-    if let ratio = GetPropW(hwnd, iconFontLockedPropName) {
+    // A .font further in won (#646).
+    if !win32DecideText(hwnd, .font) {
+    } else if let ratio = GetPropW(hwnd, iconFontLockedPropName) {
+        // Icon controls keep their Material Symbols font (else the glyph
+        // becomes a notdef dot) and take only the size.
         applyFontSizeToIcon(hwnd, hfont: hfont,
                             scaleRatio: Double(Int(bitPattern: ratio)) / 1000)
     } else {
-        SendMessageW(hwnd, UINT(WM_SETFONT), WPARAM(UInt(bitPattern: hfont)), 1)
-        remeasureControlIfNeeded(hwnd: hwnd, hfont: hfont)
+        let font = keepingDecidedStyle(of: hwnd, in: hfont)
+        SendMessageW(hwnd, UINT(WM_SETFONT), WPARAM(UInt(bitPattern: font)), 1)
+        remeasureControlIfNeeded(hwnd: hwnd, hfont: font)
     }
 
     var child = GetWindow(hwnd, UINT(GW_CHILD))
@@ -4051,6 +4106,29 @@ private func applyFontRecursively(hwnd: HWND, hfont: HFONT) {
         applyFontRecursively(hwnd: c, hfont: hfont)
         child = GetWindow(c, UINT(GW_HWNDNEXT))
     }
+}
+
+/// `hfont`, with the weight, italic, underline and strikeout of `hwnd`'s
+/// font that a modifier further in set: `.bold().font(.title)` is a bold
+/// title (#646).
+private func keepingDecidedStyle(of hwnd: HWND, in hfont: HFONT) -> HFONT {
+    let kept: [Win32TextAttribute] = [.weight, .italic, .underline, .strikeout].filter { isTextDecided(hwnd, $0) }
+    guard !kept.isEmpty else { return hfont }
+    let current = SendMessageW(hwnd, UINT(WM_GETFONT), 0, 0)
+    guard current != 0 else { return hfont }
+    var now = LOGFONTW(), lf = LOGFONTW()
+    GetObjectW(HFONT(bitPattern: Int(current)), Int32(MemoryLayout<LOGFONTW>.size), &now)
+    GetObjectW(hfont, Int32(MemoryLayout<LOGFONTW>.size), &lf)
+    for attribute in kept {
+        switch attribute {
+        case .weight: lf.lfWeight = now.lfWeight
+        case .italic: lf.lfItalic = now.lfItalic
+        case .underline: lf.lfUnderline = now.lfUnderline
+        case .strikeout: lf.lfStrikeOut = now.lfStrikeOut
+        default: break
+        }
+    }
+    return styledFont(lf) ?? hfont
 }
 
 /// Subclass id of the icon font's `FontCleanupInfo` on a glyph control.
@@ -10477,9 +10555,13 @@ extension LineLimitView: WinRendersChildrenUntracked, WinRenderable {
 
 extension TruncationModeView: WinRendersChildrenUntracked, WinRenderable {
     public func winCreateWidget(in context: RenderContext) -> HWND? {
+        win32WithTextModifierScope { createTruncating(in: context) }
+    }
+
+    private func createTruncating(in context: RenderContext) -> HWND? {
         let hwnd = winRenderView(content, in: context)
         guard let hwnd else { return hwnd }
-        for label in findAllStaticLabels(in: hwnd) {
+        for label in findAllStaticLabels(in: hwnd) where win32DecideText(label, .truncation) {
             let style = win32_GetWindowLongPtrW(label, GWL_STYLE)
 
             // Clear alignment (low nibble) and ellipsis bits (0x4000, 0x8000)
@@ -10522,9 +10604,13 @@ extension LineSpacingView: WinRendersChildrenUntracked, WinRenderable {
 
 extension MultilineTextAlignmentView: WinRendersChildrenUntracked, WinRenderable {
     public func winCreateWidget(in context: RenderContext) -> HWND? {
+        win32WithTextModifierScope { createAligned(in: context) }
+    }
+
+    private func createAligned(in context: RenderContext) -> HWND? {
         let hwnd = winRenderView(content, in: context)
         guard let hwnd else { return hwnd }
-        for label in findAllStaticLabels(in: hwnd) {
+        for label in findAllStaticLabels(in: hwnd) where win32DecideText(label, .alignment) {
             let style = win32_GetWindowLongPtrW(label, GWL_STYLE)
             // Clear SS_LEFT (0), SS_CENTER (1), SS_RIGHT (2), SS_LEFTNOWORDWRAP (0xC)
             let cleared = style & ~LONG_PTR(0xF)
@@ -10545,7 +10631,7 @@ extension MultilineTextAlignmentView: WinRendersChildrenUntracked, WinRenderable
         }
         // Selectable text is an Edit: its own alignment bits, keeping
         // ES_MULTILINE and ES_READONLY.
-        for edit in win32SelectableTextLabels(in: hwnd) {
+        for edit in win32SelectableTextLabels(in: hwnd) where win32DecideText(edit, .alignment) {
             let style = win32_GetWindowLongPtrW(edit, GWL_STYLE) & ~LONG_PTR(ES_CENTER | ES_RIGHT)
             let bits: Int32
             switch alignment {
@@ -10975,53 +11061,81 @@ extension RadialGradient: WinRenderable {
 /// Apply font style modifications to an HWND, preserving existing attributes.
 /// Pass nil for parameters that should keep their current value.
 private func winApplyFontStyle(to hwnd: HWND, weight: Int32? = nil, italic: Bool? = nil, underline: Bool? = nil, strikeout: Bool? = nil, hInstance: HINSTANCE) {
-    // Get current font to preserve all existing attributes
+    // Every text below, as .font does, not only the content's root; not
+    // what a modifier further in set (#646).
+    applyFontStyle(to: hwnd, isRoot: true, weight: weight, italic: italic,
+                   underline: underline, strikeout: strikeout)
+}
+
+private func applyFontStyle(to hwnd: HWND, isRoot: Bool, weight: Int32?, italic: Bool?,
+                            underline: Bool?, strikeout: Bool?) {
     let currentFont = HFONT(bitPattern: UInt(bitPattern: Int(SendMessageW(hwnd, UINT(WM_GETFONT), 0, 0))))
-    var lf = LOGFONTW()
-    if let currentFont {
-        GetObjectW(currentFont, Int32(MemoryLayout<LOGFONTW>.size), &lf)
-    } else {
-        // Match the default body size Text is measured with (14px × DPI scale).
-        lf.lfHeight = -Int32(defaultBodyFontSize * dpiScaleFactor(for: hwnd))
-        lf.lfQuality = BYTE(CLEARTYPE_QUALITY)
-        lf.lfWeight = FW_REGULAR
-        let name: [WCHAR] = Array("Segoe UI".utf16) + [0]
-        withUnsafeMutablePointer(to: &lf.lfFaceName) { ptr in
-            ptr.withMemoryRebound(to: WCHAR.self, capacity: 32) { dest in
-                for i in 0..<min(name.count, 32) { dest[i] = name[i] }
+    // The root as before; below it, the windows with a font of their own.
+    if isRoot || currentFont != nil {
+        let weight = weight.flatMap { win32DecideText(hwnd, .weight) ? $0 : nil }
+        let italic = italic.flatMap { win32DecideText(hwnd, .italic) ? $0 : nil }
+        let underline = underline.flatMap { win32DecideText(hwnd, .underline) ? $0 : nil }
+        let strikeout = strikeout.flatMap { win32DecideText(hwnd, .strikeout) ? $0 : nil }
+        if weight != nil || italic != nil || underline != nil || strikeout != nil {
+            var lf = LOGFONTW()
+            if let currentFont {
+                GetObjectW(currentFont, Int32(MemoryLayout<LOGFONTW>.size), &lf)
+            } else {
+                // Match the default body size Text is measured with (14px × DPI scale).
+                lf.lfHeight = -Int32(defaultBodyFontSize * dpiScaleFactor(for: hwnd))
+                lf.lfQuality = BYTE(CLEARTYPE_QUALITY)
+                lf.lfWeight = FW_REGULAR
+                let name: [WCHAR] = Array("Segoe UI".utf16) + [0]
+                withUnsafeMutablePointer(to: &lf.lfFaceName) { ptr in
+                    ptr.withMemoryRebound(to: WCHAR.self, capacity: 32) { dest in
+                        for i in 0..<min(name.count, 32) { dest[i] = name[i] }
+                    }
+                }
+            }
+            if let weight { lf.lfWeight = weight }
+            if let italic { lf.lfItalic = italic ? 1 : 0 }
+            if let underline { lf.lfUnderline = underline ? 1 : 0 }
+            if let strikeout { lf.lfStrikeOut = strikeout ? 1 : 0 }
+            if let newFont = styledFont(lf) {
+                SendMessageW(hwnd, UINT(WM_SETFONT), WPARAM(UInt(bitPattern: newFont)), 1)
+                remeasureControlIfNeeded(hwnd: hwnd, hfont: newFont)
             }
         }
     }
-    // Only override the attributes that were explicitly requested
-    if let weight { lf.lfWeight = weight }
-    if let italic { lf.lfItalic = italic ? 1 : 0 }
-    if let underline { lf.lfUnderline = underline ? 1 : 0 }
-    if let strikeout { lf.lfStrikeOut = strikeout ? 1 : 0 }
-    let newFont = CreateFontIndirectW(&lf)
-    if let newFont {
-        SendMessageW(hwnd, UINT(WM_SETFONT), WPARAM(UInt(bitPattern: newFont)), 1)
-        remeasureControlIfNeeded(hwnd: hwnd, hfont: newFont)
+    var child = GetWindow(hwnd, UINT(GW_CHILD))
+    while let c = child {
+        applyFontStyle(to: c, isRoot: false, weight: weight, italic: italic,
+                       underline: underline, strikeout: strikeout)
+        child = GetWindow(c, UINT(GW_HWNDNEXT))
     }
 }
 
 extension BoldView: WinRendersChildrenUntracked, WinRenderable {
     public func winCreateWidget(in context: RenderContext) -> HWND? {
-        guard let hwnd = winRenderView(content, in: context) else { return nil }
-        winApplyFontStyle(to: hwnd, weight: FW_BOLD, hInstance: context.hInstance)
-        return hwnd
+        win32WithTextModifierScope {
+            guard let hwnd = winRenderView(content, in: context) else { return nil }
+            winApplyFontStyle(to: hwnd, weight: FW_BOLD, hInstance: context.hInstance)
+            return hwnd
+        }
     }
 }
 
 extension ItalicView: WinRendersChildrenUntracked, WinRenderable {
     public func winCreateWidget(in context: RenderContext) -> HWND? {
-        guard let hwnd = winRenderView(content, in: context) else { return nil }
-        winApplyFontStyle(to: hwnd, italic: true, hInstance: context.hInstance)
-        return hwnd
+        win32WithTextModifierScope {
+            guard let hwnd = winRenderView(content, in: context) else { return nil }
+            winApplyFontStyle(to: hwnd, italic: true, hInstance: context.hInstance)
+            return hwnd
+        }
     }
 }
 
 extension FontWeightView: WinRendersChildrenUntracked, WinRenderable {
     public func winCreateWidget(in context: RenderContext) -> HWND? {
+        win32WithTextModifierScope { createWithWeight(in: context) }
+    }
+
+    private func createWithWeight(in context: RenderContext) -> HWND? {
         guard let hwnd = winRenderView(content, in: context) else { return nil }
         let w: Int32
         switch weight {
@@ -11042,21 +11156,23 @@ extension FontWeightView: WinRendersChildrenUntracked, WinRenderable {
 
 extension UnderlineView: WinRendersChildrenUntracked, WinRenderable {
     public func winCreateWidget(in context: RenderContext) -> HWND? {
-        guard let hwnd = winRenderView(content, in: context) else { return nil }
-        if isActive {
-            winApplyFontStyle(to: hwnd, underline: true, hInstance: context.hInstance)
+        win32WithTextModifierScope {
+            guard let hwnd = winRenderView(content, in: context) else { return nil }
+            // Off decides too: `.underline(false)` inside one that's on wins.
+            winApplyFontStyle(to: hwnd, underline: isActive, hInstance: context.hInstance)
+            return hwnd
         }
-        return hwnd
     }
 }
 
 extension StrikethroughView: WinRendersChildrenUntracked, WinRenderable {
     public func winCreateWidget(in context: RenderContext) -> HWND? {
-        guard let hwnd = winRenderView(content, in: context) else { return nil }
-        if isActive {
-            winApplyFontStyle(to: hwnd, strikeout: true, hInstance: context.hInstance)
+        win32WithTextModifierScope {
+            guard let hwnd = winRenderView(content, in: context) else { return nil }
+            // Off decides too: `.strikethrough(false)` inside one that's on wins.
+            winApplyFontStyle(to: hwnd, strikeout: isActive, hInstance: context.hInstance)
+            return hwnd
         }
-        return hwnd
     }
 }
 
