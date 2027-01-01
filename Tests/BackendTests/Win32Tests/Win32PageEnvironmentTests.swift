@@ -204,15 +204,16 @@ final class Win32PageEnvironmentTests: XCTestCase {
         super.tearDown()
     }
 
-    /// With a host that rebuilds the stack, and with a path no host owns
-    /// (built at the click), by destination and by value.
+    /// With a host that rebuilds the stack, and with a path no host owns.
+    /// With that path, a value page is built at the click; a destination
+    /// page is still remembered and rebuilt by the host.
     func testAPageTakesTheEnvironmentAroundTheStack() throws {
         for push in [Push.destination, .value] {
             for hosted in [true, false] {
                 let root = try show(Stack(push: push, box: hosted ? nil : PathBox()))
                 XCTAssertNil(pageTag(in: root))
                 try press("go", in: root)
-                XCTAssertEqual(pageTag(in: root), "around", "\(push), \(hosted ? "rebuilt" : "built at the click")")
+                XCTAssertEqual(pageTag(in: root), "around", "\(push), \(hosted ? "hosted path" : "path no host owns")")
                 DestroyWindow(root)
                 pump()
             }
@@ -253,7 +254,9 @@ final class Win32PageEnvironmentTests: XCTestCase {
     }
 
     /// .disabled on a container inside the stack, set while a page is
-    /// open, doesn't disable it; around the stack, it does.
+    /// open, doesn't disable it; around the stack, it does. A regression
+    /// guard: this worked before #630, as the change of `on` rebuilds the
+    /// stack and pushes the page again.
     func testDisabled() throws {
         for around in [false, true] {
             for box in [nil, PathBox()] as [PathBox?] {
