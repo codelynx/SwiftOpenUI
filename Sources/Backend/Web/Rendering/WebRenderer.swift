@@ -1697,6 +1697,9 @@ private class WebNavigationContext {
     /// link, or a value with no bound path), so the memory owns it (#193).
     var stack: [(element: JSValue, title: String, fromPath: Bool, fromMemory: Bool)] = []
     var pathBinding: Binding<NavigationPath>?
+    /// The environment around the stack, with `navigate`: its pages have it,
+    /// not the one around the link that opened them, as in SwiftUI.
+    var environment = EnvironmentValues()
     let destinationRegistry = WebDestinationRegistry()
     private var isSyncing = false
     let toolbarArea: JSValue  // Right side of header for toolbar items
@@ -2008,6 +2011,7 @@ extension NavigationStack: WebRendersChildrenUntracked, WebRenderable {
         let prevEnv = getCurrentEnvironment()
         var env = prevEnv
         env.navigate = ctx.navigateAction
+        ctx.environment = env
         setCurrentEnvironment(env)
 
         // Render root content, collecting its .navigationTitle wherever it
@@ -2041,38 +2045,28 @@ extension NavigationStack: WebRendersChildrenUntracked, WebRenderable {
 
 extension NavigationLink: WebRendersChildrenUntracked, WebRenderable {
     public func webCreateElement() -> JSValue {
-        let button = document.createElement("button")
-        button.style = "padding: 6px 12px; cursor: pointer; border: none; background: none; color: inherit; font: inherit; display: flex; align-items: center; justify-content: center;"
-        _ = button.appendChild(webRenderView(labelView))
-
         // Capture the nav context NOW (during render), not at click time
         let capturedCtx = _webCurrentNavContext
 
         // A value-based link pushes its value, resolved through
         // .navigationDestination(for:), as GTK does.
         if case let .pushValue(value) = webNavigationLinkAction(pushValue: pushValue) {
-            let handler = webMakeClosure { [weak capturedCtx] _ in
+            return webStyledButton(labelView) { [weak capturedCtx] in
                 capturedCtx?.pushValue(value)
-                return .undefined
             }
-            button.onclick = .object(handler)
-            return button
         }
 
         // The stack remembers the page, so a rebuild that recreates the
         // stack keeps it (#193).
         let destination = self.destination
         let linkTitle = self.title, linkLabel = self.label
-        let handler = webMakeClosure { [weak capturedCtx] _ in
-            guard let ctx = capturedCtx else { return .undefined }
+        return webStyledButton(labelView) { [weak capturedCtx] in
+            guard let ctx = capturedCtx else { return }
             ctx.pushRemembered(.destination(make: { ctx in
                 let prevCtx = _webCurrentNavContext
                 _webCurrentNavContext = ctx
-                // Install NavigateAction so pushed destinations can use @Environment(\.navigate)
                 let prevEnv = getCurrentEnvironment()
-                var env = prevEnv
-                env.navigate = ctx.navigateAction
-                setCurrentEnvironment(env)
+                setCurrentEnvironment(ctx.environment)
                 let element = webRenderView(webTrackOwnReads { destination() })
                 setCurrentEnvironment(prevEnv)
                 _webCurrentNavContext = prevCtx
@@ -2081,11 +2075,7 @@ extension NavigationLink: WebRendersChildrenUntracked, WebRenderable {
                 webClosureLinkPageTitle(destinationTitle: destinationTitle, linkTitle: linkTitle,
                                         linkLabel: linkLabel, rootTitle: rootTitle)
             }))
-            return .undefined
         }
-        button.onclick = .object(handler)
-
-        return button
     }
 }
 
@@ -2106,11 +2096,8 @@ extension NavigationDestinationModifier: WebRendersChildrenUntracked, WebRendera
                 guard let ctx else { return .undefined }
                 let prevCtx = _webCurrentNavContext
                 _webCurrentNavContext = ctx
-                // Install NavigateAction so destinations can use @Environment(\.navigate)
                 let prevEnv = getCurrentEnvironment()
-                var env = prevEnv
-                env.navigate = ctx.navigateAction
-                setCurrentEnvironment(env)
+                setCurrentEnvironment(ctx.environment)
                 let element = webRenderView(webTrackOwnReads { self.destination(value) })
                 setCurrentEnvironment(prevEnv)
                 _webCurrentNavContext = prevCtx
@@ -2312,42 +2299,45 @@ let webTextColorProperty = "--text-color"
 
 extension SwiftOpenUI.Button: WebRendersChildrenUntracked, WebRenderable {
     public func webCreateElement() -> JSValue {
-        let button = document.createElement("button")
-        let disabled = webIsDisabled()
-        let cursorStyle = disabled ? "default" : "pointer"
-        let env = getCurrentEnvironment()
-        let styleCSS: String
-        switch env.buttonStyle {
-        case .plain:
-            styleCSS = "padding: 0; cursor: \(cursorStyle); border: none; background: none; color: inherit; font: inherit; display: flex; align-items: center; justify-content: center; opacity: \(disabled ? 0.4 : 1.0);"
-        case .borderless:
-            // Half the text's color, unless `.foregroundColor` set one, also
-            // outside the button. A label with its own color doesn't fade when
-            // it's disabled, as in SwiftUI on macOS.
-            styleCSS = "padding: 0; cursor: \(cursorStyle); border: none; background: none; color: var(\(webTextColorProperty), color-mix(in srgb, currentColor \(disabled ? 25 : 50)%, transparent)); font: inherit; display: flex; align-items: center; justify-content: center;"
-        case .bordered:
-            styleCSS = "padding: 6px 12px; cursor: \(cursorStyle); border: 1px solid currentColor; background: none; color: inherit; font: inherit; border-radius: 4px; display: flex; align-items: center; justify-content: center; opacity: \(disabled ? 0.4 : 1.0);"
-        case .borderedProminent:
-            styleCSS = "padding: 8px 16px; cursor: \(cursorStyle); border: none; background: #007AFF; color: white; \(webTextColorProperty): initial; font: inherit; border-radius: 6px; display: flex; align-items: center; justify-content: center; opacity: \(disabled ? 0.4 : 1.0);"
-        case .automatic:
-            styleCSS = "padding: 6px 12px; cursor: \(cursorStyle); border: none; background: none; color: inherit; font: inherit; display: flex; align-items: center; justify-content: center; opacity: \(disabled ? 0.4 : 1.0);"
-        }
-        button.style = .string(styleCSS)
-        if disabled { button.disabled = .boolean(true) }
-
-        // Render label content
-        let labelElement = webRenderView(label)
-        _ = button.appendChild(labelElement)
-
-        // Wire up action
-        let handler = webMakeClosure { _ in
-            self.action()
-            return .undefined
-        }
-        button.onclick = .object(handler)
-
-        return button
+        webStyledButton(label) { self.action() }
     }
+}
+
+/// The look of a button that the environment's style and `.disabled` give.
+func webButtonCSS(_ style: ButtonStyleType, disabled: Bool) -> String {
+    let look: String
+    switch style {
+    case .plain:
+        look = "padding: 0; border: none; background: none; color: inherit;"
+    case .borderless:
+        // Half the text's color, unless `.foregroundColor` set one, also
+        // outside the button. A label with its own color doesn't fade when
+        // it's disabled, as in SwiftUI on macOS.
+        look = "padding: 0; border: none; background: none; color: var(\(webTextColorProperty), color-mix(in srgb, currentColor \(disabled ? 25 : 50)%, transparent));"
+    case .bordered:
+        look = "padding: 6px 12px; border: 1px solid currentColor; background: none; color: inherit; border-radius: 4px;"
+    case .borderedProminent:
+        look = "padding: 8px 16px; border: none; background: #007AFF; color: white; \(webTextColorProperty): initial; border-radius: 6px;"
+    case .automatic:
+        look = "padding: 6px 12px; border: none; background: none; color: inherit;"
+    }
+    let fade = style == .borderless ? "" : " opacity: \(disabled ? 0.4 : 1.0);"
+    return look + " cursor: \(disabled ? "default" : "pointer"); font: inherit; display: flex; align-items: center; justify-content: center;" + fade
+}
+
+/// A `<button>` in the environment's style, for a Button or a NavigationLink.
+private func webStyledButton<Label: View>(_ label: Label, action: @escaping () -> Void) -> JSValue {
+    let button = document.createElement("button")
+    let disabled = webIsDisabled()
+    button.style = .string(webButtonCSS(getCurrentEnvironment().buttonStyle, disabled: disabled))
+    if disabled { button.disabled = .boolean(true) }
+    _ = button.appendChild(webRenderView(label))
+    let handler = webMakeClosure { _ in
+        action()
+        return .undefined
+    }
+    button.onclick = .object(handler)
+    return button
 }
 
 extension SwiftOpenUI.Color: WebRendersChildrenUntracked, WebRenderable, WebDescribable {

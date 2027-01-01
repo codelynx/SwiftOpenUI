@@ -58,6 +58,19 @@ final class WebStyleTests: XCTestCase {
         XCTAssertEqual(view.style, .roundedBorder)
     }
 
+    /// What a Button and a NavigationLink share (#631).
+    func testButtonLook() {
+        let styles = [ButtonStyleType.automatic, .plain, .bordered, .borderedProminent, .borderless]
+        XCTAssertEqual(Set(styles.map { webButtonCSS($0, disabled: false) }).count, 5)
+        for style in styles {
+            let on = webButtonCSS(style, disabled: false), off = webButtonCSS(style, disabled: true)
+            XCTAssertNotEqual(on, off, "\(style)")
+            XCTAssertTrue(on.contains("cursor: pointer;") && off.contains("cursor: default;"), "\(style)")
+            // A borderless one fades its color, so a color of its own stays.
+            XCTAssertEqual(off.contains("opacity: 0.4;"), style != .borderless, "\(style)")
+        }
+    }
+
     // MARK: - Chaining
 
     func testStyleModifiersChain() {

@@ -63,6 +63,9 @@ import org.json.JSONObject
  *  not the node, applies its size and position (#248). */
 private val LocalSwiftRowChild = compositionLocalOf { false }
 
+/** In a row of a List, but not in a sheet shown from it. */
+private val LocalInListRow = compositionLocalOf { false }
+
 /// Compose-based renderer: JSON render tree → @Composable tree.
 /// Replaces the imperative RenderHost for Compose-based rendering.
 @OptIn(ExperimentalMaterial3Api::class)
@@ -222,7 +225,7 @@ object ComposeRenderHost {
                 "offset" -> RenderOffset(props, children, onNewJson)
                 "scaleEffect" -> RenderScale(props, children, onNewJson)
                 "navigationStack" -> RenderNavigationStack(props, children, onNewJson)
-                "navigationLink" -> RenderNavigationLink(nodeId, props, children, onNewJson)
+                "navigationLink" -> RenderButton(nodeId, props, children, onNewJson, isLink = true)
                 else -> Text("[$type]")
             }
             }
@@ -404,7 +407,7 @@ object ComposeRenderHost {
                 val child = filteredChildren[index]
                 Column(modifier = Modifier.fillMaxWidth()) {
                     Box(modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
-                        RenderNode(child, onNewJson)
+                        CompositionLocalProvider(LocalInListRow provides true) { RenderNode(child, onNewJson) }
                     }
                     if (index < itemCount - 1) {
                         HorizontalDivider(
@@ -456,7 +459,7 @@ object ComposeRenderHost {
                 }
             ) {
                 Box(modifier = Modifier.padding(16.dp).navigationBarsPadding()) {
-                    RenderNode(content, onNewJson)
+                    CompositionLocalProvider(LocalInListRow provides false) { RenderNode(content, onNewJson) }
                 }
             }
         }
@@ -526,7 +529,7 @@ object ComposeRenderHost {
     }
 
     @Composable
-    private fun RenderButton(nodeId: Long, props: JSONObject, children: JSONArray, onNewJson: (String) -> Unit) {
+    private fun RenderButton(nodeId: Long, props: JSONObject, children: JSONArray, onNewJson: (String) -> Unit, isLink: Boolean = false) {
         val enabled = isEnabled(props)
         val onClick = {
             if (nodeId != 0L) {
@@ -534,8 +537,10 @@ object ComposeRenderHost {
                 if (newJson != null) onNewJson(newJson)
             }
         }
-        // One line, ending in "…" when the button is squeezed (#248).
-        val label: @Composable RowScope.() -> Unit = { RenderButtonLabel(props, children, maxLines = 1, onNewJson) }
+        // One line, ending in "…" when the button is squeezed (#248). A link's
+        // title wraps in a List row, as in SwiftUI.
+        val maxLines = if (isLink && LocalInListRow.current) Int.MAX_VALUE else 1
+        val label: @Composable RowScope.() -> Unit = { RenderButtonLabel(props, children, maxLines, onNewJson) }
         when (props.optString("buttonStyle", "")) {
             "plain", "borderless" -> RenderBareButton(props, children, enabled, onClick, onNewJson)
             "bordered" -> OutlinedButton(enabled = enabled, onClick = onClick, content = label)
@@ -843,6 +848,8 @@ object ComposeRenderHost {
         precision: Boolean,
         onNewJson: (String) -> Unit
     ) {
+        // Titles on one line can end in "…"; a link's in a List row wraps.
+        val oneLineTypes = if (LocalInListRow.current) setOf("button") else setOf("button", "navigationLink")
         Layout(
             content = {
                 CompositionLocalProvider(LocalSwiftRowChild provides precision) {
@@ -878,7 +885,7 @@ object ComposeRenderHost {
                 val childProps = child.optJSONObject("props") ?: JSONObject()
                 RowChildSpec(
                     ideal = if (fits) swiftWidths[i] else ownWidths[i],
-                    min = if (type == "button" && childProps.optString("buttonStyle", "") !in setOf("plain", "borderless")) 58.dp.roundToPx() else measurable.minIntrinsicWidth(maxHeight),
+                    min = if (type in oneLineTypes && childProps.optString("buttonStyle", "") !in setOf("plain", "borderless")) 58.dp.roundToPx() else measurable.minIntrinsicWidth(maxHeight),
                     priority = childProps.optString("layoutPriority", "0").toDoubleOrNull() ?: 0.0,
                     fixed = type == "divider" || childProps.optString("fixedSize", "").contains("h")
                 )
@@ -1267,18 +1274,6 @@ object ComposeRenderHost {
                     RenderNode(child, onNewJson)
                 }
             }
-        }
-    }
-
-    @Composable
-    private fun RenderNavigationLink(nodeId: Long, props: JSONObject, children: JSONArray, onNewJson: (String) -> Unit) {
-        Button(enabled = isEnabled(props), onClick = {
-            if (nodeId != 0L) {
-                val newJson = onButtonClick?.invoke(nodeId)
-                if (newJson != null) onNewJson(newJson)
-            }
-        }) {
-            RenderButtonLabel(props, children, maxLines = Int.MAX_VALUE, onNewJson)
         }
     }
 

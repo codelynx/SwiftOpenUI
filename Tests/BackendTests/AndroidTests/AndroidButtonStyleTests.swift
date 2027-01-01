@@ -25,6 +25,27 @@ final class AndroidButtonStyleTests: XCTestCase {
         }
     }
 
+    /// A link has the same label and style as a button (#631), and still opens.
+    func testLinksHaveTheStyle() throws {
+        for style in [ButtonStyleType.automatic, .plain, .bordered, .borderedProminent, .borderless] {
+            for off in [false, true] {
+                func props(_ view: some View) throws -> ([String: String], [String]) {
+                    func find(_ node: RenderNode) -> RenderNode? {
+                        ["button", "navigationLink"].contains(node.type) ? node : node.children.lazy.compactMap(find).first
+                    }
+                    let node = try XCTUnwrap(find(androidRenderView(NavigationStack { view.buttonStyle(style).disabled(off) })))
+                    return (node.props.filter { $0.key != "title" }, node.children.map(\.type))
+                }
+                let button = try props(Button("Go") {}), view = try props(Button {} label: { HStack { Circle() } })
+                for link in [try props(NavigationLink("Go") { Text("page") }), try props(NavigationLink("Go", value: 1))] {
+                    XCTAssertEqual(link.0, button.0, "\(style)"); XCTAssertEqual(link.1, button.1, "\(style)")
+                }
+                let link = try props(NavigationLink { Text("page") } label: { HStack { Circle() } })
+                XCTAssertEqual(link.0, view.0, "\(style)"); XCTAssertEqual(link.1, view.1, "\(style)")
+            }
+        }
+    }
+
     func testAStyleIsForTheButtonsInside() {
         let node = androidRenderView(HStack {
             HStack { Button("a") {}; Button("b") {}.buttonStyle(.bordered) }.buttonStyle(.borderless)
