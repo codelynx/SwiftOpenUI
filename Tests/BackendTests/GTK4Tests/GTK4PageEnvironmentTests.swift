@@ -209,7 +209,7 @@ final class GTK4PageEnvironmentTests: XCTestCase {
     func testALinkInTheToolbarDoesntKeepTheStack() throws {
         show(NavigationStack { Text("root").toolbar { ToolbarItem { NavigationLink("tool") { Text("page") } } } })
         let stack = try XCTUnwrap(all("GtkStack").first)
-        weak var context = Unmanaged<GTKNavigationContext>.fromOpaque(try XCTUnwrap(g_object_get_data(
+        weak let context = Unmanaged<GTKNavigationContext>.fromOpaque(try XCTUnwrap(g_object_get_data(
             UnsafeMutableRawPointer(stack).assumingMemoryBound(to: GObject.self), "nav-context"))).takeUnretainedValue()
         XCTAssertNotNil(context)
         tearDown()
