@@ -938,18 +938,22 @@ func webClipPathCSS<S: Shape>(_ shape: S) -> String? {
     } else if shape is SwiftOpenUI.Rectangle {
         return nil // Rectangle clip is just overflow: hidden
     }
-    return nil // Unknown shape — fall back to rectangular clip
+    return nil // A shape of its own: webClip(_:to:)
 }
 
 extension ClipShapeView: WebRendersChildrenUntracked, WebRenderable {
     public func webCreateElement() -> JSValue {
         let child = webRenderView(content)
         let wrapper = document.createElement("div")
-        var css = "display: inline-block; overflow: hidden;"
         if let clipCSS = webClipPathCSS(shape) {
-            css += " \(clipCSS)"
+            wrapper.style = .string("display: inline-block; overflow: hidden; \(clipCSS)")
+        } else if shape is SwiftOpenUI.Rectangle {
+            wrapper.style = "display: inline-block; overflow: hidden;"
+        } else {
+            // As large as its content: no line box, which adds a gap below.
+            wrapper.style = "display: inline-grid; align-content: start; vertical-align: top;"
+            webClip(wrapper, to: shape)
         }
-        wrapper.style = .string(css)
         _ = wrapper.appendChild(child)
         // The clip takes its content's size, so it expands with it.
         webAdoptFlexRoot(wrapper, child: child)
