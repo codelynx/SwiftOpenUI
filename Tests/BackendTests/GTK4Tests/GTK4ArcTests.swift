@@ -20,8 +20,8 @@ final class GTK4ArcTests: XCTestCase {
         var description: String { "\(rawValue)" }
     }
 
-    /// From, to, and what `clockwise: false` and `true` draw. The first nine
-    /// were measured in SwiftUI.
+    /// From, to, and what `clockwise: false` and `true` draw. Those before
+    /// "the same rule" were measured in SwiftUI.
     private let arcs: [(from: Double, to: Double, other: Quarters, clockwise: Quarters)] = [
         (0, 360, .all, .all),
         (360, 0, .all, .all),
@@ -32,10 +32,14 @@ final class GTK4ArcTests: XCTestCase {
         (0, 540, .all, .top),
         (0, 90, .bottomRight, [.bottomLeft, .topLeft, .topRight]),
         (0, 0, [], []),
-        // The same rule.
-        (390, 30, .all, .all),
         (0, -720, .all, .all),
-        (0, -540, .bottom, .top),
+        (0, -540, .bottom, .all),
+        (540, 0, .top, .all),
+        (0, -450, [.bottomRight, .bottomLeft, .topLeft], .all),
+        (0, 450, .all, [.bottomLeft, .topLeft, .topRight]),
+        // The same rule.
+        (0, -360 * 1e9 - 180, .bottom, .all),
+        (390, 30, .all, .all),
         (0, 360 * 1e9 + 180, .all, .top),
         (45, 45, [], []),
         (0, 180, .bottom, .top),

@@ -8033,17 +8033,20 @@ extension DrawingContext {
 }
 
 /// The end angle with which Cairo draws an arc as SwiftUI does (#693): if the
-/// two angles are whole turns apart it is a full circle in either direction,
-/// where Cairo draws nothing if they run the other way.
+/// end is a turn or more away in the direction asked, or whole turns away in
+/// the other, it is a full circle. Cairo draws nothing in the second case.
 func gtkArcEnd(from start: Double, to end: Double, clockwise: Bool) -> Double {
     let turn = 2 * Double.pi, rounding = 1e-6
     guard abs(end - start) > rounding else { return start }
     let angle = clockwise ? start - end : end - start
     var rest = angle.truncatingRemainder(dividingBy: turn)
-    // A turn or more: the whole circle, and on to `end`, but not every turn.
-    if !clockwise, angle >= turn { return start + turn + rest }
     if rest < 0 { rest += turn }
-    if rest < rounding { rest = turn }
+    if rest < rounding {
+        rest = turn
+    } else if angle >= turn {
+        // The whole circle, and on to `end`, but not every turn.
+        rest += turn
+    }
     return clockwise ? start - rest : start + rest
 }
 
