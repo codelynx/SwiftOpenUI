@@ -80,6 +80,7 @@ Last updated: 2026-12-30
 | .frame() | Y | Y | Y | Y | Y | Y | width/height/min/max |
 | .foregroundColor() | Y | Y | Y | Y | Y | Y | |
 | .foregroundStyle() | Y | Y | Y | Y | Y | Y | Color only (no gradients) |
+| .tint() | Y | ~ | ~ | ~ | - | - | `Color?` only, kept in the environment. Colors the bar of a `ProgressView`; other controls ignore it. Win32: a tinted bar is drawn without its visual style, and a translucent tint is blended with the track's color. Web and Android don't read it yet |
 | .background() | Y | Y | Y | Y | Y | Y | Color and arbitrary view overloads |
 | .font() | Y | Y | Y | Y | Y | Y | Preset + custom |
 | .border() | Y | Y | Y | Y | Y | Y | |
