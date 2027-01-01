@@ -91,19 +91,41 @@ func gtkRender(_ content: some View, weight: Int) -> UnsafeMutablePointer<GtkWid
 /// CSS for `.font(_:)`. A font changed in place takes a full rebuild
 /// (`.fontStyle` isn't a narrow intent), so this is the only mapping.
 ///
-/// As in SwiftUI, every text style is regular weight except `.headline`,
-/// which is semibold (bold here, as before), so only `.headline` sets a
-/// weight, and no size (the text keeps the size around it). Leaving the
-/// weight out elsewhere keeps a `.bold()` or `.fontWeight(_:)` on the same
-/// text; a `.custom` font sets only its size.
+/// A font has a weight of its own: bold for `.headline` (semibold in
+/// SwiftUI), the one it is made with for `.system(size:weight:)` and
+/// `.weight(_:)`, else regular. A `.bold()` or `.fontWeight(_:)`, in or
+/// around the font, replaces it.
 ///
 /// In another font it replaces what it would inherit from that: a headline
-/// takes the size of a text without a font, and another font in a headline
-/// isn't bold.
+/// takes the size of a text without a font, and a regular font in a bold one
+/// isn't bold. Else a regular font sets no weight, and a headline no size.
 func gtkFontCSS(_ font: Font, in around: GTKFontAround = GTKFontAround()) -> (size: String?, weight: String?) {
-    if case .headline = font {
-        return (around.font == nil ? nil : "font-size: 1rem;", "font-weight: \(around.weight ?? 700);")
+    let size = font == .headline ? (around.font == nil ? nil : "1rem") : "\(Int(gtkFontPixelSize(font)))px"
+    let regular = gtkCSSWeight(.regular)
+    let weight = gtkOwnWeight(font), inherited = around.font.map(gtkOwnWeight) ?? regular
+    return (size.map { "font-size: \($0);" },
+            weight == regular && inherited == regular ? nil : "font-weight: \(around.weight ?? weight);")
+}
+
+/// The weight of `font` without a `.bold()` or `.fontWeight(_:)`, as in CSS.
+private func gtkOwnWeight(_ font: Font) -> Int {
+    switch font {
+    case .headline: gtkCSSWeight(.bold)
+    case .custom(_, let weight, _): gtkCSSWeight(weight)
+    default: gtkCSSWeight(.regular)
     }
-    return ("font-size: \(Int(gtkFontPixelSize(font)))px;",
-            around.font == .headline ? "font-weight: \(around.weight ?? 400);" : nil)
+}
+
+func gtkCSSWeight(_ weight: FontWeight) -> Int {
+    switch weight {
+    case .ultraLight: 100
+    case .thin: 200
+    case .light: 300
+    case .regular: 400
+    case .medium: 500
+    case .semibold: 600
+    case .bold: 700
+    case .heavy: 800
+    case .black: 900
+    }
 }
