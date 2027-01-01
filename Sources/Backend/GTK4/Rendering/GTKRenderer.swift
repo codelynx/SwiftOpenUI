@@ -8006,15 +8006,16 @@ extension DrawingContext {
                     Double(c2.x), Double(c2.y),
                     Double(end.x), Double(end.y))
             case .arc(let center, let radius, let startAngle, let endAngle, let clockwise):
-                // SwiftUI clockwise = visually CW in y-down = cairo_arc_negative
+                // `clockwise` is toward smaller angles, as in SwiftUI: cairo_arc_negative.
+                let endAngle = gtkArcEnd(from: Double(startAngle), to: Double(endAngle), clockwise: clockwise)
                 if clockwise {
                     gtk_swift_cairo_arc_negative(cr,
                         Double(center.x), Double(center.y), Double(radius),
-                        Double(startAngle), Double(endAngle))
+                        Double(startAngle), endAngle)
                 } else {
                     gtk_swift_cairo_arc(cr,
                         Double(center.x), Double(center.y), Double(radius),
-                        Double(startAngle), Double(endAngle))
+                        Double(startAngle), endAngle)
                 }
             case .ellipse(let center, let rx, let ry):
                 guard rx > 0 && ry > 0 else { continue }
@@ -8029,6 +8030,21 @@ extension DrawingContext {
             }
         }
     }
+}
+
+/// The end angle with which Cairo draws an arc as SwiftUI does (#693): if the
+/// two angles are whole turns apart it is a full circle in either direction,
+/// where Cairo draws nothing if they run the other way.
+func gtkArcEnd(from start: Double, to end: Double, clockwise: Bool) -> Double {
+    let turn = 2 * Double.pi, rounding = 1e-6
+    guard abs(end - start) > rounding else { return start }
+    let angle = clockwise ? start - end : end - start
+    var rest = angle.truncatingRemainder(dividingBy: turn)
+    // A turn or more: the whole circle, and on to `end`, but not every turn.
+    if !clockwise, angle >= turn { return start + turn + rest }
+    if rest < 0 { rest += turn }
+    if rest < rounding { rest = turn }
+    return clockwise ? start - rest : start + rest
 }
 
 extension Canvas: GTKRenderable, GTKDescribable {
