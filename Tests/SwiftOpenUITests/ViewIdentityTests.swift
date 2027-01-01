@@ -106,8 +106,8 @@ final class ViewIdentityTests: XCTestCase {
     }
 
     func testSingleStatementBodyIsUnchanged() {
-        let view = build { Text("only") }
-        XCTAssertTrue(view is Text)
+        let view: Text = build { Text("only") }
+        XCTAssertEqual(view.content, "only")
     }
 
     // MARK: - Passes
@@ -180,21 +180,23 @@ final class ViewIdentityTests: XCTestCase {
     func testPinnedSubtreeIsKept() {
         let recorder = ViewPassRecorder()
         recorder.beginPass()
-        withViewPathComponent(.child(0)) { withViewPathComponent(.child(5)) { recorder.record(Text.self) } }
-        withViewPathComponent(.child(1)) { recorder.record(Text.self) }
+        withViewPathComponent(.child(0)) {
+            withViewPathComponent(.child(5)) { () -> Void in recorder.record(Text.self) }
+        }
+        withViewPathComponent(.child(1)) { () -> Void in recorder.record(Text.self) }
         recorder.endPass()
 
         // Tab 0 is not rendered this pass but stays alive.
         recorder.beginPass()
         recorder.pinSubtree(ViewPath([.child(0)]))
-        withViewPathComponent(.child(1)) { recorder.record(Text.self) }
+        withViewPathComponent(.child(1)) { () -> Void in recorder.record(Text.self) }
         let result = recorder.endPass()
         XCTAssertTrue(result.disappeared.isEmpty)
         XCTAssertEqual(result.present.count, 2)
 
         // Without the pin it goes away.
         recorder.beginPass()
-        withViewPathComponent(.child(1)) { recorder.record(Text.self) }
+        withViewPathComponent(.child(1)) { () -> Void in recorder.record(Text.self) }
         XCTAssertEqual(recorder.endPass().disappeared.map(\.path.description), ["/0/5"])
     }
 

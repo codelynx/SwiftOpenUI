@@ -1466,7 +1466,7 @@ final class Win32LazyKeepFocusTests: XCTestCase {
         let probe = Probe()
         let root = try show(EditFeed(probe: probe))
         SetFocus(edits(in: root)[3])
-        "hello".withCString(encodedAs: UTF16.self) { SetWindowTextW(edits(in: root)[3], $0) }
+        SetWindowTextW(edits(in: root)[3], Array("hello".utf16) + [0])
         pump()
         // Typing rebuilt the row's own host: the field is a new window.
         let field = edits(in: root)[3]
@@ -1490,7 +1490,7 @@ final class Win32LazyKeepFocusTests: XCTestCase {
         let probe = Probe()
         let root = try show(EditFeed(probe: probe))
         SetFocus(edits(in: root)[3])
-        "hello".withCString(encodedAs: UTF16.self) { SetWindowTextW(edits(in: root)[3], $0) }
+        SetWindowTextW(edits(in: root)[3], Array("hello".utf16) + [0])
         pump()
         let field = edits(in: root)[3]
         XCTAssertEqual(GetFocus(), field)

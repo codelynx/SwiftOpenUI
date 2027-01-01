@@ -28,7 +28,7 @@ final class GridRowOutsideGridTests: XCTestCase {
             GridRow { Text("a"); Text("b") }
             GridRow { Text("c"); Text("d") }
         }
-        let rows = (grid.content as? MultiChildView)?.children ?? []
+        let rows = grid.content.children
         XCTAssertEqual(rows.count, 2)
         XCTAssertTrue(rows.allSatisfy(isGridRow))
     }

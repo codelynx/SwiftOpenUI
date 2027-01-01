@@ -80,8 +80,8 @@ final class AppBundleTests: XCTestCase {
         let resourcesDir = bundleRoot + "/Resources/sounds"
         #endif
         try fm.createDirectory(atPath: resourcesDir, withIntermediateDirectories: true)
-        fm.createFile(atPath: resourcesDir + "/click.wav", contents: Data([0x00]))
-        fm.createFile(atPath: bundleRoot + "/Info.json", contents: Data())
+        XCTAssertTrue(fm.createFile(atPath: resourcesDir + "/click.wav", contents: Data([0x00])))
+        XCTAssertTrue(fm.createFile(atPath: bundleRoot + "/Info.json", contents: Data()))
 
         let bundle = AppBundle(
             bundlePath: bundleRoot,
@@ -118,7 +118,7 @@ final class AppBundleTests: XCTestCase {
         let resourcesDir = bundleRoot + "/Resources"
         #endif
         try fm.createDirectory(atPath: resourcesDir, withIntermediateDirectories: true)
-        fm.createFile(atPath: resourcesDir + "/LICENSE", contents: Data())
+        XCTAssertTrue(fm.createFile(atPath: resourcesDir + "/LICENSE", contents: Data()))
 
         let bundle = AppBundle(
             bundlePath: bundleRoot,
@@ -229,7 +229,7 @@ final class AppBundleTests: XCTestCase {
             architectures: ["x86_64"]
         )
         let data = try JSONEncoder().encode(info)
-        fm.createFile(atPath: bundleRoot + "/Info.json", contents: data)
+        XCTAssertTrue(fm.createFile(atPath: bundleRoot + "/Info.json", contents: data))
 
         // Start from bin/x86_64/ — the discovery should walk up 2 levels
         let startDir = URL(fileURLWithPath: nestedDir)
@@ -281,8 +281,8 @@ final class AppBundleTests: XCTestCase {
         let nestedDir = tmpDir + "/.build/debug"
         try fm.createDirectory(atPath: nestedDir, withIntermediateDirectories: true)
         try fm.createDirectory(atPath: tmpDir + "/Resources", withIntermediateDirectories: true)
-        fm.createFile(atPath: tmpDir + "/Package.swift", contents: Data())
-        fm.createFile(atPath: tmpDir + "/Resources/hello.txt", contents: "Hello".data(using: .utf8))
+        XCTAssertTrue(fm.createFile(atPath: tmpDir + "/Package.swift", contents: Data()))
+        XCTAssertTrue(fm.createFile(atPath: tmpDir + "/Resources/hello.txt", contents: "Hello".data(using: .utf8)))
 
         let execPath = nestedDir + "/TestApp"
         let bundle = _findDevelopmentBundle(
@@ -315,7 +315,7 @@ final class AppBundleTests: XCTestCase {
         // Package.swift exists but no Resources/ directory
         let nestedDir = tmpDir + "/.build/debug"
         try fm.createDirectory(atPath: nestedDir, withIntermediateDirectories: true)
-        fm.createFile(atPath: tmpDir + "/Package.swift", contents: Data())
+        XCTAssertTrue(fm.createFile(atPath: tmpDir + "/Package.swift", contents: Data()))
 
         let bundle = _findDevelopmentBundle(
             from: URL(fileURLWithPath: nestedDir),
