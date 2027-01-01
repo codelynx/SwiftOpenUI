@@ -40,6 +40,10 @@ private enum Win32NaturalSizer {
     /// A ScrollView keeps its own size; its content takes the new size,
     /// and the scroll range follows (#287).
     case scrollView(ScrollViewState)
+    /// A Grid: a cell's column and row follow it (#669).
+    case grid(Win32GridLayoutInfo)
+    /// A Picker's label and control: the control follows the label (#669).
+    case labeledRow(Win32LabeledRowInfo)
 
     init?(container: HWND) {
         var ref: DWORD_PTR = 0
@@ -65,6 +69,10 @@ private enum Win32NaturalSizer {
             self = .lazyGrid(grid)
         } else if let scroll = winScrollViewState(of: container), scroll.child != nil {
             self = .scrollView(scroll)
+        } else if let grid = win32GridLayoutInfo(of: container) {
+            self = .grid(grid)
+        } else if let row = win32LabeledRowInfo(of: container) {
+            self = .labeledRow(row)
         } else {
             switch hostedNodeKind(of: container) {
             case .foregroundColor, .background, .border, .button:
@@ -116,6 +124,10 @@ private enum Win32NaturalSizer {
             return grid.naturalSize
         case .scrollView:
             return windowSize(of: container)
+        case .grid(let grid):
+            return grid.naturalSize
+        case .labeledRow(let row):
+            return row.naturalSize
         }
     }
 
@@ -148,6 +160,10 @@ private enum Win32NaturalSizer {
             lazy.rowNaturalSizeChanged(child, to: natural)
         case .lazyGrid(let grid):
             return grid.cellNaturalSizeChanged(child, to: natural)
+        case .grid(let grid):
+            return grid.cellNaturalSizeChanged(child, to: natural)
+        case .labeledRow(let row):
+            if child == row.label { row.labelNatural = natural }
         case .scrollView(let scroll):
             if child == scroll.child {
                 scroll.contentWidth = natural.width
