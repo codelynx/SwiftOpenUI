@@ -291,7 +291,10 @@ extension Text: WinRendersChildrenUntracked, WinRenderable {
             // Always assign a font: without WM_SETFONT a Static control draws
             // with the legacy bitmap System font (aliased, not the face we
             // measured with). Emoji text gets Segoe UI Emoji for color glyphs.
-            assignOwnedFont(useEmoji ? createEmojiHFont(hwnd: hwnd) : createHFont(for: .body, hwnd: hwnd), to: hwnd)
+            // In the font and style set around it (#681): a text built
+            // after its text modifiers ran (a row scrolled into view, a child
+            // rebuilding itself) gets them too.
+            assignOwnedFont(useEmoji ? createEmojiHFont(hwnd: hwnd) : win32CreateFontAround(hwnd: hwnd), to: hwnd)
             // A Static sized to its line as it draws it, in that font; it was
             // DirectWrite's measure padded twice (+8 × +4 px), so text
             // backgrounds overran their text and centered text sat left.
@@ -4057,7 +4060,8 @@ extension FontModifiedView: WinRendersChildrenUntracked, WinRenderable {
     }
 
     private func createWithFont(in context: RenderContext) -> HWND? {
-        guard let hwnd = winRenderView(content, in: context) else { return nil }
+        let font = self.font
+        guard let hwnd = win32WithTextAround({ $0.font = font }, { winRenderView(content, in: context) }) else { return nil }
 
         // Create and apply HFONT
         let hfont = createHFont(for: font, hwnd: context.parent)
@@ -4263,6 +4267,61 @@ private let fontCleanupProc: SUBCLASSPROC = { (hwnd, uMsg, wParam, lParam, uIdSu
 }
 
 /// Create a Win32 HFONT for the given Font enum.
+// MARK: - The font around a text built later (#681)
+//
+// A text modifier sets up the windows its content built, when it is built.
+// A text built later, in a lazy stack's row that scrolls into view or in a
+// child that rebuilds itself, is built in the environment captured then
+// (Win32LazyStack, Win32ViewHost), so the modifiers also record what they
+// set there, and a text is created in it. Of two, the inner one is set last.
+
+/// The font and style set around a view by text modifiers.
+struct Win32TextAround {
+    var font: Font?
+    var weight: Int32?
+    var italic: Bool?
+    var underline: Bool?
+    var strikeout: Bool?
+}
+
+private struct Win32TextAroundKey: EnvironmentKey {
+    static let defaultValue = Win32TextAround()
+}
+
+extension EnvironmentValues {
+    var win32TextAround: Win32TextAround {
+        get { self[Win32TextAroundKey.self] }
+        set { self[Win32TextAroundKey.self] = newValue }
+    }
+}
+
+/// Run `body` with `change` made to the font and style around.
+func win32WithTextAround<T>(_ change: (inout Win32TextAround) -> Void, _ body: () -> T) -> T {
+    let previous = getCurrentEnvironment()
+    var environment = previous
+    change(&environment.win32TextAround)
+    setCurrentEnvironment(environment)
+    defer { setCurrentEnvironment(previous) }
+    return body()
+}
+
+/// A new font for a text built here, owned by the caller: the font set
+/// around it (the body font if none) with the style set around it.
+private func win32CreateFontAround(hwnd: HWND) -> HFONT? {
+    let around = getCurrentEnvironment().win32TextAround
+    guard let base = createHFont(for: around.font ?? .body, hwnd: hwnd) else { return nil }
+    guard around.weight != nil || around.italic != nil || around.underline != nil || around.strikeout != nil
+    else { return base }
+    var lf = LOGFONTW()
+    GetObjectW(base, Int32(MemoryLayout<LOGFONTW>.size), &lf)
+    DeleteObject(base)
+    if let weight = around.weight { lf.lfWeight = weight }
+    if let italic = around.italic { lf.lfItalic = italic ? 1 : 0 }
+    if let underline = around.underline { lf.lfUnderline = underline ? 1 : 0 }
+    if let strikeout = around.strikeout { lf.lfStrikeOut = strikeout ? 1 : 0 }
+    return CreateFontIndirectW(&lf)
+}
+
 private func createHFont(for font: Font, hwnd: HWND) -> HFONT? {
     let scale = dpiScaleFactor(for: hwnd)
 
@@ -11256,7 +11315,7 @@ private func applyFontStyle(to hwnd: HWND, isRoot: Bool, weight: Int32?, italic:
 extension BoldView: WinRendersChildrenUntracked, WinRenderable {
     public func winCreateWidget(in context: RenderContext) -> HWND? {
         win32WithTextModifierScope {
-            guard let hwnd = winRenderView(content, in: context) else { return nil }
+            guard let hwnd = win32WithTextAround({ $0.weight = FW_BOLD }, { winRenderView(content, in: context) }) else { return nil }
             winApplyFontStyle(to: hwnd, weight: FW_BOLD, hInstance: context.hInstance)
             return hwnd
         }
@@ -11266,7 +11325,7 @@ extension BoldView: WinRendersChildrenUntracked, WinRenderable {
 extension ItalicView: WinRendersChildrenUntracked, WinRenderable {
     public func winCreateWidget(in context: RenderContext) -> HWND? {
         win32WithTextModifierScope {
-            guard let hwnd = winRenderView(content, in: context) else { return nil }
+            guard let hwnd = win32WithTextAround({ $0.italic = true }, { winRenderView(content, in: context) }) else { return nil }
             winApplyFontStyle(to: hwnd, italic: true, hInstance: context.hInstance)
             return hwnd
         }
@@ -11279,7 +11338,6 @@ extension FontWeightView: WinRendersChildrenUntracked, WinRenderable {
     }
 
     private func createWithWeight(in context: RenderContext) -> HWND? {
-        guard let hwnd = winRenderView(content, in: context) else { return nil }
         let w: Int32
         switch weight {
         case .ultraLight: w = FW_ULTRALIGHT
@@ -11292,6 +11350,7 @@ extension FontWeightView: WinRendersChildrenUntracked, WinRenderable {
         case .heavy:      w = FW_HEAVY
         case .black:      w = FW_BLACK
         }
+        guard let hwnd = win32WithTextAround({ $0.weight = w }, { winRenderView(content, in: context) }) else { return nil }
         winApplyFontStyle(to: hwnd, weight: w, hInstance: context.hInstance)
         return hwnd
     }
@@ -11300,7 +11359,8 @@ extension FontWeightView: WinRendersChildrenUntracked, WinRenderable {
 extension UnderlineView: WinRendersChildrenUntracked, WinRenderable {
     public func winCreateWidget(in context: RenderContext) -> HWND? {
         win32WithTextModifierScope {
-            guard let hwnd = winRenderView(content, in: context) else { return nil }
+            let isActive = self.isActive
+            guard let hwnd = win32WithTextAround({ $0.underline = isActive }, { winRenderView(content, in: context) }) else { return nil }
             // Off decides too: `.underline(false)` inside one that's on wins.
             winApplyFontStyle(to: hwnd, underline: isActive, hInstance: context.hInstance)
             return hwnd
@@ -11311,7 +11371,8 @@ extension UnderlineView: WinRendersChildrenUntracked, WinRenderable {
 extension StrikethroughView: WinRendersChildrenUntracked, WinRenderable {
     public func winCreateWidget(in context: RenderContext) -> HWND? {
         win32WithTextModifierScope {
-            guard let hwnd = winRenderView(content, in: context) else { return nil }
+            let isActive = self.isActive
+            guard let hwnd = win32WithTextAround({ $0.strikeout = isActive }, { winRenderView(content, in: context) }) else { return nil }
             // Off decides too: `.strikethrough(false)` inside one that's on wins.
             winApplyFontStyle(to: hwnd, strikeout: isActive, hInstance: context.hInstance)
             return hwnd
