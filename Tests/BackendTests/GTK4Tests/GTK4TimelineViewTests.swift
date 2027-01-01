@@ -14,12 +14,16 @@ import SwiftOpenUI
 final class GTK4TimelineViewTests: XCTestCase {
     private var realNow: (() -> Date)!
     private var realFrameTime: ((OpaquePointer) -> Date)!
+    private var realIsSuspended: ((UnsafeMutablePointer<GtkWindow>) -> Bool)!
 
     override func setUpWithError() throws {
         guard gtk_init_check() != 0 else { throw XCTSkip("GTK could not initialize in this environment.") }
         realNow = GTKTimelineClock.now
         realFrameTime = GTKTimelineClock.frameTime
+        realIsSuspended = GTKSuspendedWindow.isSuspended
         now = start
+        isSuspended = false
+        GTKSuspendedWindow.isSuspended = { _ in isSuspended }
         GTKTimelineClock.now = { now }
         GTKTimelineClock.frameTime = { _ in now }
         probe = Probe()
@@ -28,6 +32,7 @@ final class GTK4TimelineViewTests: XCTestCase {
     override func tearDown() {
         if let realNow { GTKTimelineClock.now = realNow }
         if let realFrameTime { GTKTimelineClock.frameTime = realFrameTime }
+        if let realIsSuspended { GTKSuspendedWindow.isSuspended = realIsSuspended }
         super.tearDown()
     }
 
@@ -559,6 +564,153 @@ final class GTK4TimelineViewTests: XCTestCase {
         XCTAssertTrue(labels(in: stack).contains("83 ms"), "\(labels(in: stack))")
     }
 
+    // MARK: - Suspended window (#717)
+
+    /// A minimized window stays mapped, but GTK says that it is suspended.
+    func testSuspendedStopsUpdates() {
+        for animates in [true, false] {
+            now = start
+            let window = animates
+                ? show(TimelineView(.animation) { counted($0) })
+                : show(TimelineView(.periodic(from: start, by: 0.02)) { counted($0) })
+            defer { close(window) }
+            suspend(window)
+            let contents = probe.contents
+            for ms in [50, 100] { advance(to: ms) }
+            XCTAssertEqual(probe.contents, contents, "animates: \(animates)")
+            XCTAssertEqual(labels(in: window), ["0 ms"], "animates: \(animates)")
+            suspend(window, false)
+            XCTAssertEqual(labels(in: window), ["100 ms"], "animates: \(animates)")
+            advance(to: 120)
+            XCTAssertEqual(labels(in: window), ["120 ms"], "animates: \(animates)")
+        }
+    }
+
+    /// It doesn't wait for the rest of a long interval when it is back.
+    func testLongIntervalUpdatesAfterSuspension() {
+        let window = show(TimelineView(.animation(minimumInterval: 60)) { Text(time($0)) })
+        defer { close(window) }
+        suspend(window)
+        advance(to: 100)
+        suspend(window, false)
+        XCTAssertEqual(labels(in: window), ["100 ms"])
+        advance(to: 150)
+        XCTAssertEqual(labels(in: window), ["100 ms"])
+    }
+
+    /// A parent's change shows, but starts nothing: in the same widgets, and
+    /// with new ones.
+    func testParentChangesWhileSuspended() {
+        for animates in [true, false] {
+            for addsView in [false, true] {
+                let name = "animates: \(animates), adds a view: \(addsView)"
+                now = start
+                let window = show(Parent { n in
+                    VStack {
+                        if animates {
+                            TimelineView(.animation) { _ in counted("value \(n)") }
+                        } else {
+                            TimelineView(.periodic(from: start, by: 0.02)) { _ in counted("value \(n)") }
+                        }
+                        if addsView, n == 1 { Text("new") }
+                    }
+                })
+                defer { close(window) }
+                suspend(window)
+                advance(to: 50)
+                set(1)
+                XCTAssertEqual(labels(in: window), addsView ? ["value 1", "new"] : ["value 1"], name)
+                let contents = probe.contents
+                for ms in [100, 150] { advance(to: ms) }
+                XCTAssertEqual(probe.contents, contents, name)
+                suspend(window, false)
+                XCTAssertGreaterThan(probe.contents, contents, name)
+            }
+        }
+    }
+
+    /// In a window that is suspended before the view comes.
+    func testViewAppearsWhileSuspended() {
+        for animates in [true, false] {
+            now = start
+            let window = show(Parent { n in
+                VStack {
+                    if n == 1, animates { TimelineView(.animation) { counted($0) } }
+                    if n == 1, !animates { TimelineView(.periodic(from: start, by: 0.02)) { counted($0) } }
+                }
+            })
+            defer { close(window) }
+            suspend(window)
+            set(1)
+            let contents = probe.contents
+            advance(to: 100)
+            XCTAssertEqual(probe.contents, contents, "animates: \(animates)")
+            suspend(window, false)
+            XCTAssertEqual(labels(in: window), ["100 ms"], "animates: \(animates)")
+        }
+    }
+
+    /// It has never been shown, so it doesn't wait for the rest of its interval.
+    func testLongIntervalThatAppearsWhileSuspended() {
+        let window = show(Parent { n in
+            VStack { if n == 1 { TimelineView(.animation(minimumInterval: 60)) { Text(time($0)) } } }
+        })
+        defer { close(window) }
+        suspend(window)
+        set(1)
+        advance(to: 100)
+        XCTAssertEqual(labels(in: window), ["0 ms"])
+        suspend(window, false)
+        XCTAssertEqual(labels(in: window), ["100 ms"])
+    }
+
+    /// In the middle of an update.
+    func testSuspendedByItsContentStopsUpdates() {
+        for animates in [true, false] {
+            (now, isSuspended) = (start, false)
+            var suspended: Widget?
+            func content(_ context: TimelineViewDefaultContext) -> Text {
+                if milliseconds(context) >= 20, let window = suspended, !isSuspended {
+                    isSuspended = true
+                    g_object_notify(UnsafeMutableRawPointer(window).assumingMemoryBound(to: GObject.self), "suspended")
+                }
+                return counted(context)
+            }
+            let window = animates
+                ? show(TimelineView(.animation) { content($0) })
+                : show(TimelineView(.periodic(from: start, by: 0.02)) { content($0) })
+            defer { close(window) }
+            suspended = window
+            advance(to: 20)
+            XCTAssertEqual(labels(in: window), ["20 ms"], "animates: \(animates)")
+            let contents = probe.contents
+            for ms in [40, 60] { advance(to: ms) }
+            XCTAssertEqual(probe.contents, contents, "animates: \(animates)")
+        }
+    }
+
+    /// The window is watched only while the view is on screen.
+    func testWatchingEndsWithTheView() throws {
+        let window = show(Parent { n in
+            VStack { if n == 0 { TimelineView(.periodic(from: start, by: 0.02)) { Text(time($0)) } } }
+        })
+        defer { close(window) }
+        func isWatched() -> Bool {
+            g_signal_has_handler_pending(gpointer(window), g_signal_lookup("notify", gtk_window_get_type()),
+                                         g_quark_from_string("suspended"), 1) != 0
+        }
+        XCTAssertTrue(isWatched())
+        let content = try XCTUnwrap(gtk_window_get_child(windowPointer(window)))
+        gtk_widget_set_visible(content, 0)
+        settle()
+        XCTAssertFalse(isWatched(), "hidden")
+        gtk_widget_set_visible(content, 1)
+        settle()
+        XCTAssertTrue(isWatched(), "shown again")
+        set(1)
+        XCTAssertFalse(isWatched(), "gone")
+    }
+
     /// Nothing of it is left once its window closes or its view goes.
     func testTimelineGoesWithItsView() throws {
         for closes in [true, false] {
@@ -595,6 +747,7 @@ final class GTK4TimelineViewTests: XCTestCase {
 
 private let start = Date(timeIntervalSinceReferenceDate: 800_000_000)
 nonisolated(unsafe) private var now = start
+nonisolated(unsafe) private var isSuspended = false
 nonisolated(unsafe) private var probe = Probe()
 
 private final class Probe {
@@ -661,9 +814,11 @@ private func milliseconds(_ context: TimelineViewDefaultContext) -> Int {
 
 private func time(_ context: TimelineViewDefaultContext) -> String { "\(milliseconds(context)) ms" }
 
-private func counted(_ context: TimelineViewDefaultContext) -> Text {
+private func counted(_ context: TimelineViewDefaultContext) -> Text { counted(time(context)) }
+
+private func counted(_ text: String) -> Text {
     probe.contents += 1
-    return Text(time(context))
+    return Text(text)
 }
 
 // MARK: - Helpers
@@ -690,6 +845,13 @@ private func settle() { settleWindows(atLeast: 0.06) }
 
 private func advance(to ms: Int) {
     now = start.addingTimeInterval(Double(ms) / 1000)
+    settle()
+}
+
+/// As GTK tells that `window` was minimized, or is shown again.
+private func suspend(_ window: Widget, _ suspended: Bool = true) {
+    isSuspended = suspended
+    g_object_notify(UnsafeMutableRawPointer(window).assumingMemoryBound(to: GObject.self), "suspended")
     settle()
 }
 
