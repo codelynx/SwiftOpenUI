@@ -62,4 +62,17 @@ class RowWidthsTest {
         val widths = distributeRowWidths(listOf(text(200, min = 80), text(200, min = 80)), 100)
         assertEquals(listOf(80, 80), widths)
     }
+
+    /** A view that fills asks for the whole row; a Spacer comes last (#662). */
+    @Test
+    fun viewsThatFillShareWhatTheOthersLeave() {
+        val fills = RowChildSpec(363, 0)
+        val spacer = RowChildSpec(363, 0, priority = Double.NEGATIVE_INFINITY)
+        assertEquals(listOf(45, 318), distributeRowWidths(listOf(text(45), fills), 363))
+        assertEquals(listOf(159, 159, 45), distributeRowWidths(listOf(fills, fills, text(45)), 363))
+        assertEquals(listOf(318, 0, 45), distributeRowWidths(listOf(fills, spacer, text(45)), 363))
+        assertEquals(listOf(45, 273, 45), distributeRowWidths(listOf(text(45), spacer, text(45)), 363))
+        // A long text leaves the Spacer nothing, and the text after it its place.
+        assertEquals(listOf(318, 0, 45), distributeRowWidths(listOf(text(900), spacer, text(45)), 363))
+    }
 }

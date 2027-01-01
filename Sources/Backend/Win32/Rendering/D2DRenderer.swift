@@ -108,6 +108,13 @@ public class D2DRenderer {
         return nil
     }
 
+    /// One line cut short with "…" (`true`), or wrapping at word boundaries
+    /// (`false`, DirectWrite's default). Formats are shared: set it back
+    /// after drawing.
+    public func setSingleLine(_ format: DWriteTextFormat, _ singleLine: Bool) {
+        dwrite_TextFormat_SetSingleLine(dwriteFactory, format, singleLine ? 1 : 0)
+    }
+
     /// Measure text and return (width, height) using DirectWrite.
     /// More accurate than GDI's GetTextExtentPoint32W.
     public func measureText(

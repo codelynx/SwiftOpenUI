@@ -29,7 +29,7 @@ Regenerate with:
 ## Coverage
 
 - Views: 119 total, 56 implemented, 0 partial, 63 missing.
-- Modifiers: 444 total, 77 implemented, 12 partial, 355 missing.
+- Modifiers: 444 total, 78 implemented, 12 partial, 354 missing.
 - Adjacent APIs: 10 total, 4 implemented, 1 partial, 5 missing.
 
 ## Files

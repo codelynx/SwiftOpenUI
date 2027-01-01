@@ -69,6 +69,12 @@ class Win32NavigationContext {
     var memory: Win32NavigationMemory?
     /// Replaying `memory` into a new stack.
     private var isReplaying = false
+    /// The environment around the stack, as it rendered. A page takes only
+    /// this: not what is set on the link, on a container inside the stack
+    /// or around `.navigationDestination`, as in SwiftUI (#630). A page
+    /// built at the click (nothing rebuilds the stack) would otherwise take
+    /// the link's, which its action is bound to.
+    var stackEnvironment: EnvironmentValues?
 
     /// The memory, if a host will rebuild this stack from it.
     private var liveMemory: (memory: Win32NavigationMemory, host: Win32ViewHost)? {
@@ -153,7 +159,7 @@ class Win32NavigationContext {
 
         setCurrentNavigationContext(self)
         let prevEnv = getCurrentEnvironment()
-        var env = prevEnv
+        var env = stackEnvironment ?? prevEnv
         env[NavigateKey.self] = NavigateAction(
             push: { [weak self] value in self?.pushValue(value) },
             pop: { [weak self] in self?.pop() },
@@ -668,6 +674,7 @@ extension NavigationStack: WinRendersChildrenUntracked, WinRenderable {
             popToRoot: { [weak navCtx] in navCtx?.popToRoot() }
         )
         let prevEnv = getCurrentEnvironment()
+        navCtx.stackEnvironment = env
         setCurrentEnvironment(env)
 
         let title = win32TrackOwnReads { win32ExtractTitle(from: content) }
@@ -792,6 +799,9 @@ extension NavigationLink: WinRendersChildrenUntracked, WinRenderable {
 
         let destTitle = self.title
         let hInst = context.hInstance
+        // Drawn in its button style, as a Button is (#616); a string title
+        // also wraps in a List row.
+        let style = getCurrentEnvironment().buttonStyle
 
         if let value = pushValue {
             // Value-based NavigationLink — push the value, as GTK, a path
@@ -803,9 +813,11 @@ extension NavigationLink: WinRendersChildrenUntracked, WinRenderable {
                 navCtx?.pushValue(value)
             }
             if label.isEmpty {
-                return createCustomLabelButton(label: labelView, action: action, context: context)
+                return createCustomLabelButton(label: labelView, action: action, style: style, isLink: true,
+                                               context: context)
             }
-            return createNativeButton(title: label, action: action, context: context)
+            return createNativeButton(title: label, action: action, style: style, wrapsInListRow: true,
+                                      context: context)
         }
 
         // Destination-based NavigationLink. Remembered by the stack, so a
@@ -820,9 +832,11 @@ extension NavigationLink: WinRendersChildrenUntracked, WinRenderable {
             })
         }
         if label.isEmpty {
-            return createCustomLabelButton(label: labelView, action: action, context: context)
+            return createCustomLabelButton(label: labelView, action: action, style: style, isLink: true,
+                                               context: context)
         }
-        return createNativeButton(title: label, action: action, context: context)
+        return createNativeButton(title: label, action: action, style: style, wrapsInListRow: true,
+                                      context: context)
     }
 }
 

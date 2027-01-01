@@ -1,0 +1,194 @@
+import XCTest
+@testable import SwiftOpenUI
+
+/// Tests for the view-builder forms of `.alert` and `.confirmationDialog`,
+/// which turn their content into the `[AlertButton]` and message `String`
+/// that the backends present.
+final class AlertViewBuilderTests: XCTestCase {
+
+    private func binding(_ value: Bool = true) -> Binding<Bool> {
+        var stored = value
+        return Binding(get: { stored }, set: { stored = $0 })
+    }
+
+    // MARK: - Alert
+
+    func testAlertButtonsKeepTitleRoleActionAndOrder() {
+        var deleted = false
+        let alert = Text("x").alert("Delete Page?", isPresented: binding()) {
+            Button("Delete", role: .destructive) { deleted = true }
+            Button("Cancel", role: .cancel) {}
+            Button("Keep") {}
+        }
+
+        XCTAssertEqual(alert.title, "Delete Page?")
+        XCTAssertEqual(alert.buttons.map(\.label), ["Delete", "Cancel", "Keep"])
+        XCTAssertEqual(alert.buttons.map(\.role), [.destructive, .cancel, .default])
+        alert.buttons[0].action()
+        XCTAssertTrue(deleted)
+    }
+
+    func testAlertWithoutButtonsGetsOKFromDialogButtons() {
+        let alert = Text("x").alert("Saved", isPresented: binding()) {}
+
+        XCTAssertEqual(alert.buttons.map(\.label), [], "Nothing is added to what's written")
+        XCTAssertEqual(DialogButtons(alert.buttons, isConfirmationDialog: false).buttons.map(\.label), ["OK"])
+        XCTAssertEqual(alert.message, "")
+    }
+
+    func testAlertMessageIsTheTextOfTheMessageView() {
+        let alert = Text("x").alert("Download Failed", isPresented: binding()) {
+            Button("OK") {}
+        } message: {
+            Text("The server didn't answer.")
+        }
+
+        XCTAssertEqual(alert.message, "The server didn't answer.")
+    }
+
+    func testMessageWithSeveralTextsJoinsThemByLine() {
+        let alert = Text("x").alert("Error", isPresented: binding()) {
+            Button("OK") {}
+        } message: {
+            Text("First")
+            Text("Second")
+        }
+
+        XCTAssertEqual(alert.message, "First\nSecond")
+    }
+
+    func testButtonsInConditionalsAndForEach() {
+        let showsRetry = true
+        let alert = Text("x").alert("Error", isPresented: binding()) {
+            if showsRetry {
+                Button("Retry") {}
+            }
+            ForEach(["A", "B"], id: \.self) { name in
+                Button(name) {}
+            }
+        }
+
+        XCTAssertEqual(alert.buttons.map(\.label), ["Retry", "A", "B"])
+    }
+
+    func testButtonTitleFromALabelOrAWrappedText() {
+        let alert = Text("x").alert("Share", isPresented: binding()) {
+            Button(action: {}) { Label("Export", systemImage: "square.and.arrow.up") }
+            Button(action: {}) { Text("Copy").bold() }
+        }
+
+        XCTAssertEqual(alert.buttons.map(\.label), ["Export", "Copy"])
+    }
+
+    func testButtonTitleIsTheFirstTextInTheLabelOrEmpty() {
+        let alert = Text("x").alert("Share", isPresented: binding()) {
+            Button(action: {}) {
+                HStack {
+                    Image(systemName: "star")
+                    Text("Favorite")
+                    Text("Ignored")
+                }
+            }
+            Button(action: {}) { Image(systemName: "trash") }
+        }
+
+        XCTAssertEqual(alert.buttons.map(\.label), ["Favorite", ""])
+    }
+
+    func testButtonInsideAModifierIsFound() {
+        let alert = Text("x").alert("Error", isPresented: binding()) {
+            Button("OK") {}.disabled(false)
+        }
+
+        XCTAssertEqual(alert.buttons.map(\.label), ["OK"])
+    }
+
+    func testOtherViewsInTheActionsAreLeftOut() {
+        let alert = Text("x").alert("Rename", isPresented: binding()) {
+            TextField("Title", text: .constant(""))
+            Button("Rename") {}
+        }
+
+        XCTAssertEqual(alert.buttons.map(\.label), ["Rename"])
+    }
+
+    func testPresentingAlertUsesTheData() {
+        var deleted: String?
+        let alert = Text("x").alert("Delete?", isPresented: binding(), presenting: "Lesson 3") { name in
+            Button("Delete \(name)", role: .destructive) { deleted = name }
+        } message: { name in
+            Text("\(name) has 19 words.")
+        }
+
+        XCTAssertTrue(alert.isPresented.wrappedValue)
+        XCTAssertEqual(alert.buttons.map(\.label), ["Delete Lesson 3"])
+        XCTAssertEqual(alert.message, "Lesson 3 has 19 words.")
+        alert.buttons[0].action()
+        XCTAssertEqual(deleted, "Lesson 3")
+    }
+
+    func testPresentingAlertWithoutDataIsNotPresented() {
+        let data: String? = nil
+        let alert = Text("x").alert("Delete?", isPresented: binding(true), presenting: data) { name in
+            Button("Delete \(name)") {}
+        }
+
+        XCTAssertFalse(alert.isPresented.wrappedValue)
+    }
+
+    func testDismissingAPresentingAlertWritesTheBinding() {
+        var shown = true
+        let isPresented = Binding(get: { shown }, set: { shown = $0 })
+        let alert = Text("x").alert("Delete?", isPresented: isPresented, presenting: 1) { _ in
+            Button("OK") {}
+        }
+
+        alert.isPresented.wrappedValue = false
+
+        XCTAssertFalse(shown)
+    }
+
+    func testArrayFormStillWorks() {
+        let alert = Text("x").alert("Old", isPresented: binding(), actions: [AlertButton("Fine")])
+
+        XCTAssertEqual(alert.buttons.map(\.label), ["Fine"])
+    }
+
+    // MARK: - Confirmation dialog
+
+    func testDialogKeepsButtonsAndVisibility() {
+        let dialog = Text("x").confirmationDialog("Delete?", isPresented: binding(), titleVisibility: .visible) {
+            Button("Delete", role: .destructive) {}
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("The words it contains are deleted, too.")
+        }
+
+        XCTAssertEqual(dialog.title, "Delete?")
+        XCTAssertEqual(dialog.titleVisibility, .visible)
+        XCTAssertEqual(dialog.buttons.map(\.label), ["Delete", "Cancel"])
+        XCTAssertEqual(dialog.buttons.map(\.role), [.destructive, .cancel])
+        XCTAssertEqual(dialog.message, "The words it contains are deleted, too.")
+    }
+
+    func testDialogWithoutCancelGetsOneFromDialogButtons() {
+        let dialog = Text("x").confirmationDialog("Clear History?", isPresented: binding()) {
+            Button("Clear", role: .destructive) {}
+        }
+
+        XCTAssertEqual(dialog.titleVisibility, .automatic)
+        XCTAssertEqual(dialog.buttons.map(\.label), ["Clear"], "Nothing is added to what's written")
+        let shown = DialogButtons(dialog.buttons, isConfirmationDialog: true).buttons
+        XCTAssertEqual(shown.map(\.label), ["Clear", "Cancel"])
+        XCTAssertEqual(shown.last?.role, .cancel)
+    }
+
+    func testPresentingDialogWithoutDataIsNotPresented() {
+        let data: Int? = nil
+        let dialog = Text("x").confirmationDialog("Delete?", isPresented: binding(true), presenting: data) { _ in
+            Button("Delete", role: .destructive) {}
+        }
+
+        XCTAssertFalse(dialog.isPresented.wrappedValue)
+    }
+}

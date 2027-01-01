@@ -36,7 +36,7 @@ func gtkKeepScrollPosition(_ scrolled: UnsafeMutablePointer<GtkWidget>) {
 
 /// Watches one scrolled window: writes its offsets through to the memory,
 /// and restores them into a recreated one. Owned by the scrolled window.
-private final class GTKScrollKeeper {
+final class GTKScrollKeeper {
     let scrolled: UnsafeMutablePointer<GtkWidget>
     let memory: GTKScrollMemory
     /// Restoring an axis: its offset isn't written through until done.
@@ -65,9 +65,24 @@ private final class GTKScrollKeeper {
 
     private var restoring: Bool { restoringHorizontal || restoringVertical }
 
+    private static let key = "gtk-swift-scroll-keeper"
+
+    static func of(_ scrolled: UnsafeMutablePointer<GtkWidget>) -> GTKScrollKeeper? {
+        g_object_get_data(UnsafeMutableRawPointer(scrolled).assumingMemoryBound(to: GObject.self), key)
+            .map { Unmanaged<GTKScrollKeeper>.fromOpaque($0).takeUnretainedValue() }
+    }
+
+    /// Whether the offsets are still to be put back.
+    var isWaitingToRestore: Bool { restoring && heldLayouts == 0 }
+
+    /// Scrolled elsewhere: don't put the offsets back any more.
+    func scrolledElsewhere() {
+        if restoring { finishRestore() }
+    }
+
     func install() {
         let gobject = UnsafeMutableRawPointer(scrolled).assumingMemoryBound(to: GObject.self)
-        g_object_set_data_full(gobject, "gtk-swift-scroll-keeper", Unmanaged.passRetained(self).toOpaque()) {
+        g_object_set_data_full(gobject, Self.key, Unmanaged.passRetained(self).toOpaque()) {
             Unmanaged<GTKScrollKeeper>.fromOpaque($0!).release()
         }
         let me = Unmanaged.passUnretained(self).toOpaque()

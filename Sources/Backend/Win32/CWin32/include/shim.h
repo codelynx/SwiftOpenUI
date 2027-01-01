@@ -26,7 +26,9 @@
 #endif
 #endif
 #include <windows.h>
+#include <stdbool.h>
 #include <commctrl.h>
+#include <uxtheme.h>
 #include <windowsx.h>
 
 // --- Macro expansions: word extraction ---
@@ -66,8 +68,24 @@ static inline LPCWSTR win32_MAKEINTRESOURCEW(WORD id) {
 
 // --- Macro expansions: color ---
 
+/// Whether the taskbar is light: a setting apart from the one for apps.
+static inline bool win32_TaskbarIsLight(void) {
+    DWORD value = 0, size = sizeof(value);
+    LSTATUS status = RegGetValueW(
+        HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize",
+        L"SystemUsesLightTheme", RRF_RT_REG_DWORD, NULL, &value, &size);
+    return status == ERROR_SUCCESS && value != 0;
+}
+
 static inline COLORREF win32_RGB(BYTE r, BYTE g, BYTE b) {
     return RGB(r, g, b);
+}
+
+static inline void win32_SetProgressBarColors(HWND hwnd, COLORREF color, COLORREF track) {
+    SetWindowTheme(hwnd, L"", L"");
+    SetWindowLongPtrW(hwnd, GWL_STYLE, GetWindowLongPtrW(hwnd, GWL_STYLE) | PBS_SMOOTH);
+    SendMessageW(hwnd, PBM_SETBARCOLOR, 0, (LPARAM)color);
+    SendMessageW(hwnd, PBM_SETBKCOLOR, 0, (LPARAM)track);
 }
 
 static inline BYTE win32_GetRValue(COLORREF color) {

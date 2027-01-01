@@ -137,10 +137,10 @@ swift package create-bundle HelloWorld --allow-writing-to-package-directory
 ## Current Views & Modifiers
 
 ### Views (Sources/SwiftOpenUI/Views/)
-Text, Button, TextField, SecureField, TextEditor, Toggle, Slider, Stepper, Picker, DatePicker, ProgressView, Label, Link, ScrollView, List, Image, VStack, HStack, ZStack, Spacer, Divider, Color, Group, ForEach, AnyView, EmptyView, TabView, Grid, GridRow, Form, Section, DisclosureGroup, OutlineGroup, LazyVStack, LazyHStack, LazyVGrid, LazyHGrid, Menu, Canvas, GeometryReader, ViewThatFits, TimelineView (core only: backends render it once), NavigationSplitView, ConfirmationDialog, Path (with StrokeStyle, Shading), Circle, Rectangle, RoundedRectangle, Capsule, Ellipse (Shape protocol with .fill()/.stroke()), ScrollViewReader, LinearGradient, RadialGradient
+Text, Button, TextField, SecureField, TextEditor, Toggle, Slider, Stepper, Picker, DatePicker, ProgressView, Label, Link, ScrollView, List, Image, VStack, HStack, ZStack, Spacer, Divider, Color, Group, ForEach, AnyView, EmptyView, TabView, Grid, GridRow, Form, Section, DisclosureGroup, OutlineGroup, LazyVStack, LazyHStack, LazyVGrid, LazyHGrid, Menu, Canvas, GeometryReader, ViewThatFits, TimelineView (GTK4 follows the schedule; other backends render it once), NavigationSplitView, ConfirmationDialog, Path (with StrokeStyle, Shading), Circle, Rectangle, RoundedRectangle, Capsule, Ellipse (Shape protocol with .fill()/.stroke()), ScrollViewReader, LinearGradient, RadialGradient
 
 ### Scenes (Sources/SwiftOpenUI/App/)
-WindowGroup, Window (GTK/Win32: functional with OpenWindowAction; Web: core type only), Commands (CommandGroup, CommandMenuItem — GTK/Win32: native menu bar with observation-driven enable/disable; Web: not yet)
+WindowGroup, Window (GTK/Win32: functional with OpenWindowAction; Web: core type only), MenuBarExtra (GTK/Win32: system tray icon; Web/Android skip it), Commands (CommandGroup, CommandMenuItem — GTK/Win32: native menu bar with observation-driven enable/disable; Web: not yet)
 
 ### Navigation (Sources/SwiftOpenUI/Navigation/)
 NavigationStack, NavigationLink, NavigationSplitView, NavigationPath, .navigationTitle(), .navigationDestination(for:), NavigateAction (environment)
@@ -181,11 +181,12 @@ NavigationStack, NavigationLink, NavigationSplitView, NavigationPath, .navigatio
 | `docs/guides/getting-started.md` | Setup, build, run on all platforms |
 | `docs/guides/adding-a-backend.md` | How to implement a new backend |
 | `docs/guides/examples-plan.md` | Examples reorganization plan |
+| `docs/guides/agent-task-board.md` | Prompts that start each platform's agent; rules in `AGENTS.md`, "Task Board" |
 | `docs/guides/web-setup.md` | Web/Wasm build, Vite, screenshots, DOM mapping |
 | `docs/guides/android-setup.md` | Android cross-compilation setup |
 | `docs/architecture/rendering-backends.md` | Backend architecture, ViewHost patterns |
 | `docs/architecture/logical-coordinates.md` | Every dimension is a logical point; how each backend scales (Win32 `px()` chokepoint) |
-| `docs/architecture/gtk4-animation-pipeline.md` | GTK4 animation: CSS transitions, transform composition, descriptors |
+| `docs/architecture/gtk4-animation-pipeline.md` | GTK4 animation: effects animated per frame by view identity, transform composition, descriptors |
 | `docs/architecture/web-animation-two-phase-rebuild.md` | Web animation: two-phase DOM rebuild, marker-based pairing, token lifecycle |
 | `docs/architecture/android-backend-design.md` | Android backend design (batched JNI diffs) |
 | `docs/porting/platform-notes.md` | Platform quirks: macOS, Linux, Windows, Web, Android |

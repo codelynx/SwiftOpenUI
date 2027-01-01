@@ -50,6 +50,23 @@ final class LazyRowSplittingTests: XCTestCase {
         XCTAssertEqual(texts(self.rows { ForEach([1, 2], id: \.self) { Text("a\($0)"); Text("b\($0)") } }), ["a1", "b1", "a2", "b2"])
     }
 
+    /// `scrollTo` finds a row by its element's id in a section too, and beside
+    /// another view, whether the row is one view or several.
+    func testScrollIDInASection() {
+        let split = rows { Section { Text("first"); ForEach([1, 2], id: \.self) { Two(n: "\($0)") } } }
+        XCTAssertEqual(split.suffix(4).map(\.scrollID), [1, 1, 2, 2])
+        let whole = rows { Section { Text("first"); ForEach([1, 2], id: \.self) { One(n: "\($0)") } } }
+        XCTAssertEqual(whole.suffix(2).map(\.scrollID), [1, 2])
+        let alone = rows { Section { ForEach([1, 2], id: \.self) { Two(n: "\($0)") } } }
+        XCTAssertEqual(alone.map(\.scrollID), [1, 1, 2, 2])
+        struct InBody: View {
+            var body: some View { Section { Text("first"); ForEach([1, 2], id: \.self) { Two(n: "\($0)") } } }
+        }
+        XCTAssertEqual(rows { InBody(); Text("z") }.dropLast().suffix(4).map(\.scrollID), [1, 1, 2, 2])
+        let beside = rows { Text("first"); ForEach([1, 2], id: \.self) { Two(n: "\($0)") } }
+        XCTAssertEqual(beside.suffix(4).map(\.scrollID), [1, 1, 2, 2])
+    }
+
     /// Known by the type: a long list doesn't build its rows to count them.
     func testRowsOfOneViewAreNotBuilt() {
         var built = 0

@@ -1,10 +1,10 @@
 # Appearance Modifiers
 
-Summary: 36 total, 5 implemented, 1 partial, 30 missing.
+Summary: 36 total, 6 implemented, 1 partial, 29 missing.
 
 ## Appearance Modifiers (~81)
 
-36 total, 5 implemented, 1 partial, 30 missing.
+36 total, 6 implemented, 1 partial, 29 missing.
 
 | Feature | Seen In | SwiftUI Availability | SwiftUI Status | SwiftOpenUI | Evidence | Notes |
 |---|---|---|---|---|---|---|
@@ -38,7 +38,7 @@ Summary: 36 total, 5 implemented, 1 partial, 30 missing.
 | `sensoryFeedback` | Both | iOS 17 / macOS 14 / watchOS 10 / tvOS 17 | Current | Missing | `-` | New iOS 17 |
 | `symbolEffect` | Both | iOS 17 / macOS 14 / watchOS 10 / tvOS 17 / visionOS 1 | Current | Missing | `-` | New iOS 17 |
 | `symbolEffectsRemoved` | Both | iOS 17 / macOS 14 / watchOS 10 / tvOS 17 / visionOS 1 | Current | Missing | `-` | - |
-| `tint` | Both | iOS 16 / macOS 13 / watchOS 9 / tvOS 16 / visionOS 1 | Current | Missing | `-` | Replaces deprecated accentColor |
+| `tint` | Both | iOS 16 / macOS 13 / watchOS 9 / tvOS 16 / visionOS 1 | Current | Implemented | `Sources/SwiftOpenUI/Modifiers/EnvironmentModifiers.swift` | Replaces deprecated accentColor \| Color? only, kept in the environment. Colors the bar of a ProgressView; other controls ignore it. Win32: a tinted bar is drawn without its visual style, and a translucent tint is blended with the track's color. Web and Android don't read it yet |
 | `unredacted` | Both | iOS 14 / macOS 11 / watchOS 7 / tvOS 14 / visionOS 1 | Current | Missing | `-` | - |
 | `windowDismissBehavior` | Both | macOS 15 / visionOS 2 | Current | Missing | `-` | New macOS 15 |
 | `windowFullScreenBehavior` | Both | macOS 15 | Current | Missing | `-` | New macOS 15 |

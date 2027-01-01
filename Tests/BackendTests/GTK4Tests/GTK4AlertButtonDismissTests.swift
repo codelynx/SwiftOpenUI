@@ -212,7 +212,7 @@ final class GTK4AlertButtonDismissTests: XCTestCase {
 
     private func confirmDismissal(item: Bool) throws {
         let probe = Probe()
-        let (window, root) = try presented(SheetPresenter(probe: probe, item: item))
+        let (window, _) = try presented(SheetPresenter(probe: probe, item: item))
         defer {
             for w in [toplevel("sheet body"), toplevel("really?")] { w.map { gtk_window_destroy(windowPointer($0)) } }
             close(window)

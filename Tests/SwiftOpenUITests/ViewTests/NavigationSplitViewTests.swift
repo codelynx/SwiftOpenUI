@@ -100,4 +100,52 @@ final class NavigationSplitViewTests: XCTestCase {
         XCTAssertEqual(provider.columnIdealWidth, 200)
         XCTAssertEqual(provider.columnMaxWidth, 300)
     }
+
+    // MARK: - preferredCompactColumn
+
+    func testTwoColumnKeepsPreferredCompactColumn() {
+        var column = NavigationSplitViewColumn.sidebar
+        let binding = Binding(get: { column }, set: { column = $0 })
+        let split = NavigationSplitView(preferredCompactColumn: binding) {
+            Text("Sidebar")
+        } detail: {
+            Text("Detail")
+        }
+
+        XCTAssertFalse(split.hasContentColumn)
+        XCTAssertEqual(split.preferredCompactColumn?.wrappedValue, .sidebar)
+        split.preferredCompactColumn?.wrappedValue = .detail
+        XCTAssertEqual(column, .detail)
+    }
+
+    func testThreeColumnWithVisibilityKeepsBoth() {
+        let split = NavigationSplitView(
+            columnVisibility: .constant(.all),
+            preferredCompactColumn: .constant(.content)
+        ) {
+            Text("Sidebar")
+        } content: {
+            Text("Content")
+        } detail: {
+            Text("Detail")
+        }
+
+        XCTAssertTrue(split.hasContentColumn)
+        XCTAssertEqual(split.columnVisibility?.wrappedValue, .all)
+        XCTAssertEqual(split.preferredCompactColumn?.wrappedValue, .content)
+    }
+
+    func testOtherInitializersHaveNoPreferredCompactColumn() {
+        let split = NavigationSplitView {
+            Text("Sidebar")
+        } detail: {
+            Text("Detail")
+        }
+
+        XCTAssertNil(split.preferredCompactColumn)
+    }
+
+    func testColumnsAreDistinct() {
+        XCTAssertEqual(Set([NavigationSplitViewColumn.sidebar, .content, .detail]).count, 3)
+    }
 }

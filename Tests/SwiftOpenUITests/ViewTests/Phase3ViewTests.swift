@@ -137,9 +137,7 @@ final class Phase3ViewTests: XCTestCase {
             Text("Row 1")
             Text("Row 2")
         }
-        // List wraps a TupleView, which conforms to MultiChildView
-        XCTAssertTrue(list.content is any MultiChildView)
-        let children = (list.content as! any MultiChildView).children
+        let children = list.content.children
         XCTAssertEqual(children.count, 2)
     }
 }

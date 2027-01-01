@@ -78,7 +78,7 @@ final class Phase4FViewTests: XCTestCase {
         // Verify content builder works
         let proxy = GeometryProxy(size: GeometrySize(width: 100, height: 50))
         let view = reader.content(proxy)
-        XCTAssertTrue(view is Text)
+        XCTAssertEqual(view.content, "Width: 100.0")
     }
 
     // MARK: - ViewThatFits

@@ -9,6 +9,7 @@ final class ControlStyleTests: XCTestCase {
         XCTAssertEqual(ButtonStyleType.automatic, ButtonStyleType.automatic)
         XCTAssertEqual(ButtonStyleType.plain, ButtonStyleType.plain)
         XCTAssertNotEqual(ButtonStyleType.plain, ButtonStyleType.bordered)
+        XCTAssertNotEqual(ButtonStyleType.plain, ButtonStyleType.borderless)
         XCTAssertNotEqual(ButtonStyleType.bordered, ButtonStyleType.borderedProminent)
     }
 

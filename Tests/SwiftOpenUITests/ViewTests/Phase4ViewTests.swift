@@ -84,8 +84,7 @@ final class Phase4ViewTests: XCTestCase {
             Text("Footer")
         }
 
-        let multi = try? XCTUnwrap(grid.content as? MultiChildView)
-        let children = multi?.children ?? []
+        let children = grid.content.children
         XCTAssertEqual(children.count, 3)
         // GridRow generic parameter varies with buildPartialBlock; check protocol
         XCTAssertTrue(children[0] is MultiChildView, "First child should be a GridRow")

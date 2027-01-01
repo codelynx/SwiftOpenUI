@@ -300,7 +300,7 @@ final class Win32TallScrollContentTests: XCTestCase {
         let g = try rowGeometry(s)
         let target = 1900
         XCTAssertGreaterThan(g.first + Int32(target) * g.pitch, 32767)
-        try XCTUnwrap(probe.proxy).scrollTo(target)
+        try XCTUnwrap(probe.proxy).scrollTo(target, anchor: .top)
         XCTAssertEqual(state.scrollY, g.first + Int32(target) * g.pitch)
         let row = try XCTUnwrap(rows(in: s)[target])
         XCTAssertEqual(shownSpan(row, in: s).top, 0)

@@ -258,7 +258,7 @@ extension Text: WebRendersChildrenUntracked, WebRenderable, WebDescribable {
             _ = span.style.setProperty("white-space", whiteSpace)
             _ = span.setAttribute(webMultilineTextAttribute, "")
         }
-        return span
+        return webLimitedText(span)
     }
 
     public func webDescribeNode() -> WebDescriptorNode {
@@ -492,6 +492,7 @@ extension OpacityView: WebRendersChildrenUntracked, WebRenderable {
         wrapper.style = .string("display: inline-block; opacity: \(opacity);")
         webMarkAnimatable(wrapper, role: "opacity")
         _ = wrapper.appendChild(child)
+        webAdoptFlexRoot(wrapper, child: child)
         return wrapper
     }
 }
@@ -503,6 +504,7 @@ extension OffsetView: WebRendersChildrenUntracked, WebRenderable {
         wrapper.style = .string("display: inline-block; transform: translate(\(x)px, \(y)px);")
         webMarkAnimatable(wrapper, role: "offset")
         _ = wrapper.appendChild(child)
+        webAdoptFlexRoot(wrapper, child: child)
         return wrapper
     }
 }
@@ -515,6 +517,7 @@ extension ScaleEffectView: WebRendersChildrenUntracked, WebRenderable {
         wrapper.style = .string("display: inline-block; transform: \(scale); transform-origin: center;")
         webMarkAnimatable(wrapper, role: "scale")
         _ = wrapper.appendChild(child)
+        webAdoptFlexRoot(wrapper, child: child)
         return wrapper
     }
 }
@@ -538,26 +541,131 @@ extension AnimatedView: WebRendersChildrenUntracked, WebRenderable {
 
 // MARK: - Text formatting Web extensions
 
-extension LineLimitView: WebRendersChildrenUntracked, WebRenderable {
-    public func webCreateElement() -> JSValue {
-        let child = webRenderView(content)
-        let wrapper = document.createElement("div")
-        // A Text with line breaks keeps them (pre-line), so one line is a
-        // clamp rather than nowrap.
-        let multiline = child.matches("[\(webMultilineTextAttribute)]").boolean == true
-            || !child.querySelector("[\(webMultilineTextAttribute)]").isNull
-        wrapper.style = .string(webLineLimitCSS(lineLimit, multiline: multiline))
-        _ = wrapper.appendChild(child)
-        guard lineLimit == 1 && !multiline else { return wrapper }
-        // One line that doesn't fit is cut with "…" instead of overflowing:
-        // this grid can shrink below the line's width, so a frame or a stack
-        // around it isn't widened to the whole line.
-        let shrinkable = document.createElement("div")
-        shrinkable.style = .string(webShrinkableLineCSS)
-        _ = shrinkable.appendChild(wrapper)
-        return shrinkable
+// As in SwiftUI, both are environment values, which each text reads as it is
+// built: the inner one wins, and a view that rebuilds itself keeps them (#651).
+
+private struct WebLineLimitKey: EnvironmentKey { static var defaultValue: Int? { nil } }
+private struct WebTruncationModeKey: EnvironmentKey { static var defaultValue: TruncationMode? { nil } }
+private struct WebInListRowKey: EnvironmentKey { static var defaultValue: Bool { false } }
+
+extension EnvironmentValues {
+    var webLineLimit: Int? {
+        get { self[WebLineLimitKey.self] }
+        set { self[WebLineLimitKey.self] = newValue }
+    }
+    var webTruncationMode: TruncationMode? {
+        get { self[WebTruncationModeKey.self] }
+        set { self[WebTruncationModeKey.self] = newValue }
+    }
+    /// In a List row a link's title wraps, so it takes the limit around it.
+    var webInListRow: Bool {
+        get { self[WebInListRowKey.self] }
+        set { self[WebInListRowKey.self] = newValue }
     }
 }
+
+private func webRendering<R>(with change: (inout EnvironmentValues) -> Void, _ body: () -> R) -> R {
+    let previous = getCurrentEnvironment()
+    var environment = previous
+    change(&environment)
+    setCurrentEnvironment(environment)
+    defer { setCurrentEnvironment(previous) }
+    return body()
+}
+
+extension LineLimitView: WebRendersChildrenUntracked, WebRenderable {
+    public func webCreateElement() -> JSValue {
+        webRendering(with: { $0.webLineLimit = lineLimit }) { webRenderView(content) }
+    }
+}
+
+extension TruncationModeView: WebRendersChildrenUntracked, WebRenderable {
+    public func webCreateElement() -> JSValue {
+        webRendering(with: { $0.webTruncationMode = mode }) { webRenderView(content) }
+    }
+}
+
+// Around a ForEach or Group each view gets the setting, and stays a view of
+// the stack it is in.
+extension LineLimitView: _DistributableModifierView {
+    public var _distributableContent: any View { content }
+    public func _applied(to child: any View) -> any View {
+        func wrap<C: View>(_ c: C) -> any View { c.lineLimit(lineLimit) }
+        return wrap(child)
+    }
+}
+
+extension TruncationModeView: _DistributableModifierView {
+    public var _distributableContent: any View { content }
+    public func _applied(to child: any View) -> any View {
+        func wrap<C: View>(_ c: C) -> any View { c.truncationMode(mode) }
+        return wrap(child)
+    }
+}
+
+/// How a text's lines are cut.
+enum WebTextCut: Equatable { case none, oneLine(TruncationMode), lines(Int) }
+
+/// A truncation mode shows one line, but for `.tail` with more lines allowed.
+/// A Text with line breaks is cut by lines.
+func webTextCut(limit: Int?, mode: TruncationMode?, multiline: Bool) -> WebTextCut {
+    if let mode, mode != .tail || (limit ?? 1) == 1 { return .oneLine(mode) }
+    guard let limit else { return .none }
+    return limit == 1 && !multiline ? .oneLine(.tail) : .lines(limit)
+}
+
+/// A string that isn't a `Text`, such as the title of a Label.
+private func webPlainText(_ string: String) -> JSValue {
+    let text = document.createElement("span")
+    text.textContent = .string(string)
+    _ = text.setAttribute(webPlainTextAttribute, "")
+    return text
+}
+
+/// `text`, an element that shows a string, cut as the environment says.
+func webLimitedText(_ text: JSValue) -> JSValue {
+    let limited = webCutText(text)
+    if text.hasAttribute("data-hosted-kind").boolean == true, limited != text {
+        // A stack spaces it as the Text it is.
+        webSetSpacingRole(limited, .text)
+    }
+    return limited
+}
+
+private func webCutText(_ text: JSValue) -> JSValue {
+    let environment = getCurrentEnvironment()
+    let cut = webTextCut(limit: environment.webLineLimit, mode: environment.webTruncationMode,
+                         multiline: text.hasAttribute(webMultilineTextAttribute).boolean == true)
+    let line = document.createElement("div")
+    switch cut {
+    case .none:
+        return text
+    case .lines(let limit):
+        line.style = .string(webLineLimitCSS(limit, multiline: true))
+        _ = line.appendChild(text)
+        return line
+    case .oneLine(.middle):
+        // CSS can't cut in the middle: fit "prefix…suffix" by measuring.
+        let outer = webMiddleTruncation(text)
+        _ = outer.setAttribute(webOneLineAttribute, "")
+        return outer
+    case .oneLine(let mode):
+        // A right-to-left line has its "…" at the start.
+        line.style = .string(webLineLimitCSS(1) + (mode == .head ? " direction: rtl;" : ""))
+        _ = line.appendChild(text)
+    }
+    // One line that doesn't fit is cut with "…" instead of overflowing:
+    // this grid can shrink below the line's width, so a frame or a stack
+    // around it isn't widened to the whole line.
+    let shrinkable = document.createElement("div")
+    shrinkable.style = .string(webShrinkableLineCSS)
+    _ = shrinkable.setAttribute(webOneLineAttribute, "")
+    _ = shrinkable.appendChild(line)
+    return shrinkable
+}
+
+/// On a text kept to one line: in a row it shares the width (`webShareRowWidth`).
+private let webOneLineAttribute = "data-one-line"
 
 /// A container as wide as its one line of content, or narrower when that
 /// doesn't fit: its column is at least 0 and at most the line's width.
@@ -565,38 +673,13 @@ let webShrinkableLineCSS = "display: grid; grid-template-columns: minmax(0, max-
 
 /// CSS for `.lineLimit(limit)`. A multiline Text (with "\n") limited to one
 /// line shows its first line with an ellipsis, as in SwiftUI.
-func webLineLimitCSS(_ limit: Int?, multiline: Bool = false) -> String {
-    guard let limit else {
-        // nil = unlimited wrapping
-        return "display: inline-block; white-space: normal;"
-    }
+func webLineLimitCSS(_ limit: Int, multiline: Bool = false) -> String {
     if limit == 1 && !multiline {
         // Inside webShrinkableLineCSS, which sets its width.
         return "white-space: nowrap; overflow: hidden; text-overflow: ellipsis;"
     }
-    // Multi-line clamp
-    return "display: -webkit-box; -webkit-line-clamp: \(limit); -webkit-box-orient: vertical; overflow: hidden;"
-}
-
-extension TruncationModeView: WebRendersChildrenUntracked, WebRenderable {
-    public func webCreateElement() -> JSValue {
-        let child = webRenderView(content)
-        let wrapper = document.createElement("div")
-        let css: String
-        switch mode {
-        case .tail:
-            css = "display: inline-block; text-overflow: ellipsis; overflow: hidden; white-space: nowrap;"
-        case .head:
-            // CSS hack: rtl direction places ellipsis at start
-            css = "display: inline-block; direction: rtl; text-overflow: ellipsis; overflow: hidden; white-space: nowrap;"
-        case .middle:
-            // CSS can't cut in the middle: fit "prefix…suffix" by measuring.
-            return webMiddleTruncation(child)
-        }
-        wrapper.style = .string(css)
-        _ = wrapper.appendChild(child)
-        return wrapper
-    }
+    // Multi-line clamp; it wraps in a one-line title too.
+    return "white-space: normal; display: -webkit-box; -webkit-line-clamp: \(limit); -webkit-box-orient: vertical; overflow: hidden;"
 }
 
 // MARK: - Middle truncation (#130)
@@ -627,12 +710,9 @@ func webMiddleTruncation(_ child: JSValue) -> JSValue {
     _ = outer.appendChild(visible)
     _ = outer.appendChild(ghostBox)
 
-    // The Text to cut: the one text span, without line breaks.
-    let text = child.matches("[data-hosted-kind=\"text\"]").boolean == true
-        ? child : child.querySelector("[data-hosted-kind=\"text\"]")
-    guard text.object != nil,
-          visible.querySelectorAll("[data-hosted-kind=\"text\"]").length.number == 1,
-          text.hasAttribute(webMultilineTextAttribute).boolean != true,
+    // One with line breaks isn't cut in the middle.
+    let text = child
+    guard text.hasAttribute(webMultilineTextAttribute).boolean != true,
           let full = text.textContent.string else { return outer }
 
     var lastWidth = -1.0
@@ -659,7 +739,7 @@ func webMiddleTruncation(_ child: JSValue) -> JSValue {
     return outer
 }
 
-let webMiddleTruncationOuterCSS = "overflow: hidden;"
+let webMiddleTruncationOuterCSS = "direction: ltr; overflow: hidden;"
 /// In the grid's one cell, over the ghost; may shrink below its text.
 let webMiddleTruncationVisibleCSS = "grid-area: 1 / 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis;"
 /// In the same cell: gives the column its whole-text width, shows nothing.
@@ -713,6 +793,7 @@ extension LineSpacingView: WebRendersChildrenUntracked, WebRenderable {
         let wrapper = document.createElement("div")
         wrapper.style = .string("display: inline-block; line-height: calc(1em + \(spacing)px);")
         _ = wrapper.appendChild(child)
+        webAdoptFlexRoot(wrapper, child: child)
         return wrapper
     }
 }
@@ -729,6 +810,7 @@ extension MultilineTextAlignmentView: WebRendersChildrenUntracked, WebRenderable
         }
         wrapper.style = .string("text-align: \(align);")
         _ = wrapper.appendChild(child)
+        webAdoptFlexRoot(wrapper, child: child)
         return wrapper
     }
 }
@@ -799,31 +881,31 @@ private func webCreateShapeSVG<S: Shape>(_ shape: S, fill: String, stroke: Strin
 
 extension Circle: WebRenderable {
     public func webCreateElement() -> JSValue {
-        webCreateShapeSVG(self, fill: "black")
+        webCreateShapeSVG(self, fill: "currentColor")
     }
 }
 
 extension SwiftOpenUI.Rectangle: WebRenderable {
     public func webCreateElement() -> JSValue {
-        webCreateShapeSVG(self, fill: "black")
+        webCreateShapeSVG(self, fill: "currentColor")
     }
 }
 
 extension RoundedRectangle: WebRenderable {
     public func webCreateElement() -> JSValue {
-        webCreateShapeSVG(self, fill: "black")
+        webCreateShapeSVG(self, fill: "currentColor")
     }
 }
 
 extension Capsule: WebRenderable {
     public func webCreateElement() -> JSValue {
-        webCreateShapeSVG(self, fill: "black")
+        webCreateShapeSVG(self, fill: "currentColor")
     }
 }
 
 extension Ellipse: WebRenderable {
     public func webCreateElement() -> JSValue {
-        webCreateShapeSVG(self, fill: "black")
+        webCreateShapeSVG(self, fill: "currentColor")
     }
 }
 
@@ -856,18 +938,22 @@ func webClipPathCSS<S: Shape>(_ shape: S) -> String? {
     } else if shape is SwiftOpenUI.Rectangle {
         return nil // Rectangle clip is just overflow: hidden
     }
-    return nil // Unknown shape — fall back to rectangular clip
+    return nil // A shape of its own: webClip(_:to:)
 }
 
 extension ClipShapeView: WebRendersChildrenUntracked, WebRenderable {
     public func webCreateElement() -> JSValue {
         let child = webRenderView(content)
         let wrapper = document.createElement("div")
-        var css = "display: inline-block; overflow: hidden;"
         if let clipCSS = webClipPathCSS(shape) {
-            css += " \(clipCSS)"
+            wrapper.style = .string("display: inline-block; overflow: hidden; \(clipCSS)")
+        } else if shape is SwiftOpenUI.Rectangle {
+            wrapper.style = "display: inline-block; overflow: hidden;"
+        } else {
+            // As large as its content: no line box, which adds a gap below.
+            wrapper.style = "display: inline-grid; align-content: start; vertical-align: top;"
+            webClip(wrapper, to: shape)
         }
-        wrapper.style = .string(css)
         _ = wrapper.appendChild(child)
         // The clip takes its content's size, so it expands with it.
         webAdoptFlexRoot(wrapper, child: child)
@@ -942,6 +1028,7 @@ extension FullScreenCoverView: WebRendersChildrenUntracked, WebRenderable {
         let wrapper = document.createElement("div")
         wrapper.style = .string("display: inline-block;")
         _ = wrapper.appendChild(child)
+        webAdoptFlexRoot(wrapper, child: child)
 
         // Tracked as a sheet is: onDismiss runs once when the cover goes
         // away, by its dismiss action or by isPresented set to false.
@@ -955,6 +1042,8 @@ extension FullScreenCoverView: WebRendersChildrenUntracked, WebRenderable {
             let binding = isPresented
             var env = getCurrentEnvironment()
             env.dismiss = DismissAction { binding.wrappedValue = false }
+            env.webSheetDismiss = nil
+            env.webInListRow = false
             let prevEnv = getCurrentEnvironment()
             setCurrentEnvironment(env)
             let coverChild = withViewPathComponent(.child(1)) { webRenderView(coverContent) }
@@ -1058,9 +1147,10 @@ extension BoldView: WebRendersChildrenUntracked, WebRenderable {
     public func webCreateElement() -> JSValue {
         let child = webRenderView(content)
         let wrapper = document.createElement("span")
-        wrapper.style = .string("font-weight: bold;")
+        wrapper.style = .string(webTextWeightCSS(700))
         webSetSpacingRole(wrapper, .content)
         _ = wrapper.appendChild(child)
+        webAdoptFlexRoot(wrapper, child: child)
         return wrapper
     }
 }
@@ -1072,6 +1162,7 @@ extension ItalicView: WebRendersChildrenUntracked, WebRenderable {
         wrapper.style = .string("font-style: italic;")
         webSetSpacingRole(wrapper, .content)
         _ = wrapper.appendChild(child)
+        webAdoptFlexRoot(wrapper, child: child)
         return wrapper
     }
 }
@@ -1080,64 +1171,71 @@ extension FontWeightView: WebRendersChildrenUntracked, WebRenderable {
     public func webCreateElement() -> JSValue {
         let child = webRenderView(content)
         let wrapper = document.createElement("span")
-        let w: Int
-        switch weight {
-        case .ultraLight: w = 100
-        case .thin:       w = 200
-        case .light:      w = 300
-        case .regular:    w = 400
-        case .medium:     w = 500
-        case .semibold:   w = 600
-        case .bold:       w = 700
-        case .heavy:      w = 800
-        case .black:      w = 900
-        }
-        wrapper.style = .string("font-weight: \(w);")
+        wrapper.style = .string(webTextWeightCSS(webFontWeight(weight)))
         webSetSpacingRole(wrapper, .content)
         _ = wrapper.appendChild(child)
+        webAdoptFlexRoot(wrapper, child: child)
         return wrapper
     }
 }
 
 extension UnderlineView: WebRendersChildrenUntracked, WebRenderable {
-    public func webCreateElement() -> JSValue {
-        let child = webRenderView(content)
-        if isActive {
-            let wrapper = document.createElement("span")
-            wrapper.style = .string("text-decoration: underline;")
-            _ = wrapper.appendChild(child)
-            return wrapper
-        }
-        return child
-    }
+    public func webCreateElement() -> JSValue { webDecorated(content, webUnderlineAttribute, isActive) }
 }
 
 extension StrikethroughView: WebRendersChildrenUntracked, WebRenderable {
-    public func webCreateElement() -> JSValue {
-        let child = webRenderView(content)
-        if isActive {
-            let wrapper = document.createElement("span")
-            wrapper.style = .string("text-decoration: line-through;")
-            _ = wrapper.appendChild(child)
-            return wrapper
-        }
-        return child
+    public func webCreateElement() -> JSValue { webDecorated(content, webStrikethroughAttribute, isActive) }
+}
+
+private let webUnderlineAttribute = "data-underline"
+private let webStrikethroughAttribute = "data-strikethrough"
+/// On an element that shows a string of its own, other than a Text or a label.
+private let webPlainTextAttribute = "data-plain-text"
+
+/// `.underline` and `.strikethrough` set a CSS variable, which the texts inside
+/// read: the nearest one wins, also `.underline(false)` in an underlined view.
+/// A `text-decoration` on the view itself couldn't be undone further in.
+let webDecorationStyles = """
+    [\(webUnderlineAttribute)="true"] { --swiftopenui-underline: underline; }
+    [\(webUnderlineAttribute)="false"] { --swiftopenui-underline: ; }
+    [\(webStrikethroughAttribute)="true"] { --swiftopenui-strikethrough: line-through; }
+    [\(webStrikethroughAttribute)="false"] { --swiftopenui-strikethrough: ; }
+    [data-hosted-kind="text"], label, [\(webPlainTextAttribute)] { text-decoration-line: var(--swiftopenui-underline,) var(--swiftopenui-strikethrough,); }
+    """
+
+private var _webDecorationStylesInstalled = false
+
+/// Sets it on the content's own element: a wrapper would change the layout.
+private func webDecorated<V: View>(_ content: V, _ attribute: String, _ isActive: Bool) -> JSValue {
+    if !_webDecorationStylesInstalled {
+        _webDecorationStylesInstalled = true
+        let style = document.createElement("style")
+        style.textContent = .string(webDecorationStyles)
+        _ = document.head.appendChild(style)
     }
+    let child = webRenderView(content)
+    // The inner of two wins.
+    if child.hasAttribute(attribute).boolean != true { _ = child.setAttribute(attribute, "\(isActive)") }
+    return child
 }
 
 extension TextCaseView: WebRendersChildrenUntracked, WebRenderable {
     public func webCreateElement() -> JSValue {
         let child = webRenderView(content)
-        if let textCase {
-            let wrapper = document.createElement("span")
-            switch textCase {
-            case .uppercase: wrapper.style = .string("text-transform: uppercase;")
-            case .lowercase: wrapper.style = .string("text-transform: lowercase;")
-            }
-            _ = wrapper.appendChild(child)
-            return wrapper
+        // The inner of two wins.
+        if child.style.getPropertyValue("text-transform").string?.isEmpty ?? true {
+            _ = child.style.setProperty("text-transform", webTextTransform(textCase))
         }
         return child
+    }
+}
+
+/// Nil undoes a `.textCase` further out.
+func webTextTransform(_ textCase: TextCaseType?) -> String {
+    switch textCase {
+    case .uppercase: return "uppercase"
+    case .lowercase: return "lowercase"
+    case nil: return "none"
     }
 }
 
@@ -1146,48 +1244,122 @@ extension TextCaseView: WebRendersChildrenUntracked, WebRenderable {
 extension IdView: WebRendersChildrenUntracked, WebRenderable {
     public func webCreateElement() -> JSValue {
         let element = withViewPathComponent(.explicit(AnyHashable(id))) { webRenderView(content) }
-        registerViewID(id, element: element)
+        webMarkScrollTarget(element, AnyHashable(id), as: webViewIDAttribute)
         return element
     }
 }
 
-/// The attribute with the ids of the `ForEach` elements an element belongs
-/// to, by hash value, for `scrollTo`. It goes with the element, so unlike the
-/// registry of `.id(_:)`s it can't name a removed one or keep it alive.
+/// The attributes with the ids an element has for `scrollTo`, by hash value:
+/// its `.id(_:)`s, and those of the `ForEach` elements it belongs to. They go
+/// with the element, so they can't name a removed one or keep it alive, and a
+/// reader finds only those in its own content.
+private let webViewIDAttribute = "data-view-id"
 private let webScrollTargetAttribute = "data-scroll-target"
 
 private func webMarkScrollTarget(_ element: JSValue, _ path: ViewPath) {
-    let ids = path.components.compactMap { component -> String? in
-        if case .element(let id) = component { return "\(id.hashValue)" }
-        return nil
+    for case .element(let id) in path.components {
+        webMarkScrollTarget(element, id, as: webScrollTargetAttribute)
     }
-    guard !ids.isEmpty, element.setAttribute.function != nil else { return }
-    let others = element.getAttribute(webScrollTargetAttribute).string.map { [$0] } ?? []
-    _ = element.setAttribute(webScrollTargetAttribute, (others + ids).joined(separator: " "))
 }
 
-/// What `scrollTo(id)` goes to: the view with that `.id(_:)`, else the first
-/// one of the `ForEach` element with that id in the reader's content.
+private func webMarkScrollTarget(_ element: JSValue, _ id: AnyHashable, as attribute: String) {
+    guard element.setAttribute.function != nil else { return }
+    let others = element.getAttribute(attribute).string.map { $0 + " " } ?? ""
+    _ = element.setAttribute(attribute, "\(others)\(id.hashValue)")
+}
+
+/// What `scrollTo(id)` goes to in the reader's content, as in SwiftUI: the
+/// first view with that `.id(_:)`, else the first one of the `ForEach`
+/// element with that id. A view outside the reader isn't found.
 private func webScrollTarget(_ id: AnyHashable, in content: JSValue?) -> JSValue? {
-    if let element = lookupViewID(id) as? JSValue, element.isConnected.boolean == true { return element }
     guard let content, content.isConnected.boolean == true else { return nil }
-    let selector = "[\(webScrollTargetAttribute)~=\"\(id.hashValue)\"]"
-    if content.matches(selector).boolean == true { return content }
-    let found = content.querySelector(selector)
-    return found.isNull ? nil : found
+    for attribute in [webViewIDAttribute, webScrollTargetAttribute] {
+        let selector = "[\(attribute)~=\"\(id.hashValue)\"]"
+        if content.matches(selector).boolean == true { return content }
+        let found = content.querySelector(selector)
+        if !found.isNull { return found }
+    }
+    return nil
 }
 
-/// A reader's content, which its proxy searches: made after the proxy.
+/// Where a scroll view showing `viewport` points from `offset` goes for a view
+/// of `length` at `start` of its content. As in SwiftUI (measured, #705): with
+/// an anchor, that point of the view meets the same point of the visible area;
+/// without one it moves as little as needed, and stays if the view is visible
+/// or fills the area. The browser keeps the result within the content.
+func webScrollOffset(from offset: Double, viewport: Double, to start: Double, length: Double, anchor: Double?) -> Double {
+    if let anchor { return start + anchor * (length - viewport) }
+    let end = start + length
+    let startIsIn = start >= offset, endIsIn = end <= offset + viewport
+    if startIsIn == endIsIn { return offset }
+    return startIsIn == (length <= viewport) ? end - viewport : start
+}
+
+/// Scroll the innermost scroll view around `element` to it, and none further
+/// out, as in SwiftUI. One whose content fits it is passed over: without a
+/// limit to its height, it's the one around it, or the page, that scrolls.
+private func webScrollToElement(_ element: JSValue, anchor: UnitPoint?) {
+    // In a tab that isn't shown it has no place.
+    guard webNumber(element.getClientRects().length) > 0 else { return }
+    var horizontalIsDone = false
+
+    /// Whether `view` scrolled, and there's nothing to do further out.
+    func scroll(_ view: JSValue, isPage: Bool = false) -> Bool {
+        let style = JSObject.global.getComputedStyle!(view)
+        func canScroll(_ overflow: JSValue) -> Bool { isPage || ["auto", "scroll"].contains(overflow.string) }
+        let vertical = canScroll(style.overflowY) && webNumber(view.scrollHeight) > webNumber(view.clientHeight)
+        let horizontal = !horizontalIsDone && canScroll(style.overflowX) && webNumber(view.scrollWidth) > webNumber(view.clientWidth)
+        let target = element.getBoundingClientRect(), box = view.getBoundingClientRect()
+        /// Along one axis. The boxes are as shown, so under a `.scaleEffect`.
+        func scroll(_ offset: JSValue, _ viewport: JSValue, _ border: JSValue, _ start: JSValue, _ length: JSValue,
+                    _ boxStart: JSValue, _ boxLength: JSValue, _ unscaled: JSValue, _ anchor: Double?) -> JSValue {
+            // `unscaled` is rounded, so a difference below a point is no scale.
+            let shown = webNumber(boxLength), full = webNumber(unscaled)
+            let scale = isPage || shown == 0 || full == 0 || abs(shown - full) < 1 ? 1 : shown / full
+            let inView = isPage ? webNumber(start) : (webNumber(start) - webNumber(boxStart)) / scale - webNumber(border)
+            return .number(webScrollOffset(from: webNumber(offset), viewport: webNumber(viewport), to: inView + webNumber(offset),
+                                           length: webNumber(length) / scale, anchor: anchor))
+        }
+        if vertical {
+            view.scrollTop = scroll(view.scrollTop, view.clientHeight, view.clientTop, target.top, target.height,
+                                    box.top, box.height, view.offsetHeight, anchor?.y)
+        }
+        if horizontal {
+            view.scrollLeft = scroll(view.scrollLeft, view.clientWidth, view.clientLeft, target.left, target.width,
+                                     box.left, box.width, view.offsetWidth, anchor?.x)
+            horizontalIsDone = true
+        }
+        // A List can have a row that is too wide, and its height from its rows.
+        return vertical || horizontal && !canScroll(style.overflowY)
+    }
+
+    var view: JSValue = element.parentElement
+    while !view.isNull, !view.isUndefined, view != document.body, view != document.documentElement {
+        // What is behind a sheet isn't around its content. A popover moves with
+        // the page, which may be all that can show the rest of a tall one.
+        if scroll(view) || view.matches("[\(webModalAttribute)]").boolean == true { return }
+        view = view.parentElement
+    }
+    _ = scroll(document.scrollingElement, isPage: true)
+}
+
+private func webNumber(_ value: JSValue) -> Double { value.number ?? 0 }
+
+/// A reader's content, which its proxy searches: made after the proxy. Kept
+/// by the reader's identity, so a proxy from before a rebuild (in a `Task`)
+/// finds the new content.
 private final class WebReaderContent {
     var element: JSValue?
 }
 
 extension ScrollViewReader: WebRendersChildrenUntracked, WebRenderable {
     public func webCreateElement() -> JSValue {
-        let rendered = WebReaderContent()
+        let lifecycle = WebViewHost.currentBuilding?.lifecycle
+        let identity = lifecycle?.recorder.record(Self.self)
+        let rendered = lifecycle?.restorable.value(WebReaderContent.self, for: identity) ?? WebReaderContent()
+        lifecycle?.restorable.set(rendered, for: identity)
         var proxy = ScrollViewProxy()
         proxy.scrollToAction = { anyID, anchor in
-            // scrollIntoView is the simplest and most reliable Web API.
             func scroll() -> Bool {
                 guard var element = webScrollTarget(anyID, in: rendered.element) else { return false }
                 // A Group has no box of its own to scroll to.
@@ -1195,8 +1367,8 @@ extension ScrollViewReader: WebRendersChildrenUntracked, WebRenderable {
                       !element.firstElementChild.isNull {
                     element = element.firstElementChild
                 }
-                guard element.scrollIntoView.function != nil else { return false }
-                _ = element.scrollIntoView()
+                guard element.getBoundingClientRect.function != nil else { return false }
+                webScrollToElement(element, anchor: anchor)
                 return true
             }
             // A scrollTo made while a body is built (from onAppear or
@@ -1226,6 +1398,7 @@ extension PopoverView: WebRendersChildrenUntracked, WebRenderable {
         let wrapper = document.createElement("div")
         wrapper.style = .string("display: inline-block; position: relative;")
         _ = wrapper.appendChild(child)
+        webAdoptFlexRoot(wrapper, child: child)
 
         if webTrackOwnReads({ isPresented.wrappedValue }) {
             let overlay = document.createElement("div")
@@ -1237,10 +1410,18 @@ extension PopoverView: WebRendersChildrenUntracked, WebRenderable {
                 z-index: 10000; min-width: 150px;
                 """)
 
+            if webFlexAxes(fromAttribute: child.getAttribute(webFlexAttribute).string).contains(.vertical) {
+                // Below a view that fills the window it would be out of sight.
+                _ = overlay.style.setProperty("top", "auto")
+                _ = overlay.style.setProperty("bottom", "4px")
+            }
+
             // Inject dismiss action
             let binding = isPresented
             var env = getCurrentEnvironment()
             env.dismiss = DismissAction { binding.wrappedValue = false }
+            env.webSheetDismiss = nil
+            env.webInListRow = false
             let prevEnv = getCurrentEnvironment()
             setCurrentEnvironment(env)
             let popChild = withViewPathComponent(.child(1)) { webRenderView(popoverContent) }
@@ -1340,7 +1521,7 @@ extension FixedSizeView: WebRendersChildrenUntracked, WebRenderable {
         let wrapper = document.createElement("div")
         var css = "display: inline-block;"
         if horizontal {
-            css += " flex-shrink: 0; white-space: nowrap;"
+            css += " flex-shrink: 0; width: max-content; white-space: nowrap;"
         }
         if vertical {
             css += " flex-shrink: 0;"
@@ -1359,10 +1540,14 @@ extension ContextMenuView: WebRendersChildrenUntracked, WebRenderable {
         let wrapper = document.createElement("div")
         wrapper.style = .string("display: inline-block; position: relative;")
         _ = wrapper.appendChild(child)
+        webAdoptFlexRoot(wrapper, child: child)
 
         // Build menu overlay (initially hidden)
         let menu = document.createElement("div")
-        menu.style = .string("display: none; position: fixed; background: #2a2a2a; color: white; border-radius: 6px; padding: 4px 0; min-width: 140px; box-shadow: 0 4px 12px rgba(0,0,0,0.3); z-index: 10000; font-size: 14px;")
+        // In the browser's top layer while it is open: a shadow, blur or
+        // rotation around the view would place and draw it as a part of it.
+        _ = menu.setAttribute("popover", "manual")
+        menu.style = .string("display: none; position: fixed; right: auto; bottom: auto; margin: 0; border: none; background: #2a2a2a; color: white; border-radius: 6px; padding: 4px 0; min-width: 140px; box-shadow: 0 4px 12px rgba(0,0,0,0.3); z-index: 10000; font-size: 14px;")
 
         for element in menuElements {
             switch element {
@@ -1409,6 +1594,7 @@ extension ContextMenuView: WebRendersChildrenUntracked, WebRenderable {
             menu.style.object?.left = .string("\(Int(x))px")
             menu.style.object?.top = .string("\(Int(y))px")
             menu.style.object?.display = .string("block")
+            _ = menu.togglePopover(true)
             return .undefined
         }
         _ = wrapper.addEventListener("contextmenu", showHandler)
@@ -1416,6 +1602,8 @@ extension ContextMenuView: WebRendersChildrenUntracked, WebRenderable {
         // Dismiss on outside click
         let dismissHandler = webMakeClosure { _ in
             menu.style.object?.display = .string("none")
+            // Throws once the view is gone; its menu went with it.
+            if menu.isConnected.boolean == true { _ = menu.togglePopover(false) }
             return .undefined
         }
         _ = JSObject.global.document.addEventListener("click", dismissHandler)
@@ -1459,6 +1647,7 @@ extension HiddenView: WebRendersChildrenUntracked, WebRenderable {
         // pointer-events: none blocks interaction on the invisible content.
         wrapper.style = .string("visibility: hidden; pointer-events: none;")
         _ = wrapper.appendChild(child)
+        webAdoptFlexRoot(wrapper, child: child)
         return wrapper
     }
 }
@@ -1470,6 +1659,7 @@ extension BlurView: WebRendersChildrenUntracked, WebRenderable {
             let wrapper = document.createElement("div")
             wrapper.style = .string("display: inline-block; filter: blur(\(radius)px);")
             _ = wrapper.appendChild(child)
+            webAdoptFlexRoot(wrapper, child: child)
             return wrapper
         }
         return child
@@ -1683,6 +1873,9 @@ private class WebNavigationContext {
     /// link, or a value with no bound path), so the memory owns it (#193).
     var stack: [(element: JSValue, title: String, fromPath: Bool, fromMemory: Bool)] = []
     var pathBinding: Binding<NavigationPath>?
+    /// The environment around the stack, with `navigate`: its pages have it,
+    /// not the one around the link that opened them, as in SwiftUI.
+    var environment = EnvironmentValues()
     let destinationRegistry = WebDestinationRegistry()
     private var isSyncing = false
     let toolbarArea: JSValue  // Right side of header for toolbar items
@@ -1715,7 +1908,8 @@ private class WebNavigationContext {
         _ = header.appendChild(backButton)
 
         headerTitle = doc.createElement("span")
-        headerTitle.style = "font-weight: bold; font-size: 17px;"
+        // Wraps before the toolbar's titles get narrower.
+        headerTitle.style = "font-weight: bold; font-size: 17px; flex-shrink: 1000000;"
         _ = header.appendChild(headerTitle)
 
         // Spacer pushes toolbar to the right
@@ -1994,6 +2188,7 @@ extension NavigationStack: WebRendersChildrenUntracked, WebRenderable {
         let prevEnv = getCurrentEnvironment()
         var env = prevEnv
         env.navigate = ctx.navigateAction
+        ctx.environment = env
         setCurrentEnvironment(env)
 
         // Render root content, collecting its .navigationTitle wherever it
@@ -2027,38 +2222,28 @@ extension NavigationStack: WebRendersChildrenUntracked, WebRenderable {
 
 extension NavigationLink: WebRendersChildrenUntracked, WebRenderable {
     public func webCreateElement() -> JSValue {
-        let button = document.createElement("button")
-        button.style = "padding: 6px 12px; cursor: pointer; border: none; background: none; color: inherit; font: inherit; display: flex; align-items: center; justify-content: center;"
-        _ = button.appendChild(webRenderView(labelView))
-
         // Capture the nav context NOW (during render), not at click time
         let capturedCtx = _webCurrentNavContext
 
         // A value-based link pushes its value, resolved through
         // .navigationDestination(for:), as GTK does.
         if case let .pushValue(value) = webNavigationLinkAction(pushValue: pushValue) {
-            let handler = webMakeClosure { [weak capturedCtx] _ in
+            return webStyledButton(labelView, title: label.isEmpty ? nil : label, isLink: true) { [weak capturedCtx] in
                 capturedCtx?.pushValue(value)
-                return .undefined
             }
-            button.onclick = .object(handler)
-            return button
         }
 
         // The stack remembers the page, so a rebuild that recreates the
         // stack keeps it (#193).
         let destination = self.destination
         let linkTitle = self.title, linkLabel = self.label
-        let handler = webMakeClosure { [weak capturedCtx] _ in
-            guard let ctx = capturedCtx else { return .undefined }
+        return webStyledButton(labelView, title: label.isEmpty ? nil : label, isLink: true) { [weak capturedCtx] in
+            guard let ctx = capturedCtx else { return }
             ctx.pushRemembered(.destination(make: { ctx in
                 let prevCtx = _webCurrentNavContext
                 _webCurrentNavContext = ctx
-                // Install NavigateAction so pushed destinations can use @Environment(\.navigate)
                 let prevEnv = getCurrentEnvironment()
-                var env = prevEnv
-                env.navigate = ctx.navigateAction
-                setCurrentEnvironment(env)
+                setCurrentEnvironment(ctx.environment)
                 let element = webRenderView(webTrackOwnReads { destination() })
                 setCurrentEnvironment(prevEnv)
                 _webCurrentNavContext = prevCtx
@@ -2067,11 +2252,7 @@ extension NavigationLink: WebRendersChildrenUntracked, WebRenderable {
                 webClosureLinkPageTitle(destinationTitle: destinationTitle, linkTitle: linkTitle,
                                         linkLabel: linkLabel, rootTitle: rootTitle)
             }))
-            return .undefined
         }
-        button.onclick = .object(handler)
-
-        return button
     }
 }
 
@@ -2092,11 +2273,8 @@ extension NavigationDestinationModifier: WebRendersChildrenUntracked, WebRendera
                 guard let ctx else { return .undefined }
                 let prevCtx = _webCurrentNavContext
                 _webCurrentNavContext = ctx
-                // Install NavigateAction so destinations can use @Environment(\.navigate)
                 let prevEnv = getCurrentEnvironment()
-                var env = prevEnv
-                env.navigate = ctx.navigateAction
-                setCurrentEnvironment(env)
+                setCurrentEnvironment(ctx.environment)
                 let element = webRenderView(webTrackOwnReads { self.destination(value) })
                 setCurrentEnvironment(prevEnv)
                 _webCurrentNavContext = prevCtx
@@ -2109,9 +2287,11 @@ extension NavigationDestinationModifier: WebRendersChildrenUntracked, WebRendera
 
 // MARK: - Gesture views
 
+/// `.disabled` turns gestures off, as in SwiftUI: those inside it.
 extension TapGestureView: WebRendersChildrenUntracked, WebRenderable {
     public func webCreateElement() -> JSValue {
         let element = webRenderView(content)
+        if webIsDisabled() { return element }
 
         if count <= 1 {
             // Single tap — use click event
@@ -2155,6 +2335,7 @@ extension TapGestureView: WebRendersChildrenUntracked, WebRenderable {
 extension LongPressGestureView: WebRendersChildrenUntracked, WebRenderable {
     public func webCreateElement() -> JSValue {
         let element = webRenderView(content)
+        if webIsDisabled() { return element }
         let durationMs = Int(minimumDuration * 1000)
 
         var timer: JSValue = .undefined
@@ -2221,6 +2402,7 @@ func webDragGestureValue(
 extension DragGestureView: WebRendersChildrenUntracked, WebRenderable {
     public func webCreateElement() -> JSValue {
         let element = webRenderView(content)
+        if webIsDisabled() { return element }
         let minDist = minimumDistance
 
         var startX: Double = 0
@@ -2287,39 +2469,100 @@ extension DragGestureView: WebRendersChildrenUntracked, WebRenderable {
     }
 }
 
+/// The CSS property with the color that `.foregroundColor` set, for views that
+/// have another default than the text's color. An element that sets `color`
+/// itself, with views inside, sets this back to `initial`.
+let webTextColorProperty = "--text-color"
+
 extension SwiftOpenUI.Button: WebRendersChildrenUntracked, WebRenderable {
     public func webCreateElement() -> JSValue {
-        let button = document.createElement("button")
-        let disabled = webIsDisabled()
-        let cursorStyle = disabled ? "default" : "pointer"
-        let env = getCurrentEnvironment()
-        let styleCSS: String
-        switch env.buttonStyle {
-        case .plain:
-            styleCSS = "padding: 0; cursor: \(cursorStyle); border: none; background: none; color: inherit; font: inherit; display: flex; align-items: center; justify-content: center; opacity: \(disabled ? 0.4 : 1.0);"
-        case .bordered:
-            styleCSS = "padding: 6px 12px; cursor: \(cursorStyle); border: 1px solid currentColor; background: none; color: inherit; font: inherit; border-radius: 4px; display: flex; align-items: center; justify-content: center; opacity: \(disabled ? 0.4 : 1.0);"
-        case .borderedProminent:
-            styleCSS = "padding: 8px 16px; cursor: \(cursorStyle); border: none; background: #007AFF; color: white; font: inherit; border-radius: 6px; display: flex; align-items: center; justify-content: center; opacity: \(disabled ? 0.4 : 1.0);"
-        case .automatic:
-            styleCSS = "padding: 6px 12px; cursor: \(cursorStyle); border: none; background: none; color: inherit; font: inherit; display: flex; align-items: center; justify-content: center; opacity: \(disabled ? 0.4 : 1.0);"
-        }
-        button.style = .string(styleCSS)
-        if disabled { button.disabled = .boolean(true) }
-
-        // Render label content
-        let labelElement = webRenderView(label)
-        _ = button.appendChild(labelElement)
-
-        // Wire up action
-        let handler = webMakeClosure { _ in
-            self.action()
-            return .undefined
-        }
-        button.onclick = .object(handler)
-
-        return button
+        webStyledButton(label, title: (label as? Text)?.content) { self.action() }
     }
+}
+
+/// The look of a button that the environment's style and `.disabled` give.
+func webButtonCSS(_ style: ButtonStyleType, disabled: Bool) -> String {
+    let look: String
+    switch style {
+    case .plain:
+        look = "padding: 0; border: none; background: none; color: inherit;"
+    case .borderless:
+        // Half the text's color, unless `.foregroundColor` set one, also
+        // outside the button. A label with its own color doesn't fade when
+        // it's disabled, as in SwiftUI on macOS.
+        look = "padding: 0; border: none; background: none; color: var(\(webTextColorProperty), color-mix(in srgb, currentColor \(disabled ? 25 : 50)%, transparent));"
+    case .bordered:
+        look = "padding: 6px 12px; border: 1px solid currentColor; background: none; color: inherit; border-radius: 4px;"
+    case .borderedProminent:
+        look = "padding: 8px 16px; border: none; background: #007AFF; color: white; \(webTextColorProperty): initial; border-radius: 6px;"
+    case .automatic:
+        look = "padding: 6px 12px; border: none; background: none; color: inherit;"
+    }
+    let fade = style == .borderless ? "" : " opacity: \(disabled ? 0.4 : 1.0);"
+    return look + " cursor: \(disabled ? "default" : "pointer"); font: inherit; display: flex; align-items: center; justify-content: center;" + fade
+}
+
+// A title stays on one line, cut short with "…", except in a bare style, or a
+// link's in a List row, as in SwiftUI (#633).
+
+/// Marks a button with such a title: "button" or "link".
+let webTitleAttribute = "data-title"
+
+/// The title again, for its narrowest width.
+private let webTitleTextAttribute = "data-title-text"
+
+/// The grid lets a title get narrower than its line, and with it the stacks
+/// around the button, but not than it would be if it wrapped as much as it can:
+/// that is the width of an unseen copy in the same cell. What a List row presents is inside it, but not in the row.
+let webTitleStyles = """
+    [\(webTitleAttribute)] { white-space: nowrap; }
+    [\(webTitleAttribute)] > * { grid-area: 1 / 1; overflow: hidden; text-overflow: ellipsis; }
+    [\(webTitleAttribute)]::after { content: attr(\(webTitleTextAttribute)); grid-area: 1 / 1; white-space: normal; width: min-content; height: 0; visibility: hidden; }
+    .swiftopenui-list-row [\(webTitleAttribute)="link"] { white-space: normal; }
+    :is([data-modal], [data-popover]) [\(webTitleAttribute)="link"] { white-space: nowrap; }
+    :is([data-modal], [data-popover]) .swiftopenui-list-row [\(webTitleAttribute)="link"] { white-space: normal; }
+    """
+
+private var _webTitleStylesInstalled = false
+
+private func webMarkTitle(_ title: String, of button: JSValue, isLink: Bool) {
+    if !_webTitleStylesInstalled {
+        _webTitleStylesInstalled = true
+        let style = document.createElement("style")
+        style.textContent = .string(webTitleStyles)
+        _ = document.head.appendChild(style)
+    }
+    _ = button.setAttribute(webTitleAttribute, isLink ? "link" : "button")
+    _ = button.setAttribute(webTitleTextAttribute, title)
+    _ = button.style.setProperty("display", "grid")
+    _ = button.style.setProperty("grid-template-columns", "minmax(auto, max-content)")
+}
+
+/// Whether a long title wraps in a button of this style.
+func webTitleWraps(_ style: ButtonStyleType) -> Bool { style == .plain || style == .borderless }
+
+/// A `<button>` in the environment's style, for a Button or a NavigationLink.
+/// `title`: its label, if that is just a text.
+private func webStyledButton<Label: View>(_ label: Label, title: String?, isLink: Bool = false,
+                                          action: @escaping () -> Void) -> JSValue {
+    let button = document.createElement("button")
+    let style = getCurrentEnvironment().buttonStyle, disabled = webIsDisabled()
+    button.style = .string(webButtonCSS(style, disabled: disabled))
+    if let title, !webTitleWraps(style) { webMarkTitle(title, of: button, isLink: isLink) }
+    if disabled { button.disabled = .boolean(true) }
+    // A label is one line, whatever the limit around the button, as in
+    // SwiftUI. Without a limit one that isn't just a title still wraps.
+    _ = button.appendChild(webRendering(with: {
+        if !webTitleWraps(style) && !(isLink && $0.webInListRow) {
+            $0.webLineLimit = title == nil && $0.webLineLimit != nil ? 1 : nil
+        }
+    }) { webRenderView(label) })
+    let handler = webMakeClosure { _ in
+        action()
+        return .undefined
+    }
+    button.onclick = .object(handler)
+    return button
 }
 
 extension SwiftOpenUI.Color: WebRendersChildrenUntracked, WebRenderable, WebDescribable {
@@ -2431,15 +2674,46 @@ func webPriorityRanks(_ priorities: [Double]) -> [Int] {
 
 /// Weights a stack's flexible children by their layoutPriority, as SwiftUI
 /// gives space to higher priorities first. Children without one count as 0.
-func webApplyLayoutPriorities(_ children: [JSValue]) {
-    let flexible = children.filter {
-        $0.hasAttribute(webSpacerAttribute).boolean != true && $0.hasAttribute(webFlexAttribute).boolean == true
+/// `sharing`: those of `webShareRowWidth`, flexible too.
+func webApplyLayoutPriorities(_ children: [JSValue], sharing: [JSValue] = []) {
+    let flexible = children.filter { child in
+        child.hasAttribute(webSpacerAttribute).boolean != true
+            && (child.hasAttribute(webFlexAttribute).boolean == true || sharing.contains(child))
     }
     let priorities = flexible.map { Double($0.getAttribute(webLayoutPriorityAttribute).string ?? "") ?? 0 }
     guard Set(priorities).count > 1 else { return }
     for (child, rank) in zip(flexible, webPriorityRanks(priorities)) {
         _ = child.style.setProperty("flex-grow", webFlexGrow(priorityRank: rank))
     }
+}
+
+/// Whether `element` is, or has in it, a one-line title or text.
+func webHasOneLineText(_ element: JSValue) -> Bool {
+    let title = "[\(webTitleAttribute)], [\(webOneLineAttribute)]"
+    return element.matches(title).boolean == true || !element.querySelector(title).isNull
+}
+
+/// A row with a one-line title in it gives each view an equal share, up to
+/// the width it wants, as SwiftUI does. By default CSS takes what is missing
+/// from the views in proportion: "Save" beside a paragraph would get narrower
+/// too. Returns the views it did this for.
+func webShareRowWidth(_ children: [JSValue]) -> [JSValue] {
+    guard children.contains(where: webHasOneLineText) else { return [] }
+    // A TextField is as wide as it can be.
+    func fills(_ child: JSValue) -> Bool { child.style.width.string == "100%" }
+    let sharing = children.filter { child in
+        // Those with a width of their own, or that expand, have their CSS.
+        child.hasAttribute(webSpacerAttribute).boolean != true
+            && !webFlexAxes(fromAttribute: child.getAttribute(webFlexAttribute).string).contains(.horizontal)
+            && ["width", "max-width", "flex-shrink"].allSatisfy {
+                child.style.getPropertyValue($0).string?.isEmpty ?? true || ($0 == "width" && fills(child))
+            }
+    }
+    for child in sharing {
+        _ = child.style.setProperty("flex", "\(webFlexGrow(priorityRank: 0)) 1 0")
+        if !fills(child) { _ = child.style.setProperty("max-width", "max-content") }
+    }
+    return sharing
 }
 
 /// CSS for a Spacer in a stack laid out along `mainAxis`: it grows along the
@@ -2596,7 +2870,7 @@ func webMakeStack(mainAxis: Axis, spacing: Int, alignItems: String, alsoExpands:
     // SwiftUI's default spacing differs per pair of neighbors in a column
     // (`defaultStackSpacing`); in a row it is always the one gap.
     if perPairSpacing { webMarkDefaultSpacingVStack(div, gap: spacing) }
-    webApplyLayoutPriorities(children)
+    webApplyLayoutPriorities(children, sharing: mainAxis == .horizontal ? webShareRowWidth(children) : [])
     webSetFlexAxes(div, flex)
     return div
 }
@@ -2971,7 +3245,7 @@ extension FrameView: WebRendersChildrenUntracked, WebRenderable, WebDescribable 
 extension ForegroundColorView: WebRendersChildrenUntracked, WebRenderable, WebDescribable {
     public func webCreateElement() -> JSValue {
         let child = webRenderView(content)
-        let css = "color: \(color.cssColor);"
+        let css = "color: \(color.cssColor); \(webTextColorProperty): \(color.cssColor);"
         let wrapper = document.createElement("div")
         wrapper.style = .string(css)
         webMarkHostedNodeKind(wrapper, kind: .foregroundColor)
@@ -3043,27 +3317,38 @@ extension BackgroundView: WebRendersChildrenUntracked, WebRenderable, WebDescrib
 
 /// The CSS for a `.font(_:)`: its size, and its weight. As in SwiftUI,
 /// every text style is regular weight except `.headline`, which is
-/// semibold; a custom font takes the weight it names.
+/// semibold; a custom font takes the weight it names. A `.bold()` or
+/// `.fontWeight(_:)` on the same text or around it replaces it.
 func webFontCSS(_ font: Font) -> String {
     switch font {
     case .headline:
-        return "font-size: \(Int(webFontPointSize(font)))px; font-weight: 600;"
+        return "font-size: \(Int(webFontPointSize(font)))px; font-weight: var(\(webTextWeightProperty), 600);"
     case .largeTitle, .title, .title2, .title3, .subheadline, .body, .callout, .footnote, .caption, .caption2:
-        return "font-size: \(Int(webFontPointSize(font)))px;"
+        return "font-size: \(Int(webFontPointSize(font)))px; font-weight: var(\(webTextWeightProperty), 400);"
     case .custom(let size, let weight, _):
-        let w: String
-        switch weight {
-        case .ultraLight: w = "100"
-        case .thin:       w = "200"
-        case .light:      w = "300"
-        case .regular:    w = "400"
-        case .medium:     w = "500"
-        case .semibold:   w = "600"
-        case .bold:       w = "700"
-        case .heavy:      w = "800"
-        case .black:      w = "900"
-        }
-        return "font-size: \(size)px; font-weight: \(w);"
+        return "font-size: \(size)px; font-weight: var(\(webTextWeightProperty), \(webFontWeight(weight)));"
+    }
+}
+
+/// The weight set by `.bold()` or `.fontWeight(_:)`. A font reads it, as such
+/// a weight, inside or around the font, replaces the font's own (#659).
+let webTextWeightProperty = "--swiftopenui-weight"
+
+func webTextWeightCSS(_ weight: Int) -> String {
+    "font-weight: \(weight); \(webTextWeightProperty): \(weight);"
+}
+
+func webFontWeight(_ weight: FontWeight) -> Int {
+    switch weight {
+    case .ultraLight: return 100
+    case .thin:       return 200
+    case .light:      return 300
+    case .regular:    return 400
+    case .medium:     return 500
+    case .semibold:   return 600
+    case .bold:       return 700
+    case .heavy:      return 800
+    case .black:      return 900
     }
 }
 
@@ -3231,6 +3516,7 @@ extension Toggle: WebRenderable {
             input.style = .string("appearance: none; -webkit-appearance: none; width: 40px; height: 22px; background: #ccc; border-radius: 11px; position: relative; cursor: pointer; transition: background 0.2s;")
             // TODO: add ::before pseudo-element for the knob via CSS class
         }
+        _ = input.style.setProperty("flex-shrink", "0")
         input.checked = .boolean(isOn.wrappedValue)
         if disabled { input.disabled = .boolean(true) }
 
@@ -3241,7 +3527,7 @@ extension Toggle: WebRenderable {
         }
         _ = input.addEventListener("change", handler)
 
-        let text = document.createTextNode(label)
+        let text = webLimitedText(webPlainText(label))
         _ = container.appendChild(input)
         _ = container.appendChild(text)
         return container
@@ -3340,6 +3626,12 @@ extension ScrollView: WebRendersChildrenUntracked, WebRenderable {
             _ = div.style.setProperty("flex-direction", "column")
             _ = div.style.setProperty("align-items", "flex-start")
             _ = child.style.setProperty("flex-shrink", "0")
+            // One-line titles would rather get narrower than scroll.
+            if webHasOneLineText(child), ["min-width", "width", "max-width"].allSatisfy({
+                child.style.getPropertyValue($0).string?.isEmpty ?? true
+            }) {
+                _ = child.style.setProperty("min-width", "max-content")
+            }
             // Content that expands vertically (a LazyHGrid) fills the height
             // of a horizontal-only ScrollView.
             if !axes.contains(.vertical) && contentAxes.contains(.vertical) {
@@ -3429,8 +3721,8 @@ extension Link: WebRenderable {
         a.href = .string(destination)
         a.target = "_blank"
         a.textContent = .string(title)
-        a.style = "color: #0a84ff; text-decoration: underline; cursor: pointer;"
-        return a
+        a.style = "color: #0a84ff; text-decoration: underline; text-decoration-line: underline var(--swiftopenui-strikethrough,); cursor: pointer;"
+        return webLimitedText(a)
     }
 }
 
@@ -3447,28 +3739,36 @@ extension Form: WebRendersChildrenUntracked, WebRenderable {
 }
 
 extension Section: WebRendersChildrenUntracked, WebRenderable {
+    /// [Header (a view, or text)] [Content] [Footer (a view, or text)], each
+    /// at a path of its own, as on GTK4: views of one type in them keep
+    /// their own state.
     public func webCreateElement() -> JSValue {
         let div = document.createElement("div")
         div.style = "display: flex; flex-direction: column; gap: 4px;"
 
-        if let headerText = header {
-            let h = document.createElement("h3")
-            h.textContent = .string(headerText)
-            h.style = "margin: 0; font-size: 14px; font-weight: 600; color: #888;"
-            _ = div.appendChild(h)
+        func append(_ tag: String, _ css: String, _ view: AnyView?, _ text: String?, at path: ViewPathComponent) {
+            guard view != nil || text != nil else { return }
+            let part = document.createElement(view == nil ? tag : "div")
+            part.style = .string("margin: 0; " + css + (view == nil ? "" : " display: flex; flex-direction: column; gap: 4px;"))
+            if let view {
+                withViewPathComponent(path) {
+                    webRenderChildren(view) { child in
+                        _ = part.appendChild(child)
+                    }
+                }
+            } else if let text {
+                _ = part.appendChild(webLimitedText(webPlainText(text)))
+            }
+            _ = div.appendChild(part)
         }
 
-        webRenderChildren(content) { child in
-            _ = div.appendChild(child)
+        append("h3", "font-size: 14px; font-weight: var(\(webTextWeightProperty), 600); color: #888; \(webTextColorProperty): initial;", headerView, header, at: .child(0))
+        withViewPathComponent(.child(1)) {
+            webRenderChildren(content) { child in
+                _ = div.appendChild(child)
+            }
         }
-
-        if let footerText = footer {
-            let f = document.createElement("p")
-            f.textContent = .string(footerText)
-            f.style = "margin: 0; font-size: 12px; color: #666;"
-            _ = div.appendChild(f)
-        }
-
+        append("p", "font-size: 12px; color: #666; \(webTextColorProperty): initial;", footerView, footer, at: .child(2))
         return div
     }
 }
@@ -3514,18 +3814,40 @@ extension HelpView: WebRendersChildrenUntracked, WebRenderable {
     }
 }
 
-/// The CSS `box-shadow` for `.shadow(color:radius:x:y:)`. SwiftUI's radius is
-/// about the blur's standard deviation, and a CSS blur length is twice it.
-func webBoxShadowCSS(x: Double, y: Double, radius: Double, color: Color) -> String {
-    "\(x)px \(y)px \(2 * radius)px \(color.cssColor)"
+/// The CSS `filter` for `.shadow(color:radius:x:y:)`: as in SwiftUI, the
+/// shadow of what the view draws, such as the letters of a text, not of its
+/// box. SwiftUI's radius is about the blur's standard deviation, and so is
+/// this filter's (a `box-shadow` takes twice that).
+func webShadowCSS(x: Double, y: Double, radius: Double, color: Color) -> String {
+    "drop-shadow(\(x)px \(y)px \(radius)px \(color.cssColor))"
 }
+
+/// On the wrapper of a shadowed view, and on a `Menu`'s dropdown while open.
+private let webShadowAttribute = "data-swiftopenui-shadow"
+private let webOpenMenuAttribute = "data-swiftopenui-open-menu"
+
+/// A filter keeps the z-index of what is in it to itself, so the view comes
+/// before its siblings while a menu or popover in it is open.
+private let webShadowStyles = """
+    [\(webShadowAttribute)]:has([\(webOpenMenuAttribute)], [\(webPopoverAttribute)]) { position: relative; z-index: 10000; }
+    """
+
+private var _webShadowStylesInstalled = false
 
 extension ShadowView: WebRendersChildrenUntracked, WebRenderable {
     public func webCreateElement() -> JSValue {
+        if !_webShadowStylesInstalled {
+            _webShadowStylesInstalled = true
+            let style = document.createElement("style")
+            style.textContent = .string(webShadowStyles)
+            _ = document.head.appendChild(style)
+        }
         let child = webRenderView(content)
         let wrapper = document.createElement("div")
-        wrapper.style = .string("display: inline-block; box-shadow: \(webBoxShadowCSS(x: x, y: y, radius: radius, color: color));")
+        _ = wrapper.setAttribute(webShadowAttribute, "")
+        wrapper.style = .string("display: inline-block; filter: \(webShadowCSS(x: x, y: y, radius: radius, color: color));")
         _ = wrapper.appendChild(child)
+        webAdoptFlexRoot(wrapper, child: child)
         return wrapper
     }
 }
@@ -3537,6 +3859,7 @@ extension RotationView: WebRendersChildrenUntracked, WebRenderable {
         wrapper.style = .string("display: inline-block; transform: rotate(\(angle)deg); transform-origin: center;")
         webMarkAnimatable(wrapper, role: "rotation")
         _ = wrapper.appendChild(child)
+        webAdoptFlexRoot(wrapper, child: child)
         return wrapper
     }
 }
@@ -3565,14 +3888,14 @@ extension List: WebRendersChildrenUntracked, WebRenderable {
         // rebuilds, as a ScrollView's does (#216 / #220 on GTK4 / Win32).
         webKeepScrollOffset(div, of: Self.self)
 
-        webRenderChildren(content) { child in
+        webRendering(with: { $0.webInListRow = true }) { webRenderChildren(content) { child in
             let row = document.createElement("div")
             // Use CSS to add border to all but the last item
             row.style = "padding: 8px 12px;"
             row.className = "swiftopenui-list-row"
             _ = row.appendChild(child)
             _ = div.appendChild(row)
-        }
+        } }
 
         // Add a global style tag for the list row borders if not already present
         webEnsureListRowStyles()
@@ -3764,9 +4087,9 @@ extension Stepper: WebRenderable {
         container.style = .string("display: flex; align-items: center; gap: 8px; opacity: \(disabled ? 0.4 : 1.0);")
 
         if !label.isEmpty {
-            let labelSpan = document.createElement("span")
+            let labelSpan = document.createElement("label")
             labelSpan.textContent = .string(label)
-            _ = container.appendChild(labelSpan)
+            _ = container.appendChild(webLimitedText(labelSpan))
         }
 
         let binding = value
@@ -3821,14 +4144,15 @@ extension SwiftOpenUI.Label: WebRenderable {
         if let path = imagePath {
             let img = document.createElement("img")
             img.src = .string(path)
-            img.style = "width: 16px; height: 16px; object-fit: contain;"
+            img.style = "width: 16px; height: 16px; flex-shrink: 0; object-fit: contain;"
             _ = container.appendChild(img)
         } else if let sysName = systemImage {
-            _ = container.appendChild(webSystemSymbolElement(sysName, scale: .medium))
+            let symbol = webSystemSymbolElement(sysName, scale: .medium)
+            _ = symbol.style.setProperty("flex-shrink", "0")
+            _ = container.appendChild(symbol)
         }
 
-        let text = document.createTextNode(title)
-        _ = container.appendChild(text)
+        _ = container.appendChild(webLimitedText(webPlainText(title)))
         return container
     }
 }
@@ -3869,8 +4193,12 @@ extension DisclosureGroup: WebRendersChildrenUntracked, WebRenderable {
         let summary = document.createElement("summary")
         switch webDisclosureSummary(title: title, hasLabelView: labelView != nil) {
         case .title(let text):
-            summary.textContent = .string(text)
-            summary.style = "cursor: pointer; font-weight: 600; padding: 4px 0;"
+            summary.style = .string("cursor: pointer; font-weight: var(\(webTextWeightProperty), 600); padding: 4px 0;")
+            // Beside the disclosure marker, also when it is cut.
+            let label = document.createElement("span")
+            label.style = "display: inline-flex; vertical-align: middle; max-width: calc(100% - 1.5em);"
+            _ = label.appendChild(webLimitedText(webPlainText(text)))
+            _ = summary.appendChild(label)
         case .labelView:
             // DisclosureGroup(content:label:), and every OutlineGroup parent
             // row: the label view, beside the disclosure marker, as GTK4 and
@@ -3916,7 +4244,7 @@ extension Picker: WebRenderable {
         if !label.isEmpty {
             let labelEl = document.createElement("label")
             labelEl.textContent = .string(label)
-            _ = container.appendChild(labelEl)
+            _ = container.appendChild(webLimitedText(labelEl))
         }
 
         switch style {
@@ -3992,7 +4320,7 @@ extension DatePicker: WebRenderable {
         if !title.isEmpty {
             let labelEl = document.createElement("label")
             labelEl.textContent = .string(title)
-            _ = container.appendChild(labelEl)
+            _ = container.appendChild(webLimitedText(labelEl))
         }
 
         let input = document.createElement("input")
@@ -4560,14 +4888,16 @@ private extension EnvironmentValues {
 extension ConfirmationDialogView: WebRendersChildrenUntracked, WebRenderable {
     public func webCreateElement() -> JSValue {
         let child = webRenderView(content)
+        let isQuestion = participatesInDismissalInterception
+        let ask = { [isPresented] in isPresented.wrappedValue = true }
 
         if webTrackOwnReads({ isPresented.wrappedValue }) {
             let visibleTitle = titleVisibility == .hidden ? "" : title
 
-            // If this is a dismissal-interception dialog, wrap non-cancel
+            // If this is a sheet's dismissal question, wrap non-cancel
             // buttons to also dismiss the parent sheet after their action.
             let effectiveButtons: [AlertButton]
-            if participatesInDismissalInterception, let sheetDismiss = getCurrentEnvironment().webSheetDismiss {
+            if isQuestion, let sheetDismiss = getCurrentEnvironment().webSheetDismiss {
                 effectiveButtons = buttons.map { button in
                     if button.role == .cancel {
                         return button
@@ -4584,16 +4914,18 @@ extension ConfirmationDialogView: WebRendersChildrenUntracked, WebRenderable {
 
             let overlay = webCreateModalOverlay(
                 title: visibleTitle,
-                presented: isPresented,
+                close: { [isPresented] in isPresented.wrappedValue = false },
                 message: message.isEmpty ? nil : message,
                 buttons: DialogButtons(effectiveButtons, isConfirmationDialog: true)
             )
             let wrapper = document.createElement("div")
             _ = wrapper.appendChild(child)
             _ = wrapper.appendChild(overlay)
+            if isQuestion { webMarkDismissalQuestion(wrapper, ask: ask) }
             return wrapper
         }
 
+        if isQuestion { webMarkDismissalQuestion(child, ask: ask) }
         return child
     }
 }
@@ -4601,25 +4933,24 @@ extension ConfirmationDialogView: WebRendersChildrenUntracked, WebRenderable {
 // MARK: - Modal overlay helper
 
 /// Shared modal overlay used by ConfirmationDialog, .sheet(), and .alert().
-/// `onCloseIntercepted`: if non-nil, called instead of dismissing when the
-/// close button is clicked. Used for dismissal-confirmation interception.
+/// `close` runs for a sheet's close button and Escape, and after a dialog's
+/// button.
 private func webCreateModalOverlay(
     title: String,
-    presented: Binding<Bool>,
+    close: @escaping () -> Void,
     message: String? = nil,
     buttons dialogButtons: DialogButtons? = nil,
-    sheetContent: JSValue? = nil,
-    onCloseIntercepted: (() -> Void)? = nil
+    sheetContent: JSValue? = nil
 ) -> JSValue {
     func press(_ button: AlertButton) {
         button.action()
-        presented.wrappedValue = false
+        close()
     }
     // Escape does what the Close button or the cancel button does. A dialog
     // with no cancel button waits for one of its buttons.
     let onEscape: (() -> Void)?
     if sheetContent != nil {
-        onEscape = onCloseIntercepted ?? { presented.wrappedValue = false }
+        onEscape = close
     } else {
         onEscape = dialogButtons.flatMap { dialog in dialog.cancelIndex.map { cancel in { press(dialog.buttons[cancel]) } } }
     }
@@ -4641,7 +4972,7 @@ private func webCreateModalOverlay(
     }
 
     let dialog = document.createElement("div")
-    dialog.style = "background: #2a2a2a; border-radius: 8px; padding: 20px; min-width: 280px; max-width: 480px; color: white;"
+    dialog.style = .string("background: #2a2a2a; border-radius: 8px; padding: 20px; min-width: 280px; max-width: 480px; color: white; \(webTextColorProperty): initial;")
 
     if !title.isEmpty {
         let titleEl = document.createElement("h3")
@@ -4664,12 +4995,7 @@ private func webCreateModalOverlay(
         _ = closeBtn.setAttribute(webModalCloseAttribute, "")
         closeBtn.style = "display: block; width: 100%; padding: 8px; margin-top: 12px; cursor: pointer; border: none; border-radius: 4px; font-size: 14px; background: #555; color: white;"
         let handler = webMakeClosure { _ in
-            if let intercept = onCloseIntercepted {
-                // Dismissal interception: show confirmation instead of closing
-                intercept()
-            } else {
-                presented.wrappedValue = false
-            }
+            close()
             return .undefined
         }
         closeBtn.onclick = .object(handler)
@@ -5035,6 +5361,7 @@ extension Menu: WebRendersChildrenUntracked, WebRenderable {
         let toggleHandler = webMakeClosure { _ in
             let current = dropdown.style.object?.display.string ?? "none"
             dropdown.style.object?.display = .string(current == "none" ? "block" : "none")
+            _ = dropdown.toggleAttribute(webOpenMenuAttribute, current == "none")
             return .undefined
         }
         btn.onclick = .object(toggleHandler)
@@ -5047,6 +5374,7 @@ extension Menu: WebRendersChildrenUntracked, WebRenderable {
             // Check if click is outside the container
             if container.contains(target).boolean != true {
                 dropdownRef.style.object?.display = .string("none")
+                _ = dropdownRef.removeAttribute(webOpenMenuAttribute)
             }
             return .undefined
         }
@@ -5148,31 +5476,25 @@ extension NavigationSplitView: WebRendersChildrenUntracked, WebRenderable {
 
 // MARK: - Phase C modifiers
 
-/// Find dismissal-confirmation config in a view tree.
-/// Walks through primitive wrappers (PaddedView, FrameView, etc.) by
-/// inspecting stored `content` fields via Mirror, since these have Body == Never.
-private func webFindDismissalConfig<V: View>(_ view: V) -> DismissalConfirmationConfiguration? {
-    if let provider = view as? DismissalConfirmationProvider {
-        return provider.dismissalConfirmationConfiguration
+/// A sheet's modal, with `content` rendered in it. Its close button, Escape
+/// and the content's `dismiss()` ask the content's
+/// `dismissalConfirmationDialog` first, if it has one by then.
+private func webMakeSheet(_ content: any View, close: @escaping () -> Void) -> JSValue {
+    final class Modal { var element: JSValue = .undefined }
+    let modal = Modal()
+    let askOrClose = {
+        if !webAskBeforeDismissing(modal.element) { close() }
     }
-    if V.Body.self != Never.self {
-        return webFindDismissalConfigAny(view.body)
-    }
-    // For primitive wrappers (Body == Never), check stored child views via reflection
-    let mirror = Mirror(reflecting: view)
-    for child in mirror.children {
-        if let childView = child.value as? any View {
-            if let config = webFindDismissalConfigAny(childView) {
-                return config
-            }
-        }
-    }
-    return nil
-}
-
-private func webFindDismissalConfigAny(_ view: any View) -> DismissalConfirmationConfiguration? {
-    func find<V: View>(_ v: V) -> DismissalConfirmationConfiguration? { webFindDismissalConfig(v) }
-    return find(view)
+    let previousEnv = getCurrentEnvironment()
+    var env = previousEnv
+    env.dismiss = DismissAction { askOrClose() }
+    env.webSheetDismiss = close
+    env.webInListRow = false
+    setCurrentEnvironment(env)
+    let contentEl = withViewPathComponent(.child(1)) { webRenderAnyView(content) }
+    setCurrentEnvironment(previousEnv)
+    modal.element = webCreateModalOverlay(title: "", close: askOrClose, sheetContent: contentEl)
+    return modal.element
 }
 
 extension SheetModifierView: WebRendersChildrenUntracked, WebRenderable {
@@ -5185,40 +5507,8 @@ extension SheetModifierView: WebRendersChildrenUntracked, WebRenderable {
             // Register this sheet as active for transition detection
             if let sheetKey { host?.currentSheetState[sheetKey] = onDismiss }
 
-            // Check for dismissal-confirmation interception in sheet content
-            let dismissalConfig = webTrackOwnReads { webFindDismissalConfig(sheetContent) }
-            let interceptor: (() -> Void)? = dismissalConfig.map { config in
-                { config.isPresented.wrappedValue = true }
-            }
-
-            // Inject dismiss environment action for sheet content:
-            // - with interception: sets shouldPresent = true
-            // - without: dismisses the sheet normally
-            let presentedBinding = isPresented
-            let sheetEl: JSValue
-            if dismissalConfig != nil {
-                let previousEnv = getCurrentEnvironment()
-                var env = previousEnv
-                env.dismiss = DismissAction { dismissalConfig!.isPresented.wrappedValue = true }
-                env.webSheetDismiss = { presentedBinding.wrappedValue = false }
-                setCurrentEnvironment(env)
-                sheetEl = withViewPathComponent(.child(1)) { webRenderView(sheetContent) }
-                setCurrentEnvironment(previousEnv)
-            } else {
-                let previousEnv = getCurrentEnvironment()
-                var env = previousEnv
-                env.dismiss = DismissAction { presentedBinding.wrappedValue = false }
-                setCurrentEnvironment(env)
-                sheetEl = withViewPathComponent(.child(1)) { webRenderView(sheetContent) }
-                setCurrentEnvironment(previousEnv)
-            }
-
-            let overlay = webCreateModalOverlay(
-                title: "",
-                presented: isPresented,
-                sheetContent: sheetEl,
-                onCloseIntercepted: interceptor
-            )
+            let binding = isPresented
+            let overlay = webMakeSheet(sheetContent) { binding.wrappedValue = false }
             let wrapper = document.createElement("div")
             _ = wrapper.appendChild(child)
             _ = wrapper.appendChild(overlay)
@@ -5241,44 +5531,8 @@ extension ItemSheetModifierView: WebRendersChildrenUntracked, WebRenderable {
             if let sheetKey { host?.currentSheetState[sheetKey] = onDismiss }
 
             let sheetContentView = webTrackOwnReads { sheetContent(currentItem) }
-
-            // Check for dismissal-confirmation interception in sheet content
-            let dismissalConfig = webTrackOwnReads { webFindDismissalConfig(sheetContentView) }
-            let interceptor: (() -> Void)? = dismissalConfig.map { config in
-                { config.isPresented.wrappedValue = true }
-            }
-
-            // Inject dismiss environment action for sheet content
-            let itemBinding = item
-            let sheetEl: JSValue
-            if let config = dismissalConfig {
-                let previousEnv = getCurrentEnvironment()
-                var env = previousEnv
-                env.dismiss = DismissAction { config.isPresented.wrappedValue = true }
-                env.webSheetDismiss = { itemBinding.wrappedValue = nil }
-                setCurrentEnvironment(env)
-                sheetEl = withViewPathComponent(.child(1)) { webRenderView(sheetContentView) }
-                setCurrentEnvironment(previousEnv)
-            } else {
-                let previousEnv = getCurrentEnvironment()
-                var env = previousEnv
-                env.dismiss = DismissAction { itemBinding.wrappedValue = nil }
-                setCurrentEnvironment(env)
-                sheetEl = withViewPathComponent(.child(1)) { webRenderView(sheetContentView) }
-                setCurrentEnvironment(previousEnv)
-            }
-
-            let overlay = webCreateModalOverlay(
-                title: "",
-                presented: Binding(
-                    get: { itemBinding.wrappedValue != nil },
-                    set: { newValue in
-                        if !newValue { itemBinding.wrappedValue = nil }
-                    }
-                ),
-                sheetContent: sheetEl,
-                onCloseIntercepted: interceptor
-            )
+            let binding = item
+            let overlay = webMakeSheet(sheetContentView) { binding.wrappedValue = nil }
             let wrapper = document.createElement("div")
             _ = wrapper.appendChild(child)
             _ = wrapper.appendChild(overlay)
@@ -5297,7 +5551,7 @@ extension AlertModifierView: WebRendersChildrenUntracked, WebRenderable {
         if webTrackOwnReads({ isPresented.wrappedValue }) {
             let overlay = webCreateModalOverlay(
                 title: title,
-                presented: isPresented,
+                close: { [isPresented] in isPresented.wrappedValue = false },
                 message: message,
                 buttons: DialogButtons(buttons, isConfirmationDialog: false)
             )

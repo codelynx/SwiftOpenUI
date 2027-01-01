@@ -13,19 +13,19 @@ struct GTKLazyItems {
     /// Each row's path below the container.
     let paths: [ViewPath]
     /// What `scrollTo` finds each row by.
-    let scrollIDs: [AnyHashable?]
+    let scrollIDs: [[AnyHashable]]
     let render: (Int) -> OpaquePointer
 
     init<Data, Content: View>(_ items: [Data], _ content: @escaping (Data) -> Content) {
         guard let whole = items as? [LazyStackRow] else {
             paths = gtkLazyRowPaths(items)
-            scrollIDs = paths.map { if case .element(let id)? = $0.components.last { id } else { nil } }
+            scrollIDs = paths.map { if case .element(let id)? = $0.components.last { [id] } else { [] } }
             render = { index in gtkRenderView(gtkTrackOwnReads { content(items[index]) }) }
             return
         }
         let rows = gtkTrackOwnReads { lazyStackRows(whole, bodies: gtkBody) }
         paths = gtkLazyRowPaths(rows)
-        scrollIDs = rows.map(\.scrollID)
+        scrollIDs = rows.map { [$0.scrollID] }
         render = { index in gtkRenderView(gtkTrackOwnReads { rows[index].view() }) }
     }
 }
@@ -35,57 +35,62 @@ struct GTKLazyItems {
 final class GTKLazyScrollTarget {
     typealias Widget = UnsafeMutablePointer<GtkWidget>
     private static let key = "gtk-swift-lazy-scroll-target"
-    private let ids: [AnyHashable?]
+    private let ids: [[AnyHashable]]
     private let scroll: (Widget, Int) -> Void
+    /// The rows of a `List` have padding, which is part of them.
+    let isList: Bool
 
-    private init(ids: [AnyHashable?], scroll: @escaping (Widget, Int) -> Void) {
+    private init(ids: [[AnyHashable]], isList: Bool, scroll: @escaping (Widget, Int) -> Void) {
         self.ids = ids
+        self.isList = isList
         self.scroll = scroll
     }
 
     /// `scroll` brings the row with an index into view.
-    static func mark(_ view: Widget, ids: [AnyHashable?], scroll: @escaping (Widget, Int) -> Void) {
+    static func mark(_ view: Widget, ids: [[AnyHashable]], isList: Bool = false, scroll: @escaping (Widget, Int) -> Void) {
         g_object_set_data_full(
             UnsafeMutableRawPointer(view).assumingMemoryBound(to: GObject.self), key,
-            Unmanaged.passRetained(GTKLazyScrollTarget(ids: ids, scroll: scroll)).toOpaque(),
+            Unmanaged.passRetained(GTKLazyScrollTarget(ids: ids, isList: isList, scroll: scroll)).toOpaque(),
             { Unmanaged<GTKLazyScrollTarget>.fromOpaque($0!).release() })
     }
 
-    /// GTK goes by an estimate of where a row is until the rows there are laid
-    /// out, and can stop a little short: ask again after that.
-    private func scrollExactly(_ view: Widget, _ index: Int) {
+    /// GTK scrolls in its next layout.
+    func scroll(_ view: Widget, to index: Int) {
+        gtkForgetOffsetGiven(to: view)
         scroll(view, index)
-        let again = Again { [scroll] in scroll($0, index) }
-        gtk_widget_add_tick_callback(view, { widget, _, data in
-            let again = Unmanaged<Again>.fromOpaque(data!).takeUnretainedValue()
-            again.frames += 1
-            // The first call is before that frame's layout.
-            guard again.frames == 2 else { return 1 }
-            again.scroll(widget!)
-            return 0
-        }, Unmanaged.passRetained(again).toOpaque(), { Unmanaged<Again>.fromOpaque($0!).release() })
     }
 
-    private final class Again {
-        let scroll: (Widget) -> Void
-        var frames = 0
-        init(scroll: @escaping (Widget) -> Void) { self.scroll = scroll }
+    static func of(_ widget: Widget) -> GTKLazyScrollTarget? {
+        g_object_get_data(UnsafeMutableRawPointer(widget).assumingMemoryBound(to: GObject.self), key)
+            .map { Unmanaged<GTKLazyScrollTarget>.fromOpaque($0).takeUnretainedValue() }
     }
 
-    /// Scroll to the first row with `id` below `root`; false if there is none.
-    static func scroll(to id: AnyHashable, in root: Widget) -> Bool {
-        if let data = g_object_get_data(UnsafeMutableRawPointer(root).assumingMemoryBound(to: GObject.self), key) {
-            let target = Unmanaged<GTKLazyScrollTarget>.fromOpaque(data).takeUnretainedValue()
-            if let index = target.ids.firstIndex(of: id) {
-                target.scrollExactly(root, index)
-                return true
+    private static let indexKey = "gtk-swift-lazy-row-index"
+
+    /// `cell`, the child of a list item, shows the row `index` now; nil: none.
+    static func setRow(_ index: Int?, of cell: Widget) {
+        g_object_set_data(UnsafeMutableRawPointer(cell).assumingMemoryBound(to: GObject.self), indexKey,
+                          gpointer(bitPattern: index.map { $0 + 1 } ?? 0))
+    }
+
+    static func row(ofCell cell: Widget) -> Int? {
+        g_object_get_data(UnsafeMutableRawPointer(cell).assumingMemoryBound(to: GObject.self), indexKey)
+            .map { Int(bitPattern: $0) - 1 }
+    }
+
+    /// The rows that are built, in `view`, with their widgets.
+    func builtRows(in view: Widget) -> [(index: Int, widget: Widget)] {
+        var rows: [(Int, Widget)] = []
+        var item = gtk_widget_get_first_child(view)
+        while let current = item {
+            if let cell = gtk_widget_get_first_child(current), let index = Self.row(ofCell: cell) {
+                rows.append((index, isList ? current : cell))
             }
+            item = gtk_widget_get_next_sibling(current)
         }
-        var child = gtk_widget_get_first_child(root)
-        while let current = child {
-            if scroll(to: id, in: current) { return true }
-            child = gtk_widget_get_next_sibling(current)
-        }
-        return false
+        return rows
     }
+
+    /// The first row with `id`.
+    func row(_ id: AnyHashable) -> Int? { ids.firstIndex { $0.contains(id) } }
 }
