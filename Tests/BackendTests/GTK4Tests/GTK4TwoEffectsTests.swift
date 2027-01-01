@@ -52,6 +52,43 @@ final class GTK4TwoEffectsTests: XCTestCase {
         try assertSame(base.offset(x: 5).opacity(0.5).offset(x: 9), base.offset(x: 14).opacity(0.5), unlike: [], "opacity between")
     }
 
+    /// Each applies to the result of those further in, around the middle of the
+    /// view's own place (#672).
+    func testTransformOrder() throws {
+        let base = Self.base
+        try assertSame(base.offset(x: 5).scaleEffect(2).offset(x: 9), base.scaleEffect(2).offset(x: 19),
+                       unlike: [AnyView(base.scaleEffect(2).offset(x: 14))], "a scale doubles an offset in it")
+        try assertSame(base.offset(x: 20).rotationEffect(90), base.rotationEffect(90).offset(y: 20),
+                       unlike: [AnyView(base.rotationEffect(90).offset(x: 20))], "a rotation turns an offset in it")
+        try assertSame(base.offset(x: 20).rotationEffect(90).offset(x: 9).rotationEffect(-90), base.offset(x: 20, y: -9),
+                       unlike: [AnyView(base.offset(x: 29))], "turned back")
+        // Part of a pixel counts.
+        try assertSame(base.offset(x: 0.5).scaleEffect(2).offset(x: 0.5).scaleEffect(2), base.scaleEffect(4).offset(x: 3),
+                       unlike: [AnyView(base.scaleEffect(4))], "halves")
+        // A scale of one direction, in and around a quarter turn.
+        try assertSame(base.rotationEffect(90).scaleEffect(x: 2, y: 1), base.scaleEffect(x: 1, y: 2).rotationEffect(90),
+                       unlike: [AnyView(base.scaleEffect(x: 2, y: 1).rotationEffect(90))], "a scale of the turned view")
+        // As when each has a widget of its own.
+        try assertSame(base.offset(x: 10, y: 5).scaleEffect(2).rotationEffect(90).offset(x: 9).scaleEffect(0.5),
+                       VStack { VStack { VStack { VStack { base.offset(x: 10, y: 5) }.scaleEffect(2) }.rotationEffect(90) }.offset(x: 9) }.scaleEffect(0.5),
+                       unlike: [], "a stack between each")
+    }
+
+    func testTransformOrderInARebuild() throws {
+        let view = { (x: Double, scale: Double, angle: Double) in
+            Self.base.offset(x: x).scaleEffect(scale).rotationEffect(angle).offset(x: 9)
+        }
+        let states = [(5.0, 2.0, 90.0), (20, 2, 90), (20, 1, 90), (20, 1, 0), (0, 2, 0), (5, 2, 90)]
+        let expected = try states.map { try look(view($0.0, $0.1, $0.2)) }
+        for n in 1..<states.count { XCTAssertNotEqual(expected[n], expected[n - 1], "\(n)") }
+        show(Changing { view(states[$0].0, states[$0].1, states[$0].2) })
+        for (n, expected) in expected.enumerated() {
+            number?.wrappedValue = n
+            settleWindows(atLeast: 0.05)
+            XCTAssertEqual(try picture(), expected, "\(n)")
+        }
+    }
+
     func testShadows() throws {
         let base = Self.base
         let inner = Color.blue, outer = Color.green
@@ -199,8 +236,8 @@ final class GTK4TwoEffectsTests: XCTestCase {
         let animations = setAnimationsEnabled(true)
         defer { if let animations { _ = setAnimationsEnabled(animations) } }
         let base = Self.base
-        func check(_ name: String, jumps: Bool = false, _ view: @escaping (Int) -> some View, _ value: (Widget) -> Double,
-                   _ range: ClosedRange<Double>) throws {
+        func check(_ name: String, jumps: Bool = false, _ view: @escaping (Int) -> some View,
+                   _ last: GTKTransform?) throws {
             let end = try look(view(1))
             let host = Changing { view($0) }
             show(host)
@@ -219,22 +256,24 @@ final class GTK4TwoEffectsTests: XCTestCase {
             settleWindows(atLeast: 0.8)
             XCTAssertEqual(try picture(), end, "\(name): at the end")
             let widget = try XCTUnwrap(hostChild())
-            XCTAssertTrue(range.contains(value(widget)), "\(name): \(value(widget))")
+            XCTAssertEqual(gtkTransforms(of: widget).last, last, name)
             tearDown()
         }
-        let x = { (widget: Widget) in getWidgetDouble(widget, key: "gtk-swift-offset-x") ?? 0 }
-        try check("outer offset", { base.offset(x: 20).offset(x: $0 == 0 ? 0 : 40) }, x, 60...60)
-        try check("inner offset", { base.offset(x: $0 == 0 ? 0 : 40).offset(x: 20) }, x, 60...60)
-        try check("offset to none", { base.offset(x: $0 == 0 ? 20 : -20).offset(x: 20) }, x, 0...0)
-        try check("offset from none", { base.offset(x: $0 == 0 ? -20 : 20).offset(x: 20) }, x, 40...40)
-        try check("offset alone, to none", { base.offset(x: $0 == 0 ? 40 : 0) }, x, 0...0)
-        try check("offset in a second background", { base.offset(x: $0 == 0 ? 0 : 40).background(Color.blue) }, x, 40...40)
-        try check("scale", { base.scaleEffect($0 == 0 ? 1 : 2).scaleEffect(0.75) },
-                  { getWidgetDouble($0, key: "gtk-swift-scale-x") ?? 1 }, 1.5...1.5)
+        try check("outer offset", { base.offset(x: 20).offset(x: $0 == 0 ? 0 : 40) }, .offset(x: 60, y: 0))
+        try check("inner offset", { base.offset(x: $0 == 0 ? 0 : 40).offset(x: 20) }, .offset(x: 60, y: 0))
+        try check("offset to none", { base.offset(x: $0 == 0 ? 20 : -20).offset(x: 20) }, .offset(x: 0, y: 0))
+        try check("offset from none", { base.offset(x: $0 == 0 ? -20 : 20).offset(x: 20) }, .offset(x: 40, y: 0))
+        try check("offset alone, to none", { base.offset(x: $0 == 0 ? 40 : 0) }, .offset(x: 0, y: 0))
+        try check("offset in a second background", { base.offset(x: $0 == 0 ? 0 : 40).background(Color.blue) }, .offset(x: 40, y: 0))
+        try check("scale", { base.scaleEffect($0 == 0 ? 1 : 2).scaleEffect(0.75) }, .scale(x: 1.5, y: 1.5))
+        // Around and in others. The one at the end is the outermost.
+        try check("offset in a scale", { base.offset(x: $0 == 0 ? 0 : 20).scaleEffect(1.5).offset(x: 9) }, .offset(x: 9, y: 0))
+        try check("offset around a scale", { base.offset(x: 5).scaleEffect(1.5).offset(x: $0 == 0 ? 0 : 40) }, .offset(x: 40, y: 0))
+        try check("offset under a changing scale", { base.offset(x: 20).scaleEffect($0 == 0 ? 1 : 2).offset(x: 9) }, .offset(x: 9, y: 0))
+        try check("rotation around another", { base.offset(x: 20).rotationEffect($0 == 0 ? 0 : 270).scaleEffect(1).offset(x: 9) }, .offset(x: 9, y: 0))
         // An opacity isn't animated, alone or not.
-        try check("opacity", jumps: true, { base.opacity($0 == 0 ? 1 : 0.4).opacity(0.5) }, { gtk_widget_get_opacity($0) }, 0.19...0.21)
-        try check("rotation", { base.rotationEffect($0 == 0 ? 0 : 50).rotationEffect(40) },
-                  { getWidgetDouble($0, key: "gtk-swift-rotation") ?? 0 }, 90...90)
+        try check("opacity", jumps: true, { base.opacity($0 == 0 ? 1 : 0.4).opacity(0.5) }, nil)
+        try check("rotation", { base.rotationEffect($0 == 0 ? 0 : 50).rotationEffect(40) }, .rotation(degrees: 90))
     }
 
     /// Another view, with an offset or without one, is in its place at once.
@@ -242,8 +281,8 @@ final class GTK4TwoEffectsTests: XCTestCase {
         // They can be off in a test process or a headless session.
         let animations = setAnimationsEnabled(true)
         defer { if let animations { _ = setAnimationsEnabled(animations) } }
-        let base = AnyView(Self.base), moved = AnyView(Self.base.offset(x: 40))
-        for (from, to) in [(base, moved), (moved, base)] {
+        let base = AnyView(Self.base), moved = AnyView(Self.base.offset(x: 40)), scaled = AnyView(Self.base.offset(x: 0).scaleEffect(2))
+        for (from, to) in [(base, moved), (moved, base), (moved, scaled), (scaled, moved)] {
             let end = try look(to)
             show(Changing { $0 == 0 ? from : to })
             withAnimation(.linear(duration: 0.6)) { number?.wrappedValue = 1 }
@@ -272,7 +311,7 @@ final class GTK4TwoEffectsTests: XCTestCase {
             while g_main_context_pending(nil) != 0 { g_main_context_iteration(nil, 0) }
             let widget = try XCTUnwrap(hostChild())
             XCTAssertEqual(gtk_widget_get_opacity(widget), 1 - Double(n) / 100, accuracy: 0.01)
-            XCTAssertEqual(getWidgetDouble(widget, key: "gtk-swift-offset-x"), Double(n))
+            XCTAssertEqual(gtkTransforms(of: widget), [.offset(x: Double(n), y: 0)])
             usleep(4000)
         }
         settleWindows(atLeast: 0.4)
@@ -303,7 +342,7 @@ final class GTK4TwoEffectsTests: XCTestCase {
     /// The widget the host's body made: the first one down with an effect set.
     private func hostChild() -> Widget? {
         func find(_ widget: Widget) -> Widget? {
-            if gtk_widget_get_opacity(widget) < 1 || ["offset-x", "rotation", "scale-x"].contains(where: { getWidgetDouble(widget, key: "gtk-swift-\($0)") != nil }) { return widget }
+            if gtk_widget_get_opacity(widget) < 1 || !gtkTransforms(of: widget).isEmpty { return widget }
             var child = gtk_widget_get_first_child(widget)
             while let current = child {
                 if let found = find(current) { return found }

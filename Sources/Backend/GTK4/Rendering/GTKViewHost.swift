@@ -1421,9 +1421,9 @@ public class GTKViewHost: AnyViewHost, DependencyTrackingHost {
         }
 
         // Capture old animatable state before teardown
-        var oldTransforms: [String?] = []
+        var oldTransforms: [[GTKTransform]] = []
         if animation != nil, let oldChild = gtk_widget_get_first_child(container) {
-            oldTransforms = gtkAnimatableWidgets(of: oldChild).map(gtkAnimatableTransform(of:))
+            oldTransforms = gtkAnimatableWidgets(of: oldChild).map(gtkTransforms(of:))
         }
 
         GTKViewHost.widgetRebuildCount += 1
@@ -1481,7 +1481,8 @@ public class GTKViewHost: AnyViewHost, DependencyTrackingHost {
         // Animate the transform: a CSS transition from the old one to the new one.
         if let animation = animation {
             for (newWidget, old) in zip(gtkAnimatableWidgets(of: newChild), oldTransforms) {
-                guard let old, let new = gtkAnimatableTransform(of: newWidget), old != new else { continue }
+                let new = gtkTransforms(of: newWidget)
+                guard gtkAnimates(from: old, to: new) else { continue }
                 let timing: String
                 switch animation.curve {
                 case .linear:    timing = "linear"
@@ -1494,13 +1495,13 @@ public class GTKViewHost: AnyViewHost, DependencyTrackingHost {
                 applyCSSToWidget(newWidget, properties: "transition: all \(duration)s \(timing);")
 
                 // The old transform on the new widget
-                applyCSSToWidget(newWidget, properties: old)
+                applyCSSToWidget(newWidget, properties: gtkTransformCSS(old))
 
                 // Apply the new one once a frame has shown the old one: a CSS
                 // transition starts from what was drawn. An idle callback can come
                 // before that frame, as in a window on Wayland that was still.
                 guard gtk_widget_get_mapped(newWidget) != 0 else {
-                    applyCSSToWidget(newWidget, properties: new)
+                    applyCSSToWidget(newWidget, properties: gtkTransformCSS(new))
                     continue
                 }
                 gtk_widget_add_tick_callback(newWidget, { widget, _, userData in
@@ -1509,7 +1510,7 @@ public class GTKViewHost: AnyViewHost, DependencyTrackingHost {
                     if change.isFirstFrame { change.isFirstFrame = false; return 1 }
                     applyCSSToWidget(widget!, properties: change.transform)
                     return 0 // G_SOURCE_REMOVE
-                }, Unmanaged.passRetained(AnimationTransition(transform: new)).toOpaque(), {
+                }, Unmanaged.passRetained(AnimationTransition(transform: gtkTransformCSS(new))).toOpaque(), {
                     Unmanaged<AnimationTransition>.fromOpaque($0!).release()
                 })
             }

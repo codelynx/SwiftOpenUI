@@ -11,6 +11,7 @@ import SwiftOpenUI
 /// The effects on one widget. Of each list, the innermost is first.
 private final class GTKEffects {
     var opacity: Double?
+    var transforms: [GTKTransform] = []
     var shadows: [String] = []
     var blurs: [String] = []
     var borders: [(color: String, width: Double)] = []
@@ -93,31 +94,52 @@ func gtkAddCornerRadius(_ radius: Double, to widget: UnsafeMutablePointer<GtkWid
     if effects.isBox { gtk_widget_set_overflow(widget, GTK_OVERFLOW_HIDDEN) }
 }
 
-/// `.offset`, `.rotationEffect` and `.scaleEffect`: two of a kind add up, or
-/// multiply. They are kept on the widget for animations.
-func gtkAddTransform(offsetX: Double? = nil, offsetY: Double? = nil, scaleX: Double? = nil, scaleY: Double? = nil,
-                     rotation: Double? = nil, to widget: UnsafeMutablePointer<GtkWidget>) {
-    GTKEffects.of(widget).isBackgroundEnclosed = true
-    func combine(_ key: String, _ value: Double?, none: Double, _ both: (Double, Double) -> Double) -> Double {
-        let inner = getWidgetDouble(widget, key: key)
-        guard let value else { return inner ?? none }
-        let result = inner.map { both($0, value) } ?? value
-        setWidgetDouble(widget, key: key, value: result)
-        return result
+/// One transform modifier.
+enum GTKTransform: Equatable {
+    case offset(x: Double, y: Double)
+    case scale(x: Double, y: Double)
+    case rotation(degrees: Double)
+
+    fileprivate var css: String {
+        switch self {
+        case .offset(let x, let y): "translate(\(x)px, \(y)px)"
+        case .scale(let x, let y): "scale(\(x), \(y))"
+        case .rotation(let degrees): "rotate(\(degrees)deg)"
+        }
     }
-    let css = gtkTransformCSS(offsetX: combine(gtkSwiftOffsetXKey, offsetX, none: 0, +),
-                              offsetY: combine(gtkSwiftOffsetYKey, offsetY, none: 0, +),
-                              scaleX: combine(gtkSwiftScaleXKey, scaleX, none: 1, *),
-                              scaleY: combine(gtkSwiftScaleYKey, scaleY, none: 1, *),
-                              rotation: combine(gtkSwiftRotationKey, rotation, none: 0, +))
-    applyCSSToWidget(widget, properties: css)
+
+    /// This one and `outer` in one, if they are of a kind.
+    fileprivate func merged(with outer: GTKTransform) -> GTKTransform? {
+        switch (self, outer) {
+        case (.offset(let x, let y), .offset(let dx, let dy)): .offset(x: x + dx, y: y + dy)
+        case (.scale(let x, let y), .scale(let fx, let fy)): .scale(x: x * fx, y: y * fy)
+        case (.rotation(let a), .rotation(let b)): .rotation(degrees: a + b)
+        default: nil
+        }
+    }
 }
 
-/// `buildTransformCSS`, with no transform said too, to replace one that the
-/// widget has.
-func gtkTransformCSS(offsetX: Double, offsetY: Double, scaleX: Double, scaleY: Double, rotation: Double) -> String {
-    let css = buildTransformCSS(offsetX: offsetX, offsetY: offsetY, scaleX: scaleX, scaleY: scaleY, rotation: rotation)
-    return css.isEmpty ? "transform: none;" : css
+/// `.offset`, `.rotationEffect` and `.scaleEffect`: each applies to the result
+/// of those further in.
+func gtkAddTransform(_ transform: GTKTransform, to widget: UnsafeMutablePointer<GtkWidget>) {
+    let effects = GTKEffects.of(widget)
+    effects.isBackgroundEnclosed = true
+    if let merged = effects.transforms.last?.merged(with: transform) {
+        effects.transforms[effects.transforms.count - 1] = merged
+    } else {
+        effects.transforms.append(transform)
+    }
+    applyCSSToWidget(widget, properties: gtkTransformCSS(effects.transforms))
+}
+
+/// The transforms of `widget`, the innermost first.
+func gtkTransforms(of widget: UnsafeMutablePointer<GtkWidget>) -> [GTKTransform] { GTKEffects.of(widget).transforms }
+
+/// In CSS the outermost is first. They are around the middle of the widget's
+/// own place, as in SwiftUI. One that changes nothing is there too: an
+/// animation goes from each to the one in its position.
+func gtkTransformCSS(_ transforms: [GTKTransform]) -> String {
+    "transform: \(transforms.reversed().map(\.css).joined(separator: " "));"
 }
 
 /// `.background(_:)` with a color: the inner one covers the outer one. Returns
@@ -167,15 +189,11 @@ private extension Color {
 
 // MARK: - Animations
 
-/// The transform a rebuild animates of one widget; an opacity isn't animated.
-/// Nil without a transform modifier: a view without one isn't the same view as
-/// one with it, so it doesn't move to or from there.
-func gtkAnimatableTransform(of widget: UnsafeMutablePointer<GtkWidget>) -> String? {
-    let keys = [gtkSwiftOffsetXKey, gtkSwiftOffsetYKey, gtkSwiftScaleXKey, gtkSwiftScaleYKey, gtkSwiftRotationKey]
-    let values = keys.map { getWidgetDouble(widget, key: $0) }
-    if values.allSatisfy({ $0 == nil }) { return nil }
-    return gtkTransformCSS(offsetX: values[0] ?? 0, offsetY: values[1] ?? 0, scaleX: values[2] ?? 1,
-                           scaleY: values[3] ?? 1, rotation: values[4] ?? 0)
+/// Whether a rebuild animates a widget's transforms from `old` to `new`; an
+/// opacity isn't animated. With other modifiers, or none, it isn't the same
+/// view, so it is in its new place at once.
+func gtkAnimates(from old: [GTKTransform], to new: [GTKTransform]) -> Bool {
+    old != new && old.count == new.count && zip(old, new).allSatisfy { $0.merged(with: $1) != nil }
 }
 
 /// The widgets with the effects of the view that `widget` shows, innermost

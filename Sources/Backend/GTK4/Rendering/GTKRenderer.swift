@@ -3549,13 +3549,6 @@ extension DragGestureView: GTKRendersChildrenUntracked, GTKRenderable, GTKDescri
 
 // MARK: - Animation & Transform GTK extensions
 
-/// GObject data keys for storing animatable state on widgets.
-let gtkSwiftOffsetXKey = "gtk-swift-offset-x"
-let gtkSwiftOffsetYKey = "gtk-swift-offset-y"
-let gtkSwiftScaleXKey = "gtk-swift-scale-x"
-let gtkSwiftScaleYKey = "gtk-swift-scale-y"
-let gtkSwiftRotationKey = "gtk-swift-rotation"
-
 /// Box for storing a Double in GObject data without losing 0.0 as nil.
 private final class WidgetDoubleBox {
     let value: Double
@@ -3576,23 +3569,6 @@ func getWidgetDouble(_ widget: UnsafeMutablePointer<GtkWidget>, key: String) -> 
     let gobject = UnsafeMutableRawPointer(widget).assumingMemoryBound(to: GObject.self)
     guard let raw = g_object_get_data(gobject, key) else { return nil }
     return Unmanaged<WidgetDoubleBox>.fromOpaque(raw).takeUnretainedValue().value
-}
-
-/// Build a combined CSS transform string from offset, scale, and rotation values.
-/// Order: translate → rotate → scale (matches CSS transform application order).
-func buildTransformCSS(offsetX: Double, offsetY: Double, scaleX: Double, scaleY: Double, rotation: Double = 0) -> String {
-    var parts: [String] = []
-    if offsetX != 0 || offsetY != 0 {
-        parts.append("translate(\(Int(offsetX))px, \(Int(offsetY))px)")
-    }
-    if rotation != 0 {
-        parts.append("rotate(\(rotation)deg)")
-    }
-    if scaleX != 1 || scaleY != 1 {
-        parts.append("scale(\(scaleX), \(scaleY))")
-    }
-    guard !parts.isEmpty else { return "" }
-    return "transform: \(parts.joined(separator: " "));"
 }
 
 extension OpacityView: GTKRendersChildrenUntracked, GTKRenderable, GTKDescribable {
@@ -3620,7 +3596,7 @@ extension OffsetView: GTKRendersChildrenUntracked, GTKRenderable, GTKDescribable
 
     public func gtkCreateWidget() -> OpaquePointer {
         let widget = widgetFromOpaque(gtkRenderView(content))
-        gtkAddTransform(offsetX: x, offsetY: y, to: widget)
+        gtkAddTransform(.offset(x: x, y: y), to: widget)
         return opaqueFromWidget(widget)
     }
 }
@@ -3635,7 +3611,7 @@ extension ScaleEffectView: GTKRendersChildrenUntracked, GTKRenderable, GTKDescri
 
     public func gtkCreateWidget() -> OpaquePointer {
         let widget = widgetFromOpaque(gtkRenderView(content))
-        gtkAddTransform(scaleX: scaleX, scaleY: scaleY, to: widget)
+        gtkAddTransform(.scale(x: scaleX, y: scaleY), to: widget)
         return opaqueFromWidget(widget)
     }
 }
@@ -4586,7 +4562,7 @@ extension RotationView: GTKRendersChildrenUntracked, GTKRenderable, GTKDescribab
 
     public func gtkCreateWidget() -> OpaquePointer {
         let widget = widgetFromOpaque(gtkRenderView(content))
-        gtkAddTransform(rotation: angle, to: widget)
+        gtkAddTransform(.rotation(degrees: angle), to: widget)
         return opaqueFromWidget(widget)
     }
 }
