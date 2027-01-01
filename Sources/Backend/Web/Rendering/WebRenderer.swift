@@ -1525,6 +1525,11 @@ extension ContextMenuView: WebRendersChildrenUntracked, WebRenderable {
             menu.style.object?.left = .string("\(Int(x))px")
             menu.style.object?.top = .string("\(Int(y))px")
             menu.style.object?.display = .string("block")
+            // Out of any shadow, blur or rotation around the view, which
+            // would draw and place the menu as a part of it; but in the sheet
+            // the view is in, which covers the rest of the page.
+            let sheet = wrapper.closest("dialog")
+            _ = (sheet.isNull ? document.body : sheet).appendChild(menu)
             return .undefined
         }
         _ = wrapper.addEventListener("contextmenu", showHandler)
@@ -1532,6 +1537,7 @@ extension ContextMenuView: WebRendersChildrenUntracked, WebRenderable {
         // Dismiss on outside click
         let dismissHandler = webMakeClosure { _ in
             menu.style.object?.display = .string("none")
+            _ = wrapper.appendChild(menu)
             return .undefined
         }
         _ = JSObject.global.document.addEventListener("click", dismissHandler)
@@ -3742,17 +3748,19 @@ extension HelpView: WebRendersChildrenUntracked, WebRenderable {
     }
 }
 
-/// The CSS `box-shadow` for `.shadow(color:radius:x:y:)`. SwiftUI's radius is
-/// about the blur's standard deviation, and a CSS blur length is twice it.
-func webBoxShadowCSS(x: Double, y: Double, radius: Double, color: Color) -> String {
-    "\(x)px \(y)px \(2 * radius)px \(color.cssColor)"
+/// The CSS `filter` for `.shadow(color:radius:x:y:)`: as in SwiftUI, the
+/// shadow of what the view draws, such as the letters of a text, not of its
+/// box. SwiftUI's radius is about the blur's standard deviation, and so is
+/// this filter's (a `box-shadow` takes twice that).
+func webShadowCSS(x: Double, y: Double, radius: Double, color: Color) -> String {
+    "drop-shadow(\(x)px \(y)px \(radius)px \(color.cssColor))"
 }
 
 extension ShadowView: WebRendersChildrenUntracked, WebRenderable {
     public func webCreateElement() -> JSValue {
         let child = webRenderView(content)
         let wrapper = document.createElement("div")
-        wrapper.style = .string("display: inline-block; box-shadow: \(webBoxShadowCSS(x: x, y: y, radius: radius, color: color));")
+        wrapper.style = .string("display: inline-block; filter: \(webShadowCSS(x: x, y: y, radius: radius, color: color));")
         _ = wrapper.appendChild(child)
         webAdoptFlexRoot(wrapper, child: child)
         return wrapper
