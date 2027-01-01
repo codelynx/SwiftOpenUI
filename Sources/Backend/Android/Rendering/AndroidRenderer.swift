@@ -659,6 +659,8 @@ extension FrameView: AndroidRenderable {
         let node = RenderNode(type: "frame")
         if let w = width { node.props["width"] = "\(w)" }
         if let h = height { node.props["height"] = "\(h)" }
+        if width == nil, let maxWidth { node.props["maxWidth"] = maxWidth == .infinity ? "infinity" : "\(maxWidth)" }
+        if alignment != .center { node.props["alignment"] = "\(alignment)" }
         node.children = [androidRenderView(content)]
         return node
     }
