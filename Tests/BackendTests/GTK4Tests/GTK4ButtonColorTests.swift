@@ -222,8 +222,11 @@ final class GTK4ButtonColorTests: XCTestCase {
         for sheet in [true, false] {
             let content = VStack { Button("inside") {}.buttonStyle(.plain); Button("own") {}.foregroundColor(Self.blue) }
             let root = Text("under")
-            show((sheet ? AnyView(root.sheet(isPresented: Binding.constant(true)) { content })
-                : AnyView(root.popover(isPresented: Binding.constant(true)) { content })).foregroundColor(Self.red))
+            // With a host, as in an app: it closes the sheet with its window.
+            show(Changing { _ in
+                (sheet ? AnyView(root.sheet(isPresented: Binding.constant(true)) { content })
+                    : AnyView(root.popover(isPresented: Binding.constant(true)) { content })).foregroundColor(Self.red)
+            })
             settleWindows(atLeast: 0.5)
             try assertColor("inside", theme, 1, "sheet: \(sheet)")
             try assertColor("own", rgba(0, 0, 1), 1, "sheet: \(sheet)")

@@ -2196,8 +2196,10 @@ extension ForegroundColorView: GTKRendersChildrenUntracked, GTKRenderable, GTKDe
         let widget = widgetFromOpaque(gtkRenderView(content))
         setCurrentEnvironment(environment)
         gtkSetCurrentForegroundColor(prev)
+        // The inner of two colors on one widget wins.
         if gtk_widget_has_css_class(widget, gtkHasColorClass) == 0 {
             applyCSSToWidget(widget, properties: "color: \(color.hex);")
+            gtk_widget_add_css_class(widget, gtkHasColorClass)
         }
         if environment.gtkFadesColors { gtkMarkIconsAsFaded(in: widget) }
         return opaqueFromWidget(widget)
