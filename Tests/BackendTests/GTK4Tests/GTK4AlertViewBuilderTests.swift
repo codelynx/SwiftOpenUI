@@ -1,5 +1,6 @@
 import XCTest
 import Foundation
+import Observation
 import SwiftOpenUI
 @testable import BackendGTK4
 import CGTK
@@ -130,6 +131,69 @@ final class GTK4AlertViewBuilderTests: XCTestCase {
         XCTAssertEqual(renamed, 1)
     }
 
+    /// What is typed can add a button or a field, and the app can change it.
+    func testTypingGoesOnWhileTheAlertChanges() throws {
+        let (window, _) = try presented(Text("anchor"))
+        defer { close(window) }
+        var name = "", written: [String] = []
+        func content(buttons: [String] = ["Cancel"], secure: [Bool] = [false]) -> GTKDialog.Content {
+            GTKDialog.Content(title: "Rename", message: "presented", buttons: buttons.map { AlertButton($0) },
+                              isPresented: .constant(true),
+                              textFields: secure.map { isSecure in
+                                  AlertTextField("Title", text: Binding(get: { name }, set: { name = $0; written.append($0) }),
+                                                 isSecure: isSecure)
+                              })
+        }
+        let dialog = GTKDialog(.alert, content())
+        let dialogWindow = dialog.makeWindow(transientFor: windowPointer(window))
+        GTKDialog.present(dialogWindow)
+        dialog.focusFirstField()
+        defer { dialog.close(); spin() }
+        spin()
+        let root = UnsafeMutableRawPointer(dialogWindow).assumingMemoryBound(to: GtkWidget.self)
+        let field = try XCTUnwrap(editables(in: root).first).widget
+        let focus = try XCTUnwrap(gtk_window_get_focus(dialogWindow))
+
+        var position: gint = 0
+        gtk_editable_insert_text(OpaquePointer(field), "abcd", -1, &position)
+        gtk_editable_set_position(OpaquePointer(field), 2)
+        dialog.update(content(buttons: ["Cancel", "Rename"]))
+        XCTAssertEqual(buttons(in: root).map(\.label), ["Cancel", "Rename"])
+        XCTAssertEqual(gtk_window_get_focus(dialogWindow), focus, "a button was added")
+        dialog.update(content(buttons: ["Cancel"], secure: [false, true]))
+        XCTAssertEqual(editables(in: root).map(\.isPassword), [false, true])
+        XCTAssertEqual(editables(in: root).first?.widget, field)
+        XCTAssertEqual(gtk_window_get_focus(dialogWindow), focus, "a field was added")
+        XCTAssertEqual(gtk_editable_get_position(OpaquePointer(field)), 2)
+
+        written = []
+        name = "ABC"
+        dialog.update(content())
+        XCTAssertEqual(editables(in: root).map(\.text), ["ABC"])
+        XCTAssertEqual(written, [], "the app's own change was written back")
+        XCTAssertEqual(gtk_editable_get_position(OpaquePointer(field)), 2)
+        name = ""
+        dialog.update(content())
+        XCTAssertEqual(gtk_editable_get_position(OpaquePointer(field)), 0)
+        XCTAssertEqual(gtk_window_get_focus(dialogWindow), focus)
+    }
+
+    /// Only the field reads the model.
+    func testTextFieldFollowsAnObservableModel() throws {
+        let model = NameModel()
+        let (window, root) = try presented(RenameView(model: model))
+        defer { closeDialogs(root); close(window) }
+        let dialog = try XCTUnwrap(openDialogs(in: root).first, "alert not presented")
+        XCTAssertEqual(editables(in: dialog).map(\.text), ["first"])
+
+        for name in ["second", "third"] {
+            model.name = name
+            spin()
+            XCTAssertEqual(editables(in: dialog).map(\.text), [name])
+        }
+        XCTAssertEqual(openDialogs(in: root), [dialog], "reopened")
+    }
+
     func testConfirmationDialogAddsCancel() throws {
         let state = PresentationState()
         let view = Text("anchor").confirmationDialog("Clear History?", isPresented: state.binding,
@@ -245,6 +309,20 @@ private func buttons(in dialog: Widget) -> [DialogButton] {
                                   isDestructive: gtk_widget_has_css_class(w, "destructive-action") != 0))
     }
     return found
+}
+
+@Observable private final class NameModel { var name = "first" }
+
+private struct RenameView: View {
+    let model: NameModel
+    @State private var isPresented = true
+    var body: some View {
+        Text("anchor").alert("Rename", isPresented: $isPresented) {
+            TextField("Title", text: Binding(get: { model.name }, set: { model.name = $0 }))
+        } message: {
+            Text("presented")
+        }
+    }
 }
 
 private struct DialogField {

@@ -19,9 +19,9 @@ import Foundation
 /// else the window's default.
 ///
 /// An alert's text fields are entries above the buttons. The first one has
-/// the focus, and Return in any of them presses the default button. They are
-/// kept across updates while their number and kinds stay, so typing and the
-/// cursor aren't lost; each writes what is typed to its current binding.
+/// the focus, and Return in any of them presses the default button. An update
+/// keeps them, up to the first one of another kind, so typing and the cursor
+/// aren't lost; each writes what is typed to its current binding.
 ///
 /// Its window's signal handlers hold it, or what is about to make the window.
 final class GTKDialog {
@@ -54,6 +54,8 @@ final class GTKDialog {
     private var buttons: [UnsafeMutablePointer<GtkWidget>] = []
     private var fieldBox: UnsafeMutablePointer<GtkWidget>?
     private var fields: [UnsafeMutablePointer<GtkWidget>] = []
+    /// A field's text is changed from here, not by the user.
+    private var isShowingText = false
     /// The window is closed from here, not by the user.
     private var isClosing = false
 
@@ -89,8 +91,10 @@ final class GTKDialog {
             let focusedLabel = buttons.firstIndex { $0 == focused }.map { oldLabels[$0] }
             makeButtons()
             // Gone: no other one gets the focus, and with it Return.
-            let index = focusedLabel.flatMap { labels.firstIndex(of: $0) }
-            gtk_window_set_focus(windowPointer(window), index.map { buttons[$0] })
+            if !isFieldFocused {
+                let index = focusedLabel.flatMap { labels.firstIndex(of: $0) }
+                gtk_window_set_focus(windowPointer(window), index.map { buttons[$0] })
+            }
         }
         showDefault()
     }
@@ -192,7 +196,7 @@ final class GTKDialog {
         guard let window, let buttonBox else { return }
         // The window doesn't notice that its default button goes.
         gtk_window_set_default_widget(windowPointer(window), nil)
-        gtk_window_set_focus(windowPointer(window), nil)
+        if !isFieldFocused { gtk_window_set_focus(windowPointer(window), nil) }
         for button in buttons { gtk_box_remove(boxPointer(buttonBox), button) }
         buttons = shown.buttons.map { button in
             let widget = gtk_button_new_with_label(button.label)!
@@ -207,10 +211,18 @@ final class GTKDialog {
         }
     }
 
-    private func makeFields() {
+    /// The user may be typing: the buttons can change without taking the focus.
+    private var isFieldFocused: Bool {
+        guard let window, let fieldBox, let focus = gtk_window_get_focus(windowPointer(window)) else { return false }
+        return gtk_widget_is_ancestor(focus, fieldBox) != 0
+    }
+
+    /// Make the entries after the first `kept` ones.
+    private func makeFields(after kept: Int = 0) {
         guard let fieldBox else { return }
-        for field in fields { gtk_box_remove(boxPointer(fieldBox), field) }
-        fields = content.textFields.enumerated().map { index, field in
+        for field in fields[kept...] { gtk_box_remove(boxPointer(fieldBox), field) }
+        fields.removeSubrange(kept...)
+        for (index, field) in content.textFields.enumerated().dropFirst(kept) {
             let entry = field.isSecure ? gtk_password_entry_new()! : gtk_entry_new()!
             if field.isSecure { gtk_swift_password_entry_set_show_peek_icon(entry, 1) }
             // Return in the field presses the default button.
@@ -235,27 +247,29 @@ final class GTKDialog {
                 },
                 GConnectFlags(rawValue: 0))
             gtk_box_append(boxPointer(fieldBox), entry)
-            return entry
+            fields.append(entry)
         }
     }
 
-    /// The fields follow the content: the same number and kinds keep their
-    /// entries, which take a changed placeholder or text; otherwise they're
-    /// made again.
+    /// The fields follow the content: those of the same kind keep their
+    /// entries, which take a changed placeholder or text. From the first one
+    /// of another kind on, they're made again.
     private func updateFields(from old: [AlertTextField]) {
         guard fieldBox != nil else { return }
         let new = content.textFields
-        guard old.map(\.isSecure) == new.map(\.isSecure), fields.count == new.count else {
-            makeFields()
-            return
-        }
-        for (index, field) in new.enumerated() {
+        let kept = zip(old, new).prefix { $0.isSecure == $1.isSecure }.count
+        if kept < fields.count || kept < new.count { makeFields(after: kept) }
+        for (index, field) in new.prefix(kept).enumerated() {
             if old[index].title != field.title { setPlaceholder(field.title, of: fields[index], isSecure: field.isSecure) }
-            // The binding is read as the view's own read, so a change from
-            // the app rebuilds the view and reaches the entry.
-            let text = gtkTrackOwnReads { field.text.wrappedValue }
+            let text = field.text.wrappedValue
             let entry = OpaquePointer(fields[index])
-            if String(cString: gtk_editable_get_text(entry)!) != text { gtk_editable_set_text(entry, text) }
+            guard String(cString: gtk_editable_get_text(entry)!) != text else { continue }
+            let cursor = gtk_editable_get_position(entry)
+            // GTK empties the entry first, which nobody typed.
+            isShowingText = true
+            gtk_editable_set_text(entry, text)
+            isShowingText = false
+            gtk_editable_set_position(entry, min(cursor, gint(text.unicodeScalars.count)))
         }
     }
 
@@ -270,7 +284,7 @@ final class GTKDialog {
 
     /// What was typed goes to the field's binding as it is now.
     private func typed(_ text: String, inField index: Int) {
-        guard index < content.textFields.count else { return }
+        guard !isShowingText, index < content.textFields.count else { return }
         let binding = content.textFields[index].text
         if binding.wrappedValue != text { binding.wrappedValue = text }
     }
@@ -364,6 +378,9 @@ func gtkPresentDialog(
     anchor: UnsafeMutablePointer<GtkWidget>, presentation: GTKPresentationState
 ) {
     let activeKey = key + "-active", windowKey = key + "-window"
+    // The fields' texts are read as the view's own reads, so a change from
+    // the app rebuilds the view and reaches the entries.
+    gtkTrackOwnReads { for field in content.textFields { _ = field.text.wrappedValue } }
     guard g_object_get_data(presentation.object, activeKey) == nil else {
         presentation.dialog?.update(content)
         return
