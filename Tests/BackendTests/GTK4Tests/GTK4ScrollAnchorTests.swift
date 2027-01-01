@@ -154,20 +154,22 @@ final class GTK4ScrollAnchorTests: XCTestCase {
 
     /// 300 high at 500, in 200: from above its top, from below its bottom.
     func testARowHigherThanTheView() throws {
-        for lazy in [false, true] {
+        for (lazy, isWhole) in [(false, true), (true, false), (true, true)] {
             func content() -> some View {
                 ForEach(0..<21, id: \.self) { n in Text("row \(n)").frame(width: 100, height: n == 10 ? 300 : 50) }
             }
-            show(Reading { ScrollView { if lazy { LazyVStack(spacing: 0) { content() } } else { VStack(spacing: 0) { content() } } } }
-                .frame(width: 200, height: 200))
+            show(Reading {
+                if lazy, isWhole { ScrollView { LazyVStack(spacing: 0) { content() } } }
+                else { ScrollView { if lazy { LazyVStack(spacing: 0) { content() } } else { VStack(spacing: 0) { content() } } } }
+            }.frame(width: 200, height: 200))
             // So that a lazy stack has measured all of its rows.
             for offset in stride(from: 0.0, through: 1100, by: 100) { try setOffset(offset) }
             for (from, anchor, expected) in [(0.0, nil, 500.0), (1000, nil, 600), (550, nil, 550), (0, .top, 500), (0, .center, 550),
-                                             (0, .bottom, 600), (1000, .top, 500)] as [(Double, UnitPoint?, Double)] {
+                                             (0, .bottom, 600), (1000, .top, 500), (1100, .center, 550), (1100, .bottom, 600)] as [(Double, UnitPoint?, Double)] {
                 try setOffset(from)
                 proxy?.scrollTo(10, anchor: anchor)
                 settleWindows(atLeast: 0.15)
-                XCTAssertEqual(try offset(), expected, accuracy: 1, "lazy \(lazy), from \(from), \(String(describing: anchor))")
+                XCTAssertEqual(try offset(), expected, accuracy: 1, "lazy \(lazy), whole \(isWhole), from \(from), \(String(describing: anchor))")
             }
             tearDown()
         }
@@ -321,12 +323,12 @@ final class GTK4ScrollAnchorTests: XCTestCase {
 
     /// Only the lazy stack's own rows lose the theme's padding.
     func testAListInALazyRowKeepsItsPadding() throws {
-        // The styles added last win: those for lists come with the first one.
-        show(List { Text("first") }.frame(width: 150, height: 120))
         show(ScrollView { LazyVStack(spacing: 0) {
             List { Text("inner").frame(width: 50, height: 40) }.frame(width: 150, height: 120)
         } }.frame(width: 200, height: 200))
         let inner = try XCTUnwrap(label("inner"))
+        // The styles added last win: another lazy stack adds its own.
+        show(ScrollView { LazyVStack { Text("other") } })
         let row = try XCTUnwrap(gtk_widget_get_ancestor(inner, gtk_list_box_row_get_type()))
         var bounds = graphene_rect_t()
         XCTAssertNotEqual(gtk_widget_compute_bounds(row, row, &bounds), 0)

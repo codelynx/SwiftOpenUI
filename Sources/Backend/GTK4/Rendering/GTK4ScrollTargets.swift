@@ -399,6 +399,15 @@ private struct GTKScrollArea {
         return false
     }
 
+    /// A page on from where the list `view` is.
+    func scrollAPage(back: Bool, _ axis: Axis, around view: Widget) {
+        guard let adjustment = adjustment(axis) else { return }
+        let ahead = GTKLazySlice.ahead(around: view, in: scrollable), page = gtk_adjustment_get_page_size(adjustment)
+        gtk_adjustment_set_value(adjustment, gtk_adjustment_get_value(adjustment)
+            + (axis == .vertical ? ahead.y : ahead.x) + (back ? -page : page))
+        GTKLazySlice.place(around: view, in: scrollable)
+    }
+
     /// Don't put an offset from before a rebuild back any more.
     func leavesItsOffset() {
         if let parent = gtk_widget_get_parent(scrollable) { GTKScrollKeeper.of(parent)?.scrolledElsewhere() }
@@ -508,6 +517,7 @@ private final class GTKLazyScroll {
         layouts += 1
         guard layouts < 30 else { return finish() }
         guard let view, gtk_widget_get_mapped(view) != 0, isPlaced || isBroughtIn(view) else {
+            if goOnFromNeighbor() { return }
             // Not there after a few layouts: GTK's estimate was off.
             if layouts % 4 == 0, asked < 4 { ask() }
             return
@@ -515,6 +525,19 @@ private final class GTKLazyScroll {
         isPlaced = true
         heldLayouts = area.scroll(to: view, &goal) ? heldLayouts + 1 : 0
         if heldLayouts >= 2 { finish() }
+    }
+
+    /// For a row longer than the view, GTK 4.14 can stop right before or after
+    /// it: a page further it is in view.
+    private func goOnFromNeighbor() -> Bool {
+        guard let row, let rows = GTKLazyScrollTarget.of(container)?.builtRows(in: container) else { return false }
+        let shown = rows.filter { gtk_widget_get_mapped($0.widget) != 0 && isBroughtIn($0.widget) }.map(\.index)
+        guard let first = shown.min(), let last = shown.max(), row < first || row > last,
+              row >= first - shown.count, row <= last + shown.count else { return false }
+        let isVertical = gtk_orientable_get_orientation(OpaquePointer(container)) == GTK_ORIENTATION_VERTICAL
+        let isMirrored = !isVertical && gtk_widget_get_direction(container) == GTK_TEXT_DIR_RTL
+        area.scrollAPage(back: (row < first) != isMirrored, isVertical ? .vertical : .horizontal, around: container)
+        return true
     }
 
     /// Whether the container shows it: GTK may keep a row elsewhere built.
