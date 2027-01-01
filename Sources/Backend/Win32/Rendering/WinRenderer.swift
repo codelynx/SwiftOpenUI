@@ -4064,8 +4064,9 @@ extension FontModifiedView: WinRendersChildrenUntracked, WinRenderable {
         if let hfont = hfont {
             // Apply font to all descendant controls, not just the root HWND.
             // The root may be a wrapper container (from padding, foregroundColor, etc.)
-            // and the actual text/button controls are nested inside it.
-            applyFontRecursively(hwnd: hwnd, hfont: hfont)
+            // and the actual text/button controls are nested inside it. The
+            // containers between take the texts' new sizes (#654).
+            winChangeKeepingNaturalSizes(in: hwnd) { applyFontRecursively(hwnd: hwnd, hfont: hfont) }
 
             // Track the font so it's deleted when the root HWND is destroyed
             let fontInfo = FontCleanupInfo(hfont: hfont)
@@ -11078,8 +11079,11 @@ extension RadialGradient: WinRenderable {
 private func winApplyFontStyle(to hwnd: HWND, weight: Int32? = nil, italic: Bool? = nil, underline: Bool? = nil, strikeout: Bool? = nil, hInstance: HINSTANCE) {
     // Every text below, as .font does, not only the content's root; not
     // what a modifier further in set (#646).
-    applyFontStyle(to: hwnd, isRoot: true, weight: weight, italic: italic,
-                   underline: underline, strikeout: strikeout)
+    // The containers between take the texts' new sizes (#654).
+    winChangeKeepingNaturalSizes(in: hwnd) {
+        applyFontStyle(to: hwnd, isRoot: true, weight: weight, italic: italic,
+                       underline: underline, strikeout: strikeout)
+    }
 }
 
 private func applyFontStyle(to hwnd: HWND, isRoot: Bool, weight: Int32?, italic: Bool?,
