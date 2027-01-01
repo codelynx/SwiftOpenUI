@@ -10,6 +10,11 @@ jobs:
   test:
     runs-on: ubuntu-24.04
     timeout-minutes: 60
+    env:
+      # The renderer GTK 4.14 picks with a graphics card. Without one it picks
+      # the older "gl", which can show the picture of a path drawn before in
+      # another window (gone in GTK 4.18).
+      GSK_RENDERER: ngl
     steps:
       - uses: actions/checkout@v4
 
