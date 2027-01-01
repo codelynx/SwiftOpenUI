@@ -165,20 +165,17 @@ final class GTK4InnerTextSettingsTests: XCTestCase {
         XCTAssertEqual(page, try fontOfText())
     }
 
-    /// What is shown elsewhere doesn't inherit the font, nor does a font in it
-    /// take that into account: a toolbar item, a sheet and a popover.
+    /// A toolbar item doesn't inherit the font, nor does a font in it take that
+    /// into account.
     func testShownElsewhere() throws {
         try checkShownElsewhere(Text("text").font(.headline))
         try checkShownElsewhere(Text("text"))
     }
 
     private func checkShownElsewhere(_ text: some View) throws {
-        let on = Binding.constant(true)
         func views(_ around: @escaping Setting) -> [(name: String, view: AnyView)] {
             [("toolbar", around(AnyView(NavigationStack { Text("page").toolbar { ToolbarItem { text } } }))),
-             ("split view", around(AnyView(NavigationSplitView { Text("side") } detail: { Text("page").toolbar { ToolbarItem { text } } }))),
-             ("sheet", around(AnyView(Text("page").sheet(isPresented: on) { text }))),
-             ("popover", around(AnyView(Text("page").popover(isPresented: on) { text })))]
+             ("split view", around(AnyView(NavigationSplitView { Text("side") } detail: { Text("page").toolbar { ToolbarItem { text } } })))]
         }
         let arounds: [Setting] = [{ $0 }, { AnyView($0.fontWeight(.light)) }, { AnyView($0.font(.largeTitle)) },
                                   { AnyView($0.font(.system(size: 20, weight: .black))) }]

@@ -25,8 +25,8 @@ private struct GTKForegroundColorKey: EnvironmentKey { static let defaultValue: 
 private struct GTKBorderlessLabelKey: EnvironmentKey { static let defaultValue: Bool? = nil }
 
 extension EnvironmentValues {
-    /// The `.foregroundColor` set around this view, in the same window or
-    /// popover (core doesn't put it in the environment).
+    /// The `.foregroundColor` set around this view (core doesn't put it in the
+    /// environment).
     var gtkForegroundColor: Color? {
         get { self[GTKForegroundColorKey.self] }
         set { self[GTKForegroundColorKey.self] = newValue }

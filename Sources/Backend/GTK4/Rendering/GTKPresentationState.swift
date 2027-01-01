@@ -25,7 +25,8 @@ final class GTKPresentedContent {
     enum Place { case sheet, cover, popover }
     private let place: Place
     private var environment = EnvironmentValues()
-    private var foreground: Color?
+    /// The color and font around, which the content inherits from its host.
+    private let inheritedCSS = gtk_css_provider_new()!
     private weak var navigation: GTKNavigationContext?
     /// The host the presenting view is in.
     private weak var presenter: GTKViewHost?
@@ -42,23 +43,35 @@ final class GTKPresentedContent {
     /// The presenting view was rebuilt, with this content.
     func update(_ view: any View) {
         self.view = view
+        let previous = (environment.gtkForegroundColor, environment.gtkFontAround)
         takeSurroundings()
         guard let host else { return }
         host.join(presenter)
-        host.contentReplaced(environment: contentEnvironment)
+        let hasNewLook = previous != (environment.gtkForegroundColor, environment.gtkFontAround)
+        if hasNewLook { setInheritedCSS() }
+        host.contentReplaced(environment: contentEnvironment, hasNewLook: hasNewLook)
     }
 
     private func takeSurroundings() {
         environment = getCurrentEnvironment()
         presenter = GTKViewHost.hostAround
+        // On a disabled button, which what it opens isn't part of.
+        if environment.gtkColorIsFaded { environment.gtkForegroundColor = environment.gtkForegroundColor?.gtkUnfaded }
+        // The title of a button keeps its one line; what it opens doesn't.
+        environment.gtkFontAround.settings.removeAll { $0 == .titleLine }
         if place == .sheet {
-            // Not disabled or colored, nor a page of a navigation stack,
-            // because the presenting view is.
+            // Not disabled, nor a page of a navigation stack, because the
+            // presenting view is.
             environment.isEnabled = true
         } else {
-            foreground = _gtkCurrentForegroundColor
             navigation = getCurrentNavigationContext()
         }
+    }
+
+    deinit { g_object_unref(gpointer(inheritedCSS)) }
+
+    private func setInheritedCSS() {
+        gtk_css_provider_load_from_string(inheritedCSS, "* { \(gtkInheritedCSS(in: environment)) }")
     }
 
     /// Close what is open inside, now: before what shows this content.
@@ -66,6 +79,9 @@ final class GTKPresentedContent {
 
     private var contentEnvironment: EnvironmentValues {
         var result = environment.gtkShownElsewhere
+        // It looks as if it were where it is opened (#694).
+        result.gtkForegroundColor = environment.gtkForegroundColor
+        result.gtkFontAround = environment.gtkFontAround
         if let dismiss { result.dismiss = dismiss }
         if place != .popover { result.gtkShortcutScope = shortcutScope }
         return result
@@ -82,13 +98,15 @@ final class GTKPresentedContent {
         let host = GTKViewHost(buildBody: { [self] in
             let previousForeground = _gtkCurrentForegroundColor
             let previousNavigation = getCurrentNavigationContext()
-            gtkSetCurrentForegroundColor(foreground)
+            gtkSetCurrentForegroundColor(getCurrentEnvironment().gtkForegroundColor) // shapes
             setCurrentNavigationContext(navigation)
             defer {
                 gtkSetCurrentForegroundColor(previousForeground)
                 setCurrentNavigationContext(previousNavigation)
             }
-            return gtkRenderAnyView(view)
+            let content = gtkRenderAnyView(view)
+            gtkApplyTextSettingsAround(to: widgetFromOpaque(content))
+            return content
         })
         host.tracksOwnReads = true
         host.describeBody = { [self] in gtkDescribeAnyView(view) }
@@ -96,6 +114,8 @@ final class GTKPresentedContent {
         gtk_widget_set_layout_manager(host.container, gtk_bin_layout_new())
         host.join(presenter)
         self.host = host
+        setInheritedCSS()
+        gtk_swift_add_css_provider_to_widget(host.container, inheritedCSS, UInt32(GTK_STYLE_PROVIDER_PRIORITY_USER))
         let content = widgetFromOpaque(gtkBuildNewHost(host))
         guard place != .sheet else { return content }
         // With the bar of a navigation stack in it; a sheet's is its window's.

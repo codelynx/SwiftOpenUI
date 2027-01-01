@@ -7,7 +7,7 @@ import SwiftOpenUI
 // As in SwiftUI. The theme gives buttons a text color of their own, so the one
 // set around the button is set on it again. It comes from the environment, as
 // for .borderless (GTKBorderlessButton.swift): the nearest one, and none from
-// outside a sheet, popover, menu or title bar. When the button is disabled the
+// outside a menu or title bar. When the button is disabled the
 // color is half as strong; with .plain a color set in the label is too.
 
 private struct GTKFadesColorsKey: EnvironmentKey { static let defaultValue = false }
@@ -36,6 +36,9 @@ extension ButtonStyleType {
 extension Color {
     /// As on a disabled button.
     var gtkFaded: Color { Color(red: red, green: green, blue: blue, opacity: alpha / 2) }
+
+    /// The color that `gtkFaded` made this one from.
+    var gtkUnfaded: Color { Color(red: red, green: green, blue: blue, opacity: alpha * 2) }
 }
 
 /// Give the title of `button` the color set around the button.
