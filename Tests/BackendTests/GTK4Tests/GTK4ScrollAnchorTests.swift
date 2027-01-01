@@ -251,6 +251,88 @@ final class GTK4ScrollAnchorTests: XCTestCase {
         XCTAssertEqual(gtk_adjustment_get_value(gtk_scrolled_window_get_vadjustment(OpaquePointer(outer))), 0)
     }
 
+    /// Several columns, and spacing between the rows.
+    func testAGridOfSeveralColumns() throws {
+        show(Reading { ScrollView {
+            LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible()), GridItem(.flexible())], spacing: 10) {
+                ForEach(0..<300, id: \.self) { Text("row \($0)").frame(width: 50, height: 40) }
+            }
+        } }.frame(width: 240, height: 200))
+        // Cell 151 is in the row 50.
+        for (anchor, expected) in [(.top, 2500), (.center, 2420), (.bottom, 2340), (nil, 2340)] as [(UnitPoint?, Double)] {
+            try setOffset(0)
+            proxy?.scrollTo(151, anchor: anchor)
+            settleWindows(atLeast: 0.15)
+            XCTAssertEqual(try offset(), expected, accuracy: 1, "\(String(describing: anchor))")
+        }
+    }
+
+    /// A view with its own id is the row's content, as in a short List.
+    func testOwnIDsInAList() throws {
+        func list(_ count: Int) -> some View {
+            List { ForEach(1000..<(1000 + count), id: \.self) { n in
+                Text("row \(n - 1000)").frame(width: 100, height: 40).id(n - 1000)
+            } }
+        }
+        try checkAnchors("List of 50", count: 50, height: { _ in 57 }, Reading { list(50) })
+        // A long one knows the ids in the rows that are built.
+        show(Reading { list(600) }.frame(width: 300, height: 200))
+        for (anchor, expected) in [(.top, 570), (.center, 498.5), (.bottom, 427)] as [(UnitPoint, Double)] {
+            try setOffset(520)
+            proxy?.scrollTo(10, anchor: anchor)
+            settleWindows(atLeast: 0.15)
+            XCTAssertEqual(try offset(), expected, accuracy: 1.5, "\(anchor)")
+        }
+    }
+
+    /// From the right, the row 20 comes in at the left.
+    func testFromRightToLeft() throws {
+        let direction = gtk_widget_get_default_direction()
+        gtk_widget_set_default_direction(GTK_TEXT_DIR_RTL)
+        defer { gtk_widget_set_default_direction(direction) }
+        func rows() -> some View { ForEach(0..<50, id: \.self) { Text("row \($0)").frame(width: 40, height: 100) } }
+        show(Reading { ScrollView(.horizontal) { LazyHStack(spacing: 0) { rows() } } }.frame(width: 200, height: 200))
+        for (from, expected) in [(1800.0, 1160.0), (0, 1000)] {
+            try setOffset(from, .horizontal)
+            proxy?.scrollTo(20)
+            settleWindows(atLeast: 0.15)
+            XCTAssertEqual(try offset(.horizontal), expected, accuracy: 1)
+        }
+    }
+
+    /// The content got too short for its old offset, and the target is in
+    /// place: the old offset must not come back later.
+    func testAlreadyThereAfterARebuild() throws {
+        for lazy in [false, true] {
+            let model = Count()
+            show(Shrinking(model: model, lazy: lazy).frame(width: 200, height: 200))
+            try setOffset(1500)
+            model.count = 12
+            settleWindows(atLeast: 0.4)
+            XCTAssertEqual(try offset(), 0, accuracy: 1, "lazy \(lazy)")
+            for _ in 0..<80 {
+                gtk_widget_queue_resize(try XCTUnwrap(windows.last.flatMap { gtk_window_get_child($0) }))
+                settleWindows(atLeast: 0.01)
+            }
+            XCTAssertEqual(try offset(), 0, accuracy: 1, "lazy \(lazy), later")
+            tearDown()
+        }
+    }
+
+    /// Only the lazy stack's own rows lose the theme's padding.
+    func testAListInALazyRowKeepsItsPadding() throws {
+        // The styles added last win: those for lists come with the first one.
+        show(List { Text("first") }.frame(width: 150, height: 120))
+        show(ScrollView { LazyVStack(spacing: 0) {
+            List { Text("inner").frame(width: 50, height: 40) }.frame(width: 150, height: 120)
+        } }.frame(width: 200, height: 200))
+        let inner = try XCTUnwrap(label("inner"))
+        let row = try XCTUnwrap(gtk_widget_get_ancestor(inner, gtk_list_box_row_get_type()))
+        var bounds = graphene_rect_t()
+        XCTAssertNotEqual(gtk_widget_compute_bounds(row, row, &bounds), 0)
+        XCTAssertEqual(bounds.size.height, 57, accuracy: 1)
+    }
+
     /// A lazy stack is corrected before a frame is drawn: no frame shows the
     /// row elsewhere on the way.
     func testNoFrameInBetween() throws {
@@ -332,6 +414,23 @@ private struct Reading<Content: View>: View {
         ScrollViewReader { reader in
             let _ = proxy = reader
             content()
+        }
+    }
+}
+
+private final class Count: SwiftOpenUI.ObservableObject {
+    @SwiftOpenUI.Published var count = 50
+}
+
+private struct Shrinking: View {
+    @ObservedObject var model: Count
+    let lazy: Bool
+    var body: some View {
+        ScrollViewReader { reader in
+            ScrollView {
+                if lazy { LazyVStack(spacing: 0) { manyRows(model.count) } } else { VStack(spacing: 0) { manyRows(model.count) } }
+            }
+            .onChange(of: model.count) { _ in reader.scrollTo(0, anchor: .top) }
         }
     }
 }

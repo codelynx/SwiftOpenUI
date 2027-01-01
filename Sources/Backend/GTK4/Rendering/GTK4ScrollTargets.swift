@@ -134,6 +134,8 @@ final class GTKReaderContent {
                 if let lazyScroll {
                     // Its container may be gone, or not be laid out any more.
                     guard lazyScroll.isDone || frames > 30 else {
+                        // A rebuild goes on toward the same place.
+                        requests[0].goal = lazyScroll.goal
                         lazyScroll.nextFrame()
                         return wait(on: root)
                     }
@@ -153,6 +155,8 @@ final class GTKReaderContent {
                     frames = 0
                     lazyScroll = scroll
                     scroll.begin()
+                    // Rows built in there may have asked for more.
+                    guard lazyScroll === scroll else { continue }
                     requests[0].goal = scroll.goal
                     return wait(on: root)
                 }
@@ -263,10 +267,6 @@ private struct Goal {
         y = anchor.map { .at($0.y) } ?? .nearest
     }
 
-    var stays: Bool {
-        if case .stay = x, case .stay = y { true } else { false }
-    }
-
     /// The offset for a target `length` long at `start`, now that this is known;
     /// nil: as it is.
     static func offset(_ place: inout Place, start: Double, length: Double, offset: Double, page: Double) -> Double? {
@@ -328,7 +328,14 @@ private struct GTKScrollArea {
     private func frame(of view: Widget) -> graphene_rect_t? {
         var view = view
         // A row of a List has padding, which is part of it.
-        if let row = gtk_widget_get_parent(view), isA(row, gtk_list_box_row_get_type()) { view = row }
+        if let parent = gtk_widget_get_parent(view) {
+            if isA(parent, gtk_list_box_row_get_type()) {
+                view = parent
+            } else if GTKLazyScrollTarget.row(ofCell: parent) != nil, let row = gtk_widget_get_parent(parent),
+                      let list = gtk_widget_get_parent(row), GTKLazyScrollTarget.of(list)?.isList == true {
+                view = row
+            }
+        }
         var rect = graphene_rect_t()
         // A lazy stack with an id, as a ScrollView's whole content.
         if view == scrollable {
@@ -368,6 +375,8 @@ private struct GTKScrollArea {
     /// Scroll to `view`. Returns whether it was there already.
     @discardableResult
     func scroll(to view: Widget, _ goal: inout Goal) -> Bool {
+        // Also if it is there already.
+        leavesItsOffset()
         guard var frame = frame(of: view) else { return true }
         let ahead = GTKLazySlice.ahead(around: view, in: scrollable)
         frame.origin.x += Float(ahead.x)
@@ -380,7 +389,6 @@ private struct GTKScrollArea {
             let end = gtk_adjustment_get_upper(adjustment) - gtk_adjustment_get_page_size(adjustment)
             let wanted = max(gtk_adjustment_get_lower(adjustment), min(offset, end))
             guard abs(wanted - before) > 0.5 else { return true }
-            leavesItsOffset()
             gtk_adjustment_set_value(adjustment, wanted)
             return false
         }
@@ -453,9 +461,8 @@ private final class GTKLazyScroll {
 
     func begin() {
         if let view, gtk_widget_get_mapped(view) != 0, area.shows(view) {
+            // Scrolled to after the layout: the offset may be newer than this one.
             isPlaced = true
-            _ = area.scroll(to: view, &goal)
-            if goal.stays { return finish() }
         } else {
             comeFromOutside()
             ask()
@@ -478,11 +485,12 @@ private final class GTKLazyScroll {
     private func comeFromOutside() {
         guard let row, let rows = GTKLazyScrollTarget.of(container)?.builtRows(in: container) else { return }
         let first = rows.filter { gtk_widget_get_mapped($0.widget) != 0 && area.shows($0.widget) }.map(\.index).min()
+        let isVertical = gtk_orientable_get_orientation(OpaquePointer(container)) == GTK_ORIENTATION_VERTICAL
+        let isMirrored = !isVertical && gtk_widget_get_direction(container) == GTK_TEXT_DIR_RTL
         let isBefore: Bool
-        if let first { isBefore = row < first }
+        if let first { isBefore = (row < first) != isMirrored }
         else if let out = GTKLazySlice.isBeforeView(gtk_widget_get_parent(container)) { isBefore = out }
         else { return }
-        let isVertical = gtk_orientable_get_orientation(OpaquePointer(container)) == GTK_ORIENTATION_VERTICAL
         if isVertical, case .nearest = goal.y { goal.y = .from(before: isBefore) }
         if !isVertical, case .nearest = goal.x { goal.x = .from(before: isBefore) }
     }

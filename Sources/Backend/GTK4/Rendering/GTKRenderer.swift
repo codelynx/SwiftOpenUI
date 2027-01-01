@@ -6265,7 +6265,7 @@ private func gtkCreateLazyListWidget(
         // Transparent background so parent shows through
         applyCSSToWidget(listView, properties: "background-color: transparent;")
         // The theme's padding would make the rows, and the offsets, longer.
-        let rowCSS = "listview.gtk-swift-lazy-transparent.gtk-swift-lazy-stack row { padding: 0; } "
+        let rowCSS = "listview.gtk-swift-lazy-transparent.gtk-swift-lazy-stack > row { padding: 0; } "
             + "listview.gtk-swift-lazy-transparent row { background-color: transparent; }"
         let rowProvider = gtk_css_provider_new()!
         gtk_css_provider_load_from_string(rowProvider, rowCSS)

@@ -38,7 +38,7 @@ final class GTKLazyScrollTarget {
     private let ids: [[AnyHashable]]
     private let scroll: (Widget, Int) -> Void
     /// The rows of a `List` have padding, which is part of them.
-    private let isList: Bool
+    let isList: Bool
 
     private init(ids: [[AnyHashable]], isList: Bool, scroll: @escaping (Widget, Int) -> Void) {
         self.ids = ids
