@@ -187,9 +187,7 @@ final class Win32PresentedSettingsTests: XCTestCase {
         XCTAssertEqual(win32_GetWindowLongPtrW(text, GWL_STYLE) & 0x3, LONG_PTR(SS_CENTER), "centered inside")
     }
 
-    /// A change of the settings shows while the content is open. A new
-    /// color is drawn in place: the content keeps its windows (so a drag in
-    /// it goes on); a new line limit rebuilds it.
+    /// A change of the settings shows while the content is open.
     func testAChangeShowsWhileOpen() throws {
         for kind in [Kind.popover, .sheet] {
             let probe = Probe()
@@ -199,7 +197,6 @@ final class Win32PresentedSettingsTests: XCTestCase {
             probe.blue?.wrappedValue = true
             pump(200)
             let kept = try XCTUnwrap(roots().flatMap(descendants(of:)).first { windowText(of: $0).hasPrefix("value") })
-            XCTAssertEqual(kept, first, "\(kind): the same text window after a new color")
             XCTAssertEqual(rgb(textColor(of: kept)), [0, 0, 255], "\(kind): blue")
             probe.limit?.wrappedValue = 3
             pump(200)
@@ -210,13 +207,44 @@ final class Win32PresentedSettingsTests: XCTestCase {
         }
     }
 
-    /// A sheet opened from the label of a disabled button doesn't get the
-    /// color at half strength.
+    /// A sheet opened from the label of a disabled borderless button (with
+    /// no color around, so that label is dimmed) isn't taken as inside a
+    /// dimmed label: a borderless button in it dims its own label, as
+    /// anywhere.
     func testADisabledButtonsLabelDoesNotDim() throws {
+        _ = try XCTUnwrap(winRenderView(VStack {
+            Button(action: {}) {
+                Text("presenter").sheet(isPresented: .constant(true)) {
+                    Button(action: {}) { Circle().frame(width: 20, height: 20) }.buttonStyle(.borderless)
+                }
+            }.buttonStyle(.borderless).disabled(true)
+        }, in: testContext()))
+        pump(200)
+        let circle = try XCTUnwrap(roots().flatMap(descendants(of:)).first { win32BareShapeFill($0) != nil }, "the circle")
+        XCTAssertNotNil(win32DimmedShapeAlpha(circle), "its own button dims it")
+    }
+
+    /// A string-title button in the content takes the color, as a text does.
+    func testAButtonTitleTakesTheColor() throws {
+        _ = try XCTUnwrap(winRenderView(VStack {
+            Text("presenter").sheet(isPresented: .constant(true)) { Button("Done") {}.buttonStyle(.plain) }
+        }.foregroundColor(.red), in: testContext()))
+        pump(200)
+        let button = try XCTUnwrap(roots().flatMap(descendants(of:)).first { win32FlatButtonTitleColor($0) != nil }, "the button")
+        RedrawWindow(button, nil, nil, UINT(RDW_INVALIDATE | RDW_UPDATENOW))
+        let c = try XCTUnwrap(win32FlatButtonTitleColor(button))
+        XCTAssertEqual([c.0, c.1, c.2], [1, 0, 0], "red")
+    }
+
+    /// A truncation inside the content keeps the alignment around the
+    /// presenter.
+    func testATruncationInsideKeepsTheAlignmentAround() throws {
         let text = try presented(VStack {
-            Button(action: {}) { open(.sheet, Text("value inside")) }.buttonStyle(.borderless).disabled(true)
-        }.foregroundColor(.red))
-        XCTAssertEqual(rgb(textColor(of: text)), [255, 0, 0], "full red")
+            open(.sheet, Text(longText).truncationMode(.tail))
+        }.multilineTextAlignment(.trailing))
+        let style = win32_GetWindowLongPtrW(text, GWL_STYLE)
+        XCTAssertEqual(style & 0x3, LONG_PTR(SS_RIGHT), "trailing")
+        XCTAssertEqual(style & 0x4000, 0x4000, "an ellipsis at the end")
     }
 
     /// A shape in the content follows the color, as a text does.

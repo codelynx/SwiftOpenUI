@@ -33,6 +33,7 @@ final class Win32PresentedContent {
     func update(_ view: any View) {
         self.view = view
         let settingsBefore = win32TextSettingsAround(environment)
+        let hadColor = environment.win32HasForegroundColor
         environment = getCurrentEnvironment()
         presenter = Win32ViewHost.current
         host?.presenter = presenter
@@ -43,8 +44,13 @@ final class Win32PresentedContent {
             RedrawWindow(container, nil, nil, UINT(RDW_ERASE | RDW_INVALIDATE | RDW_ALLCHILDREN))
         }
         // New text settings around reach the texts when they're built
-        // again: a full rebuild, which waits for a drag to end.
-        if win32TextSettingsAround(environment) != settingsBefore { host?.scheduleFullRebuild() }
+        // again, as does a color where there was none (a borderless
+        // button's label is dimmed only without one): a full rebuild, which
+        // waits for a drag to end.
+        if win32TextSettingsAround(environment) != settingsBefore
+            || environment.win32HasForegroundColor != hadColor {
+            host?.scheduleFullRebuild()
+        }
     }
 
     private var contentEnvironment: EnvironmentValues {

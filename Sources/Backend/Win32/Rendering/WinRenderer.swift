@@ -8167,8 +8167,12 @@ extension ToolbarView: WinRendersChildrenUntracked, WinRenderable {
         var trailingItems: [(hwnd: HWND, width: Int32)] = []
 
         for (index, item) in items {
+            // Not in the content's window: its line limit, truncation and
+            // alignment don't reach the items (#699).
             guard let itemHwnd = withViewPathComponent(.child(1 + index), {
-                winRenderAnyView(item.wrapped, in: headerContext)
+                win32WithTextLayoutAround({ $0 = Win32TextLayoutAround() }) {
+                    winRenderAnyView(item.wrapped, in: headerContext)
+                }
             }) else { continue }
             SetPropW(itemHwnd, toolbarItemPropName, HANDLE(bitPattern: 1))
             var r = RECT()
@@ -10923,10 +10927,15 @@ extension TruncationModeView: WinRendersChildrenUntracked, WinRenderable {
 
     private func createTruncating(in context: RenderContext) -> HWND? {
         let mode = self.mode
+        // An alignment around this one: in one window its modifier aligns
+        // the texts again after this; in a sheet or popover it doesn't run
+        // on them, so it's kept here (#699).
+        let alignmentAround = getCurrentEnvironment().win32TextLayoutAround.alignment
         let hwnd = win32WithTextLayoutAround({ $0.truncation = mode }, { winRenderView(content, in: context) })
         guard let hwnd else { return hwnd }
         for label in findAllStaticLabels(in: hwnd) where win32DecideText(label, .truncation) {
             win32ApplyTruncation(to: label, mode)
+            if let alignmentAround { win32ApplyAlignment(to: label, alignmentAround) }
         }
         return hwnd
     }
