@@ -38,19 +38,16 @@ final class WebTextFormattingTests: XCTestCase {
     // MARK: - Settings that undo one further out (#647)
 
     func testDecorationsSetVariablesTheTextsRead() {
-        XCTAssertEqual(webDecorationCSS(underline: true), "--swiftopenui-underline: underline;")
-        XCTAssertEqual(webDecorationCSS(underline: false), "--swiftopenui-underline: ;")
-        XCTAssertEqual(webDecorationCSS(strikethrough: true), "--swiftopenui-strikethrough: line-through;")
-        XCTAssertEqual(webDecorationCSS(strikethrough: false), "--swiftopenui-strikethrough: ;")
-        for name in ["--swiftopenui-underline", "--swiftopenui-strikethrough"] {
-            XCTAssertTrue(webTextDecorationCSS.contains("var(\(name),)"))
+        for name in ["underline", "strikethrough"] {
+            XCTAssertTrue(webDecorationStyles.contains("[data-\(name)=\"false\"] { --swiftopenui-\(name): ; }"))
+            XCTAssertTrue(webDecorationStyles.contains("var(--swiftopenui-\(name),)"))
         }
     }
 
     func testTextCaseNilUndoesOneFurtherOut() {
-        XCTAssertEqual(webTextCaseCSS(nil), "text-transform: none;")
-        XCTAssertEqual(webTextCaseCSS(.uppercase), "text-transform: uppercase;")
-        XCTAssertEqual(webTextCaseCSS(.lowercase), "text-transform: lowercase;")
+        XCTAssertEqual(webTextTransform(nil), "none")
+        XCTAssertEqual(webTextTransform(.uppercase), "uppercase")
+        XCTAssertEqual(webTextTransform(.lowercase), "lowercase")
     }
 
     // MARK: - TruncationModeView
