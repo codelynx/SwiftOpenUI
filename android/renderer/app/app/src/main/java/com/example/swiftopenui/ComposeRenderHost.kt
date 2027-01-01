@@ -1098,14 +1098,7 @@ object ComposeRenderHost {
     @Composable
     private fun RenderFont(props: JSONObject, children: JSONArray, onNewJson: (String) -> Unit) {
         val size = props.optDouble("size", 17.0).toFloat()
-        val weight = props.optString("weight", "normal")
-
-        val fontWeight = when (weight) {
-            "bold" -> FontWeight.Bold
-            "semibold" -> FontWeight.SemiBold
-            "light" -> FontWeight.Light
-            else -> FontWeight.Normal
-        }
+        val fontWeight = FontWeight(props.optInt("weight", 400))
 
         CompositionLocalProvider(
             LocalTextStyle provides TextStyle(fontSize = size.sp, fontWeight = fontWeight)
