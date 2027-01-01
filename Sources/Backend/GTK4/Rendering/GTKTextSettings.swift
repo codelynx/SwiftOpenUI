@@ -8,6 +8,9 @@ import SwiftOpenUI
 // last. Each widget therefore keeps which settings a modifier has decided, and
 // one further out leaves those alone. What CSS inheritance decides wrongly for
 // fonts is decided by the font and weight around, in the environment.
+//
+// A widget that is built later gets the settings around it from there too
+// (#686): `gtkApplyTextSettingsAround`.
 
 /// The text settings of a widget that are decided.
 struct GTKTextSettings: OptionSet {
@@ -23,6 +26,7 @@ struct GTKTextSettings: OptionSet {
     static let textCase = Self(rawValue: 1 << 7)
     static let underline = Self(rawValue: 1 << 8)
     static let strikethrough = Self(rawValue: 1 << 9)
+    static let selection = Self(rawValue: 1 << 10)
 
     private static let key = "swiftopenui-text-settings"
 
@@ -42,12 +46,144 @@ struct GTKTextSettings: OptionSet {
     }
 }
 
-/// The font and weight set around a view.
+/// A text modifier, for all labels in a widget that no such modifier further in
+/// has decided.
+enum GTKTextSetting {
+    case lineLimit(Int?)
+    /// The title of a Button or NavigationLink keeps its one line: only a
+    /// `.lineLimit` in the title gives it more (#638).
+    case titleLine
+    case truncation(TruncationMode)
+    case lineSpacing(Double)
+    case alignment(TextAlignment)
+    case textCase(TextCaseType?)
+    case underline(Bool)
+    case strikethrough(Bool)
+    case selectable(Bool)
+    /// Symbols take their size from the font too (#422). Their markup fixes
+    /// the size, which CSS can't override.
+    case symbolSize(Double)
+
+    func apply(to widget: UnsafeMutablePointer<GtkWidget>) {
+        if case .symbolSize(let size) = self { return gtkSizeSymbols(in: widget, fontSize: size) }
+        for label in findAllGtkLabels(in: widget) { apply(toLabel: label) }
+    }
+
+    private func apply(toLabel label: UnsafeMutablePointer<GtkWidget>) {
+        let labelOp = OpaquePointer(label)
+        switch self {
+        case .symbolSize: break
+        case .titleLine: _ = GTKTextSettings.titleLine.decide(on: label, unless: .lineLimit)
+        case .lineLimit(let lineLimit):
+            guard GTKTextSettings.lineLimit.decide(on: label, unless: lineLimit == 1 ? [] : .titleLine) else { return }
+            gtkSetLineLimit(lineLimit, of: label)
+        case .truncation(let mode):
+            guard GTKTextSettings.truncation.decide(on: label) else { return }
+            switch mode {
+            case .head:   gtk_label_set_ellipsize(labelOp, PANGO_ELLIPSIZE_START)
+            case .tail:   gtk_label_set_ellipsize(labelOp, PANGO_ELLIPSIZE_END)
+            case .middle: gtk_label_set_ellipsize(labelOp, PANGO_ELLIPSIZE_MIDDLE)
+            }
+            // It says where the "…" goes, not that there is only one line.
+            if gtk_label_get_wrap(labelOp) != 0, gtk_label_get_lines(labelOp) < 0 {
+                gtk_label_set_lines(labelOp, gtkAnyNumberOfLines)
+            }
+        case .lineSpacing(let spacing):
+            guard GTKTextSettings.lineSpacing.decide(on: label) else { return }
+            applyCSSToWidget(label, properties: "line-height: calc(1em + \(String(format: "%.1f", spacing))px);")
+        case .alignment(let alignment):
+            guard GTKTextSettings.alignment.decide(on: label) else { return }
+            let (justify, x): (GtkJustification, Float) = switch alignment {
+            case .leading: (GTK_JUSTIFY_LEFT, 0)
+            case .center: (GTK_JUSTIFY_CENTER, 0.5)
+            case .trailing: (GTK_JUSTIFY_RIGHT, 1)
+            }
+            gtk_label_set_justify(labelOp, justify)
+            gtk_swift_label_set_xalign(label, x)
+        case .textCase(let textCase):
+            // GTK4 CSS does not support text-transform. Transform label text directly.
+            // Skip markup labels — transforming markup source would break entities
+            // like &amp; → &AMP; and potentially corrupt tag syntax.
+            guard gtk_swift_label_get_use_markup(label) == 0, GTKTextSettings.textCase.decide(on: label), let textCase else { return }
+            let object = UnsafeMutableRawPointer(label).assumingMemoryBound(to: GObject.self)
+            g_object_set_data(object, gtkTextCaseKey, gpointer(bitPattern: textCase == .uppercase ? 1 : 2))
+            gtk_swift_label_set_text(label, gtkInCase(of: label, String(cString: gtk_label_get_text(labelOp))))
+        // GTK4 CSS does not support text-decoration. Use Pango attributes.
+        case .underline(let isActive):
+            if GTKTextSettings.underline.decide(on: label) { gtk_swift_label_set_underline(label, isActive ? 1 : 0) }
+        case .strikethrough(let isActive):
+            if GTKTextSettings.strikethrough.decide(on: label) { gtk_swift_label_set_strikethrough(label, isActive ? 1 : 0) }
+        case .selectable(let isSelectable):
+            if GTKTextSettings.selection.decide(on: label) { gtk_swift_label_set_selectable(label, isSelectable ? 1 : 0) }
+        }
+    }
+}
+
+private let gtkTextCaseKey = "swiftopenui-text-case"
+
+/// `text` in the case that `.textCase(_:)` gives `label`.
+func gtkInCase(of label: UnsafeMutablePointer<GtkWidget>, _ text: String) -> String {
+    let object = UnsafeMutableRawPointer(label).assumingMemoryBound(to: GObject.self)
+    return switch Int(bitPattern: g_object_get_data(object, gtkTextCaseKey)) {
+    case 1: text.uppercased()
+    case 2: text.lowercased()
+    default: text
+    }
+}
+
+private func gtkSetLineLimit(_ lineLimit: Int?, of label: UnsafeMutablePointer<GtkWidget>) {
+    let labelOp = OpaquePointer(label)
+    if let limit = lineLimit {
+        if limit == 1 {
+            gtk_label_set_wrap(labelOp, 0)
+            gtk_label_set_lines(labelOp, 1)
+            // Default tail truncation for single-line, but don't
+            // overwrite an explicit truncation mode already set.
+            if gtk_label_get_ellipsize(labelOp) == PANGO_ELLIPSIZE_NONE {
+                gtk_label_set_ellipsize(labelOp, PANGO_ELLIPSIZE_END)
+            }
+            // Leave hexpand/halign alone. SwiftUI semantics for
+            // Text(...).lineLimit(1) is "draw at natural size;
+            // ellipsize only if the parent allocates less than
+            // natural." The label must not grab horizontal space
+            // — a trailing `Text(value).lineLimit(1)` inside a
+            // Spacer-packed HStack (e.g. a settings row) must
+            // stay at natural width and let the Spacer fill the
+            // gap so the value ends up right-aligned.
+            //
+            // `max-width-chars = -1` keeps the natural request
+            // at the full text width so short text displays in
+            // full; ellipsize kicks in only when the allocation
+            // is smaller than natural.
+            gtk_label_set_width_chars(labelOp, -1)
+            gtk_label_set_max_width_chars(labelOp, -1)
+        } else {
+            gtk_label_set_wrap(labelOp, 1)
+            gtk_label_set_wrap_mode(labelOp, PANGO_WRAP_WORD_CHAR)
+            gtk_label_set_lines(labelOp, gint(limit))
+            // Default tail truncation for multi-line overflow, but
+            // don't overwrite an explicit truncation mode already set.
+            if gtk_label_get_ellipsize(labelOp) == PANGO_ELLIPSIZE_NONE {
+                gtk_label_set_ellipsize(labelOp, PANGO_ELLIPSIZE_END)
+            }
+        }
+    } else {
+        // nil = unlimited wrapping — reset any prior line/ellipsis constraints
+        gtk_label_set_wrap(labelOp, 1)
+        gtk_label_set_wrap_mode(labelOp, PANGO_WRAP_WORD_CHAR)
+        gtk_label_set_lines(labelOp, -1)
+        gtk_label_set_ellipsize(labelOp, PANGO_ELLIPSIZE_NONE)
+    }
+}
+
+/// The font, weight and other text settings around a view.
 struct GTKFontAround {
     var font: Font?
     /// Of `.bold()` or `.fontWeight(_:)`. It is used for any font, as in
     /// `.font(.headline).fontWeight(.light)`.
     var weight: Int?
+    /// The outermost first.
+    var settings: [GTKTextSetting] = []
 }
 
 private struct GTKFontAroundKey: EnvironmentKey {
@@ -61,20 +197,43 @@ extension EnvironmentValues {
     }
 }
 
-/// Render `content` with `change` made to the font around it.
-private func gtkRender(_ content: some View, _ change: (inout GTKFontAround) -> Void) -> UnsafeMutablePointer<GtkWidget> {
+/// Run `body` with `change` made to the font and text settings around it.
+private func gtkWithFontAround<R>(_ change: (inout GTKFontAround) -> Void, _ body: () -> R) -> R {
     let previous = getCurrentEnvironment()
     var environment = previous
     change(&environment.gtkFontAround)
     setCurrentEnvironment(environment)
     defer { setCurrentEnvironment(previous) }
-    return widgetFromOpaque(gtkRenderView(content))
+    return body()
+}
+
+func gtkWithTextSetting<R>(_ setting: GTKTextSetting, _ body: () -> R) -> R {
+    gtkWithFontAround({ $0.settings.append(setting) }, body)
+}
+
+/// Render `content` with a text setting.
+func gtkRender(_ content: some View, _ setting: GTKTextSetting) -> OpaquePointer {
+    let widget = gtkWithTextSetting(setting) { gtkRenderView(content) }
+    setting.apply(to: widgetFromOpaque(widget))
+    return widget
+}
+
+/// Give what was just built in `widget` the text settings around it, if it is
+/// built later than the modifiers: a view that rebuilds itself, a lazy row,
+/// a page. To be called in the environment it is built in.
+func gtkApplyTextSettingsAround(to widget: UnsafeMutablePointer<GtkWidget>) {
+    for setting in getCurrentEnvironment().gtkFontAround.settings.reversed() { setting.apply(to: widget) }
 }
 
 /// Render `content` in `font`.
 func gtkRender(_ content: some View, in font: Font) -> UnsafeMutablePointer<GtkWidget> {
     let around = getCurrentEnvironment().gtkFontAround
-    let widget = gtkRender(content) { $0.font = font }
+    let symbols = GTKTextSetting.symbolSize(gtkFontPixelSize(font))
+    let widget = gtkWithFontAround {
+        $0.font = font
+        $0.settings.append(symbols)
+    } _: { widgetFromOpaque(gtkRenderView(content)) }
+    symbols.apply(to: widget)
     let css = gtkFontCSS(font, in: around)
     if let size = css.size, GTKTextSettings.fontSize.decide(on: widget) { applyCSSToWidget(widget, properties: size) }
     if let weight = css.weight, GTKTextSettings.fontWeight.decide(on: widget) { applyCSSToWidget(widget, properties: weight) }
@@ -83,7 +242,7 @@ func gtkRender(_ content: some View, in font: Font) -> UnsafeMutablePointer<GtkW
 
 /// Render `content` in `weight`, as in CSS.
 func gtkRender(_ content: some View, weight: Int) -> UnsafeMutablePointer<GtkWidget> {
-    let widget = gtkRender(content) { $0.weight = weight }
+    let widget = gtkWithFontAround { $0.weight = weight } _: { widgetFromOpaque(gtkRenderView(content)) }
     if GTKTextSettings.fontWeight.decide(on: widget) { applyCSSToWidget(widget, properties: "font-weight: \(weight);") }
     return widget
 }

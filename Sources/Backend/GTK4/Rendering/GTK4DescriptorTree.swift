@@ -1636,7 +1636,7 @@ public func gtkAllSlotsValid(action: GTK4ExecutorAction) -> Bool {
 public func gtkSetTextContent(slotID: Int, text: String) -> Bool {
     guard let widget = gtkWidgetFromSlotID(slotID) else { return false }
     guard gtk_swift_is_widget(widget) != 0 else { return false }
-    gtk_swift_label_set_text(widget, text)
+    gtk_swift_label_set_text(widget, gtkInCase(of: widget, text))
     return true
 }
 

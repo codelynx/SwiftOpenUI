@@ -1479,6 +1479,7 @@ public class GTKViewHost: AnyViewHost, DependencyTrackingHost {
         resetOnChangeTracking()
         beginDependencyTracking()
         let widget = buildBodyWithTracking()
+        gtkApplyTextSettingsAround(to: widgetFromOpaque(widget))
         if let tracking = endDependencyTracking() {
             lastReadSet = tracking.readSet
             lastInputSnapshot = tracking.snapshots
