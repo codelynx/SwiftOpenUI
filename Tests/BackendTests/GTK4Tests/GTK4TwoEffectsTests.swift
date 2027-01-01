@@ -236,7 +236,7 @@ final class GTK4TwoEffectsTests: XCTestCase {
         let animations = setAnimationsEnabled(true)
         defer { if let animations { _ = setAnimationsEnabled(animations) } }
         let base = Self.base
-        func check(_ name: String, jumps: Bool = false, _ view: @escaping (Int) -> some View,
+        func check(_ name: String, _ view: @escaping (Int) -> some View,
                    _ last: GTKTransform?) throws {
             let end = try look(view(1))
             let host = Changing { view($0) }
@@ -252,7 +252,7 @@ final class GTK4TwoEffectsTests: XCTestCase {
                 XCTAssertTrue(min(columns[0], columns[2])...max(columns[0], columns[2]) ~= columns[1], "\(name): \(columns)")
             }
             XCTAssertNotEqual(between, start, "\(name): started")
-            if !jumps { XCTAssertNotEqual(between, end, "\(name): not at the end yet") }
+            XCTAssertNotEqual(between, end, "\(name): not at the end yet")
             settleWindows(atLeast: 0.8)
             XCTAssertEqual(try picture(), end, "\(name): at the end")
             let widget = try XCTUnwrap(hostChild())
@@ -271,8 +271,7 @@ final class GTK4TwoEffectsTests: XCTestCase {
         try check("offset around a scale", { base.offset(x: 5).scaleEffect(1.5).offset(x: $0 == 0 ? 0 : 40) }, .offset(x: 40, y: 0))
         try check("offset under a changing scale", { base.offset(x: 20).scaleEffect($0 == 0 ? 1 : 2).offset(x: 9) }, .offset(x: 9, y: 0))
         try check("rotation around another", { base.offset(x: 20).rotationEffect($0 == 0 ? 0 : 270).scaleEffect(1).offset(x: 9) }, .offset(x: 9, y: 0))
-        // An opacity isn't animated, alone or not.
-        try check("opacity", jumps: true, { base.opacity($0 == 0 ? 1 : 0.4).opacity(0.5) }, nil)
+        try check("opacity", { base.opacity($0 == 0 ? 1 : 0.4).opacity(0.5) }, nil)
         try check("rotation", { base.rotationEffect($0 == 0 ? 0 : 50).rotationEffect(40) }, .rotation(degrees: 90))
     }
 
@@ -303,19 +302,184 @@ final class GTK4TwoEffectsTests: XCTestCase {
     }
 
     /// Changes that come faster than frames are followed, as from a slider.
+    /// Up to an opacity of 1: below it the "gl" renderer of GTK 4.14 draws a
+    /// view that moved and faded up to a pixel off, from a texture it kept.
     func testManyAnimatedChanges() throws {
-        show(Changing { Self.base.opacity(1 - Double($0) / 100).offset(x: Double($0)) })
-        settleWindows(atLeast: 0.3)
-        for n in 1...60 {
-            withAnimation(.linear(duration: 0.1)) { number?.wrappedValue = n }
-            while g_main_context_pending(nil) != 0 { g_main_context_iteration(nil, 0) }
-            let widget = try XCTUnwrap(hostChild())
-            XCTAssertEqual(gtk_widget_get_opacity(widget), 1 - Double(n) / 100, accuracy: 0.01)
-            XCTAssertEqual(gtkTransforms(of: widget), [.offset(x: Double(n), y: 0)])
-            usleep(4000)
+        let animations = setAnimationsEnabled(true)
+        defer { if let animations { _ = setAnimationsEnabled(animations) } }
+        for animation in [Animation.linear(duration: 0.1), .easeInOut(duration: 0.1), .easeIn(duration: 0.1)] {
+            show(Changing { Self.base.opacity(0.4 + Double($0) / 100).offset(x: Double($0)) })
+            settleWindows(atLeast: 0.3)
+            var last = 0.4 - 0.01
+            for n in 1...60 {
+                withAnimation(animation) { number?.wrappedValue = n }
+                while g_main_context_pending(nil) != 0 { g_main_context_iteration(nil, 0) }
+                let widget = try XCTUnwrap(hostChild())
+                // Behind by what the last changes take, but never stuck.
+                let opacity = gtk_widget_get_opacity(widget)
+                XCTAssertGreaterThanOrEqual(opacity, last)
+                last = opacity
+                XCTAssertEqual(gtkTransforms(of: widget), [.offset(x: Double(n), y: 0)])
+                usleep(4000)
+            }
+            XCTAssertGreaterThan(last, 0.6)
+            settleWindows(atLeast: 0.4)
+            XCTAssertEqual(try picture(), try look(Self.base.offset(x: 60)))
+            tearDown()
         }
-        settleWindows(atLeast: 0.4)
-        XCTAssertEqual(try picture(), try look(Self.base.opacity(0.4).offset(x: 60)))
+    }
+
+    // MARK: - Fades (#673)
+
+    /// The opacity shown, over `seconds`, with the time of its frame since
+    /// `start`: a slow machine draws fewer frames, but the right ones.
+    private func opacities(for seconds: Double, since start: gint64 = g_get_monotonic_time()) throws -> [(time: Double, opacity: Double)] {
+        var out: [(Double, Double)] = []
+        let end = Date().addingTimeInterval(seconds)
+        while Date() < end {
+            settleWindows(atLeast: 0.01)
+            let widget = try XCTUnwrap(hostChild())
+            let frame = gdk_frame_clock_get_frame_time(gtk_widget_get_frame_clock(widget))
+            out.append((Double(frame - start) / 1_000_000, gtk_widget_get_opacity(widget)))
+        }
+        return out
+    }
+
+    private func change(to n: Int, _ animation: Animation?) {
+        if let animation { withAnimation(animation) { number?.wrappedValue = n } } else { number?.wrappedValue = n }
+    }
+
+    /// From the old value to the new one, in the time and curve of the animation.
+    func testAFade() throws {
+        let animations = setAnimationsEnabled(true)
+        defer { if let animations { _ = setAnimationsEnabled(animations) } }
+        for (name, animation) in [("linear", Animation.linear(duration: 0.8)), ("ease in", .easeIn(duration: 0.8)), ("ease out", .easeOut(duration: 0.8))] {
+            for (from, to) in [(1.0, 0.2), (0.2, 0.9)] {
+                show(Changing { Self.base.opacity($0 == 0 ? from : to) })
+                settleWindows(atLeast: 0.3)
+                change(to: 1, animation)
+                let shown = try opacities(for: 1)
+                for (time, opacity) in shown {
+                    // The fade starts at the rebuild, a little later.
+                    let values = [time - 0.1, time].map { from + (to - from) * gtkCurveValue(animation.curve, at: min(max($0 / 0.8, 0), 1)) }
+                    XCTAssertTrue(values.min()! - 0.02...values.max()! + 0.02 ~= opacity, "\(name) \(from) to \(to): \(opacity) at \(time), not \(values)")
+                }
+                XCTAssertGreaterThan(Set(shown.map(\.opacity)).count, 3)
+                XCTAssertEqual(try XCTUnwrap(shown.last).opacity, to, accuracy: 0.01)
+                tearDown()
+            }
+        }
+    }
+
+    /// The CSS curves of the transforms, at points that are known.
+    func testCurves() {
+        for curve in [Animation.Curve.linear, .easeIn, .easeOut, .easeInOut, .spring] {
+            XCTAssertEqual(gtkCurveValue(curve, at: 0), 0, accuracy: 0.001)
+            XCTAssertEqual(gtkCurveValue(curve, at: 1), 1, accuracy: 0.001)
+        }
+        XCTAssertEqual(gtkCurveValue(.easeInOut, at: 0.5), 0.5, accuracy: 0.001)
+        XCTAssertEqual(gtkCurveValue(.easeIn, at: 0.5), 0.3154, accuracy: 0.001)
+        XCTAssertEqual(gtkCurveValue(.easeOut, at: 0.5), 0.6846, accuracy: 0.001)
+    }
+
+    func testWithoutAnAnimationItJumps() throws {
+        let animations = setAnimationsEnabled(true)
+        defer { if let animations { _ = setAnimationsEnabled(animations) } }
+        show(Changing { Self.base.opacity([1, 0.2, 0.9][$0]) })
+        change(to: 1, nil)
+        for (_, opacity) in try opacities(for: 0.2) { XCTAssertEqual(opacity, 0.2, accuracy: 0.01) }
+        // Also in the middle of a fade.
+        change(to: 0, .linear(duration: 1))
+        settleWindows(atLeast: 0.3)
+        change(to: 2, nil)
+        for (_, opacity) in try opacities(for: 0.2) { XCTAssertEqual(opacity, 0.9, accuracy: 0.01) }
+        // And with animations turned off.
+        _ = setAnimationsEnabled(false)
+        change(to: 1, .linear(duration: 1))
+        for (_, opacity) in try opacities(for: 0.2) { XCTAssertEqual(opacity, 0.2, accuracy: 0.01) }
+    }
+
+    /// An offset that changes too moves in the same time.
+    func testAFadeWithAnOffset() throws {
+        let animations = setAnimationsEnabled(true)
+        defer { if let animations { _ = setAnimationsEnabled(animations) } }
+        show(Changing { Self.base.opacity($0 == 0 ? 1 : 0.2).offset(x: $0 == 0 ? 0 : 80) })
+        settleWindows(atLeast: 0.3)
+        func x() throws -> Double {
+            var origin = graphene_point_t(x: 0, y: 0), place = graphene_point_t()
+            _ = gtk_widget_compute_point(try XCTUnwrap(hostChild()), widgetPointer(try XCTUnwrap(windows.last)), &origin, &place)
+            return Double(place.x)
+        }
+        let left = try x()
+        change(to: 1, .linear(duration: 0.8))
+        var together = 0
+        for _ in 0..<12 {
+            let (_, opacity) = try XCTUnwrap(opacities(for: 0.03).last)
+            let faded = (1 - opacity) / 0.8, moved = (try x() - left) / 80
+            if 0.05...0.95 ~= faded, 0.05...0.95 ~= moved { together += 1 }
+            XCTAssertEqual(faded, moved, accuracy: 0.2)
+        }
+        XCTAssertGreaterThan(together, 2)
+        settleWindows(atLeast: 0.8)
+        XCTAssertEqual(try x(), left + 80, accuracy: 0.01)
+        XCTAssertEqual(gtk_widget_get_opacity(try XCTUnwrap(hostChild())), 0.2, accuracy: 0.01)
+    }
+
+    /// Whatever the duration, and with a curve that goes past the end.
+    func testUnusualFades() throws {
+        let animations = setAnimationsEnabled(true)
+        defer { if let animations { _ = setAnimationsEnabled(animations) } }
+        for (duration, ends) in [(0, true), (-1, true), (.nan, true), (.infinity, false), (1e300, false)] as [(Double, Bool)] {
+            show(Changing { Self.base.opacity($0 == 0 ? 1 : 0.2).offset(x: 0) })
+            change(to: 1, .linear(duration: duration))
+            settleWindows(atLeast: 0.15)
+            XCTAssertEqual(gtk_widget_get_opacity(try XCTUnwrap(hostChild())),
+                           ends ? 0.2 : 1, accuracy: 0.01, "\(duration)")
+            tearDown()
+        }
+        show(Changing { Self.base.opacity($0 == 0 ? 0.2 : 1).offset(x: 0) })
+        change(to: 1, Animation(curve: .spring, duration: 0.3))
+        for (_, opacity) in try opacities(for: 0.2) { XCTAssertTrue(0.2 - 0.01...1 ~= opacity) }
+        settleWindows(atLeast: 0.3)
+        XCTAssertEqual(try picture(), try look(Self.base))
+    }
+
+    /// A new change starts from what is shown.
+    func testAChangeInTheMiddleOfAFade() throws {
+        let animations = setAnimationsEnabled(true)
+        defer { if let animations { _ = setAnimationsEnabled(animations) } }
+        show(Changing { Self.base.opacity($0 == 0 ? 1 : 0).offset(x: Double($0) * 20) })
+        settleWindows(atLeast: 0.3)
+        change(to: 1, .linear(duration: 0.8))
+        let down = try opacities(for: 0.4).map(\.opacity)
+        let middle = try XCTUnwrap(down.last)
+        XCTAssertTrue(0.05...0.95 ~= middle, "\(middle)")
+        change(to: 0, .linear(duration: 0.8))
+        let up = try opacities(for: 1).map(\.opacity)
+        XCTAssertEqual(try XCTUnwrap(up.first), middle, accuracy: 0.1)
+        XCTAssertEqual(down, down.sorted(by: >))
+        XCTAssertEqual(up, up.sorted())
+        XCTAssertEqual(try picture(), try look(Self.base.opacity(1).offset(x: 0)))
+    }
+
+    /// A rebuild for another reason doesn't end a fade, or start it again.
+    func testARebuildInTheMiddleOfAFade() throws {
+        let animations = setAnimationsEnabled(true)
+        defer { if let animations { _ = setAnimationsEnabled(animations) } }
+        show(Changing { n in Self.base.opacity(n == 0 ? 1 : 0.2).border(.blue, width: n) })
+        settleWindows(atLeast: 0.3)
+        let start = g_get_monotonic_time()
+        change(to: 1, .linear(duration: 0.8))
+        var shown = try opacities(for: 0.3, since: start)
+        change(to: 2, nil)
+        shown += try opacities(for: 0.2, since: start)
+        change(to: 3, .linear(duration: 5))
+        shown += try opacities(for: 0.5, since: start)
+        for (time, opacity) in shown {
+            let values = [time - 0.1, time].map { 1 - 0.8 * min(max($0 / 0.8, 0), 1) }
+            XCTAssertTrue(values[1] - 0.02...values[0] + 0.02 ~= opacity, "\(opacity) at \(time), not \(values)")
+        }
+        XCTAssertEqual(try XCTUnwrap(shown.last).opacity, 0.2, accuracy: 0.01)
     }
 
     // MARK: - Helpers

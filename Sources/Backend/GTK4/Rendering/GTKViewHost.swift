@@ -1422,8 +1422,11 @@ public class GTKViewHost: AnyViewHost, DependencyTrackingHost {
 
         // Capture old animatable state before teardown
         var oldTransforms: [[GTKTransform]] = []
-        if animation != nil, let oldChild = gtk_widget_get_first_child(container) {
-            oldTransforms = gtkAnimatableWidgets(of: oldChild).map(gtkTransforms(of:))
+        var oldOpacities: [GTKOpacityState] = []
+        if let oldChild = gtk_widget_get_first_child(container) {
+            let widgets = gtkAnimatableWidgets(of: oldChild)
+            oldTransforms = widgets.map(gtkTransforms(of:))
+            oldOpacities = widgets.map(GTKOpacityState.init(of:))
         }
 
         GTKViewHost.widgetRebuildCount += 1
@@ -1477,6 +1480,10 @@ public class GTKViewHost: AnyViewHost, DependencyTrackingHost {
 
         // A NavigationStack in this subtree has a new header bar.
         GTKContentBar.rebuilt(newChild)
+
+        for (newWidget, old) in zip(gtkAnimatableWidgets(of: newChild), oldOpacities) {
+            gtkFade(newWidget, from: old, animation: animation)
+        }
 
         // Animate the transform: a CSS transition from the old one to the new one.
         if let animation = animation {

@@ -11,6 +11,8 @@ import SwiftOpenUI
 /// The effects on one widget. Of each list, the innermost is first.
 private final class GTKEffects {
     var opacity: Double?
+    /// What is left on the way to `opacity`.
+    var fades: [GTKFade] = []
     var transforms: [GTKTransform] = []
     var shadows: [String] = []
     var blurs: [String] = []
@@ -189,8 +191,7 @@ private extension Color {
 
 // MARK: - Animations
 
-/// Whether a rebuild animates a widget's transforms from `old` to `new`; an
-/// opacity isn't animated. With other modifiers, or none, it isn't the same
+/// Whether a rebuild animates a widget's transforms from `old` to `new`. With other modifiers, or none, it isn't the same
 /// view, so it is in its new place at once.
 func gtkAnimates(from old: [GTKTransform], to new: [GTKTransform]) -> Bool {
     old != new && old.count == new.count && zip(old, new).allSatisfy { $0.merged(with: $1) != nil }
@@ -202,4 +203,100 @@ func gtkAnimatableWidgets(of widget: UnsafeMutablePointer<GtkWidget>) -> [Unsafe
     var widgets = [widget]
     while GTKEffects.of(widgets[0]).isBox, let child = gtk_widget_get_first_child(widgets[0]) { widgets.insert(child, at: 0) }
     return widgets
+}
+
+/// One animated change of an opacity. A change in the middle of another one
+/// adds to it, as in SwiftUI: both run to their end, so the opacity doesn't
+/// stand still however often it changes. CSS transitions start anew instead,
+/// and don't tell what is shown.
+struct GTKFade {
+    /// The new value less the old one.
+    let change: Double
+    /// In µs, as the time of a frame clock.
+    let start, duration: gint64
+    let curve: Animation.Curve
+
+    init(change: Double, start: gint64, animation: Animation) {
+        (self.change, self.start, curve) = (change, start, animation.curve)
+        // Not a number is no time; a day is for ever.
+        duration = animation.duration > 0 ? gint64(min(animation.duration, 86_400) * 1_000_000) : 0
+    }
+
+    /// The part of the change that is still to come, or nil at the end.
+    func rest(at time: gint64) -> Double? {
+        let passed = max(time - start, 0)
+        guard passed < duration else { return nil }
+        return change * (1 - gtkCurveValue(curve, at: Double(passed) / Double(duration)))
+    }
+}
+
+/// How far an animation is when `time`, from 0 to 1, has passed.
+func gtkCurveValue(_ curve: Animation.Curve, at time: Double) -> Double {
+    // The points of the CSS timing functions of the transforms.
+    let (x1, y1, x2, y2): (Double, Double, Double, Double)
+    switch curve {
+    case .linear: return time
+    case .easeIn: (x1, y1, x2, y2) = (0.42, 0, 1, 1)
+    case .easeOut: (x1, y1, x2, y2) = (0, 0, 0.58, 1)
+    case .easeInOut: (x1, y1, x2, y2) = (0.42, 0, 0.58, 1)
+    case .spring: (x1, y1, x2, y2) = (0.5, 1.8, 0.3, 0.8)
+    }
+    func bezier(_ a: Double, _ b: Double, _ t: Double) -> Double {
+        3 * a * t * (1 - t) * (1 - t) + 3 * b * t * t * (1 - t) + t * t * t
+    }
+    var low = 0.0, high = 1.0
+    for _ in 0..<20 {
+        let middle = (low + high) / 2
+        if bezier(x1, x2, middle) < time { low = middle } else { high = middle }
+    }
+    return bezier(y1, y2, low)
+}
+
+/// What a rebuild takes over from a widget to fade the one in its place.
+struct GTKOpacityState {
+    let target: Double?
+    let fades: [GTKFade]
+
+    init(of widget: UnsafeMutablePointer<GtkWidget>) {
+        let effects = GTKEffects.of(widget)
+        (target, fades) = (effects.opacity, effects.fades)
+    }
+}
+
+/// Fade `widget`, which a rebuild put in the place of one in state `old`, to
+/// its opacity. Fades that are on their way go on, unless the opacity changes
+/// without an animation.
+func gtkFade(_ widget: UnsafeMutablePointer<GtkWidget>, from old: GTKOpacityState, animation: Animation?) {
+    let effects = GTKEffects.of(widget)
+    guard let target = effects.opacity, let oldTarget = old.target, gtkAnimationsAreEnabled(widget),
+          gtk_widget_get_mapped(widget) != 0 else { return }
+    let now = g_get_monotonic_time()
+    if target == oldTarget {
+        effects.fades = old.fades
+    } else if let animation {
+        effects.fades = old.fades + [GTKFade(change: target - oldTarget, start: now, animation: animation)]
+    }
+    guard gtkShowOpacity(of: widget, at: now) else { return }
+    gtk_widget_add_tick_callback(widget, { widget, clock, _ in
+        gtkShowOpacity(of: widget!, at: gdk_frame_clock_get_frame_time(clock)) ? 1 : 0 // G_SOURCE_REMOVE
+    }, nil, nil)
+}
+
+/// Set the opacity that `widget` has at `time`. False if its fades are over.
+private func gtkShowOpacity(of widget: UnsafeMutablePointer<GtkWidget>, at time: gint64) -> Bool {
+    let effects = GTKEffects.of(widget)
+    effects.fades.removeAll { $0.rest(at: time) == nil }
+    let rest = effects.fades.reduce(0) { $0 + ($1.rest(at: time) ?? 0) }
+    gtk_widget_set_opacity(widget, min(max((effects.opacity ?? 1) - rest, 0), 1))
+    return !effects.fades.isEmpty
+}
+
+/// The desktop's setting, which CSS transitions follow too.
+private func gtkAnimationsAreEnabled(_ widget: UnsafeMutablePointer<GtkWidget>) -> Bool {
+    guard let settings = gtk_widget_get_settings(widget) else { return true }
+    var value = GValue()
+    g_value_init(&value, GType(5 << 2)) // G_TYPE_BOOLEAN
+    defer { g_value_unset(&value) }
+    g_object_get_property(UnsafeMutableRawPointer(settings).assumingMemoryBound(to: GObject.self), "gtk-enable-animations", &value)
+    return g_value_get_boolean(&value) != 0
 }
