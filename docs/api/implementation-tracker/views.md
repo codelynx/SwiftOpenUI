@@ -53,7 +53,7 @@ Summary: 89 total, 55 implemented, 0 partial, 34 missing.
 | Feature | Seen In | SwiftUI Availability | SwiftUI Status | SwiftOpenUI | Evidence | Notes |
 |---|---|---|---|---|---|---|
 | `AsyncImage` | Both | iOS, macOS 12, watchOS 8, tvOS 15, visionOS 1 | Current | Missing | `-` | - |
-| `Image` | Both | iOS, macOS 10.15, watchOS 6, tvOS 13, visionOS 1 | Current | Implemented | `Sources/SwiftOpenUI/Views/Image.swift` | GTK icon theme + file; Win32: WIC; Web: img tag; Android: a file or one of the app's assets. Image(systemName:) / Image(material:) draw Material Symbols glyphs on GTK4/Win32/Web/Android (Web #164). Image(resource:) on Wasm resolves under Resources/ (#166) |
+| `Image` | Both | iOS, macOS 10.15, watchOS 6, tvOS 13, visionOS 1 | Current | Implemented | `Sources/SwiftOpenUI/Views/Image.swift` | GTK Material Symbols + file; Win32: WIC; Web: img tag; Android: a file or one of the app's assets. Image(systemName:) / Image(material:) draw Material Symbols glyphs on GTK4/Win32/Web/Android (Web #164). Image(resource:) on Wasm resolves under Resources/ (#166) |
 | `PhotosPicker` | Curated only | iOS, macOS 13, watchOS 9, visionOS 1 (PhotosUI) | Current | Missing | `-` | - |
 | `SpriteView` | Curated only | iOS, macOS 11, watchOS 7, tvOS 14, visionOS 1 (SpriteKit) | Current | Missing | `-` | - |
 | `VideoPlayer` | Curated only | iOS, macOS 11, watchOS 7, tvOS 14, visionOS 1 (AVKit) | Current | Missing | `-` | - |

@@ -1,5 +1,7 @@
 # Shared Layout Foundation Plan
 
+> Compare this proposal with [current stack distribution](../api/layout.md). The public SwiftUI Layout protocol remains outside the core API.
+
 ## Goal
 
 Move core layout policy toward shared Swift code so SwiftOpenUI behaves more like

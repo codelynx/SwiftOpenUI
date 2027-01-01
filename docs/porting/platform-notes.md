@@ -191,37 +191,15 @@ already registered". On x64 machines, use `bin64` and the
 
 ## Android (experimental)
 
-- Backend: `BackendAndroid` → Swift renders view tree to JSON → Kotlin `RenderHost` builds Android Views
-- Requires Swift 6.4.4 (the repo default) and the matching Swift Android SDK
-- Architecture design: Swift owns state/diff, Kotlin host owns UI (see [Android Backend Design](../architecture/android-backend-design.md))
-- Setup: see [Android Setup Guide](../guides/android-setup.md)
-- SwiftOpenUI core compiles for `aarch64-unknown-linux-android28` via the official Swift Android SDK
-- `pthread` TLS works on Android via `canImport(Glibc)`
+Follow [Android setup](../guides/android-setup.md) for the matching Swift SDK, toolchain and ARM64 build. The [Compose host](../architecture/android-backend-design.md) owns the UI thread.
 
-### Architecture
+| Step | Swift | Kotlin |
+|---|---|---|
+| Launch | Select a session and build a RenderNode tree | The Activity supplies an example name through JNI |
+| Display | Serialize the tree as JSON with string node IDs | Compose renders text, controls, layout and overlays |
+| Interaction | Look up the action by ID and rebuild if state changed | Forward the event and apply returned JSON when present |
 
-- **JSON bridge**: Swift `AndroidRenderer` walks the SwiftOpenUI view tree, produces `RenderNode` graph, serializes to JSON (hand-written, no Foundation JSONSerialization)
-- **JNI entry point**: `@_cdecl("Java_com_example_swiftopenui_RenderBridge_nativeRenderApp")` — single JNI call returns full JSON render tree
-- **Kotlin host**: `RenderHost.renderFromJSON()` recursively maps JSON nodes to Android Views (TextView, Button, LinearLayout, FrameLayout, etc.)
-- **Manual JNI**: no swift-java bindings — JNI function table navigated manually (NewStringUTF at index 167, GetStringUTFChars at 169)
-
-### Supported Views and Mapping
-
-| SwiftOpenUI | Android View | Notes |
-|-------------|-------------|-------|
-| Text | TextView | setTextColor(BLACK), SP units |
-| Button | Button | isAllCaps=false |
-| VStack | LinearLayout (VERTICAL) | alignment → Gravity, spacing → topMargin |
-| HStack | LinearLayout (HORIZONTAL) | alignment → Gravity, spacing → leftMargin |
-| ZStack | FrameLayout | Color children → MATCH_PARENT, others → CENTER |
-| Spacer | Space | layout weight=1 in HStack/VStack |
-| Divider | View (1dp, gray) | |
-| Color | View (MATCH_PARENT) | rgba from props |
-| .padding() | wrapper LinearLayout | setPadding in dp |
-| .frame() | FrameLayout | explicit width/height in dp |
-| .font() | setTextSize + setTypeface | recursive into child views |
-| .foregroundColor() | setTextColor | recursive into child TextViews |
-| .backgroundColor() | setBackgroundColor | |
+Use a stable ID for editable rows. Check both the serialized node and the Compose implementation when diagnosing an unsupported modifier.
 
 ### Key Quirks
 
@@ -230,7 +208,6 @@ already registered". On x64 machines, use `bin64` and the
 - A modifier without a renderer (`.overlay()`, `.cornerRadius()`, `.shadow()`, …) shows its content without the effect, and a view without one (`TabView`, `Menu`, `GeometryReader`, …) shows its name, as `[TabView]`; both ended the app before (#534). So `.fullScreenCover()` and `.popover()` never open
 - Debug APK is ~77MB due to unstripped Swift runtime `.so` files
 - Theme: `Theme.Material.Light.NoActionBar` for clean rendering
-- `fitsSystemWindows=true` on ScrollView to avoid status bar overlap
 - Intent extra `--es example "name"` selects which example to render
 - Must force-stop app between intent launches (Android reuses existing Activity otherwise)
 

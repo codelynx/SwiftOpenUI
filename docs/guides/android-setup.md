@@ -1,5 +1,7 @@
 # Android Build Setup
 
+For the working Compose app, complete setup steps 1–5 and skip to [Running the full renderer](#running-the-full-renderer-on-android). The Hello World library is an optional toolchain exercise with its own package.
+
 This documents how to cross-compile Swift for Android and run it on a device/emulator. Verified on macOS with ARM64 Android emulator (Pixel 8/9, API 36).
 
 ## Requirements
@@ -153,7 +155,7 @@ There's no Swift wrapper for JNI — you must navigate the JNI function table ma
 
 ## What "Compiles for Android" Means
 
-The SwiftOpenUI core library has zero platform-specific imports. It uses:
+The SwiftOpenUI core has no dependency on Android UI widgets. Its platform support includes
 - `Foundation` (available on Android via the Swift Android SDK)
 - `pthread` for thread-local storage on Linux/Android (via `#if canImport(Glibc)`)
 

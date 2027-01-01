@@ -1,6 +1,6 @@
 # Getting Started
 
-Complete setup guide for SwiftOpenUI on each platform.
+[Documentation](../index.md) · [macOS](#macos) · [Linux](#linux-gtk4) · [Windows](#windows-win32) · [Web](#web-wasm) · [Android](#android-compose) · [Your first app](#your-first-app)
 
 ## macOS
 
@@ -82,7 +82,7 @@ SwiftOpenUI uses GTK4 for native Linux rendering. Tested on Ubuntu 22.04+ and De
 3. **Verify GTK4 is installed**
    ```bash
    pkg-config --modversion gtk4
-   # Should print 4.x.x
+   # Requires 4.12 or newer. Custom path clipping needs 4.14 at build time.
    ```
 
 4. **If you already ran a build before installing GTK4**
@@ -104,7 +104,7 @@ swift run ColorMixer
 swift run ParityViewsBasic
 ```
 
-All 17 examples (6 Showcase + 11 Parity) work on Linux.
+See the [example list](running-examples.md#example-list) for more GTK4 targets.
 
 ### Notes
 
@@ -158,7 +158,7 @@ swift run ColorMixer
 swift run ParityViewsBasic
 ```
 
-All 14 examples work on Windows.
+See the [example list](running-examples.md#example-list) for more Win32 targets.
 
 ### Notes
 
@@ -176,7 +176,7 @@ All 14 examples work on Windows.
 
 ## Web (Wasm)
 
-SwiftOpenUI compiles to WebAssembly and renders into the browser DOM via [JavaScriptKit](https://github.com/nicklama/JavaScriptKit).
+SwiftOpenUI compiles to WebAssembly and renders into the browser DOM via [JavaScriptKit](https://github.com/swiftwasm/JavaScriptKit).
 
 ### Prerequisites
 
@@ -252,7 +252,7 @@ once, and stops with the build's error if the example doesn't build. See
 
 ### Build and Run (All Examples)
 
-Build all 14 examples at once, then serve via Vite:
+Build the products listed in [the Wasm script](../../web/build-wasm.sh) and serve them with Vite.
 
 ```bash
 source ~/.swiftly/env.sh
@@ -433,23 +433,24 @@ Add the target to `Package.swift`:
 .executableTarget(
     name: "MyApp",
     dependencies: exampleDeps,
-    path: "Examples/Showcase/MyApp"
+    path: "Examples/Showcase/MyApp",
+    linkerSettings: exampleLinkerSettings
 ),
 ```
 
-Then run:
+The shared linker settings reserve Wasm memory and enable layered child windows on Windows. From the repository root on a desktop host, run the new target.
 
 ```bash
 swift run MyApp
 ```
 
-The view code is identical across platforms — only the imports and entry point differ via `#if`.
+For Android, register a renderer session instead of launching this executable. The [porting guide](../porting/from-swiftui.md) shows how to share the view.
 
 ---
 
 ## Next Steps
 
-- [Running Examples](running-examples.md) — all 14 examples with commands per platform
+- [Running Examples](running-examples.md) — Showcase and Parity targets by platform
 - [Feature Parity Matrix](../architecture/swiftui-parity-matrix.md) — what's implemented on each backend
 - [Adding a Backend](adding-a-backend.md) — how to implement a new backend
 - [Web Setup Details](web-setup.md) — Wasm build pipeline, DOM mapping, Puppeteer screenshots

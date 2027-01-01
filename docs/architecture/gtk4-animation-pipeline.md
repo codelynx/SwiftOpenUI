@@ -89,7 +89,7 @@ The spring approximation is a single cubic-bezier that overshoots. It does not m
 
 ## Known limitations
 
-- **No transition API** — Views appearing/disappearing (via conditionals) cannot animate their entry/exit. This requires identity tracking and a host container redesign (see `docs/plans/animation-gtk4-plan.md` Batch B).
+- **No transition API** — Views appearing/disappearing (via conditionals) cannot animate their entry/exit. Host identity exists, but this path pairs surviving effects only (see `docs/archive/plans/animation-gtk4-plan.md` Batch B).
 - **No in-place mutation for animation properties** — Changing opacity, offset, scale, or rotation still triggers a full rebuild. The descriptor infrastructure is in place but the mutation gate needs extension.
 - **`.animation(_:value:)` alone animates nothing** — Only `withAnimation` does. The shared core doesn't keep the `value` either.
 - **Only the four effects are animated** — A change of layout, such as an element that moves in a list, or of a color or size isn't.

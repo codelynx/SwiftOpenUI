@@ -1,5 +1,7 @@
 # Cross-Backend Invalidation Notes
 
+> For implementation decisions after this investigation see the [GTK4 contract](../proposals/gtk4-narrow-path-contract.md) and [Win32 contract](../proposals/win32-narrow-path-contract.md).
+
 ## Summary
 
 The Win32 incremental reconcile spike explored one way to improve interactive responsiveness, but only part of that work is portable to other backends.

@@ -2,13 +2,13 @@
 
 Comparison of SwiftUI features and their SwiftOpenUI implementation status across backends.
 
-Last updated: 2027-01-01
+Reviewed against `fbbfbe23` on 2027-01-01. See [documentation](../index.md), the [API tracker](../api/implementation-tracker/README.md) and the [summary](#summary).
 
 ## Legend
 
 - Y — Implemented
 - ~ — Partial / limited
-- - — Not implemented
+- `-` — Not implemented
 - N/A — Not applicable
 
 ## Views
@@ -21,7 +21,7 @@ Last updated: 2027-01-01
 | TextField | Y | Y | Y | Y | Y | Y | Single-line; Binding<String> |
 | Toggle | Y | Y | Y | Y | Y | Y | GtkCheckButton / Win32 checkbox / Web checkbox |
 | Slider | Y | Y | Y | Y | Y | Y | Debounced on GTK4; container subclass on Win32; Web range input |
-| Image | Y | Y | Y | Y | Y | Y | GTK icon theme + file; Win32: WIC; Web: img tag; Android: a file or one of the app's assets. `Image(systemName:)` / `Image(material:)` draw Material Symbols glyphs on GTK4/Win32/Web/Android (Web #164). `Image(resource:)` on Wasm resolves under `Resources/` (#166) |
+| Image | Y | Y | Y | Y | Y | Y | GTK Material Symbols + file; Win32: WIC; Web: img tag; Android: a file or one of the app's assets. `Image(systemName:)` / `Image(material:)` draw Material Symbols glyphs on GTK4/Win32/Web/Android (Web #164). `Image(resource:)` on Wasm resolves under `Resources/` (#166) |
 | Color | Y | Y | Y | Y | Y | Y | RGBA, hex, HSB constructors |
 | Spacer | Y | Y | Y | Y | Y | Y | |
 | Divider | Y | Y | Y | Y | Y | Y | |
@@ -87,20 +87,20 @@ Last updated: 2027-01-01
 | .opacity() | Y | Y | Y | Y | Y | Y | Win32: content drawn with Direct2D fades on its surface; other content, native controls included, fades as a layered child window (needs the executable linked at subsystem 6.2, see docs/porting/platform-notes.md; otherwise shown unfaded) |
 | .offset() | Y | Y | Y | Y | Y | Y | CSS transform on GTK4; Win32: the slot keeps the content's size and the content draws from a lifted window moved by the offset (docs/proposals/win32-visual-overflow.md), so it isn't clipped, and slides under an animation; it draws above its siblings |
 | .scaleEffect() | Y | Y | Y | ~ | Y | Y | Win32: scales content drawn on a D2D surface (Text, Color, shapes, and `.padding`/`.background`/`.foregroundColor`/`.font`/`.opacity` over them) with a transform about the center, keeping the unscaled size in layout and drawing past it through a lifted layer (docs/proposals/win32-visual-overflow.md); native controls (with layered child windows) stay live in a nearly invisible window and are drawn scaled from `WM_PRINT` snapshots, clicks on the drawing reaching them |
-| .animation() | Y | Y | Y | ~ | Y | Y | GTK4: CSS transitions + descriptors; Win32: `.offset`, and `.opacity`/`.scaleEffect`/`.rotationEffect`/`.blur` radius on content drawn with Direct2D, animating from the value they had in the last pass, a stack of opacity/scale/rotation animating as one; Web: CSS transition with two-phase rebuild; Android: JSON node |
-| .imageScale() | Y | Y | Y | Y | - | Y | Win32: sizes symbol images, Material Symbols glyphs and stock icons alike (small < medium < large). Small and large are 0.8 and 1.3 of medium (16 / 20 / 26), close to SwiftUI's 0.79 / 1.28 (#428). Core: a `View` modifier setting `\.imageScale` for the images below, as in SwiftUI; an image's own `.imageScale` wins |
+| .animation() | Y | Y | ~ | ~ | Y | ~ | GTK4 uses a frame clock for four effects with `withAnimation`. The value argument alone does not trigger interpolation. Win32: `.offset`, and `.opacity`/`.scaleEffect`/`.rotationEffect`/`.blur` radius on content drawn with Direct2D, animating from the value they had in the last pass, a stack of opacity/scale/rotation animating as one; Web: CSS transition with two-phase rebuild; Android renders the content directly without interpolating the change. |
+| .imageScale() | Y | Y | Y | Y | Y | Y | Win32: sizes symbol images, Material Symbols glyphs and stock icons alike (small < medium < large). Small and large are 0.8 and 1.3 of medium (16 / 20 / 26), close to SwiftUI's 0.79 / 1.28 (#428). Core: a `View` modifier setting `\.imageScale` for the images below, as in SwiftUI; an image's own `.imageScale` wins. Web sizes Material Symbols relative to the current font (#426). |
 | .onTapGesture() | Y | Y | Y | Y | Y | Y | count parameter. Android: a single tap waits for a second one only if a double tap is asked for |
 | .onLongPressGesture() | Y | Y | Y | Y | Y | Y | minimumDuration |
-| .onDrag() | Y | Y | Y | Y | Y | Y | minimumDistance filtering |
-| .disabled() | Y | Y | Y | Y | ~ | Y | Batch A on GTK/Win32/Web: inherited `isEnabled` environment; main interactive controls disabled. Web fallback: priority controls covered, but non-priority controls like Link/Menu remain enabled. Android: buttons, links, fields, toggles and sliders. Taps, long presses and drags inside it stop too on Win32, Web and Android; not yet on GTK |
+| .onDrag() | Y | Y | Y | Y | Y | ~ | Android sends drag updates and the final position. Compose uses its own gesture threshold and does not consume the requested minimumDistance. |
+| .disabled() | Y | Y | ~ | Y | ~ | Y | Batch A on GTK/Win32/Web: inherited `isEnabled` environment; main interactive controls disabled. Web fallback: priority controls covered, but non-priority controls like Link/Menu remain enabled. Android: buttons, navigation links, pickers, fields, toggles and sliders. Taps, long presses and drags inside it stop too on Win32, Web and Android; not yet on GTK |
 | .environmentObject() | Y | Y | Y | Y | Y | Y | |
 | .environment() | Y | Y | Y | Y | Y | Y | |
-| .navigationTitle() | Y | Y | Y | Y | Y | Y | |
+| .navigationTitle() | Y | Y | Y | Y | Y | ~ | |
 | .navigationDestination() | Y | Y | Y | Y | Y | Y | Type-based registry |
 | .focused() | Y | Y | Y | Y | Y | Y | Focus changes from code and from the user (click, Tab, blur) reach the view on GTK4, Win32 and Web (#276); a rebuild keeps the focused field's state. After a rebuild, Win32 and GTK4 give the focus back to the control of the same view (each text field also gets its selection back), or to none when it's gone, as on macOS (#291); Web still matches by position. Web: DOM focus/blur |
 | .modifier() | Y | Y | Y | Y | Y | Y | Custom ViewModifier |
-| withAnimation() | Y | Y | Y | Y | Y | ~ | GTK4/Win32/Web: working; Android: partial |
-| .clipShape() | Y | Y | Y | Y | Y | Y | GTK: CSS border-radius + overflow; Win32: SetWindowRgn, made again on every resize; Web: CSS clip-path. Custom shapes: GTK, Win32 and Web clip to the path, also after a resize; GTK needs 4.14 when building (a rectangle before that), and clipped-away parts inside the view still take clicks |
+| withAnimation() | Y | Y | Y | Y | Y | ~ | GTK4 interpolates opacity, offset, scale and rotation. Win32 and Web support selected transitions. Android applies the state change without animation. |
+| .clipShape() | Y | Y | Y | Y | Y | Y | GTK: CSS border-radius + overflow; Win32: SetWindowRgn, made again on every resize; Web: CSS clip-path. Custom shapes: GTK, Win32 and Web clip to the path, also after a resize; GTK needs 4.14 when building (a rectangle before that), and clipped-away parts inside the view still take clicks. Android describes supported shapes for Compose |
 | .clipped() | Y | Y | Y | Y | Y | - | GTK/Web: overflow hidden; Win32: CreateRectRgn |
 | .hidden() | Y | Y | Y | Y | Y | Y | GTK: wrapper with opacity 0 + interaction disabled (layout preserved); Win32: ShowWindow(SW_HIDE) (layout preservation observed but not explicitly guaranteed); Web: visibility hidden + pointer-events none. Android: measured but not placed |
 | .blur() | Y | Y | Y | ~ | Y | - | GTK/Web: CSS filter blur; Win32: content drawn with Direct2D (Text, Color, Divider, `.padding`/`.background`/`.foregroundColor`/`.font` and the effects over them, and a fixed centered `.frame(width:height:)` around them) is blurred on the CPU and spreads 3 radii past its bounds (with layered child windows, subsystem 6.2: drawn with alpha into a see-through halo window, so views beside it show through; otherwise over a copy of the background in a lifted layer, docs/proposals/win32-visual-overflow.md), clicks in the spread passing through, and a changed radius animates; native controls and other content (with layered child windows) stay live in a nearly invisible window and are drawn blurred from `WM_PRINT` snapshots refreshed when they repaint, otherwise shown unblurred |
@@ -114,26 +114,26 @@ Last updated: 2027-01-01
 | .rotationEffect() | Y | Y | Y | Y | Y | - | GTK/Web: CSS transform; Win32: D2D SetTransform for content drawn with Direct2D, keeping the unrotated size in layout and drawing past it through a lifted layer, and animating a changed angle; native controls (with layered child windows) are drawn rotated from `WM_PRINT` snapshots and stay usable, clicks on the drawing reaching them |
 | .overlay() | Y | Y | Y | Y | Y | - | GTK: GtkOverlay; Win32: container; Web: absolute positioning |
 | .sheet() | Y | Y | Y | Y | Y | Y | Batch A: `isPresented`, `item`, and `onDismiss` families on GTK/Win32/Web. GTK: modal window; Win32: popup; Web: modal overlay. Android: ModalBottomSheet. |
-| .alert() | Y | ~ | ~ | ~ | ~ | Y | Batch B: title + `isPresented` + actions/message + error families via simplified `AlertButton[]` + `String` API. The view-builder forms (`actions:` / `message:`, also with `presenting:`) are built in core into that API: each `Button`'s title, role and action, and the message's `Text`s, so every backend shows them; other views in `actions` are left out. GTK: modal dialog; Win32: task dialog; Web: modal overlay; all three with the buttons and the Return and Escape keys as SwiftUI has them (core's `DialogButtons`). Without a cancel button the dialog stays open on Escape, and a window's close button does what Escape does. |
+| .alert() | Y | ~ | ~ | ~ | ~ | ~ | Batch B: title + `isPresented` + actions/message + error families via simplified `AlertButton[]` + `String` API. The view-builder forms (`actions:` / `message:`, also with `presenting:`) are built in core into that API: each `Button`'s title, role and action, and the message's `Text`s, so every backend shows them; other views in `actions` are left out. GTK: modal dialog; Win32: task dialog; Web: modal overlay; all three use core DialogButtons. Escape requires Cancel. Win32 defaults to Cancel when Return would otherwise do nothing. Android uses supplied buttons or OK. Outside dismissal clears the binding without running a cancel action. |
 | .confirmationDialog() | Y | Y | ~ | ~ | ~ | - | Batch D fallback on GTK/Win32/Web: `titleVisibility == .hidden`, `message`, and `dismissalConfirmationDialog(_:shouldPresent:actions:)` are supported; `.automatic` currently behaves like `.visible`. The view-builder forms are built into the `AlertButton[]` API in core, as for `.alert()`. `dismissalConfirmationDialog` now intercepts user-triggered sheet dismiss for `sheet(isPresented:)` and `sheet(item:)`; broader presenter interception remains deferred. GTK: vertical modal; Win32: task dialog; Web: modal overlay; the buttons and keys of `DialogButtons`, as `.alert()`. |
-| .onAppear() | Y | Y | Y | Y | ~ | - | GTK: map signal; Win32: once per view identity (#173), run after the pass's tree is in place; Web: fires on every render (host-level) |
-| .onDisappear() | Y | Y | Y | Y | - | - | GTK: unmap; Win32: once, when its view identity goes away (#173): a conditional branch, a ForEach element, a tab switched away, a navigation pop, a lazy row scrolled out, a sheet dismissed, a closed window; WM_NCDESTROY only outside a host pass |
+| .onAppear() | Y | Y | Y | Y | ~ | Y | GTK4 uses map. Win32, Android and Web track new identities in a host pass (#173). Web schedules the action on the next frame, or runs it on each render outside a pass. |
+| .onDisappear() | Y | Y | Y | Y | ~ | Y | GTK4 uses unmap. Win32, Android and Web track identities removed from a host pass (#173). Web misses removal outside a pass, including closure-pushed pages. |
 | .searchable() | Y | Y | ~ | ~ | ~ | - | Batch E fallback on GTK/Win32/Web: search field above content; placement stored but not differentiated yet; tokens and editableTokens render as display-only chips; suggestions render as simple rows with click-to-complete behavior, including core-filtered `searchSuggestions(_:for:)`; scopes render as simple mutually exclusive controls. Search UI is hidden when `isPresented == false`. |
 | .toolbar() | Y | Y | Y | Y | Y | - | Batch B fallback on GTK/Win32/Web: `toolbar(_:for:)` and `toolbar(removing:)` are supported for the active navigation/header toolbar surface; target handling is narrower than SwiftUI. GTK: header bar; Win32: nav header; Web: header right area. Placements `.automatic`, `.navigation`, `.primaryAction`, `.confirmationAction`, `.cancellationAction`, `.destructiveAction` and `ToolbarItemGroup` are in core; GTK4 and Win32 put an item at the bar edge of its placement (`ToolbarItemPlacement.barEdge`: navigation and cancellation lead). `.principal` is missing. |
-| .gridCellColumns() | Y | Y | Y | Y | Y | - | Column span in Grid/GridRow; Web: grid-column span |
+| .gridCellColumns() | Y | Y | Y | Y | Y | Y | Grid spans use column counts. Web uses CSS grid. Android passes gridColumns to Compose. |
 | .buttonStyle() | Y | Y | Y | Y | Y | Y | Environment-based: automatic, plain, bordered, borderedProminent, borderless. |
 | .toggleStyle() | Y | Y | Y | Y | Y | - | Environment-based: automatic, checkbox, switch. GTK: GtkSwitch |
 | .textFieldStyle() | Y | Y | Y | Y | Y | - | Environment-based: automatic, plain, roundedBorder |
-| .onChange() | Y | Y | Y | Y | Y | - | Render-pass counter-keyed value tracking |
+| .onChange() | Y | Y | Y | Y | Y | - | GTK4, Win32 and Web track previous values by identity during host passes. Android lacks a renderer. |
 | .contextMenu() | Y | Y | Y | Y | Y | - | GTK: GtkPopoverMenu (right-click); Win32: TrackPopupMenu (WM_RBUTTONUP); Web: CSS overlay (contextmenu event, submenus omitted) |
 | .menuStyle() | Y | Y | Y | Y | ~ | ~ | `.automatic`/`.borderlessButton` environment value; GTK4: menu-button has-frame; Win32: read by the menu trigger |
 | .popover() | Y | Y | Y | Y | Y | - | GTK: GtkPopover; Win32: popup window; Web: absolute overlay (dismiss listener leaks on non-click dismiss paths) |
 | .interactiveDismissDisabled() | Y | Y | Y | Y | Y | - | The first one in the presented content decides, as in SwiftUI. GTK4: Escape and the window's close button on sheets and covers, Escape and a click outside on popovers; Win32: the same as GTK4; Web: Escape, a click outside a popover and the sheet's Close button. Android: body pass-through, so the user can still close the presentation |
 | .fullScreenCover() | Y | Y | Y | Y | Y | - | GTK4: fullscreen modal window; Win32: WS_POPUP + WS_EX_TOPMOST + Escape hook; Web: fixed overlay. Android: no renderer |
 | .position() | Y | Y | Y | Y | Y | - | GTK: GtkFixed; Win32: SetWindowPos; Web: CSS absolute positioning |
-| .layoutPriority() | Y | Y | Y | Y | Y | - | Value stored; GTK4/Win32/Web: layout engine integration deferred. Android: a row that doesn't fit shrinks lower priorities first (#252) |
-| .fixedSize() | Y | Y | Y | Y | Y | - | GTK: size_request; Win32: pass-through; Web: flex-shrink 0; Android: a row keeps the child at its ideal width (#252) |
-| .id() | Y | Y | Y | Y | Y | - | A target for `scrollTo(_:anchor:)` of the ScrollViewReader around it (#599) |
+| .layoutPriority() | Y | Y | Y | Y | Y | ~ | GTK4 and Win32 use priority when distributing stack space. Web weights flexible children. Android shrinks lower priorities first in overflowing rows (#252). |
+| .fixedSize() | Y | Y | Y | ~ | Y | ~ | GTK4 requests natural sizes. Web prevents flex shrinking. Win32 prevents horizontal text wrapping. Android preserves ideal row width. Win32 and Android have limited vertical support. |
+| .id() | Y | Y | Y | Y | Y | ~ | Explicit identity and a scroll target within the surrounding reader (#599). Android uses identity for state but cannot scroll to the ID. |
 | .tag() | Y | Y | Y | Y | Y | - | Thread-local tag propagation for selection controls |
 | .onSubmit() | Y | Y | Y | Y | Y | - | Environment-based SubmitAction. GTK4: activate signal; Win32: VK_RETURN subclass; Web: keydown Enter. TextField + SecureField wired, TextEditor excluded |
 | .onExitCommand() | Y | Y | Y | Y | ~ | ~ | GTK4/Win32: Escape via the window KeyboardShortcutRegistry (Win32: dispatched at the message pump, whichever control has focus; innermost wins); Web/Android: body pass-through (deferred) |
@@ -168,6 +168,7 @@ Last updated: 2027-01-01
 | @Published | Y | Y | Observer-based change notification |
 | @Environment | Y | Y | Custom keys supported |
 | @FocusState | Y | Y | Bool and enum variants; a change rebuilds the view that reads it, from code or from a platform focus event (#276) |
+| @Bindable | Y | Y | Projects writable properties of observable objects as bindings. |
 | @Observable | Y | Y | Swift Observation framework, withObservationTracking |
 | ObservableObject | Y | Y | Protocol marker |
 | OpenWindowAction (env) | Y | ~ | Environment key for opening Window scenes by ID. GTK/Win32: functional. Web: resolves to no-op default. |
@@ -182,7 +183,7 @@ Last updated: 2027-01-01
 |---------|---------|------|------|-------|-----|---------|-------|
 | NavigationStack | Y | Y | Y | Y | Y | Y | |
 | NavigationLink | Y | Y | Y | Y | Y | Y | String and custom ViewBuilder labels |
-| NavigationPath | Y | Y | Y | Y | Y | ~ | Bidirectional on GTK4/Win32/Web; a recreated stack pushes the values already in its path (Win32: #157); value links append to a bound path. Android is one-way rebuild |
+| NavigationPath | Y | Y | Y | Y | Y | ~ | A bound path drives stack content. GTK4, Win32 and Web recreate pushed pages from path values. Android handles push, pop and back with a host and uses path values as fallback titles. |
 | .navigationTitle() | Y | Y | Y | Y | Y | ~ | Header bar / title bar. A page pushed by value shows its destination's title, including one set inside a custom view's `body`; without one, the root page's title, as SwiftUI on macOS (#155). Never the value. Android falls back to path value |
 | .navigationDestination() | Y | Y | Y | Y | Y | Y | Type-based |
 | NavigateAction (env) | Y | Y | Y | Y | Y | Y | push/pop/popToRoot |
@@ -212,7 +213,7 @@ Last updated: 2027-01-01
 | @FocusedValue / .focusedValue() | Y | Y | Active-window-scoped state. GTK4 + Win32. M2.1 |
 | .keyboardShortcut() | Y | Y | KeyEquivalent + EventModifiers + window-scoped registry. GTK4: GtkEventControllerKey; Win32: ACCEL. M1 |
 | .dropDestination(for:) | Y | Y | URL payloads only. GTK4: GtkDropTarget (GDK_TYPE_FILE_LIST); Win32: OLE IDropTarget. M3 |
-| Image(systemName:) | Y | ~ | macOS: native SF Symbols via SwiftUI. GTK4: bundled Material Symbols font loads process-locally (M-Symbols-1, packaging only); SF→Material name mapping phased (M-Symbols-3). Win32, Web (#164) and Android use the same font and map; unmapped names draw `help_outline`. `.fill` names (`heart.fill`) draw with a bundled filled companion font (M-Symbols-3b): Win32 #419, GTK4 #420, Web #421, Android. A symbol takes its size from `.font()` × `.imageScale` (em = font size × 20/14; no font = the backend's `.body`) on Win32 (#412), GTK4 (#424), Web (#426) and Android. A Win32 symbol is sized to its glyph, and `.font(.body)` matches no font (#412). On Android the fonts are assets of the app. See `docs/architecture/icon-symbols.md` |
+| Image(systemName:) | Y | ~ | Apple SwiftUI uses native SF Symbols. GTK4, Win32, Web and Android map names to bundled regular and filled Material Symbols. Unknown names draw a placeholder. Font and image scale affect size. See docs/architecture/icon-symbols.md. |
 | Image(material:) | N/A (SwiftOpenUI-specific) | ~ | Direct Material Symbols name rendering on non-macOS. API shipped; GTK4 renders glyphs via Pango + SwiftOpenUISymbols font. Win32, Web (#164) and Android render glyphs with the same font. macOS renders placeholder — use `Image(systemName:)` instead. M-Symbols-2 |
 | Image(decoded:) | - (use SwiftUI `Image(decorative: cgImage)`) | ~ | In-memory pixel buffer (rgba8/bgra8, straight + premultiplied variants), for runtime-rendered content (PDF pages, generated bitmaps). **GTK4: implemented + runtime-verified** (GdkMemoryTexture → GtkPicture; honors `.resizable()`). Win32/Web/Android: API present but **placeholder glyph** pending a platform pass (Win32: WIC/DIB bitmap; Web: `<canvas>` + ImageData). macOS: not bridged (real SwiftUI has its own CGImage init). |
 
@@ -233,13 +234,15 @@ Last updated: 2027-01-01
 
 ## Summary
 
-Counts of `Y` per table above (a `~` doesn't count); "Rows" is the number of features each table lists, not all of SwiftUI.
+Each cell counts rows marked `Y` and shows the percentage of rows in that section. Partial implementations do not count. A blank cell means the section has no backend ratings. Sections overlap, so adding them would count some features twice.
 
-| Category | Rows | Core Implemented | GTK4 | Win32 | Coverage |
-|----------|------|-----------------|------|-------|----------|
-| Views | 54 | 53 | 53 | 51 | 98% |
-| Modifiers | 78 | 76 | 73 | 67 | 97% |
-| State & Data | 14 | 10 | 10 | 10 | 71% |
-| Navigation | 8 | 7 | 7 | 7 | 88% |
-| App structure | 21 | 10 | 10 | 10 | 48% |
-| Layout system | 9 | 7 | 7 | 7 | 78% |
+| Category | Rows | Core | GTK4 | Win32 | Web | Android |
+|---|---:|---:|---:|---:|---:|---:|
+| Views | 54 | 53 (98%) | 53 (98%) | 51 (94%) | 50 (93%) | 32 (59%) |
+| Modifiers | 78 | 76 (97%) | 71 (91%) | 66 (85%) | 62 (79%) | 33 (42%) |
+| State & Data | 15 | 11 (73%) |  |  |  |  |
+| Navigation | 8 | 7 (88%) | 7 (88%) | 7 (88%) | 7 (88%) | 4 (50%) |
+| App Structure | 21 | 10 (48%) |  |  |  |  |
+| Layout System | 9 | 7 (78%) |  |  |  |  |
+
+The percentages describe selected rows in this matrix. For public declarations and overload families, use the [API tracker](../api/implementation-tracker/README.md).

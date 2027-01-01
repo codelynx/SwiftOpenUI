@@ -1,5 +1,7 @@
 # Proposal: Portable Graphics Context for SwiftOpenUI
 
+> Use [Canvas capabilities](../architecture/canvas-parity.md) for current platform support. This proposal records how the API evolved.
+
 ## Goal
 
 Provide a platform-independent 2D drawing layer -- analogous to

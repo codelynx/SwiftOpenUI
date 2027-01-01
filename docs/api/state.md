@@ -1,6 +1,6 @@
 # State
 
-All state property wrappers live in `Sources/SwiftOpenUI/State/`. Storage is thread-safe and platform-independent.
+The storage and identity types live in `Sources/SwiftOpenUI/State/`. See [state lifetimes](../architecture/state-management.md) for a working example.
 
 ## Property Wrappers
 
@@ -12,6 +12,7 @@ All state property wrappers live in `Sources/SwiftOpenUI/State/`. Storage is thr
 | `@StateObject` | Like `@ObservedObject`, but the view owns the object's lifetime (created once, survives rebuilds). |
 | `@EnvironmentObject` | Reads an `ObservableObject` injected via `.environmentObject()`. |
 | `@Published` | Publishes changes from an `ObservableObject` property. Triggers subscriber rebuilds. |
+| `@Bindable` | Projects writable properties of an observable object as bindings for controls. |
 | `@FocusState` | Tracks focus state for input views. |
 
 ## Environment
@@ -27,11 +28,11 @@ All state property wrappers live in `Sources/SwiftOpenUI/State/`. Storage is thr
 
 | Type / Modifier | Description |
 |-----------------|-------------|
-| `.onChange(of:perform:)` | Fires action when a tracked `Equatable` value changes between renders. Counter-keyed global storage. |
+| `.onChange(of:perform:)` | Fires action when a tracked `Equatable` value changes between renders. GTK4, Win32 and Web track previous values by identity in host passes. Android lacks a renderer. |
 | `ScrollViewReader` | View that provides a `ScrollViewProxy` for programmatic scrolling. |
-| `ScrollViewProxy` | `scrollTo(_:anchor:)` scrolls to a view tagged with `.id()`. |
+| `ScrollViewProxy` | `scrollTo(_:anchor:)` finds an explicit ID or a ForEach element inside this reader on GTK4, Win32 and Web. Android renders the content without scrolling. |
 | `UnitPoint` | Unit coordinate (0-1 range) for scroll anchor: `.top`, `.center`, `.bottom`, etc. |
-| `.id(_:)` | Tags a view with a `Hashable` identity for `ScrollViewProxy` lookup. |
+| `.id(_:)` | Changes explicit identity. Changing this value can reset local state even where programmatic scrolling is unsupported. |
 
 ## Platform Notes
 

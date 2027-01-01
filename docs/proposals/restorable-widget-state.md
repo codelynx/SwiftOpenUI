@@ -1,5 +1,7 @@
 # Proposal: Restorable Widget State Across Rebuilds
 
+> The draft below predates [RestorableStateStore](../../Sources/SwiftOpenUI/State/RestorableState.swift). Check [state management](../architecture/state-management.md) for the current separation of child state, widget state and appearance.
+
 > **Status: Draft — core + Win32 sections by the macOS-side agent.**
 > GTK4 section owned by the Linux-side agent (to be appended). macOS is
 > the reference platform (SwiftUI preserves this state natively; no work).
