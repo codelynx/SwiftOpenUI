@@ -1881,7 +1881,6 @@ class FlatButtonState {
         }
         titleColor = (tr, tg, tb, ta)
         d2d1_SolidColorBrush_SetColor(brush, tr, tg, tb, ta)
-        let dpiScale = Float(dpiScaleFactor(for: hwnd))
         if let fmt = titleFormat() {
             dwrite_TextFormat_SetTextAlignment(fmt, 2) // center
             // As in SwiftUI: a bordered button keeps its title on one line,

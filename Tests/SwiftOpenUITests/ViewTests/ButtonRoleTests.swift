@@ -46,7 +46,7 @@ final class ButtonRoleTests: XCTestCase {
             Button("Delete", role: .destructive) {}
             Button("Cancel", role: .cancel) {}
         }
-        let roles = (content.content as? MultiChildView)?.children
+        let roles = content.content.children
             .compactMap { ($0 as? Button<Text>)?.role }
 
         XCTAssertEqual(roles, [.destructive, .cancel])

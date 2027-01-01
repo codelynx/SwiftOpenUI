@@ -156,7 +156,7 @@ private func paintTitleLabel(_ label: HWND, into hdc: HDC) {
     let kind = win32_GetWindowLongPtrW(label, GWL_STYLE) & LONG_PTR(0xF)
     let align = kind == LONG_PTR(SS_CENTER) ? DT_CENTER : kind == LONG_PTR(SS_RIGHT) ? DT_RIGHT : DT_LEFT
     let shown = withLabelFont(label, hdc: hdc) { titleShown($0, width: rect.right - rect.left, hdc: hdc) }
-    withLabelFont(label, hdc: hdc) { _ in
+    _ = withLabelFont(label, hdc: hdc) { _ in
         DrawTextW(hdc, Array(shown.utf16) + [0], -1, &rect,
                   UINT(Int32(align) | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX))
     }
