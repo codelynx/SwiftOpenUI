@@ -10487,7 +10487,7 @@ private func win32NativeEffectLayer<V: View & _D2DFoldableEffect>(_ outer: V, in
 private func win32NativeEffectLayer<Content: View>(content: Content, target: D2DEffectValues,
                                                    from: D2DEffectValues?, in context: RenderContext) -> HWND? {
     let animation = getCurrentAnimation() ?? consumePendingAnimation()
-    let placeholder = win32CreateLiftedLayer(in: context, geometry: Win32LiftGeometry()) {
+    let placeholder = win32CreateLiftedLayer(in: context, geometry: Win32LiftGeometry(holdsNestedLayers: true)) {
         winRenderView(content, in: $0)
     }
     if let placeholder, let layer = win32LiftedLayer(placeholder: placeholder) {

@@ -205,17 +205,6 @@ final class Win32TwoEffectsTests: XCTestCase {
             clear()
         }
     }
-
-    /// With a view between, an effect over another one's lifted layer sees
-    /// nothing of it (its snapshot holds none of the content): only the
-    /// inner one is drawn. Not part of #655; recorded so a fix shows.
-    func testAnEffectOverAnotherLayerIsOnlyPartlyDrawn() throws {
-        try show(VStack { text.scaleEffect(2) }.scaleEffect(1.5))
-        let outer = try XCTUnwrap(nativeEffects().first, "the outer scale")
-        XCTAssertFalse(outer.lastPushed.isEmpty, "no snapshot was drawn")
-        let red = outer.lastPushed.filter { $0 >> 24 > 200 && ($0 >> 16) & 0xFF > 200 && ($0 >> 8) & 0xFF < 80 }.count
-        XCTAssertEqual(red, 0, "the outer scale now draws the inner content: update #655's report and this test")
-    }
 }
 
 private extension HWND {
