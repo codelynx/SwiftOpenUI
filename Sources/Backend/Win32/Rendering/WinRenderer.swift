@@ -13370,8 +13370,7 @@ extension DrawingContext {
                 // 0 to 2π, not none (win32ArcSweep, #692). Clockwise is in
                 // y-down coordinates: a negative sweep.
                 let sweep = win32ArcSweep(from: startAngle, to: endAngle, clockwise: clockwise)
-                guard sweep != 0 else { break }
-                let segments = max(8, Int(abs(sweep) / (CGFloat.pi / 16)))
+                let segments = sweep == 0 ? 0 : max(8, Int(abs(sweep) / (CGFloat.pi / 16)))
                 let step = sweep / CGFloat(segments)
                 let sx = center.x + radius * cos(startAngle)
                 let sy = center.y + radius * sin(startAngle)
@@ -13382,7 +13381,8 @@ extension DrawingContext {
                 } else {
                     d2d1_GeometrySink_AddLine(sink, Float(sx), Float(sy))
                 }
-                for i in 1...segments {
+                // No sweep still goes to the arc's start, as in SwiftUI.
+                for i in stride(from: 1, through: segments, by: 1) {
                     let angle = startAngle + step * CGFloat(i)
                     d2d1_GeometrySink_AddLine(sink,
                         Float(center.x + radius * cos(angle)),

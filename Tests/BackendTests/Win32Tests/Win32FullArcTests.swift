@@ -157,7 +157,8 @@ final class Win32FullArcTests: XCTestCase {
         defer { DestroyWindow(root); pump() }
         let surface = try XCTUnwrap(descendants(of: root).first { w in
             var r = RECT(); GetWindowRect(w, &r)
-            return abs(Double(r.right - r.left) - 100 * scale) < 2 && GetWindow(w, UINT(GW_CHILD)) == nil
+            return abs(Double(r.right - r.left) - 100 * scale) < 2 && abs(Double(r.bottom - r.top) - 100 * scale) < 2
+                && GetWindow(w, UINT(GW_CHILD)) == nil
         }, "the shape's surface")
         var r = RECT(); GetWindowRect(surface, &r)
         let w = Int(r.right - r.left), h = Int(r.bottom - r.top)
@@ -237,8 +238,8 @@ final class Win32FullArcTests: XCTestCase {
 
     /// After a close, a line starts from the subpath's start: a thin
     /// triangle closed, then lines on to two more points, fill a second
-    /// triangle from the first start, as in SwiftUI. (The two don't
-    /// overlap: Direct2D fills by the even-odd rule here.)
+    /// triangle from the first start, as in SwiftUI. (The two lie on
+    /// either side of y = x, so the fill rule doesn't matter.)
     func testALineAfterACloseStartsAtTheSubpathStart() throws {
         let shape = ShapeOf { _ in
             var p = Path()
@@ -255,6 +256,24 @@ final class Win32FullArcTests: XCTestCase {
         // 80 × 20 / 2, and from (10, 10) to (90, 90) and (10, 90): 80 × 80 / 2.
         let expected = (800.0 + 3200) * scale * scale
         XCTAssertEqual(Double(filled), expected, accuracy: expected * 0.06, "both triangles")
+    }
+
+    /// An arc of no sweep still goes to its start: A, B, the arc's start P
+    /// and C make a four-sided figure, not the triangle A, B, C.
+    func testAnArcOfNoSweepGoesToItsStart() throws {
+        let shape = ShapeOf { _ in
+            var p = Path()
+            p.move(to: CGPoint(x: 10, y: 10))
+            p.addLine(to: CGPoint(x: 90, y: 10))
+            p.addArc(center: CGPoint(x: 50, y: 50), radius: 40, startAngle: 0, endAngle: 0, clockwise: false)
+            p.addLine(to: CGPoint(x: 10, y: 90))
+            p.closeSubpath()
+            return p
+        }
+        let filled = try red(shape.fill(Color.red)).count
+        // (10, 10), (90, 10), (90, 50), (10, 90): 4800; the triangle is 3200.
+        let expected = 4800 * scale * scale
+        XCTAssertEqual(Double(filled), expected, accuracy: expected * 0.06, "through the arc's start")
     }
 
     func testTheArcSweep() {
