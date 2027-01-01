@@ -67,9 +67,6 @@ private val LocalSwiftRowChild = compositionLocalOf { false }
 /** In a row of a List, but not in a sheet shown from it. */
 private val LocalInListRow = compositionLocalOf { false }
 
-/** In a horizontal ScrollView, where a view that fills has nothing to fill. */
-private val LocalUnboundedWidth = compositionLocalOf { false }
-
 /// Compose-based renderer: JSON render tree → @Composable tree.
 /// Replaces the imperative RenderHost for Compose-based rendering.
 @OptIn(ExperimentalMaterial3Api::class)
@@ -196,7 +193,7 @@ object ComposeRenderHost {
                 "slider" -> RenderSlider(nodeId, props, onNewJson)
                 "vstack" -> RenderVStack(node, props, children, onNewJson)
                 "hstack" -> RenderHStack(node, props, children, onNewJson)
-                "zstack" -> RenderZStack(children, onNewJson)
+                "zstack" -> RenderZStack(node, children, onNewJson)
                 "grid" -> RenderGrid(props, children, onNewJson)
                 // A GridRow outside a Grid is a Group, as in SwiftUI (#256).
                 "gridrow" -> RenderContainer(children, onNewJson)
@@ -373,13 +370,13 @@ object ComposeRenderHost {
         when (axis) {
             "horizontal" -> {
                 Row(modifier = Modifier.horizontalScroll(rememberScrollState())) {
-                    CompositionLocalProvider(LocalUnboundedWidth provides true) { RenderChildren(children, onNewJson) }
+                    RenderChildren(children, onNewJson)
                 }
             }
             "both" -> {
                 Box(modifier = Modifier.scrollHeight().verticalScroll(rememberScrollState()).horizontalScroll(rememberScrollState())) {
                     Column {
-                        CompositionLocalProvider(LocalUnboundedWidth provides true) { RenderChildren(children, onNewJson) }
+                        RenderChildren(children, onNewJson)
                     }
                 }
             }
@@ -591,6 +588,11 @@ object ComposeRenderHost {
         }
     }
 
+    /** Whether a zstack is a `.background(view)`: the background, then the content. */
+    private fun isBackground(node: JSONObject): Boolean =
+        node.optString("type", "") == "zstack" && node.optJSONObject("props")?.has("spacingContent") == true
+            && node.optJSONArray("children")?.length() == 2
+
     /** How wide a view gets that takes the width it's offered: infinity, or
      *  the maximum of its frame. Null if it is as wide as its content. One
      *  with a width must not be asked for its own: a List can't tell. */
@@ -605,6 +607,8 @@ object ComposeRenderHost {
             maxWidth.toFloatOrNull()?.let { return it }
         }
         val children = node.optJSONArray("children") ?: return null
+        // A view's background takes the view's size.
+        if (isBackground(node)) return widthLimit(children.getJSONObject(1))
         return (0 until children.length()).map { children.getJSONObject(it) }
             // A column's Spacer is as wide as nothing; a sheet isn't in here.
             .filter { !isModalType(it.optString("type", "")) && !(type == "vstack" && it.optString("type", "") == "spacer") }
@@ -804,44 +808,9 @@ object ComposeRenderHost {
     private fun RenderHStack(node: JSONObject, props: JSONObject, children: JSONArray, onNewJson: (String) -> Unit) {
         val spacing = props.optInt("spacing", 0)
         val alignment = props.optString("alignment", "center")
-        val hasExpanding = (0 until children.length()).any { widthLimit(children.getJSONObject(it)) != null }
-
-        if (node.has("layout") || !hasExpanding) {
-            // Swift laid the row out, or every child has a width of its own:
-            // a row that shrinks its children like SwiftUI's HStack when
-            // they don't fit (#248).
-            val laidOut = (0 until children.length()).map { children.getJSONObject(it) }
-                .filter { !isModalType(it.optString("type", "")) }
-            RenderSwiftRow(laidOut, spacing, alignment, precision = node.has("layout"), onNewJson)
-        } else {
-            // A child that fills the row (a Spacer by weight, a Color, a
-            // TextField, ...) takes the free space.
-            val vAlign = when {
-                alignment.contains("top") -> Alignment.Top
-                alignment.contains("bottom") -> Alignment.Bottom
-                else -> Alignment.CenterVertically
-            }
-            // Views that fill share the free width; a Spacer beside one gets
-            // nothing, as in SwiftUI. In a horizontal ScrollView there is no
-            // free width.
-            val laidOut = (0 until children.length()).map { children.getJSONObject(it) }
-                .filter { !isModalType(it.optString("type", "")) }
-            fun fills(child: JSONObject) = child.optString("type", "") != "spacer" && widthLimit(child) == Float.POSITIVE_INFINITY
-            val hasFilling = laidOut.any(::fills)
-            val unbounded = LocalUnboundedWidth.current
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(spacing.dp),
-                verticalAlignment = vAlign
-            ) {
-                for (child in laidOut) {
-                    when {
-                        child.optString("type", "") == "spacer" -> if (!hasFilling) Spacer(Modifier.weight(1f))
-                        fills(child) && !unbounded -> Box(Modifier.weight(1f)) { RenderNode(child, onNewJson) }
-                        else -> RenderNode(child, onNewJson)
-                    }
-                }
-            }
-        }
+        val laidOut = (0 until children.length()).map { children.getJSONObject(it) }
+            .filter { !isModalType(it.optString("type", "")) }
+        RenderSwiftRow(laidOut, spacing, alignment, precision = node.has("layout"), onNewJson)
     }
 
     /**
@@ -884,7 +853,12 @@ object ComposeRenderHost {
             // measured without Swift's size), and in a Swift-laid row the
             // width Swift gave it, at least its own: an estimate that's too
             // small would wrap or cut it.
-            val ownWidths = measurables.map { it.maxIntrinsicWidth(maxHeight) }
+            // One that fills asks for all there is, so those share what the
+            // others leave. It isn't asked for its own width: a List can't tell.
+            val limits = children.map { child ->
+                widthLimit(child)?.let { if (!constraints.hasBoundedWidth) 0 else if (it.isInfinite()) maxOf(0, available) else minOf(it.dp.roundToPx(), maxOf(0, available)) }
+            }
+            val ownWidths = measurables.mapIndexed { i, measurable -> limits[i] ?: measurable.maxIntrinsicWidth(maxHeight) }
             val swiftWidths = measurables.indices.map { i ->
                 val swiftSize = children[i].optJSONObject("layout")
                 if (precision && swiftSize != null) {
@@ -903,8 +877,9 @@ object ComposeRenderHost {
                 val childProps = child.optJSONObject("props") ?: JSONObject()
                 RowChildSpec(
                     ideal = if (fits) swiftWidths[i] else ownWidths[i],
-                    min = if (type in oneLineTypes && childProps.optString("buttonStyle", "") !in setOf("plain", "borderless")) 58.dp.roundToPx() else measurable.minIntrinsicWidth(maxHeight),
-                    priority = childProps.optString("layoutPriority", "0").toDoubleOrNull() ?: 0.0,
+                    min = if (limits[i] != null) 0 else if (type in oneLineTypes && childProps.optString("buttonStyle", "") !in setOf("plain", "borderless")) 58.dp.roundToPx() else measurable.minIntrinsicWidth(maxHeight),
+                    // A Spacer gets what all others leave, as in SwiftUI.
+                    priority = if (type == "spacer") Double.NEGATIVE_INFINITY else childProps.optString("layoutPriority", "0").toDoubleOrNull() ?: 0.0,
                     fixed = type == "divider" || childProps.optString("fixedSize", "").contains("h")
                 )
             }
@@ -920,6 +895,11 @@ object ComposeRenderHost {
                         // Squeezed: the width it got, as tall as it needs.
                         measurable.measure(Constraints(width, width, height, Constraints.Infinity))
                     }
+                } else if (children[i].optString("type", "") == "spacer") {
+                    measurable.measure(Constraints.fixed(width, 0))
+                } else if (limits[i] != null && !constraints.hasBoundedWidth) {
+                    // In a horizontal ScrollView there is nothing to fill.
+                    measurable.measure(Constraints(0, Constraints.Infinity, 0, maxHeight))
                 } else {
                     measurable.measure(Constraints(0, width, 0, maxHeight))
                 }
@@ -1015,7 +995,14 @@ object ComposeRenderHost {
     }
 
     @Composable
-    private fun RenderZStack(children: JSONArray, onNewJson: (String) -> Unit) {
+    private fun RenderZStack(node: JSONObject, children: JSONArray, onNewJson: (String) -> Unit) {
+        if (isBackground(node)) {
+            Box {
+                Box(Modifier.matchParentSize(), contentAlignment = Alignment.Center) { RenderNode(children.getJSONObject(0), onNewJson) }
+                RenderNode(children.getJSONObject(1), onNewJson)
+            }
+            return
+        }
         // A Color takes the size of the others below, but fills the width.
         val hasColor = (0 until children.length()).any { children.getJSONObject(it).optString("type", "") == "color" }
         Box(modifier = if (hasColor) Modifier.fillMaxWidth() else Modifier) {
@@ -1099,9 +1086,7 @@ object ComposeRenderHost {
         val vertical = if (alignment.contains("top")) -1f else if (alignment.contains("bottom")) 1f else 0f
         Box(modifier = modifier, contentAlignment = BiasAlignment(horizontal, vertical)) {
             if (children.length() > 0) {
-                CompositionLocalProvider(LocalUnboundedWidth provides (LocalUnboundedWidth.current && width <= 0)) {
-                    RenderNode(children.getJSONObject(0), onNewJson)
-                }
+                RenderNode(children.getJSONObject(0), onNewJson)
             }
         }
     }
