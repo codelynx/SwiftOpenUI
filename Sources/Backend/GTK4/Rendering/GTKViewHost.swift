@@ -1421,19 +1421,9 @@ public class GTKViewHost: AnyViewHost, DependencyTrackingHost {
         }
 
         // Capture old animatable state before teardown
-        var oldOpacity: Double? = nil
-        var oldOffsetX: Double? = nil
-        var oldOffsetY: Double? = nil
-        var oldScaleX: Double? = nil
-        var oldScaleY: Double? = nil
-        var oldRotation: Double? = nil
+        var oldTransforms: [String?] = []
         if animation != nil, let oldChild = gtk_widget_get_first_child(container) {
-            oldOpacity = gtk_widget_get_opacity(oldChild)
-            oldOffsetX = getWidgetDouble(oldChild, key: "gtk-swift-offset-x")
-            oldOffsetY = getWidgetDouble(oldChild, key: "gtk-swift-offset-y")
-            oldScaleX = getWidgetDouble(oldChild, key: "gtk-swift-scale-x")
-            oldScaleY = getWidgetDouble(oldChild, key: "gtk-swift-scale-y")
-            oldRotation = getWidgetDouble(oldChild, key: "gtk-swift-rotation")
+            oldTransforms = gtkAnimatableWidgets(of: oldChild).map(gtkAnimatableTransform(of:))
         }
 
         GTKViewHost.widgetRebuildCount += 1
@@ -1488,22 +1478,10 @@ public class GTKViewHost: AnyViewHost, DependencyTrackingHost {
         // A NavigationStack in this subtree has a new header bar.
         GTKContentBar.rebuilt(newChild)
 
-        // Animate the transition: set old values, add CSS transition, then
-        // schedule idle callback to apply new values — triggers CSS transition.
+        // Animate the transform: a CSS transition from the old one to the new one.
         if let animation = animation {
-            let newOpacity = gtk_widget_get_opacity(newChild)
-            let newOffsetX = getWidgetDouble(newChild, key: "gtk-swift-offset-x") ?? 0
-            let newOffsetY = getWidgetDouble(newChild, key: "gtk-swift-offset-y") ?? 0
-            let newScaleX = getWidgetDouble(newChild, key: "gtk-swift-scale-x") ?? 1
-            let newScaleY = getWidgetDouble(newChild, key: "gtk-swift-scale-y") ?? 1
-            let newRotation = getWidgetDouble(newChild, key: "gtk-swift-rotation") ?? 0
-
-            let opacityChanged = oldOpacity != nil && oldOpacity != newOpacity
-            let transformChanged = (oldOffsetX != nil && (oldOffsetX != newOffsetX || oldOffsetY != newOffsetY))
-                || (oldScaleX != nil && (oldScaleX != newScaleX || oldScaleY != newScaleY))
-                || (oldRotation != nil && oldRotation != newRotation)
-
-            if opacityChanged || transformChanged {
+            for (newWidget, old) in zip(gtkAnimatableWidgets(of: newChild), oldTransforms) {
+                guard let old, let new = gtkAnimatableTransform(of: newWidget), old != new else { continue }
                 let timing: String
                 switch animation.curve {
                 case .linear:    timing = "linear"
@@ -1513,44 +1491,27 @@ public class GTKViewHost: AnyViewHost, DependencyTrackingHost {
                 case .spring:    timing = "cubic-bezier(0.5, 1.8, 0.3, 0.8)"
                 }
                 let duration = String(format: "%.2f", animation.duration)
-                applyCSSToWidget(newChild, properties: "transition: all \(duration)s \(timing);")
+                applyCSSToWidget(newWidget, properties: "transition: all \(duration)s \(timing);")
 
-                // Set old values on the new widget
-                if opacityChanged, let oldOp = oldOpacity {
-                    gtk_widget_set_opacity(newChild, oldOp)
-                }
-                if transformChanged {
-                    let ox = oldOffsetX ?? newOffsetX
-                    let oy = oldOffsetY ?? newOffsetY
-                    let sx = oldScaleX ?? newScaleX
-                    let sy = oldScaleY ?? newScaleY
-                    let r = oldRotation ?? newRotation
-                    let oldTransform = buildTransformCSS(offsetX: ox, offsetY: oy, scaleX: sx, scaleY: sy, rotation: r)
-                    if !oldTransform.isEmpty {
-                        applyCSSToWidget(newChild, properties: oldTransform)
-                    }
-                }
+                // The old transform on the new widget
+                applyCSSToWidget(newWidget, properties: old)
 
-                // On next frame, apply final values — CSS transition interpolates
-                let ctx = AnimationTransitionContext(
-                    widget: newChild,
-                    targetOpacity: opacityChanged ? newOpacity : nil,
-                    targetTransform: transformChanged
-                        ? buildTransformCSS(offsetX: newOffsetX, offsetY: newOffsetY, scaleX: newScaleX, scaleY: newScaleY, rotation: newRotation)
-                        : nil
-                )
-                let retained = Unmanaged.passRetained(ctx).toOpaque()
-                g_idle_add({ userData -> gboolean in
-                    let ctx = Unmanaged<AnimationTransitionContext>.fromOpaque(userData!).takeRetainedValue()
-                    guard gtk_swift_is_widget(ctx.widget) != 0 else { return 0 }
-                    if let opacity = ctx.targetOpacity {
-                        gtk_widget_set_opacity(ctx.widget, opacity)
-                    }
-                    if let transform = ctx.targetTransform {
-                        applyCSSToWidget(ctx.widget, properties: transform)
-                    }
+                // Apply the new one once a frame has shown the old one: a CSS
+                // transition starts from what was drawn. An idle callback can come
+                // before that frame, as in a window on Wayland that was still.
+                guard gtk_widget_get_mapped(newWidget) != 0 else {
+                    applyCSSToWidget(newWidget, properties: new)
+                    continue
+                }
+                gtk_widget_add_tick_callback(newWidget, { widget, _, userData in
+                    let change = Unmanaged<AnimationTransition>.fromOpaque(userData!).takeUnretainedValue()
+                    // Called before the frame is drawn, so the second time.
+                    if change.isFirstFrame { change.isFirstFrame = false; return 1 }
+                    applyCSSToWidget(widget!, properties: change.transform)
                     return 0 // G_SOURCE_REMOVE
-                }, retained)
+                }, Unmanaged.passRetained(AnimationTransition(transform: new)).toOpaque(), {
+                    Unmanaged<AnimationTransition>.fromOpaque($0!).release()
+                })
             }
         }
 
@@ -1617,22 +1578,12 @@ public class GTKViewHost: AnyViewHost, DependencyTrackingHost {
 
 // MARK: - Animation transition context
 
-/// Holds state for deferred animation on a rebuilt widget.
-private class AnimationTransitionContext {
-    let widget: UnsafeMutablePointer<GtkWidget>
-    let targetOpacity: Double?
-    let targetTransform: String?
+/// The transform a rebuilt widget is animated to. Its tick callback owns this.
+private final class AnimationTransition {
+    let transform: String
+    var isFirstFrame = true
 
-    init(widget: UnsafeMutablePointer<GtkWidget>, targetOpacity: Double?, targetTransform: String?) {
-        self.widget = widget
-        self.targetOpacity = targetOpacity
-        self.targetTransform = targetTransform
-        g_object_ref(gpointer(widget))
-    }
-
-    deinit {
-        g_object_unref(gpointer(widget))
-    }
+    init(transform: String) { self.transform = transform }
 }
 
 // MARK: - Focus preservation across rebuilds

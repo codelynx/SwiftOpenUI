@@ -1,0 +1,376 @@
+import XCTest
+import Foundation
+import SwiftOpenUI
+@testable import BackendGTK4
+import CGTK
+import CGTKBridge
+
+/// Two visual effects of one kind on a view both apply, as in SwiftUI (#645).
+/// A view with both must look like one drawn another way. Real mapped windows.
+final class GTK4TwoEffectsTests: XCTestCase {
+    private typealias Widget = UnsafeMutablePointer<GtkWidget>
+    private var windows: [UnsafeMutablePointer<GtkWindow>] = []
+
+    override func setUpWithError() throws {
+        try XCTSkipIf(gtk_is_initialized() == 0 && gtk_init_check() == 0, "GTK could not initialize in this environment.")
+    }
+
+    override func tearDown() {
+        windows.reversed().forEach { gtk_window_destroy($0) }
+        windows = []
+        settleWindows(atLeast: 0.01)
+    }
+
+    /// A red 60 x 40 view.
+    private static var base: some View { Text("text").frame(width: 60, height: 40).background(Color.red) }
+
+    private func assertSame(_ view: some View, _ expected: some View, unlike others: [AnyView], _ name: String,
+                            line: UInt = #line) throws {
+        let picture = try look(view)
+        XCTAssertEqual(picture, try look(expected), name, line: line)
+        for (n, other) in others.enumerated() { XCTAssertNotEqual(picture, try look(other), "\(name): like other \(n)", line: line) }
+    }
+
+    func testOpacity() throws {
+        let base = Self.base
+        let others = [AnyView(base.opacity(0.5)), AnyView(base.opacity(0.6))]
+        try assertSame(base.opacity(0.5).opacity(0.6), base.opacity(0.3), unlike: others, "directly")
+        try assertSame(Group { base.opacity(0.5) }.opacity(0.6), base.opacity(0.3), unlike: others, "in a Group")
+        try assertSame(base.opacity(0.5).opacity(1), base.opacity(0.5), unlike: [AnyView(base)], "1 outside")
+        try assertSame(base.opacity(0).opacity(0.5), base.opacity(0), unlike: [AnyView(base)], "0 inside")
+        try assertSame(base.hidden().opacity(0.5), base.hidden(), unlike: [AnyView(base)], "hidden")
+    }
+
+    func testTransforms() throws {
+        let base = Self.base
+        try assertSame(base.offset(x: 5).offset(x: 9), base.offset(x: 14), unlike: [AnyView(base.offset(x: 9))], "offsets")
+        try assertSame(base.offset(x: 5).offset(y: 9), base.offset(x: 5, y: 9), unlike: [AnyView(base.offset(y: 9))], "x and y")
+        try assertSame(base.offset(x: 5).offset(x: -5), base, unlike: [AnyView(base.offset(x: 5))], "back again")
+        try assertSame(base.rotationEffect(20).rotationEffect(70), base.rotationEffect(90), unlike: [AnyView(base.rotationEffect(70))], "rotations")
+        try assertSame(base.scaleEffect(2).scaleEffect(0.75), base.scaleEffect(1.5), unlike: [AnyView(base.scaleEffect(0.75))], "scales")
+        try assertSame(base.scaleEffect(2).scaleEffect(0.5), base, unlike: [AnyView(base.scaleEffect(2))], "scaled back")
+        try assertSame(base.offset(x: 5).opacity(0.5).offset(x: 9), base.offset(x: 14).opacity(0.5), unlike: [], "opacity between")
+    }
+
+    func testShadows() throws {
+        let base = Self.base
+        let inner = Color.blue, outer = Color.green
+        // Hard shadows on both sides, so each is a strip of its color.
+        let picture = try look(base.shadow(color: inner, radius: 0, x: 10, y: 0).shadow(color: outer, radius: 0, x: -10, y: 0))
+        XCTAssertGreaterThan(count(inner, in: picture), 300)
+        XCTAssertGreaterThan(count(outer, in: picture), 300)
+        XCTAssertGreaterThan(count(.red, in: picture), 1500)
+        // The inner one is on top.
+        let same = try look(base.shadow(color: inner, radius: 0, x: 10, y: 0).shadow(color: outer, radius: 0, x: 10, y: 0))
+        XCTAssertEqual(count(outer, in: same), 0)
+        XCTAssertGreaterThan(count(inner, in: same), 300)
+    }
+
+    func testBlurs() throws {
+        let base = Self.base
+        let both = try look(base.blur(radius: 3).blur(radius: 4))
+        for other in [AnyView(base), AnyView(base.blur(radius: 3)), AnyView(base.blur(radius: 4))] {
+            XCTAssertNotEqual(both, try look(other))
+        }
+        // Blurs of 3 and 4 make one of 5: 3² + 4² = 5².
+        func difference(_ radius: Double) throws -> Int {
+            zip(both, try look(base.blur(radius: radius))).reduce(0) { $0 + abs(Int($1.0) - Int($1.1)) }
+        }
+        XCTAssertLessThan(try difference(5), try difference(4) / 2)
+        try assertSame(base.blur(radius: 3).blur(radius: 0), base.blur(radius: 3), unlike: [AnyView(base)], "0 outside")
+    }
+
+    func testBorders() throws {
+        let base = Self.base
+        let wide = base.border(.blue, width: 6), thin = base.border(.green, width: 2)
+        let picture = try look(base.border(.blue, width: 6).border(.green, width: 2))
+        // As large as the wide one alone, whose outer 2 are green: 72 x 52 in all.
+        XCTAssertEqual(count(.green, in: picture), 72 * 52 - 68 * 48)
+        XCTAssertEqual(count(.blue, in: picture), 68 * 48 - 60 * 40)
+        XCTAssertEqual(count(.blue, in: try look(wide)), 72 * 52 - 60 * 40)
+        try assertSame(base.border(.green, width: 2).border(.blue, width: 6), wide, unlike: [AnyView(thin)], "a wider one covers")
+        try assertSame(base.border(.blue, width: 2).border(.green, width: 2), thin, unlike: [], "one as wide covers")
+        try assertSame(base.border(.blue, width: 6).border(.green, width: 2).border(.blue, width: 8), base.border(.blue, width: 8),
+                       unlike: [], "a third one covers both")
+        let apart = try look(base.border(.blue, width: 2).padding(4).border(.green, width: 2))
+        XCTAssertEqual(count(.blue, in: apart), 64 * 44 - 60 * 40)
+        XCTAssertEqual(count(.green, in: apart), 76 * 56 - 72 * 52)
+    }
+
+    func testBackgrounds() throws {
+        let text = Text("text").frame(width: 60, height: 40)
+        let red = text.background(Color.red), blue = text.background(Color.blue)
+        try assertSame(red.background(Color.blue), red, unlike: [AnyView(blue)], "directly")
+        try assertSame(Group { red }.background(Color.blue), red, unlike: [AnyView(blue)], "in a Group")
+        try assertSame(red.bold().background(Color.blue), red.bold(), unlike: [], "with a weight between")
+        try assertSame(text.background(Rectangle().fill(.red)).background(Color.blue), red, unlike: [AnyView(blue)], "a shape")
+        try assertSame(red.background(Color.blue).cornerRadius(15), red.cornerRadius(15), unlike: [AnyView(red)], "then a radius")
+        for (name, view) in [
+            ("padding", AnyView(red.padding(5).background(Color.blue))),
+            ("corner radius", AnyView(red.cornerRadius(15).background(Color.blue))),
+            ("rounded shape", AnyView(text.background(RoundedRectangle(cornerRadius: 15).fill(.red)).background(Color.blue))),
+            ("offset", AnyView(red.offset(x: 9).background(Color.blue))),
+            ("scale", AnyView(red.scaleEffect(0.8).background(Color.blue))),
+        ] {
+            let picture = try look(view)
+            XCTAssertGreaterThan(count(.red, in: picture), 900, name)
+            XCTAssertGreaterThan(count(.blue, in: picture), 50, name)
+        }
+        // Half red over blue, without a box and in one.
+        let half = Color(red: 1, green: 0, blue: 0, opacity: 0.5)
+        for view in [AnyView(text.background(half).background(Color.blue)),
+                     AnyView(text.background(Color.red).opacity(0.5).background(Color.blue))] {
+            let picture = try look(view)
+            XCTAssertEqual(count(.red, in: picture) + count(.blue, in: picture), 0)
+            XCTAssertGreaterThan(count(Color(red: 0.5, green: 0, blue: 0.5), in: picture), 1500)
+        }
+    }
+
+    func testCornerRadii() throws {
+        let base = Self.base
+        let (large, small) = (base.cornerRadius(20), base.cornerRadius(5))
+        try assertSame(base.cornerRadius(20).cornerRadius(5), large, unlike: [AnyView(small)], "the small one outside")
+        try assertSame(base.cornerRadius(5).cornerRadius(20), large, unlike: [AnyView(small)], "the large one outside")
+        // The corners of a background further out.
+        let picture = try look(base.cornerRadius(5).background(Color.blue).cornerRadius(20))
+        XCTAssertEqual(count(.red, in: picture), count(.red, in: try look(large)))
+        XCTAssertEqual(count(.blue, in: picture), 0)
+    }
+
+    /// The box for a second background is as large as the button in it.
+    func testAButton() throws {
+        let button = Button("text") {}.buttonStyle(.bordered)
+        let plain = try look(button.background(Color.blue).cornerRadius(0))
+        let both = try look(button.background(Color.green).cornerRadius(12).background(Color.blue))
+        XCTAssertGreaterThan(count(.blue, in: both), 0)
+        XCTAssertLessThan(count(.blue, in: both), 400)
+        XCTAssertNotEqual(both, plain)
+        try assertSame(button.opacity(0.5).opacity(0.6), button.opacity(0.3), unlike: [AnyView(button.opacity(0.6))], "opacity")
+    }
+
+    /// Each pair is the same with a stack between, as two widgets draw it.
+    func testAStackBetween() throws {
+        let base = Self.base
+        // GTK rounds each opacity to 8 bits, so a shade can differ by a little.
+        let one = try look(base.opacity(0.5).offset(x: 5).opacity(0.6).offset(x: 9))
+        let two = try look(VStack { base.opacity(0.5).offset(x: 5) }.opacity(0.6).offset(x: 9))
+        XCTAssertLessThanOrEqual(zip(one, two).map { abs(Int($0) - Int($1)) }.max() ?? 255, 3, "opacity and offset")
+        try assertSame(base.cornerRadius(20).cornerRadius(5), VStack { base.cornerRadius(20) }.cornerRadius(5), unlike: [], "corner radius")
+        try assertSame(base.background(Color.blue), VStack { base }.background(Color.blue), unlike: [], "background")
+        try assertSame(base.cornerRadius(20).background(Color.blue), VStack { base.cornerRadius(20) }.background(Color.blue),
+                       unlike: [], "background behind a radius")
+    }
+
+    /// Either one changes, or goes away.
+    func testARebuild() throws {
+        let base = Self.base
+        let views: [(String, (Bool, Bool) -> AnyView)] = [
+            ("opacity", { AnyView(base.opacity($0 ? 0.5 : 0.8).opacity($1 ? 0.6 : 0.9)) }),
+            ("offset", { AnyView(base.offset(x: $0 ? 5 : 20).offset(x: $1 ? 9 : 0)) }),
+            ("shadow", { AnyView(base.shadow(color: .blue, radius: 0, x: $0 ? 5 : 20).shadow(color: .green, radius: 0, x: $1 ? -9 : -20)) }),
+            ("border", { AnyView(base.border(.blue, width: $0 ? 6 : 8).border(.green, width: $1 ? 2 : 4)) }),
+            ("background", { AnyView(base.cornerRadius($0 ? 5 : 15).background($1 ? Color.blue : Color.green)) }),
+            ("rotation", { AnyView(base.rotationEffect($0 ? 10 : 30).rotationEffect($1 ? 20 : 45)) }),
+            ("scale", { AnyView(base.scaleEffect($0 ? 2 : 1).scaleEffect($1 ? 0.5 : 0.8)) }),
+            ("blur", { AnyView(base.blur(radius: $0 ? 2 : 0).blur(radius: $1 ? 3 : 6)) }),
+            ("one goes", { a, b in
+                let inner = a ? AnyView(base.opacity(0.5)) : AnyView(base)
+                return b ? AnyView(inner.opacity(0.6)) : inner
+            }),
+        ]
+        for (name, view) in views {
+            let states = [(true, true), (false, true), (true, true), (true, false), (false, false), (true, true)]
+            let expected = try states.map { try look(view($0, $1)) }
+            for n in 1..<states.count { XCTAssertNotEqual(expected[n], expected[n - 1], "\(name), \(n): a change to see") }
+            show(Changing { view(states[$0].0, states[$0].1) })
+            for (n, expected) in expected.enumerated() {
+                number?.wrappedValue = n
+                settleWindows(atLeast: 0.05)
+                XCTAssertEqual(try picture(), expected, "\(name), \(n)")
+            }
+            tearDown()
+        }
+    }
+
+    /// One of two is animated: on the way it is between the looks before and
+    /// after, and the other one stays. At the end it looks as without.
+    func testAnAnimation() throws {
+        // They can be off in a test process or a headless session.
+        let animations = setAnimationsEnabled(true)
+        defer { if let animations { _ = setAnimationsEnabled(animations) } }
+        let base = Self.base
+        func check(_ name: String, jumps: Bool = false, _ view: @escaping (Int) -> some View, _ value: (Widget) -> Double,
+                   _ range: ClosedRange<Double>) throws {
+            let end = try look(view(1))
+            let host = Changing { view($0) }
+            show(host)
+            // Until the window is still: then nothing draws a frame by itself.
+            settleWindows(atLeast: 0.3)
+            let start = try picture()
+            withAnimation(.linear(duration: 0.6)) { number?.wrappedValue = 1 }
+            settleWindows(atLeast: 0.25)
+            let between = try picture()
+            if name.contains("offset") {
+                let columns = try [start, between, end].map { try XCTUnwrap(redColumn(in: $0)) }
+                XCTAssertTrue(min(columns[0], columns[2])...max(columns[0], columns[2]) ~= columns[1], "\(name): \(columns)")
+            }
+            XCTAssertNotEqual(between, start, "\(name): started")
+            if !jumps { XCTAssertNotEqual(between, end, "\(name): not at the end yet") }
+            settleWindows(atLeast: 0.8)
+            XCTAssertEqual(try picture(), end, "\(name): at the end")
+            let widget = try XCTUnwrap(hostChild())
+            XCTAssertTrue(range.contains(value(widget)), "\(name): \(value(widget))")
+            tearDown()
+        }
+        let x = { (widget: Widget) in getWidgetDouble(widget, key: "gtk-swift-offset-x") ?? 0 }
+        try check("outer offset", { base.offset(x: 20).offset(x: $0 == 0 ? 0 : 40) }, x, 60...60)
+        try check("inner offset", { base.offset(x: $0 == 0 ? 0 : 40).offset(x: 20) }, x, 60...60)
+        try check("offset to none", { base.offset(x: $0 == 0 ? 20 : -20).offset(x: 20) }, x, 0...0)
+        try check("offset from none", { base.offset(x: $0 == 0 ? -20 : 20).offset(x: 20) }, x, 40...40)
+        try check("offset alone, to none", { base.offset(x: $0 == 0 ? 40 : 0) }, x, 0...0)
+        try check("offset in a second background", { base.offset(x: $0 == 0 ? 0 : 40).background(Color.blue) }, x, 40...40)
+        try check("scale", { base.scaleEffect($0 == 0 ? 1 : 2).scaleEffect(0.75) },
+                  { getWidgetDouble($0, key: "gtk-swift-scale-x") ?? 1 }, 1.5...1.5)
+        // An opacity isn't animated, alone or not.
+        try check("opacity", jumps: true, { base.opacity($0 == 0 ? 1 : 0.4).opacity(0.5) }, { gtk_widget_get_opacity($0) }, 0.19...0.21)
+        try check("rotation", { base.rotationEffect($0 == 0 ? 0 : 50).rotationEffect(40) },
+                  { getWidgetDouble($0, key: "gtk-swift-rotation") ?? 0 }, 90...90)
+    }
+
+    /// Another view, with an offset or without one, is in its place at once.
+    func testAnotherViewDoesNotMove() throws {
+        // They can be off in a test process or a headless session.
+        let animations = setAnimationsEnabled(true)
+        defer { if let animations { _ = setAnimationsEnabled(animations) } }
+        let base = AnyView(Self.base), moved = AnyView(Self.base.offset(x: 40))
+        for (from, to) in [(base, moved), (moved, base)] {
+            let end = try look(to)
+            show(Changing { $0 == 0 ? from : to })
+            withAnimation(.linear(duration: 0.6)) { number?.wrappedValue = 1 }
+            settleWindows(atLeast: 0.2)
+            XCTAssertEqual(try picture(), end)
+            tearDown()
+        }
+    }
+
+    /// A view has its box behind a second background for any blur between them.
+    func testABlurThatComesInABox() throws {
+        let view = { (radius: Double) in Self.base.blur(radius: radius).background(Color.blue).opacity(0.5) }
+        show(Changing { view($0 == 0 ? 0 : 3) })
+        XCTAssertEqual(gtkAnimatableWidgets(of: try XCTUnwrap(hostChild())).count, 2)
+        withAnimation(.linear(duration: 0.3)) { number?.wrappedValue = 1 }
+        settleWindows(atLeast: 0.5)
+        XCTAssertEqual(try picture(), try look(view(3)))
+    }
+
+    /// Changes that come faster than frames are followed, as from a slider.
+    func testManyAnimatedChanges() throws {
+        show(Changing { Self.base.opacity(1 - Double($0) / 100).offset(x: Double($0)) })
+        settleWindows(atLeast: 0.3)
+        for n in 1...60 {
+            withAnimation(.linear(duration: 0.1)) { number?.wrappedValue = n }
+            while g_main_context_pending(nil) != 0 { g_main_context_iteration(nil, 0) }
+            let widget = try XCTUnwrap(hostChild())
+            XCTAssertEqual(gtk_widget_get_opacity(widget), 1 - Double(n) / 100, accuracy: 0.01)
+            XCTAssertEqual(getWidgetDouble(widget, key: "gtk-swift-offset-x"), Double(n))
+            usleep(4000)
+        }
+        settleWindows(atLeast: 0.4)
+        XCTAssertEqual(try picture(), try look(Self.base.opacity(0.4).offset(x: 60)))
+    }
+
+    // MARK: - Helpers
+
+    private func show(_ view: some View) {
+        let window = UnsafeMutableRawPointer(gtk_window_new()!).assumingMemoryBound(to: GtkWindow.self)
+        windows.append(window)
+        gtk_window_set_default_size(window, 300, 200)
+        setContent(gtkRootContentContainer(widgetFromOpaque(gtkRenderView(view))), of: widgetPointer(window))
+        gtk_window_present(window)
+        settleWindows(atLeast: 0.05)
+    }
+
+    private func look(_ view: some View) throws -> [UInt8] {
+        show(Changing { _ in view })
+        defer { tearDown() }
+        return try picture()
+    }
+
+    private func picture() throws -> [UInt8] {
+        try pixels(try XCTUnwrap(gtk_window_get_child(try XCTUnwrap(windows.last)))).bytes
+    }
+
+    /// The widget the host's body made: the first one down with an effect set.
+    private func hostChild() -> Widget? {
+        func find(_ widget: Widget) -> Widget? {
+            if gtk_widget_get_opacity(widget) < 1 || ["offset-x", "rotation", "scale-x"].contains(where: { getWidgetDouble(widget, key: "gtk-swift-\($0)") != nil }) { return widget }
+            var child = gtk_widget_get_first_child(widget)
+            while let current = child {
+                if let found = find(current) { return found }
+                child = gtk_widget_get_next_sibling(current)
+            }
+            return nil
+        }
+        return windows.last.flatMap { gtk_window_get_child($0) }.flatMap { find($0) }
+    }
+
+    /// The leftmost column with red in it.
+    private func redColumn(in picture: [UInt8]) throws -> Int? {
+        let width = try pixels(try XCTUnwrap(gtk_window_get_child(try XCTUnwrap(windows.last)))).width
+        return stride(from: 0, to: picture.count, by: 4)
+            .filter { picture[$0 + 2] > 250 && picture[$0] < 5 && picture[$0 + 1] < 5 }.map { $0 / 4 % width }.min()
+    }
+
+    /// The pixels in `color`, give or take rounding.
+    private func count(_ color: Color, in picture: [UInt8]) -> Int {
+        let wanted = [color.blue, color.green, color.red].map { Int($0 * 255) }
+        return stride(from: 0, to: picture.count, by: 4).reduce(0) { sum, i in
+            sum + ((0..<3).allSatisfy { abs(Int(picture[i + $0]) - wanted[$0]) <= 3 } ? 1 : 0)
+        }
+    }
+
+    /// What `widget` draws, as red, green, blue and alpha, premultiplied; with
+    /// `margin` points around it.
+    private func pixels(_ widget: Widget, margin: Int = 0) throws -> (width: Int, height: Int, bytes: [UInt8]) {
+        let width = Int(gtk_widget_get_width(widget)) + 2 * margin, height = Int(gtk_widget_get_height(widget)) + 2 * margin
+        let paintable = try XCTUnwrap(gtk_widget_paintable_new(widget)), snapshot = try XCTUnwrap(gtk_snapshot_new())
+        defer { g_object_unref(gpointer(paintable)) }
+        gdk_paintable_snapshot(paintable, snapshot, Double(width - 2 * margin), Double(height - 2 * margin))
+        var bytes = [UInt8](repeating: 0, count: width * height * 4)
+        guard let node = gtk_snapshot_free_to_node(snapshot) else { return (width, height, bytes) }
+        defer { gsk_render_node_unref(node) }
+        let renderer = try XCTUnwrap(gtk_native_get_renderer(try XCTUnwrap(gtk_widget_get_native(widget))))
+        var area = graphene_rect_t()
+        graphene_rect_init(&area, Float(-margin), Float(-margin), Float(width), Float(height))
+        let texture = try XCTUnwrap(gsk_renderer_render_texture(renderer, node, &area))
+        defer { g_object_unref(gpointer(texture)) }
+        // BGRA, premultiplied.
+        bytes.withUnsafeMutableBufferPointer { gdk_texture_download(texture, $0.baseAddress, gsize(width * 4)) }
+        return (width, height, bytes)
+    }
+}
+
+nonisolated(unsafe) private var number: Binding<Int>?
+
+private struct Changing<Content: View>: View {
+    @State private var n = 0
+    @ViewBuilder let content: (Int) -> Content
+    var body: some View {
+        let _ = number = $n
+        content(n)
+    }
+}
+
+/// Set gtk-enable-animations; returns the previous value, or nil without GTK.
+private func setAnimationsEnabled(_ enabled: Bool) -> Bool? {
+    guard gtk_is_initialized() != 0, let settings = gtk_settings_get_default() else { return nil }
+    let object = UnsafeMutableRawPointer(settings).assumingMemoryBound(to: GObject.self)
+    var value = GValue()
+    g_value_init(&value, GType(5 << 2)) // G_TYPE_BOOLEAN
+    defer { g_value_unset(&value) }
+    g_object_get_property(object, "gtk-enable-animations", &value)
+    let previous = g_value_get_boolean(&value) != 0
+    g_value_set_boolean(&value, enabled ? 1 : 0)
+    g_object_set_property(object, "gtk-enable-animations", &value)
+    return previous
+}
