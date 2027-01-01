@@ -1483,3 +1483,150 @@ gtk_swift_get_default_gtk_application(void) {
     if (!app || !GTK_IS_APPLICATION(app)) return NULL;
     return GTK_APPLICATION(app);
 }
+
+// --- A box that clips to a path ---
+
+/// Makes the path for a size the current path of `cr`.
+typedef void (*GtkSwiftPathFunc)(cairo_t *cr, int width, int height, gpointer data);
+
+#if GTK_CHECK_VERSION(4, 14, 0)
+
+typedef struct {
+    GtkSwiftPathFunc func;
+    gpointer data;
+    GDestroyNotify destroy;
+    /// Lays the box out as any other one.
+    GtkLayoutManager *layout;
+    /// For the box's size. NULL if there is nothing in it.
+    GskPath *path;
+    /// A corner radius around it clips to the box too.
+    gboolean stays_inside;
+} GtkSwiftClip;
+
+static inline void
+gtk_swift_clip_free(gpointer data) {
+    GtkSwiftClip *clip = data;
+    clip->destroy(clip->data);
+    g_object_unref(clip->layout);
+    if (clip->path) gsk_path_unref(clip->path);
+    g_free(clip);
+}
+
+static inline GtkSwiftClip *
+gtk_swift_clip_of(GtkWidget *widget) {
+    return g_object_get_data(G_OBJECT(widget), "swift-clip");
+}
+
+static inline GtkSizeRequestMode
+gtk_swift_clip_mode(GtkWidget *widget) {
+    GtkWidget *child = gtk_widget_get_first_child(widget);
+    return child ? gtk_widget_get_request_mode(child) : GTK_SIZE_REQUEST_CONSTANT_SIZE;
+}
+
+static inline void
+gtk_swift_clip_measure(GtkWidget *widget, GtkOrientation orientation, int for_size,
+                       int *minimum, int *natural, int *minimum_baseline, int *natural_baseline) {
+    gtk_layout_manager_measure(gtk_swift_clip_of(widget)->layout, widget, orientation, for_size,
+                               minimum, natural, minimum_baseline, natural_baseline);
+}
+
+static inline void
+gtk_swift_clip_allocate(GtkWidget *widget, int width, int height, int baseline) {
+    GtkSwiftClip *clip = gtk_swift_clip_of(widget);
+    gtk_layout_manager_allocate(clip->layout, widget, width, height, baseline);
+
+    g_clear_pointer(&clip->path, gsk_path_unref);
+    cairo_surface_t *surface = cairo_image_surface_create(CAIRO_FORMAT_A8, 1, 1);
+    cairo_t *cr = cairo_create(surface);
+    clip->func(cr, width, height, clip->data);
+    // Of the area that a fill covers: none for a line.
+    double x1, y1, x2, y2;
+    cairo_fill_extents(cr, &x1, &y1, &x2, &y2);
+    if (x2 > x1 && y2 > y1) {
+        cairo_path_t *path = cairo_copy_path(cr);
+        GskPathBuilder *builder = gsk_path_builder_new();
+        gsk_path_builder_add_cairo_path(builder, path);
+        clip->path = gsk_path_builder_free_to_path(builder);
+        cairo_path_destroy(path);
+    }
+    cairo_destroy(cr);
+    cairo_surface_destroy(surface);
+
+    // What is clipped away outside the box takes no clicks if the box clips
+    // too. GTK has no way to ask a widget whether its children do. An arc of
+    // Cairo's can be a little outside its circle.
+    gboolean is_inside = clip->stays_inside ||
+        (x1 > -0.5 && y1 > -0.5 && x2 < width + 0.5 && y2 < height + 0.5);
+    gtk_widget_set_overflow(widget, is_inside ? GTK_OVERFLOW_HIDDEN : GTK_OVERFLOW_VISIBLE);
+    gtk_widget_queue_draw(widget);
+}
+
+static inline void
+gtk_swift_clip_snapshot(GtkWidget *widget, GtkSnapshot *snapshot) {
+    GskPath *path = gtk_swift_clip_of(widget)->path;
+    if (!path) return;
+    gtk_snapshot_push_fill(snapshot, path, GSK_FILL_RULE_WINDING);
+    // Of a single color, GTK's Cairo renderer fills the whole path, also
+    // where the color isn't. So there is always something else.
+    GdkRGBA none = { 0, 0, 0, 0 };
+    graphene_rect_t point = GRAPHENE_RECT_INIT(0, 0, 1, 1);
+    gtk_snapshot_append_color(snapshot, &none, &point);
+    for (GtkWidget *child = gtk_widget_get_first_child(widget); child; child = gtk_widget_get_next_sibling(child)) {
+        gtk_widget_snapshot_child(widget, child, snapshot);
+    }
+    gtk_snapshot_pop(snapshot);
+}
+
+static inline void
+gtk_swift_clip_class_init(gpointer klass, gpointer data) {
+    (void)data;
+    GTK_WIDGET_CLASS(klass)->snapshot = gtk_swift_clip_snapshot;
+}
+
+/// A vertical box that shows its children inside the path only, which `func`
+/// makes whenever the box gets a size.
+static inline GtkWidget *
+gtk_swift_clip_box_new(GtkSwiftPathFunc func, gpointer data, GDestroyNotify destroy) {
+    // By name: each Swift file that uses this has its own copy of it.
+    GType type = g_type_from_name("SwiftOpenUIClipBox");
+    if (type == 0) {
+        type = g_type_register_static_simple(GTK_TYPE_BOX, "SwiftOpenUIClipBox", sizeof(GtkBoxClass),
+                                             gtk_swift_clip_class_init, sizeof(GtkBox), NULL, (GTypeFlags)0);
+    }
+    GtkWidget *box = g_object_new(type, "orientation", GTK_ORIENTATION_VERTICAL, NULL);
+    GtkSwiftClip *clip = g_new0(GtkSwiftClip, 1);
+    clip->func = func;
+    clip->data = data;
+    clip->destroy = destroy;
+    clip->layout = gtk_box_layout_new(GTK_ORIENTATION_VERTICAL);
+    g_object_set_data_full(G_OBJECT(box), "swift-clip", clip, gtk_swift_clip_free);
+    gtk_widget_set_layout_manager(box, gtk_custom_layout_new(gtk_swift_clip_mode, gtk_swift_clip_measure,
+                                                             gtk_swift_clip_allocate));
+    return box;
+}
+
+/// Show nothing outside the bounds of `widget` either, if it is such a box.
+static inline void
+gtk_swift_clip_box_keep_inside(GtkWidget *widget) {
+    GtkSwiftClip *clip = gtk_swift_clip_of(widget);
+    if (!clip) return;
+    clip->stays_inside = TRUE;
+    gtk_widget_set_overflow(widget, GTK_OVERFLOW_HIDDEN);
+}
+
+#else
+
+/// Without GskPath: a box that clips to its own rectangle.
+static inline GtkWidget *
+gtk_swift_clip_box_new(GtkSwiftPathFunc func, gpointer data, GDestroyNotify destroy) {
+    (void)func;
+    destroy(data);
+    GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+    gtk_widget_set_overflow(box, GTK_OVERFLOW_HIDDEN);
+    return box;
+}
+
+static inline void
+gtk_swift_clip_box_keep_inside(GtkWidget *widget) { (void)widget; }
+
+#endif

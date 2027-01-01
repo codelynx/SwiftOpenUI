@@ -4362,14 +4362,9 @@ extension ClippedView: GTKRendersChildrenUntracked, GTKRenderable {
 extension ClipShapeView: GTKRendersChildrenUntracked, GTKRenderable {
     public func gtkCreateWidget() -> OpaquePointer {
         let inner = widgetFromOpaque(gtkRenderView(content))
-        let wrapper = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0)!
-        gtk_box_append(boxPointer(wrapper), inner)
-        gtk_widget_set_overflow(wrapper, GTK_OVERFLOW_HIDDEN)
-        gtk_widget_set_hexpand(wrapper, gtk_widget_get_hexpand(inner))
-        gtk_widget_set_vexpand(wrapper, gtk_widget_get_vexpand(inner))
 
-        // Map shape type to CSS border-radius for clipping.
-        let css: String
+        // The CSS border-radius that clips to a built-in shape.
+        let css: String?
         if shape is Circle || shape is Ellipse {
             css = "border-radius: 50%;"
         } else if let rr = shape as? RoundedRectangle {
@@ -4379,12 +4374,19 @@ extension ClipShapeView: GTKRendersChildrenUntracked, GTKRenderable {
             // Use a large fixed value; GTK clamps to half the box size.
             css = "border-radius: 9999px;"
         } else {
-            // Rectangle or unknown — rect clip only, no border-radius needed
-            css = ""
+            css = nil
         }
-        if !css.isEmpty {
-            applyCSSToWidget(wrapper, properties: css)
+        let wrapper: UnsafeMutablePointer<GtkWidget>
+        if css != nil || shape is Rectangle {
+            wrapper = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0)!
+            gtk_widget_set_overflow(wrapper, GTK_OVERFLOW_HIDDEN)
+        } else {
+            wrapper = gtkClipBox(shape)
         }
+        gtk_box_append(boxPointer(wrapper), inner)
+        gtk_widget_set_hexpand(wrapper, gtk_widget_get_hexpand(inner))
+        gtk_widget_set_vexpand(wrapper, gtk_widget_get_vexpand(inner))
+        if let css { applyCSSToWidget(wrapper, properties: css) }
         return opaqueFromWidget(wrapper)
     }
 }
@@ -7859,7 +7861,7 @@ extension DrawingContext {
             }
         }
 
-        applyPathElements(path)
+        gtkAddPath(path, to: cr)
         gtk_swift_cairo_stroke(cr)
     }
 
@@ -7867,48 +7869,8 @@ extension DrawingContext {
     public func fill(_ path: Path, with shading: Shading) {
         let (r, g, b, a) = shading.colorComponents
         gtk_swift_cairo_set_source_rgba(cr, r, g, b, a)
-        applyPathElements(path)
+        gtkAddPath(path, to: cr)
         gtk_swift_cairo_fill(cr)
-    }
-
-    /// Walk path elements and emit corresponding Cairo calls.
-    private func applyPathElements(_ path: Path) {
-        gtk_swift_cairo_new_path(cr)
-        for element in path.elements {
-            switch element {
-            case .moveTo(let pt):
-                gtk_swift_cairo_move_to(cr, Double(pt.x), Double(pt.y))
-            case .lineTo(let pt):
-                gtk_swift_cairo_line_to(cr, Double(pt.x), Double(pt.y))
-            case .curve(let end, let c1, let c2):
-                gtk_swift_cairo_curve_to(cr,
-                    Double(c1.x), Double(c1.y),
-                    Double(c2.x), Double(c2.y),
-                    Double(end.x), Double(end.y))
-            case .arc(let center, let radius, let startAngle, let endAngle, let clockwise):
-                // `clockwise` is toward smaller angles, as in SwiftUI: cairo_arc_negative.
-                let endAngle = gtkArcEnd(from: Double(startAngle), to: Double(endAngle), clockwise: clockwise)
-                if clockwise {
-                    gtk_swift_cairo_arc_negative(cr,
-                        Double(center.x), Double(center.y), Double(radius),
-                        Double(startAngle), endAngle)
-                } else {
-                    gtk_swift_cairo_arc(cr,
-                        Double(center.x), Double(center.y), Double(radius),
-                        Double(startAngle), endAngle)
-                }
-            case .ellipse(let center, let rx, let ry):
-                guard rx > 0 && ry > 0 else { continue }
-                gtk_swift_cairo_save(cr)
-                gtk_swift_cairo_scale(cr, 1.0, Double(ry / rx))
-                gtk_swift_cairo_arc(cr,
-                    Double(center.x), Double(center.y) * Double(rx / ry), Double(rx),
-                    0, 2 * .pi)
-                gtk_swift_cairo_restore(cr)
-            case .closeSubpath:
-                gtk_swift_cairo_close_path(cr)
-            }
-        }
     }
 }
 

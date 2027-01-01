@@ -55,7 +55,8 @@ func gtkFitText(of content: UnsafeMutablePointer<GtkWidget>, to height: Double?)
     guard let height, height.isFinite else { return }
     var label = content
     while gtk_swift_is_label(label) == 0 {
-        guard gtkHasNoHeightOfItsOwn(label), String(cString: g_type_name(gtk_swift_get_widget_type(label))) == "GtkBox",
+        guard gtkHasNoHeightOfItsOwn(label),
+              ["GtkBox", "SwiftOpenUIClipBox"].contains(String(cString: g_type_name(gtk_swift_get_widget_type(label)))),
               let child = gtk_widget_get_first_child(label), gtk_widget_get_next_sibling(child) == nil else { return }
         label = child
     }

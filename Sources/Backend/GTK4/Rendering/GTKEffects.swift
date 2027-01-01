@@ -117,6 +117,7 @@ func gtkAddCornerRadius(_ radius: Double, to widget: UnsafeMutablePointer<GtkWid
     effects.cornerRadius = larger
     effects.isBackgroundEnclosed = true
     applyCSSToWidget(widget, properties: "border-radius: \(Int(larger))px;")
+    gtk_swift_clip_box_keep_inside(widget)
     // The background of the view in the box has corners of its own.
     if effects.isBox { gtk_widget_set_overflow(widget, GTK_OVERFLOW_HIDDEN) }
 }
