@@ -61,6 +61,7 @@ final class WebStyleTests: XCTestCase {
     /// What a Button and a NavigationLink share (#631).
     func testButtonLook() {
         let styles = [ButtonStyleType.automatic, .plain, .bordered, .borderedProminent, .borderless]
+        XCTAssertEqual(styles.map(webTitleWraps), [false, true, false, false, true])
         XCTAssertEqual(Set(styles.map { webButtonCSS($0, disabled: false) }).count, 5)
         for style in styles {
             let on = webButtonCSS(style, disabled: false), off = webButtonCSS(style, disabled: true)
