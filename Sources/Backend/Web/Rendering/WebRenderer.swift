@@ -574,29 +574,45 @@ func webLineLimitCSS(_ limit: Int?, multiline: Bool = false) -> String {
         // Inside webShrinkableLineCSS, which sets its width.
         return "white-space: nowrap; overflow: hidden; text-overflow: ellipsis;"
     }
-    // Multi-line clamp
-    return "display: -webkit-box; -webkit-line-clamp: \(limit); -webkit-box-orient: vertical; overflow: hidden;"
+    // Multi-line clamp; it wraps in a one-line limit further out too.
+    return "white-space: normal; display: -webkit-box; -webkit-line-clamp: \(limit); -webkit-box-orient: vertical; overflow: hidden;"
 }
 
 extension TruncationModeView: WebRendersChildrenUntracked, WebRenderable {
     public func webCreateElement() -> JSValue {
         let child = webRenderView(content)
+        // The inner of two modes wins.
+        if webTextsAreInside("[\(webTruncationAttribute)]", child) { return child }
         let wrapper = document.createElement("div")
+        _ = wrapper.setAttribute(webTruncationAttribute, "")
         let css: String
         switch mode {
         case .tail:
-            css = "display: inline-block; text-overflow: ellipsis; overflow: hidden; white-space: nowrap;"
+            css = "display: inline-block; direction: ltr; text-overflow: ellipsis; overflow: hidden; white-space: nowrap;"
         case .head:
             // CSS hack: rtl direction places ellipsis at start
             css = "display: inline-block; direction: rtl; text-overflow: ellipsis; overflow: hidden; white-space: nowrap;"
         case .middle:
             // CSS can't cut in the middle: fit "prefix…suffix" by measuring.
-            return webMiddleTruncation(child)
+            let line = webMiddleTruncation(child)
+            _ = line.setAttribute(webTruncationAttribute, "")
+            return line
         }
         wrapper.style = .string(css)
         _ = wrapper.appendChild(child)
         return wrapper
     }
+}
+
+private let webTruncationAttribute = "data-truncation"
+
+/// Whether `element` has texts, and all of them are inside a `selector`.
+private func webTextsAreInside(_ selector: String, _ element: JSValue) -> Bool {
+    let isText = "[data-hosted-kind=\"text\"]"
+    if element.matches(isText).boolean == true { return false }
+    let texts = element.querySelectorAll(isText)
+    let count = Int(texts.length.number ?? 0)
+    return count > 0 && (0..<count).allSatisfy { !texts[$0].closest(selector).isNull }
 }
 
 // MARK: - Middle truncation (#130)
@@ -1102,43 +1118,61 @@ extension FontWeightView: WebRendersChildrenUntracked, WebRenderable {
 
 extension UnderlineView: WebRendersChildrenUntracked, WebRenderable {
     public func webCreateElement() -> JSValue {
-        let child = webRenderView(content)
-        if isActive {
-            let wrapper = document.createElement("span")
-            wrapper.style = .string("text-decoration: underline;")
-            _ = wrapper.appendChild(child)
-            return wrapper
-        }
-        return child
+        webDecorated(content, webDecorationCSS(underline: isActive))
     }
 }
 
 extension StrikethroughView: WebRendersChildrenUntracked, WebRenderable {
     public func webCreateElement() -> JSValue {
-        let child = webRenderView(content)
-        if isActive {
-            let wrapper = document.createElement("span")
-            wrapper.style = .string("text-decoration: line-through;")
-            _ = wrapper.appendChild(child)
-            return wrapper
-        }
-        return child
+        webDecorated(content, webDecorationCSS(strikethrough: isActive))
     }
+}
+
+/// `.underline` and `.strikethrough` set a CSS variable, which the texts inside
+/// read: the nearest one wins, also `.underline(false)` in an underlined view.
+/// A `text-decoration` on the wrapper couldn't be undone further in.
+func webDecorationCSS(underline: Bool? = nil, strikethrough: Bool? = nil) -> String {
+    var css = ""
+    if let underline { css += "--swiftopenui-underline: \(underline ? "underline" : "");" }
+    if let strikethrough { css += "--swiftopenui-strikethrough: \(strikethrough ? "line-through" : "");" }
+    return css
+}
+
+let webTextDecorationCSS =
+    "text-decoration-line: var(--swiftopenui-underline,) var(--swiftopenui-strikethrough,);"
+
+private var _webDecorationStylesInstalled = false
+
+private func webDecorated<V: View>(_ content: V, _ css: String) -> JSValue {
+    if !_webDecorationStylesInstalled {
+        _webDecorationStylesInstalled = true
+        let style = document.createElement("style")
+        style.textContent = .string("[data-hosted-kind=\"text\"], label { \(webTextDecorationCSS) }")
+        _ = document.head.appendChild(style)
+    }
+    let child = webRenderView(content)
+    let wrapper = document.createElement("span")
+    wrapper.style = .string(css)
+    _ = wrapper.appendChild(child)
+    return wrapper
 }
 
 extension TextCaseView: WebRendersChildrenUntracked, WebRenderable {
     public func webCreateElement() -> JSValue {
         let child = webRenderView(content)
-        if let textCase {
-            let wrapper = document.createElement("span")
-            switch textCase {
-            case .uppercase: wrapper.style = .string("text-transform: uppercase;")
-            case .lowercase: wrapper.style = .string("text-transform: lowercase;")
-            }
-            _ = wrapper.appendChild(child)
-            return wrapper
-        }
-        return child
+        let wrapper = document.createElement("span")
+        wrapper.style = .string(webTextCaseCSS(textCase))
+        _ = wrapper.appendChild(child)
+        return wrapper
+    }
+}
+
+/// Nil undoes a `.textCase` further out.
+func webTextCaseCSS(_ textCase: TextCaseType?) -> String {
+    switch textCase {
+    case .uppercase: return "text-transform: uppercase;"
+    case .lowercase: return "text-transform: lowercase;"
+    case nil: return "text-transform: none;"
     }
 }
 
@@ -3870,7 +3904,7 @@ extension Stepper: WebRenderable {
         container.style = .string("display: flex; align-items: center; gap: 8px; opacity: \(disabled ? 0.4 : 1.0);")
 
         if !label.isEmpty {
-            let labelSpan = document.createElement("span")
+            let labelSpan = document.createElement("label")
             labelSpan.textContent = .string(label)
             _ = container.appendChild(labelSpan)
         }
@@ -3976,7 +4010,7 @@ extension DisclosureGroup: WebRendersChildrenUntracked, WebRenderable {
         switch webDisclosureSummary(title: title, hasLabelView: labelView != nil) {
         case .title(let text):
             summary.textContent = .string(text)
-            summary.style = "cursor: pointer; font-weight: 600; padding: 4px 0;"
+            summary.style = .string("cursor: pointer; font-weight: 600; padding: 4px 0; \(webTextDecorationCSS)")
         case .labelView:
             // DisclosureGroup(content:label:), and every OutlineGroup parent
             // row: the label view, beside the disclosure marker, as GTK4 and
