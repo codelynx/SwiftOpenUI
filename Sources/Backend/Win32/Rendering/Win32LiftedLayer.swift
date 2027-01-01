@@ -111,14 +111,15 @@ private var pendingVisibility: [HWND: Bool] = [:]
 
 /// Live layers by placeholder. UI thread only.
 private var liftedLayers: [HWND: Win32LiftedLayer] = [:]
+/// The same layers by their lifted window, and by their halo.
+private var layersByLifted: [HWND: Win32LiftedLayer] = [:]
+private var layersByHalo: [HWND: Win32LiftedLayer] = [:]
 
 /// The layer whose placeholder is `hwnd`.
 func win32LiftedLayer(placeholder hwnd: HWND) -> Win32LiftedLayer? { liftedLayers[hwnd] }
 
 /// The layer whose lifted window is `hwnd`.
-func win32LiftedLayer(lifted hwnd: HWND) -> Win32LiftedLayer? {
-    liftedLayers.values.first { $0.lifted == hwnd }
-}
+func win32LiftedLayer(lifted hwnd: HWND) -> Win32LiftedLayer? { layersByLifted[hwnd] }
 
 /// Creates a placeholder in `context.parent` and renders `render`'s content
 /// into a lifted window. Returns the placeholder, sized to the content: it
@@ -138,6 +139,7 @@ func win32CreateLiftedLayer(in context: RenderContext, geometry: Win32LiftGeomet
 
     let layer = Win32LiftedLayer(placeholder: placeholder, lifted: lifted, geometry: geometry)
     liftedLayers[placeholder] = layer
+    layersByLifted[lifted] = layer
     if geometry.holdsNestedLayers { nestingLiftedWindows.insert(lifted) }
 
     if let content = render(RenderContext(parent: lifted, hInstance: context.hInstance)) {
@@ -399,6 +401,8 @@ private let liftPlaceholderWndProc: WNDPROC = { (hwnd, uMsg, wParam, lParam) in
     case UINT(WM_NCDESTROY):
         if let hwnd, let layer = liftedLayers.removeValue(forKey: hwnd) {
             nestingLiftedWindows.remove(layer.lifted)
+            layersByLifted[layer.lifted] = nil
+            if let halo = layer.halo?.hwnd { layersByHalo[halo] = nil }
             if IsWindow(layer.lifted) { DestroyWindow(layer.lifted) }
             if let halo = layer.halo?.hwnd, IsWindow(halo) { DestroyWindow(halo) }
         }
@@ -500,6 +504,7 @@ func win32AttachHalo(to layer: Win32LiftedLayer, reach: Double,
     guard let hwnd = CreateWindowExW(DWORD(WS_EX_LAYERED), liftHaloClassName, nil, DWORD(WS_CHILD),
                                      0, 0, 0, 0, parent, nil, hInstance, nil) else { return }
     layer.halo = Win32LiftHalo(hwnd: hwnd, reach: reach, render: render)
+    layersByHalo[hwnd] = layer
     win32SyncLiftedLayer(layer)
 }
 
@@ -586,9 +591,7 @@ private func printHalo(_ hwnd: HWND, into hdc: HDC?) {
 /// Whether `hwnd` is a lifted layer's halo.
 func win32IsLiftHalo(_ hwnd: HWND) -> Bool { haloForWindow(hwnd) != nil }
 
-private func haloForWindow(_ hwnd: HWND) -> Win32LiftHalo? {
-    liftedLayers.values.first { $0.halo?.hwnd == hwnd }?.halo
-}
+private func haloForWindow(_ hwnd: HWND) -> Win32LiftHalo? { layersByHalo[hwnd]?.halo }
 
 private let liftHaloWndProc: WNDPROC = { (hwnd, uMsg, wParam, lParam) in
     switch uMsg {

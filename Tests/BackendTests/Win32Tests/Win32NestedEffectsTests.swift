@@ -111,13 +111,15 @@ private func bluish(_ p: [UInt32]) -> Int {
 private func screenRect(_ h: HWND) -> RECT { var r = RECT(); GetWindowRect(h, &r); return r }
 private func packed(_ p: POINT) -> LPARAM { LPARAM(Int(UInt16(bitPattern: Int16(p.x))) | Int(UInt16(bitPattern: Int16(p.y))) << 16) }
 
-private final class NestedProbe { var inner: Binding<Double>? }
+private final class NestedProbe { var inner: Binding<Double>?; var tick: Binding<Int>? }
 
 private struct ChangingInner: View {
     let probe: NestedProbe
     @State var inner = 2.0
+    @State var tick = 0
     var body: some View {
-        let _ = { probe.inner = $inner }()
+        let _ = { probe.inner = $inner; probe.tick = $tick }()
+        let _ = tick
         VStack { Text("Hello").foregroundColor(.red).scaleEffect(inner) }.scaleEffect(1.5)
     }
 }
@@ -163,6 +165,30 @@ final class Win32NestedEffectsTests: XCTestCase {
             "the outer effect")
     }
 
+    /// The box around the red the outer effect drew, in pixels.
+    private func redBox() throws -> (width: Int, height: Int) {
+        let outer = try outerEffect()
+        let (pixels, width) = try XCTUnwrap(win32LiftedLayer(lifted: outer.lifted)?.halo?.lastPushed)
+        var minX = Int.max, minY = Int.max, maxX = -1, maxY = -1
+        for (i, p) in pixels.enumerated() where p >> 24 > 40 && Int((p >> 16) & 0xFF) > Int((p >> 8) & 0xFF) + 40 {
+            let x = i % width, y = i / width
+            minX = min(minX, x); maxX = max(maxX, x); minY = min(minY, y); maxY = max(maxY, y)
+        }
+        return maxX < 0 ? (0, 0) : (maxX - minX + 1, maxY - minY + 1)
+    }
+
+    /// The red box for `nested` is the reference's (the sum on the
+    /// stack), not the outer effect's alone.
+    private func compareShape(_ nested: some View, _ reference: some View, _ outerOnly: some View, _ name: String) throws {
+        try show(reference); let expected = try redBox(); clear()
+        try show(outerOnly); let alone = try redBox(); clear()
+        try show(nested); let got = try redBox(); clear()
+        XCTAssertGreaterThan(abs(expected.height - alone.height) + abs(expected.width - alone.width), 8,
+                             "\(name): the reference differs from the outer effect alone")
+        XCTAssertEqual(Double(got.width), Double(expected.width), accuracy: 4, "\(name): width")
+        XCTAssertEqual(Double(got.height), Double(expected.height), accuracy: 4, "\(name): height")
+    }
+
     /// Red drawn by the outer effect for `nested`, against `reference`:
     /// the same text with the two effects' sum on the stack.
     private func compare(_ nested: some View, _ reference: some View, _ name: String) throws {
@@ -183,14 +209,48 @@ final class Win32NestedEffectsTests: XCTestCase {
         try compare(VStack { text.scaleEffect(2) }.scaleEffect(1.5), VStack { text }.scaleEffect(3), "scale")
     }
 
+    /// The angles add: the drawing's box is that of the text turned 50°.
     func testARotationAroundARotation() throws {
-        try compare(VStack { text.rotationEffect(.degrees(10)) }.rotationEffect(.degrees(20)),
-                    VStack { text }.rotationEffect(.degrees(30)), "rotation")
+        try compare(VStack { text.rotationEffect(.degrees(30)) }.rotationEffect(.degrees(20)),
+                    VStack { text }.rotationEffect(.degrees(50)), "rotation")
+        try compareShape(VStack { text.rotationEffect(.degrees(30)) }.rotationEffect(.degrees(20)),
+                         VStack { text }.rotationEffect(.degrees(50)), VStack { text }.rotationEffect(.degrees(20)), "rotation")
     }
 
-    /// Two blurs: √(2² + 3²) ≈ 3.6.
+    /// Two blurs spread as one of √(4² + 2²) ≈ 4.5.
     func testABlurAroundABlur() throws {
-        try compare(VStack { text.blur(radius: 2) }.blur(radius: 3), VStack { text }.blur(radius: 3.6), "blur")
+        try compare(VStack { text.blur(radius: 4) }.blur(radius: 2), VStack { text }.blur(radius: 4.47), "blur")
+        try compareShape(VStack { text.blur(radius: 4) }.blur(radius: 2),
+                         VStack { text }.blur(radius: 4.47), VStack { text }.blur(radius: 2), "blur")
+    }
+
+    /// An offset inside, past the stack's slot: drawn, and the snapshot's
+    /// margin holds no see-through pixel with color in it (which a
+    /// layered window would add to what is beneath).
+    func testAnOffsetInside() throws {
+        try show(VStack { text.offset(x: 30) }.scaleEffect(1.5))
+        let pixels = try outerEffect().lastPushed
+        XCTAssertGreaterThan(reddish(pixels), 50, "the offset text")
+        XCTAssertEqual(pixels.filter { $0 >> 24 == 0 && $0 != 0 }.count, 0, "see-through pixels are empty")
+        let (_, width) = try XCTUnwrap(win32LiftedLayer(lifted: try outerEffect().lifted)?.halo?.lastPushed)
+        let redColumns = Set(pixels.indices.filter { reddish([pixels[$0]]) == 1 }.map { $0 % width })
+        XCTAssertGreaterThan(redColumns.max() ?? 0, width / 2 + 30, "drawn right of the slot, scaled")
+    }
+
+    /// Where an outer scale below 1 draws nothing of a control inside, the
+    /// press goes through, though the inner effect's window is there.
+    func testAPressWhereTheOuterEffectDrawsNothing() throws {
+        try show(VStack { Button("Press") {}.frame(width: 80, height: 30).blur(radius: 2) }.scaleEffect(0.5))
+        let outer = try outerEffect()
+        let inner = try XCTUnwrap(descendants(of: outer.lifted).compactMap { win32NativeEffect($0) }.first, "the inner effect")
+        let button = try XCTUnwrap(win32LiftedLayer(lifted: inner.lifted)?.content, "the button")
+        let slot = screenRect(try XCTUnwrap(win32LiftedLayer(lifted: outer.lifted)?.placeholder))
+        let corner = POINT(x: slot.left + 2, y: slot.top + 2)
+        let center = POINT(x: (slot.left + slot.right) / 2, y: (slot.top + slot.bottom) / 2)
+        XCTAssertEqual(SendMessageW(button, UINT(WM_NCHITTEST), 0, packed(corner)), LRESULT(HTTRANSPARENT),
+                       "nothing drawn at the slot's corner")
+        XCTAssertNotEqual(SendMessageW(button, UINT(WM_NCHITTEST), 0, packed(center)), LRESULT(HTTRANSPARENT),
+                          "drawn at the center")
     }
 
     /// The other views in the stack are scaled too, with the one that has
@@ -243,7 +303,13 @@ final class Win32NestedEffectsTests: XCTestCase {
         let atTwo = reddish(try outerEffect().lastPushed)
         try XCTUnwrap(probe.inner).wrappedValue = 1
         for _ in 0..<5 { pump() }
-        let atOne = reddish(try outerEffect().lastPushed)
+        // A pass more, and the inner layer (kept for a change from 2) is gone.
+        try XCTUnwrap(probe.tick).wrappedValue = 1
+        for _ in 0..<5 { pump() }
+        let outer = try outerEffect()
+        XCTAssertFalse(descendants(of: outer.lifted).contains { win32LiftedLayer(lifted: $0) != nil },
+                       "no layer inside the outer one")
+        let atOne = reddish(outer.lastPushed)
         XCTAssertGreaterThan(atOne, 50, "the plain text, scaled by the outer effect")
         XCTAssertLessThan(Double(atOne), Double(atTwo) * 0.6, "smaller without the inner scale")
         try XCTUnwrap(probe.inner).wrappedValue = 2
