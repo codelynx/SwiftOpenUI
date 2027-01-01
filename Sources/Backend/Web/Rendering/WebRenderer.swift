@@ -1278,6 +1278,69 @@ private func webScrollTarget(_ id: AnyHashable, in content: JSValue?) -> JSValue
     return nil
 }
 
+/// Where a scroll view showing `viewport` points from `offset` goes for a view
+/// of `length` at `start` of its content. As in SwiftUI (measured, #705): with
+/// an anchor, that point of the view meets the same point of the visible area;
+/// without one it moves as little as needed, and stays if the view is visible
+/// or fills the area. The browser keeps the result within the content.
+func webScrollOffset(from offset: Double, viewport: Double, to start: Double, length: Double, anchor: Double?) -> Double {
+    if let anchor { return start + anchor * (length - viewport) }
+    let end = start + length
+    let startIsIn = start >= offset, endIsIn = end <= offset + viewport
+    if startIsIn == endIsIn { return offset }
+    return startIsIn == (length <= viewport) ? end - viewport : start
+}
+
+/// Scroll the innermost scroll view around `element` to it, and none further
+/// out, as in SwiftUI. One whose content fits it is passed over: without a
+/// limit to its height, it's the one around it, or the page, that scrolls.
+private func webScrollToElement(_ element: JSValue, anchor: UnitPoint?) {
+    // In a tab that isn't shown it has no place.
+    guard webNumber(element.getClientRects().length) > 0 else { return }
+    var horizontalIsDone = false
+
+    /// Whether `view` scrolled, and there's nothing to do further out.
+    func scroll(_ view: JSValue, isPage: Bool = false) -> Bool {
+        let style = JSObject.global.getComputedStyle!(view)
+        func canScroll(_ overflow: JSValue) -> Bool { isPage || ["auto", "scroll"].contains(overflow.string) }
+        let vertical = canScroll(style.overflowY) && webNumber(view.scrollHeight) > webNumber(view.clientHeight)
+        let horizontal = !horizontalIsDone && canScroll(style.overflowX) && webNumber(view.scrollWidth) > webNumber(view.clientWidth)
+        let target = element.getBoundingClientRect(), box = view.getBoundingClientRect()
+        /// Along one axis. The boxes are as shown, so under a `.scaleEffect`.
+        func scroll(_ offset: JSValue, _ viewport: JSValue, _ border: JSValue, _ start: JSValue, _ length: JSValue,
+                    _ boxStart: JSValue, _ boxLength: JSValue, _ unscaled: JSValue, _ anchor: Double?) -> JSValue {
+            // `unscaled` is rounded, so a difference below a point is no scale.
+            let shown = webNumber(boxLength), full = webNumber(unscaled)
+            let scale = isPage || shown == 0 || full == 0 || abs(shown - full) < 1 ? 1 : shown / full
+            let inView = isPage ? webNumber(start) : (webNumber(start) - webNumber(boxStart)) / scale - webNumber(border)
+            return .number(webScrollOffset(from: webNumber(offset), viewport: webNumber(viewport), to: inView + webNumber(offset),
+                                           length: webNumber(length) / scale, anchor: anchor))
+        }
+        if vertical {
+            view.scrollTop = scroll(view.scrollTop, view.clientHeight, view.clientTop, target.top, target.height,
+                                    box.top, box.height, view.offsetHeight, anchor?.y)
+        }
+        if horizontal {
+            view.scrollLeft = scroll(view.scrollLeft, view.clientWidth, view.clientLeft, target.left, target.width,
+                                     box.left, box.width, view.offsetWidth, anchor?.x)
+            horizontalIsDone = true
+        }
+        // A List can have a row that is too wide, and its height from its rows.
+        return vertical || horizontal && !canScroll(style.overflowY)
+    }
+
+    var view: JSValue = element.parentElement
+    while !view.isNull, !view.isUndefined, view != document.body, view != document.documentElement {
+        // What is behind a sheet isn't around its content. A popover moves with
+        // the page, which may be all that can show the rest of a tall one.
+        if scroll(view) || view.matches("[\(webModalAttribute)]").boolean == true { return }
+        view = view.parentElement
+    }
+    _ = scroll(document.scrollingElement, isPage: true)
+}
+
+private func webNumber(_ value: JSValue) -> Double { value.number ?? 0 }
+
 /// A reader's content, which its proxy searches: made after the proxy. Kept
 /// by the reader's identity, so a proxy from before a rebuild (in a `Task`)
 /// finds the new content.
@@ -1293,7 +1356,6 @@ extension ScrollViewReader: WebRendersChildrenUntracked, WebRenderable {
         lifecycle?.restorable.set(rendered, for: identity)
         var proxy = ScrollViewProxy()
         proxy.scrollToAction = { anyID, anchor in
-            // scrollIntoView is the simplest and most reliable Web API.
             func scroll() -> Bool {
                 guard var element = webScrollTarget(anyID, in: rendered.element) else { return false }
                 // A Group has no box of its own to scroll to.
@@ -1301,8 +1363,8 @@ extension ScrollViewReader: WebRendersChildrenUntracked, WebRenderable {
                       !element.firstElementChild.isNull {
                     element = element.firstElementChild
                 }
-                guard element.scrollIntoView.function != nil else { return false }
-                _ = element.scrollIntoView()
+                guard element.getBoundingClientRect.function != nil else { return false }
+                webScrollToElement(element, anchor: anchor)
                 return true
             }
             // A scrollTo made while a body is built (from onAppear or

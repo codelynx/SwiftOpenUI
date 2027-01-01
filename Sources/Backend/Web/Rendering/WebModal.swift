@@ -8,7 +8,7 @@ import SwiftOpenUI
 // presenting view, which focus, scroll offsets and hosts depend on.
 
 /// Marks a modal's `<dialog>`.
-private let webModalAttribute = "data-modal"
+let webModalAttribute = "data-modal"
 
 /// Fills the window, without the browser's own look for a `<dialog>`, and
 /// doesn't inherit what hides the presenting view or its clicks.
