@@ -535,6 +535,8 @@ final class AndroidRenderTests: XCTestCase {
         XCTAssertTrue(props(Text("a").frame(maxWidth: .infinity, alignment: .leading))["alignment"]?.contains("leading") == true)
         XCTAssertEqual(props(Text("a").frame(width: 80, height: 60, alignment: .bottomTrailing))["alignment"], "bottomTrailing")
         XCTAssertEqual(props(Text("a").frame(width: 80)), ["width": "80.0"])
+        XCTAssertEqual(props(Text("a").frame(minWidth: 50, minHeight: 60)), ["minWidth": "50.0", "minHeight": "60.0"])
+        XCTAssertEqual(props(Text("a").frame(minHeight: 60, maxHeight: .infinity)), ["minHeight": "60.0", "maxHeight": "infinity"])
     }
 
     func testFontModifier() {
