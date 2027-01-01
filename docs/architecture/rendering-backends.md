@@ -4,16 +4,7 @@
 
 SwiftOpenUI uses a pluggable backend architecture. The core framework defines views, state, and layout — backends render them to native platform elements.
 
-```
-SwiftOpenUI (core)
-├── View protocol, @State, @Binding, @ObservedObject, ...
-├── ViewBuilder, App, Scene, WindowGroup
-└── RenderBackend protocol
-        ├── GTK4Backend    → GtkWidget (Linux)
-        ├── Win32Backend   → HWND (Windows)
-        ├── WebBackend     → DOM elements (Browser/Wasm)
-        └── real SwiftUI   → macOS (no backend needed)
-```
+GTK4, Win32 and Web use `RenderBackend` to start an app and render widgets, windows or DOM elements. Android hosts a Swift session through JNI and sends a serialized view tree to Compose. The macOS examples run directly on Apple SwiftUI.
 
 ## RenderBackend Protocol
 

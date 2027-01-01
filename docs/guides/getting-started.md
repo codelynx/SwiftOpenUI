@@ -2,6 +2,13 @@
 
 [Documentation](../index.md) · [macOS](#macos) · [Linux](#linux-gtk4) · [Windows](#windows-win32) · [Web](#web-wasm) · [Android](#android-compose) · [Your first app](#your-first-app)
 
+Clone the integration branch once. Run the commands for your platform from the repository root. Close a running example before starting the next one in the same terminal.
+
+```sh
+git clone --branch develop https://github.com/codelynx/SwiftOpenUI.git
+cd SwiftOpenUI
+```
+
 ## macOS
 
 macOS is the primary development platform. Examples compile against real SwiftUI on macOS, validating API compatibility.
@@ -15,9 +22,6 @@ macOS is the primary development platform. Examples compile against real SwiftUI
 ### Build and Run
 
 ```bash
-git clone https://github.com/codelynx/SwiftOpenUI.git
-cd SwiftOpenUI
-
 swift build
 swift test
 swift run HelloWorld
@@ -32,23 +36,11 @@ See [App Bundle Packaging](app-bundle-packaging.md) for full bundle structure an
 
 ### Xcode Project
 
-For running examples in Xcode with scheme selection and debugging:
-
-```bash
-brew install xcodegen
-cd apple/Examples && xcodegen generate
-open Examples.xcodeproj
-```
-
-Select any scheme (HelloWorld, Stopwatch, ColorMixer, SimplePaint, ParityViewsBasic, etc.) and press Cmd+R.
-
-The generated `.xcodeproj` is not committed — each developer generates it locally. If you add or rename an example, update `apple/Examples/project.yml` and re-run `xcodegen generate`.
-
----
+Open the root `Package.swift` in Xcode and choose the HelloWorld scheme with My Mac as the destination. See [Running examples](running-examples.md) for details.
 
 ## Linux (GTK4)
 
-SwiftOpenUI uses GTK4 for native Linux rendering. Tested on Ubuntu 22.04+ and Debian 12+.
+SwiftOpenUI uses GTK4 for native Linux rendering.
 
 ### Prerequisites
 
@@ -109,7 +101,7 @@ See the [example list](running-examples.md#example-list) for more GTK4 targets.
 ### Notes
 
 - Font rendering uses the system sans-serif font (not SF Pro).
-- Image (systemName) renders GTK icon theme names (e.g., `"starred"`, `"emblem-favorite"`), not SF Symbols.
+- For `Image(systemName:)`, check the [symbol mapping and fallbacks](../architecture/icon-symbols.md).
 - Timer-based apps (Stopwatch) work via Foundation RunLoop pumped from a GLib timeout source.
 - In Docker on a Mac, use Swift 6.4 or later. Docker Desktop's `CLOCK_MONOTONIC` has a 1 ms
   resolution, and up to Swift 6.3 Foundation derives a wrong time base from it
@@ -176,203 +168,29 @@ See the [example list](running-examples.md#example-list) for more Win32 targets.
 
 ## Web (Wasm)
 
-SwiftOpenUI compiles to WebAssembly and renders into the browser DOM via [JavaScriptKit](https://github.com/swiftwasm/JavaScriptKit).
+Use a macOS host and follow [Web setup](web-setup.md#quick-start-macos) for the open-source Swift toolchain, matching Wasm SDK and Node dependencies. To build and serve just HelloWorld after setup, run the following and open the URL printed by the script. Stop the server with Control-C.
 
-### Prerequisites
-
-1. **Open-source Swift toolchain** (not Xcode's — Xcode's Swift lacks the Wasm backend)
-
-   Install via [swiftly](https://github.com/swiftlang/swiftly):
-   ```bash
-   # macOS
-   curl -L https://swift.org/install.sh | bash
-   source ~/.swiftly/env.sh
-   ```
-
-   Or run the configure script (macOS only):
-   ```bash
-   ./configure
-   ```
-
-   This installs swiftly, Swift 6.4.4, and the Wasm SDK automatically, without changing
-   your default toolchain. Swift 6.3 or later is required for Wasm (#200).
-
-2. **Wasm SDK**
-
-   If not installed by `./configure`:
-   ```bash
-   swiftly install 6.4.4
-   swiftly run swift sdk install \
-     https://download.swift.org/swift-6.4.4-release/wasm-sdk/swift-6.4.4-RELEASE/swift-6.4.4-RELEASE_wasm.artifactbundle.tar.gz \
-     --checksum 01e9c7af493f398d545050d5279901fff0fd9f3d0bd2fb345fd5ea862063a734 +6.4.4
-   ```
-
-   Verify:
-   ```bash
-   swiftly run swift sdk list +6.4.4
-   # Should include: swift-6.4.4-RELEASE_wasm
-   ```
-
-3. **Node.js** (18+) — for the Vite dev server
-
-   ```bash
-   # macOS
-   brew install node
-
-   # Ubuntu/Debian
-   sudo apt install nodejs npm
-
-   # Or use nvm
-   curl -o- https://raw.githubusercontent.com/nvm-sh/nvm/v0.40.1/install.sh | bash
-   nvm install 18
-   ```
-
-4. **Install Node dependencies**
-   ```bash
-   cd web && npm install
-   ```
-
-### Build and Run (Quick)
-
-The `run.sh` script builds a single example (through `build-wasm.sh`, into
-`web/examples/`) and serves it with Vite. It needs `cd web && npm install`
-once, and stops with the build's error if the example doesn't build. See
-[web-setup.md](web-setup.md).
-
-```bash
+```sh
 ./web/run.sh HelloWorld
-# Open http://localhost:3000/examples/HelloWorld.html (the script prints it)
 ```
-
-```bash
-./web/run.sh ColorMixer
-./web/run.sh Stopwatch
-./web/run.sh ParityViewsBasic
-```
-
-### Build and Run (All Examples)
-
-Build the products listed in [the Wasm script](../../web/build-wasm.sh) and serve them with Vite.
-
-```bash
-source ~/.swiftly/env.sh
-./web/build-wasm.sh        # builds all examples
-cd web && npx vite         # serves at http://localhost:3000
-```
-
-Navigate to `http://localhost:3000/examples/HelloWorld.html`, `ColorMixer.html`, etc.
-
-### Vite Dev Server
-
-[Vite](https://vite.dev/) is used as the development server. It handles:
-- Correct MIME types for `.wasm` files
-- Module resolution for JavaScriptKit imports
-- Hot reload for HTML changes (not Swift — Wasm requires rebuild)
-
-The Vite config is at `web/vite.config.js`. No customization needed for basic usage.
-
-### How It Works
-
-```
-Swift source  -->  SwiftWasm compiler  -->  .wasm binary
-                                               |
-              PackageToJS plugin generates:     |
-              - index.js (loader)               |
-              - index.html                      v
-                                           Browser loads .wasm
-                                           JavaScriptKit bridges
-                                           Swift <-> DOM API
-```
-
-SwiftOpenUI's `WebBackend` creates DOM elements (`<div>`, `<input>`, `<button>`, etc.) via JavaScriptKit. Each SwiftOpenUI view maps to one or more DOM elements. CSS handles styling. No virtual DOM or React — direct DOM manipulation.
-
-### Notes
-
-- `Foundation.Timer` is not available on Wasm (no CFRunLoop). Use `JSObject.global.setInterval` via JavaScriptKit instead. The Stopwatch example demonstrates this pattern.
-- Image (systemName) renders as text placeholders — there is no browser icon theme equivalent to GTK or SF Symbols.
-- The Puppeteer screenshot tool (`web/screenshot.mjs`) requires Google Chrome installed locally.
-
----
 
 ## Android (Compose)
 
-SwiftOpenUI uses Jetpack Compose for Android rendering, bridged via JNI. Tested on macOS with ARM64 Android emulator (Pixel 9, API 36).
+Follow [Android setup](android-setup.md) through step 5 on macOS. Build the Swift library first.
 
-### Prerequisites
+```sh
+./android/renderer/build-so.sh
+```
 
-1. **Swift toolchain (6.4.4)**
-
-   Install it via [swiftly](https://github.com/swiftlang/swiftly):
-   ```bash
-   swiftly install 6.4.4
-   ```
-
-2. **Swift Android SDK**
-
-   Install the SDK artifact bundle:
-   ```bash
-   swiftly run swift sdk install \
-     https://download.swift.org/swift-6.4.4-release/android-sdk/swift-6.4.4-RELEASE/swift-6.4.4-RELEASE_android.artifactbundle.tar.gz \
-     --checksum 02cbb6152920de71709c135d21e4b6797ee136825f834ed68396246f4a20f770 +6.4.4
-   ```
-
-3. **Android Studio and NDK**
-   - Install **Android Studio** (Hedgehog or later)
-   - Via SDK Manager: Install **NDK (Side by side)** version 28 or 29.
-   - Run the setup script to link the NDK sysroot:
-     ```bash
-     ANDROID_NDK_HOME=~/Library/Android/sdk/ndk/<version> \
-     ~/Library/org.swift.swiftpm/swift-sdks/swift-6.4.4-RELEASE_android.artifactbundle/swift-android/scripts/setup-android-sdk.sh
-     ```
-
-### Build and Run
-
-1. **Build the Swift shared library**
-   ```bash
-   ./android/renderer/build-so.sh
-   ```
-   This compiles the Swift backend and copies `.so` files to the Android project.
-
-2. **Run in Emulator**
-   - Open `android/renderer/app/` in Android Studio.
-   - Launch an ARM64 emulator (Pixel 8/9 recommended).
-   - Press **Run** (Triangle icon) or use `./gradlew installDebug`.
-
-### Notes
-
-- **Precision Layout**: Fixed-size stacks (Text, Button, Divider) use Swift-side measurement for absolute positioning.
-- **Flexible Layout**: Stacks with Spacers or Sliders fall back to native Compose `Column`/`Row` distribution.
-- **Interactions**: Toggles, Sliders, and Text input are synchronized to Swift via JNI bindings.
-
----
+Then [assemble and install the APK](android-setup.md#build-and-run-from-the-command-line). Start StateDemo on an ARM64 emulator or device and check that its controls update the display. To add a screen, [register a session](android-setup.md#register-a-screen).
 
 ## Toolchain Switching
 
-If you develop for both macOS (Xcode) and Web (Wasm), you'll switch between toolchains:
-
-```bash
-# Use Xcode's Swift (default for macOS)
-swift build
-swift run HelloWorld
-
-# Open-source Swift for Wasm builds, selected per command
-source ~/.swiftly/env.sh
-swiftly run swift package --swift-sdk swift-6.4.4-RELEASE_wasm js --product HelloWorld +6.4.4
-```
-
-After switching, you may need to clean the build cache:
-
-```bash
-swift package clean
-# Or for a specific target:
-rm -rf .build/wasm32-unknown-wasip1
-```
-
----
+Use `swift --version` to check what runs in your current shell. The Web and Android build scripts select a matching toolchain for their SDK. To inspect a specific installed version without changing your default, run `swiftly run swift --version +6.4.4`.
 
 ## Your First App
 
-Create a new file `Examples/Showcase/MyApp/main.swift`:
+For a separate package, follow [Build a standalone desktop app](standalone-app.md). To add an example inside this checkout, create a new file `Examples/Showcase/MyApp/main.swift`:
 
 ```swift
 #if os(macOS)
@@ -427,7 +245,7 @@ print("No backend available on this platform.")
 #endif
 ```
 
-Add the target to `Package.swift`:
+In the root `Package.swift`, insert this entry immediately before the HelloWorld executable target in the examples array.
 
 ```swift
 .executableTarget(

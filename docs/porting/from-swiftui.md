@@ -40,7 +40,7 @@ Use a visible Save action even if your Apple app normally relies on Return. Andr
 | Apple SwiftUI | Keep your app's existing scene and use `NameEditor()` as its content. |
 | Linux or Windows | Follow the [HelloWorld runner](../../Examples/Showcase/HelloWorld/main.swift). Import the matching backend and pass the app type to `run`. |
 | Web | Follow the same runner's Web branch, then [build the product and serve it with Vite](../guides/web-setup.md). Check resource URLs in the browser. |
-| Android | Use the [full renderer](../guides/android-setup.md#running-the-full-renderer-on-android). Add the view to the renderer target and follow the stateful `StateDemo` session in [JNIBridge](../../Sources/Backend/Android/Rendering/JNIBridge.swift). A desktop executable target alone does not register a session. |
+| Android | [Register NameEditor](../guides/android-setup.md#register-a-screen) using only `import SwiftOpenUI` in the renderer target, including for Mac host tests. A desktop executable target alone does not register a session. |
 
 ## 3. Verify behavior on the destination
 

@@ -12,6 +12,12 @@ SwiftOpenUI lets you share SwiftUI-style views across Linux, Windows, the browse
 | Ship a desktop app | [Windows, menus and input](guides/desktop-integration.md) | [Packaging](guides/app-bundle-packaging.md) · [Bundle format](architecture/app-bundle-format.md) |
 | Fix a bug or add a feature | [Contributor guide](contributing.md) | [Engineering records](engineering.md) · [Roadmap](roadmap.md) |
 
+## Build your first screen
+
+1. Create [PocketCounter in its own package](guides/standalone-app.md) and verify the counter.
+2. Replace the window content with one example at a time. Try [forms and keyboard focus](guides/forms.md), [sharing an observable model](guides/observation.md) or [navigation and sheets](guides/navigation.md).
+3. Review [platform limitations](guides/limitations.md), then [adapt a control](guides/platform-customization.md) and [test on each destination](guides/testing-and-debugging.md).
+
 ## How to read support claims
 
 The **API tracker** compares names and overload families in the core library with two dated SwiftUI catalogs. The **parity matrix** describes behavior for selected features on each backend. An app can compile while a feature has limited behavior. For example, GTK4 drives [TimelineView schedules](api/views.md#scheduled-content) while Win32, Web and Android display a static entry until a parent rebuild. Android also renders a `ScrollViewReader` without moving to a requested target.

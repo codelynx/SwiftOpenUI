@@ -24,15 +24,14 @@ source ~/.swiftly/env.sh
 ./web/build-wasm.sh
 
 # 3. Install Node dependencies
-cd web && npm install
+(cd web && npm install)
 
 # 4. Start dev server
-npx vite
+(cd web && npx vite)
 # Open http://localhost:3000
 ```
 
-To build and serve just one example, use `./web/run.sh <Example>` (after
-step 3, return to the repository root). It prints the page's URL. `./web/build-wasm.sh` also takes product
+To build and serve just one example, use `./web/run.sh <Example>` (from the repository root after step 3). It prints the page's URL. `./web/build-wasm.sh` also takes product
 names to build only those, and exits non-zero listing any example that
 failed.
 
@@ -130,9 +129,8 @@ Output: `.build/plugins/PackageToJS/outputs/Package/`
 ### Vite Dev Server
 
 ```bash
-cd web
-npm install    # first time only
-npx vite       # starts at http://localhost:3000
+(cd web && npm install)    # first time only
+(cd web && npx vite)       # starts at http://localhost:3000
 ```
 
 The index page at `localhost:3000` links to all examples. Click one to open it.
@@ -222,10 +220,10 @@ Automated via Puppeteer (headless Chrome):
 
 ```bash
 # Start Vite in one terminal
-cd web && npx vite
+(cd web && npx vite)
 
 # Run screenshots in another terminal
-cd web && node screenshot.mjs
+(cd web && node screenshot.mjs)
 ```
 
 Saves to `screenshots/web/`. Uses 2x device scale factor and `fullPage: true`.
