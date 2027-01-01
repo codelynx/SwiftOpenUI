@@ -25,7 +25,7 @@ enum GTKTimelineClock {
 
 /// A TimelineView's schedule, the entry it shows, and what brings the next
 /// one: GTK's frame clock for `.animation`, a timer for any other schedule.
-/// Both stop while the view isn't on screen.
+/// Both stop while the view isn't on screen, or its window is minimized.
 ///
 /// Its parent's rebuild makes a new host for the view. This one is kept by the
 /// view's identity (`GTKLifecycle.timeline`) and moves on to that host.
@@ -52,6 +52,8 @@ final class GTKTimeline {
     private var rebuildThatHidIt: Int?
     private var tickCallback: guint = 0
     private var timer: guint = 0
+    /// While the view is mapped.
+    private var window: GTKSuspendedWindow?
 
     /// A timer waits this long at most, then looks at the time again. Timers
     /// don't count the time the computer sleeps, nor notice its clock being
@@ -110,6 +112,7 @@ final class GTKTimeline {
     /// Update `host` from now on, while its container is on screen.
     func drive(_ host: GTKViewHost) {
         stop()
+        window = nil
         // A parent's full rebuild removes the old host before it makes this
         // one. The view stays on screen.
         if rebuildThatHidIt == GTKViewHost.widgetRebuildCount { wasHidden = false }
@@ -117,11 +120,14 @@ final class GTKTimeline {
         self.host = host
         let onMap: @convention(c) (gpointer?, gpointer?) -> Void = { widget, timeline in
             let timeline = Unmanaged<GTKTimeline>.fromOpaque(timeline!).takeUnretainedValue()
-            if timeline.isDriving(widget) { timeline.run() }
+            if timeline.isDriving(widget) { timeline.appear() }
         }
         let onUnmap: @convention(c) (gpointer?, gpointer?) -> Void = { widget, timeline in
             let timeline = Unmanaged<GTKTimeline>.fromOpaque(timeline!).takeUnretainedValue()
-            if timeline.isDriving(widget) { timeline.hide() }
+            if timeline.isDriving(widget) {
+                timeline.window = nil
+                timeline.hide()
+            }
         }
         for (signal, handler) in [("map", onMap), ("unmap", onUnmap)] {
             g_signal_connect_data(
@@ -148,8 +154,23 @@ final class GTKTimeline {
         host.map { gpointer($0.container) == widget } ?? false
     }
 
+    /// The view was mapped. GTK keeps a minimized window mapped, but says that
+    /// it is suspended, as it also can when it is covered.
+    private func appear() {
+        window = host.flatMap { host in
+            GTKSuspendedWindow(around: host.container) { [weak self] isSuspended in
+                if isSuspended { self?.hide() } else { self?.run() }
+            }
+        }
+        run()
+    }
+
     private func run() {
         stop()
+        if window?.isSuspended == true {
+            wasHidden = true // also if it has never been shown
+            return
+        }
         guard let animation else { return showDueEntry() }
         guard !animation.paused, let host else { return }
         tickCallback = gtk_widget_add_tick_callback(host.container, { widget, frameClock, timeline in
@@ -205,7 +226,7 @@ final class GTKTimeline {
         // What it shows may have hidden or closed the view meanwhile, or
         // updated it once more.
         guard let next, timer == 0, let host, host.isAlive,
-              gtk_widget_get_mapped(host.container) != 0 else { return }
+              gtk_widget_get_mapped(host.container) != 0, window?.isSuspended != true else { return }
         // From the time it is now: the update took some, too.
         let wait = min(max(next.timeIntervalSince(GTKTimelineClock.now()), 0), Self.longestWait)
         timer = g_timeout_add(max(guint((wait * 1000).rounded(.up)), 1), { timeline in
@@ -220,6 +241,46 @@ final class GTKTimeline {
         guard date != self.date else { return }
         self.date = date
         host?.showReplacedContent()
+    }
+}
+
+/// Tells when the window around a widget is suspended, and when it isn't any
+/// more, for as long as this is kept.
+final class GTKSuspendedWindow {
+    /// Tests can't minimize a window, and put their own in.
+    static var isSuspended: (UnsafeMutablePointer<GtkWindow>) -> Bool = { gtk_window_is_suspended($0) != 0 }
+
+    /// Weak: the window holds the view, which holds this.
+    private let window = UnsafeMutablePointer<GWeakRef>.allocate(capacity: 1)
+    private let changed: (Bool) -> Void
+    private var handler: gulong = 0
+
+    var isSuspended: Bool {
+        guard let window = g_weak_ref_get(window) else { return true }
+        defer { g_object_unref(window) }
+        return Self.isSuspended(window.assumingMemoryBound(to: GtkWindow.self))
+    }
+
+    init?(around widget: UnsafeMutablePointer<GtkWidget>, changed: @escaping (Bool) -> Void) {
+        guard let window = gtk_widget_get_ancestor(widget, gtk_window_get_type()) else { return nil }
+        self.changed = changed
+        g_weak_ref_init(self.window, gpointer(window))
+        let onChange: @convention(c) (gpointer?, gpointer?, gpointer?) -> Void = { _, _, data in
+            let this = Unmanaged<GTKSuspendedWindow>.fromOpaque(data!).takeUnretainedValue()
+            this.changed(this.isSuspended)
+        }
+        handler = g_signal_connect_data(
+            gpointer(window), "notify::suspended", unsafeBitCast(onChange, to: GCallback.self),
+            Unmanaged.passUnretained(self).toOpaque(), nil, GConnectFlags(rawValue: 0))
+    }
+
+    deinit {
+        if let window = g_weak_ref_get(window) {
+            g_signal_handler_disconnect(window, handler)
+            g_object_unref(window)
+        }
+        g_weak_ref_clear(window)
+        window.deallocate()
     }
 }
 
