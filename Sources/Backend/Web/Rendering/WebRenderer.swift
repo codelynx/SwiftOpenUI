@@ -492,6 +492,7 @@ extension OpacityView: WebRendersChildrenUntracked, WebRenderable {
         wrapper.style = .string("display: inline-block; opacity: \(opacity);")
         webMarkAnimatable(wrapper, role: "opacity")
         _ = wrapper.appendChild(child)
+        webAdoptFlexRoot(wrapper, child: child)
         return wrapper
     }
 }
@@ -503,6 +504,7 @@ extension OffsetView: WebRendersChildrenUntracked, WebRenderable {
         wrapper.style = .string("display: inline-block; transform: translate(\(x)px, \(y)px);")
         webMarkAnimatable(wrapper, role: "offset")
         _ = wrapper.appendChild(child)
+        webAdoptFlexRoot(wrapper, child: child)
         return wrapper
     }
 }
@@ -515,6 +517,7 @@ extension ScaleEffectView: WebRendersChildrenUntracked, WebRenderable {
         wrapper.style = .string("display: inline-block; transform: \(scale); transform-origin: center;")
         webMarkAnimatable(wrapper, role: "scale")
         _ = wrapper.appendChild(child)
+        webAdoptFlexRoot(wrapper, child: child)
         return wrapper
     }
 }
@@ -549,7 +552,9 @@ extension LineLimitView: WebRendersChildrenUntracked, WebRenderable {
         wrapper.style = .string(webLineLimitCSS(lineLimit, multiline: multiline))
         if let lineLimit, lineLimit > 1 { _ = wrapper.setAttribute(webLineClampAttribute, "") }
         _ = wrapper.appendChild(child)
-        guard lineLimit == 1 && !multiline else { return wrapper }
+        webAdoptFlexRoot(wrapper, child: child)
+        // Content that fills its space isn't a line to cut.
+        guard lineLimit == 1, !multiline, !webExpands(child) else { return wrapper }
         // One line that doesn't fit is cut with "…" instead of overflowing:
         // this grid can shrink below the line's width, so a frame or a stack
         // around it isn't widened to the whole line.
@@ -607,6 +612,7 @@ extension TruncationModeView: WebRendersChildrenUntracked, WebRenderable {
         }
         wrapper.style = .string(css)
         _ = wrapper.appendChild(child)
+        webAdoptFlexRoot(wrapper, child: child)
         return wrapper
     }
 }
@@ -621,6 +627,11 @@ private func webTextsAreInside(_ selector: String, _ element: JSValue) -> Bool {
     let texts = element.querySelectorAll(isText)
     let count = Int(texts.length.number ?? 0)
     return count > 0 && (0..<count).allSatisfy { !texts[$0].closest(selector).isNull }
+}
+
+/// Whether `element` takes all the space it's offered along an axis.
+private func webExpands(_ element: JSValue) -> Bool {
+    !webFlexAxes(fromAttribute: element.getAttribute(webFlexAttribute).string).isEmpty
 }
 
 // MARK: - Middle truncation (#130)
@@ -648,6 +659,11 @@ func webMiddleTruncation(_ child: JSValue) -> JSValue {
     let visible = document.createElement("div")
     visible.style = .string(webMiddleTruncationVisibleCSS)
     _ = visible.appendChild(child)
+    webAdoptFlexRoot(visible, child: child)
+    if webExpands(child) {
+        _ = outer.style.setProperty("grid-template", "minmax(0, 1fr) / minmax(0, 1fr)")
+        webSetFlexAxes(outer, webFlexAxes(fromAttribute: child.getAttribute(webFlexAttribute).string))
+    }
     _ = outer.appendChild(visible)
     _ = outer.appendChild(ghostBox)
 
@@ -737,6 +753,7 @@ extension LineSpacingView: WebRendersChildrenUntracked, WebRenderable {
         let wrapper = document.createElement("div")
         wrapper.style = .string("display: inline-block; line-height: calc(1em + \(spacing)px);")
         _ = wrapper.appendChild(child)
+        webAdoptFlexRoot(wrapper, child: child)
         return wrapper
     }
 }
@@ -753,6 +770,7 @@ extension MultilineTextAlignmentView: WebRendersChildrenUntracked, WebRenderable
         }
         wrapper.style = .string("text-align: \(align);")
         _ = wrapper.appendChild(child)
+        webAdoptFlexRoot(wrapper, child: child)
         return wrapper
     }
 }
@@ -966,6 +984,7 @@ extension FullScreenCoverView: WebRendersChildrenUntracked, WebRenderable {
         let wrapper = document.createElement("div")
         wrapper.style = .string("display: inline-block;")
         _ = wrapper.appendChild(child)
+        webAdoptFlexRoot(wrapper, child: child)
 
         // Tracked as a sheet is: onDismiss runs once when the cover goes
         // away, by its dismiss action or by isPresented set to false.
@@ -1086,6 +1105,7 @@ extension BoldView: WebRendersChildrenUntracked, WebRenderable {
         wrapper.style = .string("font-weight: bold;")
         webSetSpacingRole(wrapper, .content)
         _ = wrapper.appendChild(child)
+        webAdoptFlexRoot(wrapper, child: child)
         return wrapper
     }
 }
@@ -1097,6 +1117,7 @@ extension ItalicView: WebRendersChildrenUntracked, WebRenderable {
         wrapper.style = .string("font-style: italic;")
         webSetSpacingRole(wrapper, .content)
         _ = wrapper.appendChild(child)
+        webAdoptFlexRoot(wrapper, child: child)
         return wrapper
     }
 }
@@ -1120,6 +1141,7 @@ extension FontWeightView: WebRendersChildrenUntracked, WebRenderable {
         wrapper.style = .string("font-weight: \(w);")
         webSetSpacingRole(wrapper, .content)
         _ = wrapper.appendChild(child)
+        webAdoptFlexRoot(wrapper, child: child)
         return wrapper
     }
 }
@@ -1281,6 +1303,7 @@ extension PopoverView: WebRendersChildrenUntracked, WebRenderable {
         let wrapper = document.createElement("div")
         wrapper.style = .string("display: inline-block; position: relative;")
         _ = wrapper.appendChild(child)
+        webAdoptFlexRoot(wrapper, child: child)
 
         if webTrackOwnReads({ isPresented.wrappedValue }) {
             let overlay = document.createElement("div")
@@ -1291,6 +1314,12 @@ extension PopoverView: WebRendersChildrenUntracked, WebRenderable {
                 padding: 12px; box-shadow: 0 4px 12px rgba(0,0,0,0.15); \
                 z-index: 10000; min-width: 150px;
                 """)
+
+            if webFlexAxes(fromAttribute: child.getAttribute(webFlexAttribute).string).contains(.vertical) {
+                // Below a view that fills the window it would be out of sight.
+                _ = overlay.style.setProperty("top", "auto")
+                _ = overlay.style.setProperty("bottom", "4px")
+            }
 
             // Inject dismiss action
             let binding = isPresented
@@ -1415,6 +1444,7 @@ extension ContextMenuView: WebRendersChildrenUntracked, WebRenderable {
         let wrapper = document.createElement("div")
         wrapper.style = .string("display: inline-block; position: relative;")
         _ = wrapper.appendChild(child)
+        webAdoptFlexRoot(wrapper, child: child)
 
         // Build menu overlay (initially hidden)
         let menu = document.createElement("div")
@@ -1515,6 +1545,7 @@ extension HiddenView: WebRendersChildrenUntracked, WebRenderable {
         // pointer-events: none blocks interaction on the invisible content.
         wrapper.style = .string("visibility: hidden; pointer-events: none;")
         _ = wrapper.appendChild(child)
+        webAdoptFlexRoot(wrapper, child: child)
         return wrapper
     }
 }
@@ -1526,6 +1557,7 @@ extension BlurView: WebRendersChildrenUntracked, WebRenderable {
             let wrapper = document.createElement("div")
             wrapper.style = .string("display: inline-block; filter: blur(\(radius)px);")
             _ = wrapper.appendChild(child)
+            webAdoptFlexRoot(wrapper, child: child)
             return wrapper
         }
         return child
@@ -3675,6 +3707,7 @@ extension ShadowView: WebRendersChildrenUntracked, WebRenderable {
         let wrapper = document.createElement("div")
         wrapper.style = .string("display: inline-block; box-shadow: \(webBoxShadowCSS(x: x, y: y, radius: radius, color: color));")
         _ = wrapper.appendChild(child)
+        webAdoptFlexRoot(wrapper, child: child)
         return wrapper
     }
 }
@@ -3686,6 +3719,7 @@ extension RotationView: WebRendersChildrenUntracked, WebRenderable {
         wrapper.style = .string("display: inline-block; transform: rotate(\(angle)deg); transform-origin: center;")
         webMarkAnimatable(wrapper, role: "rotation")
         _ = wrapper.appendChild(child)
+        webAdoptFlexRoot(wrapper, child: child)
         return wrapper
     }
 }
