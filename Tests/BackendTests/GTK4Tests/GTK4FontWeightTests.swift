@@ -24,7 +24,7 @@ final class GTK4FontWeightTests: XCTestCase {
 
     func testOnlyHeadlineSetsAWeight() {
         for (name, font) in Self.presets {
-            XCTAssertEqual(gtkFontCSS(font).contains("font-weight: bold"), name == "headline",
+            XCTAssertEqual(gtkFontCSS(font).weight, name == "headline" ? "font-weight: 700;" : nil,
                            "\(name): \(gtkFontCSS(font))")
         }
     }
@@ -50,9 +50,9 @@ final class GTK4FontWeightTests: XCTestCase {
             (.body, 14), (.callout, 12), (.footnote, 10), (.caption, 12), (.caption2, 10),
         ]
         for (font, size) in sizes {
-            XCTAssertTrue(gtkFontCSS(font).contains("font-size: \(size)px;"), gtkFontCSS(font))
+            XCTAssertEqual(gtkFontCSS(font).size, "font-size: \(size)px;")
         }
-        XCTAssertFalse(gtkFontCSS(.headline).contains("font-size"))
+        XCTAssertNil(gtkFontCSS(.headline).size)
     }
 
     /// `.bold()` and `.fontWeight(_:)` still set their own weight.

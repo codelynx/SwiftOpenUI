@@ -282,6 +282,7 @@ extension EnvironmentValues {
         result.gtkIsInListRow = false
         (result.gtkForegroundColor, result.gtkBorderlessLabelIsEnabled) = (nil, nil)
         (result.gtkFadesColors, result.gtkColorIsFaded) = (false, false)
+        result.gtkFontAround = GTKFontAround()
         return result
     }
 }
@@ -2348,8 +2349,7 @@ extension FontModifiedView: GTKRendersChildrenUntracked, GTKRenderable, GTKDescr
     }
 
     public func gtkCreateWidget() -> OpaquePointer {
-        let widget = widgetFromOpaque(gtkRenderView(content))
-        applyCSSToWidget(widget, properties: gtkFontCSS(font))
+        let widget = gtkRender(content, in: font)
         // Symbols take their size from the font too (#422). Their markup
         // fixes the size, which CSS can't override, so size them here.
         gtkSizeSymbols(in: widget, fontSize: gtkFontPixelSize(font))
@@ -2377,19 +2377,6 @@ func gtkFontPixelSize(_ font: Font) -> Double {
 
 /// `.font(.body)`'s size, the size a symbol with no font is drawn for.
 let gtkBodyFontSize: Double = 14
-
-/// CSS for `.font(_:)`. A font changed in place takes a full rebuild
-/// (`.fontStyle` isn't a narrow intent), so this is the only mapping.
-///
-/// As in SwiftUI, every text style is regular weight except `.headline`,
-/// which is semibold (bold here, as before), so only `.headline` sets a
-/// weight, and no size (the text keeps the size around it). Leaving the
-/// weight out elsewhere keeps a `.bold()` or `.fontWeight(_:)` on the same
-/// text; a `.custom` font sets only its size.
-func gtkFontCSS(_ font: Font) -> String {
-    if case .headline = font { return "font-weight: bold;" }
-    return "font-size: \(Int(gtkFontPixelSize(font)))px;"
-}
 
 extension BorderView: GTKRendersChildrenUntracked, GTKRenderable, GTKDescribable {
     public func gtkDescribeNode() -> GTK4DescriptorNode {
@@ -2432,44 +2419,18 @@ private func collectGtkLabels(in widget: UnsafeMutablePointer<GtkWidget>, into r
     }
 }
 
-private let gtkLineLimitKey = "swiftopenui-line-limit"
-
-/// What a label's lines are settled by, so that a `.lineLimit` further out
-/// leaves them alone.
-private enum GTKLineLimitMark: Int {
-    /// The title of a button, on one line: a limit of 1 may still cut it.
-    case title = 1
-    /// A `.lineLimit`.
-    case limit
-
-    static func of(_ label: UnsafeMutablePointer<GtkWidget>) -> Self? {
-        let object = UnsafeMutableRawPointer(label).assumingMemoryBound(to: GObject.self)
-        return g_object_get_data(object, gtkLineLimitKey).flatMap { Self(rawValue: Int(bitPattern: $0)) }
-    }
-
-    func set(on label: UnsafeMutablePointer<GtkWidget>) {
-        let object = UnsafeMutableRawPointer(label).assumingMemoryBound(to: GObject.self)
-        g_object_set_data(object, gtkLineLimitKey, gpointer(bitPattern: rawValue))
-    }
-}
-
 /// Keep the title of a Button or NavigationLink on its one line, unless it
 /// `wraps`: only a `.lineLimit` in the title gives it more (#638).
 func gtkKeepTitleLines(of button: UnsafeMutablePointer<GtkWidget>, wraps: Bool) {
     guard !wraps else { return }
-    for label in findAllGtkLabels(in: button) where GTKLineLimitMark.of(label) == nil {
-        GTKLineLimitMark.title.set(on: label)
-    }
+    for label in findAllGtkLabels(in: button) { _ = GTKTextSettings.titleLine.decide(on: label, unless: .lineLimit) }
 }
 
 extension LineLimitView: GTKRendersChildrenUntracked, GTKRenderable {
     public func gtkCreateWidget() -> OpaquePointer {
         let widget = widgetFromOpaque(gtkRenderView(content))
         for label in findAllGtkLabels(in: widget) {
-            // The inner of two limits on a text holds.
-            let mark = GTKLineLimitMark.of(label)
-            guard mark == nil || (mark == .title && lineLimit == 1) else { continue }
-            GTKLineLimitMark.limit.set(on: label)
+            guard GTKTextSettings.lineLimit.decide(on: label, unless: lineLimit == 1 ? [] : .titleLine) else { continue }
             let labelOp = OpaquePointer(label)
             if let limit = lineLimit {
                 if limit == 1 {
@@ -2520,7 +2481,7 @@ extension LineLimitView: GTKRendersChildrenUntracked, GTKRenderable {
 extension TruncationModeView: GTKRendersChildrenUntracked, GTKRenderable {
     public func gtkCreateWidget() -> OpaquePointer {
         let widget = widgetFromOpaque(gtkRenderView(content))
-        for label in findAllGtkLabels(in: widget) {
+        for label in findAllGtkLabels(in: widget) where GTKTextSettings.truncation.decide(on: label) {
             let labelOp = OpaquePointer(label)
             switch mode {
             case .head:   gtk_label_set_ellipsize(labelOp, PANGO_ELLIPSIZE_START)
@@ -2540,7 +2501,7 @@ extension LineSpacingView: GTKRendersChildrenUntracked, GTKRenderable {
     public func gtkCreateWidget() -> OpaquePointer {
         let widget = widgetFromOpaque(gtkRenderView(content))
         let lineHeight = String(format: "%.1f", spacing)
-        for label in findAllGtkLabels(in: widget) {
+        for label in findAllGtkLabels(in: widget) where GTKTextSettings.lineSpacing.decide(on: label) {
             applyCSSToWidget(label, properties: "line-height: calc(1em + \(lineHeight)px);")
         }
         return opaqueFromWidget(widget)
@@ -2550,7 +2511,7 @@ extension LineSpacingView: GTKRendersChildrenUntracked, GTKRenderable {
 extension MultilineTextAlignmentView: GTKRendersChildrenUntracked, GTKRenderable {
     public func gtkCreateWidget() -> OpaquePointer {
         let widget = widgetFromOpaque(gtkRenderView(content))
-        for label in findAllGtkLabels(in: widget) {
+        for label in findAllGtkLabels(in: widget) where GTKTextSettings.alignment.decide(on: label) {
             let labelOp = OpaquePointer(label)
             switch alignment {
             case .leading:
@@ -2775,34 +2736,9 @@ extension RadialGradient: GTKRenderable {
 
 // MARK: - Text decoration GTK extensions
 
-private let gtkSwiftOriginalLabelTextKey = "gtk-swift-original-label-text"
-
-private final class WidgetStringBox {
-    let value: String
-    init(_ value: String) { self.value = value }
-}
-
-private func storeOriginalLabelTextIfNeeded(_ label: UnsafeMutablePointer<GtkWidget>) {
-    let gobject = UnsafeMutableRawPointer(label).assumingMemoryBound(to: GObject.self)
-    guard g_object_get_data(gobject, gtkSwiftOriginalLabelTextKey) == nil else { return }
-    let current = String(cString: gtk_label_get_text(OpaquePointer(label)))
-    let retained = Unmanaged.passRetained(WidgetStringBox(current)).toOpaque()
-    g_object_set_data_full(gobject, gtkSwiftOriginalLabelTextKey, retained) { userData in
-        Unmanaged<WidgetStringBox>.fromOpaque(userData!).release()
-    }
-}
-
-private func originalLabelText(_ label: UnsafeMutablePointer<GtkWidget>) -> String? {
-    let gobject = UnsafeMutableRawPointer(label).assumingMemoryBound(to: GObject.self)
-    guard let raw = g_object_get_data(gobject, gtkSwiftOriginalLabelTextKey) else { return nil }
-    return Unmanaged<WidgetStringBox>.fromOpaque(raw).takeUnretainedValue().value
-}
-
 extension BoldView: GTKRendersChildrenUntracked, GTKRenderable {
     public func gtkCreateWidget() -> OpaquePointer {
-        let widget = widgetFromOpaque(gtkRenderView(content))
-        applyCSSToWidget(widget, properties: "font-weight: bold;")
-        return opaqueFromWidget(widget)
+        opaqueFromWidget(gtkRender(content, weight: 700))
     }
 }
 
@@ -2816,21 +2752,19 @@ extension ItalicView: GTKRendersChildrenUntracked, GTKRenderable {
 
 extension FontWeightView: GTKRendersChildrenUntracked, GTKRenderable {
     public func gtkCreateWidget() -> OpaquePointer {
-        let widget = widgetFromOpaque(gtkRenderView(content))
-        let css: String
+        let css: Int
         switch weight {
-        case .ultraLight: css = "font-weight: 100;"
-        case .thin:       css = "font-weight: 200;"
-        case .light:      css = "font-weight: 300;"
-        case .regular:    css = "font-weight: 400;"
-        case .medium:     css = "font-weight: 500;"
-        case .semibold:   css = "font-weight: 600;"
-        case .bold:       css = "font-weight: 700;"
-        case .heavy:      css = "font-weight: 800;"
-        case .black:      css = "font-weight: 900;"
+        case .ultraLight: css = 100
+        case .thin:       css = 200
+        case .light:      css = 300
+        case .regular:    css = 400
+        case .medium:     css = 500
+        case .semibold:   css = 600
+        case .bold:       css = 700
+        case .heavy:      css = 800
+        case .black:      css = 900
         }
-        applyCSSToWidget(widget, properties: css)
-        return opaqueFromWidget(widget)
+        return opaqueFromWidget(gtkRender(content, weight: css))
     }
 }
 
@@ -2838,7 +2772,7 @@ extension UnderlineView: GTKRendersChildrenUntracked, GTKRenderable {
     public func gtkCreateWidget() -> OpaquePointer {
         let widget = widgetFromOpaque(gtkRenderView(content))
         // GTK4 CSS does not support text-decoration. Use Pango attributes.
-        for label in findAllGtkLabels(in: widget) {
+        for label in findAllGtkLabels(in: widget) where GTKTextSettings.underline.decide(on: label) {
             gtk_swift_label_set_underline(label, isActive ? 1 : 0)
         }
         return opaqueFromWidget(widget)
@@ -2849,7 +2783,7 @@ extension StrikethroughView: GTKRendersChildrenUntracked, GTKRenderable {
     public func gtkCreateWidget() -> OpaquePointer {
         let widget = widgetFromOpaque(gtkRenderView(content))
         // GTK4 CSS does not support text-decoration. Use Pango attributes.
-        for label in findAllGtkLabels(in: widget) {
+        for label in findAllGtkLabels(in: widget) where GTKTextSettings.strikethrough.decide(on: label) {
             gtk_swift_label_set_strikethrough(label, isActive ? 1 : 0)
         }
         return opaqueFromWidget(widget)
@@ -2863,17 +2797,15 @@ extension TextCaseView: GTKRendersChildrenUntracked, GTKRenderable {
         // Skip markup labels — transforming markup source would break entities
         // like &amp; → &AMP; and potentially corrupt tag syntax.
         for label in findAllGtkLabels(in: widget) {
-            guard gtk_swift_label_get_use_markup(label) == 0 else { continue }
-            storeOriginalLabelTextIfNeeded(label)
-            let base = originalLabelText(label)
-                ?? String(cString: gtk_label_get_text(OpaquePointer(label)))
+            guard gtk_swift_label_get_use_markup(label) == 0, GTKTextSettings.textCase.decide(on: label) else { continue }
+            let base = String(cString: gtk_label_get_text(OpaquePointer(label)))
             switch textCase {
             case .uppercase?:
                 gtk_swift_label_set_text(label, base.uppercased())
             case .lowercase?:
                 gtk_swift_label_set_text(label, base.lowercased())
             case nil:
-                gtk_swift_label_set_text(label, base)
+                break
             }
         }
         return opaqueFromWidget(widget)
