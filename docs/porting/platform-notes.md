@@ -100,11 +100,11 @@ Three-layer design mirroring the GTK4 backend:
 
 ### Why the D2D C++ Shim?
 
-Swift's C++ interop (as of Swift 6.2) has a [known bug](https://github.com/apple/swift/issues/62354) where **virtual method calls dispatch statically** instead of through the vtable. COM interfaces like `ID2D1RenderTarget` are pure-virtual — every method must go through vtable dispatch. Calling them directly from Swift invokes the wrong function.
+Swift's C++ interop (as of Swift 6.2) has a [known bug](https://github.com/swiftlang/swift/issues/62354) where **virtual method calls dispatch statically** instead of through the vtable. COM interfaces like `ID2D1RenderTarget` are pure-virtual — every method must go through vtable dispatch. Calling them directly from Swift invokes the wrong function.
 
 The workaround is `d2d1_shim.cpp`: a C++ file that wraps each COM call in a `extern "C"` function. Swift calls the C function, the C++ compiler dispatches through the vtable correctly. The header (`d2d1_shim.h`) exposes COM objects as opaque struct pointers so Swift gets type-safe distinct types.
 
-**When can the shim be removed?** When [swiftlang/swift#62354](https://github.com/apple/swift/issues/62354) is resolved and Swift can dispatch virtual C++ calls through vtables correctly. At that point, the D2D COM interfaces can be imported directly with `import CxxD2D1` or similar.
+**When can the shim be removed?** When [swiftlang/swift#62354](https://github.com/swiftlang/swift/issues/62354) is resolved and Swift can dispatch virtual C++ calls through vtables correctly. At that point, the D2D COM interfaces can be imported directly with `import CxxD2D1` or similar.
 
 ### Key Implementation Details
 
