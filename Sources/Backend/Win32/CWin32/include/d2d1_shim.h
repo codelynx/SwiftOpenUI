@@ -201,6 +201,9 @@ typedef struct D2DGeometrySinkImpl *D2DGeometrySink;
 HRESULT d2d1_Factory_CreatePathGeometry(D2DFactory factory, D2DPathGeometry *ppGeometry);
 HRESULT d2d1_PathGeometry_Open(D2DPathGeometry geometry, D2DGeometrySink *ppSink);
 
+/// Fill by the nonzero rule (winding != 0) or even-odd (0, the default).
+/// Call before the first figure.
+void d2d1_GeometrySink_SetFillMode(D2DGeometrySink sink, int winding);
 void d2d1_GeometrySink_BeginFigure(D2DGeometrySink sink, float x, float y, int filled);
 void d2d1_GeometrySink_AddLine(D2DGeometrySink sink, float x, float y);
 void d2d1_GeometrySink_AddBezier(D2DGeometrySink sink,

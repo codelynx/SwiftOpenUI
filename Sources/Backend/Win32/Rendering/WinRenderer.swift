@@ -10034,8 +10034,8 @@ extension ClipShapeView: WinRendersChildrenUntracked, WinRenderable {
 /// The signed sweep of an arc from `start` to `end`, as SwiftUI draws it
 /// (measured on macOS, #692): negative when `clockwise`, in y-down
 /// coordinates.
-/// - Not clockwise, an end a full turn or more after the start is a full
-///   circle (0 → 540° too).
+/// - An end a full turn or more from the start in the direction asked is a
+///   full circle (0 → 540°; clockwise 0 → -540°, 540 → 0°).
 /// - Otherwise what is left after whole turns counts, and nothing left is a
 ///   full circle (0 → 360°, 360 → 0°, 0 → 720° clockwise).
 /// - Equal angles draw nothing.
@@ -10045,11 +10045,55 @@ func win32ArcSweep(from start: CGFloat, to end: CGFloat, clockwise: Bool) -> CGF
     let tolerance: CGFloat = 1e-9 * max(1, abs(start), abs(end))
     guard abs(end - start) > tolerance else { return 0 }
     let raw = clockwise ? start - end : end - start
-    if !clockwise && raw >= turn - tolerance { return turn }
+    if raw >= turn - tolerance { return clockwise ? -turn : turn }
     var rest = raw.truncatingRemainder(dividingBy: turn)
     if rest < 0 { rest += turn }
     if rest <= tolerance || rest >= turn - tolerance { rest = turn }
     return clockwise ? -rest : rest
+}
+
+/// An elliptical arc as cubic Béziers (control 1, control 2, end) of at
+/// most a quarter turn each, from the point at `start`; none for no sweep.
+func win32ArcBeziers(center c: CGPoint, rx: CGFloat, ry: CGFloat,
+                     from start: CGFloat, sweep: CGFloat) -> [(CGPoint, CGPoint, CGPoint)] {
+    guard sweep != 0 else { return [] }
+    let pieces = max(1, Int((abs(sweep) / (.pi / 2)).rounded(.up)))
+    let step = sweep / CGFloat(pieces)
+    let t = 4.0 / 3.0 * tan(step / 4)
+    var result: [(CGPoint, CGPoint, CGPoint)] = []
+    var a0 = start
+    for _ in 0..<pieces {
+        let a1 = a0 + step
+        result.append((CGPoint(x: c.x + rx * (cos(a0) - t * sin(a0)), y: c.y + ry * (sin(a0) + t * cos(a0))),
+                       CGPoint(x: c.x + rx * (cos(a1) + t * sin(a1)), y: c.y + ry * (sin(a1) - t * cos(a1))),
+                       CGPoint(x: c.x + rx * cos(a1), y: c.y + ry * sin(a1))))
+        a0 = a1
+    }
+    return result
+}
+
+/// `shape`'s path for a surface of `width` × `height` pixels: asked for in
+/// points, as SwiftUI gives it, and made pixels at `scale` (#696). A shape
+/// that draws a 40-point square is 60 pixels wide at 150 %.
+func win32ShapePathInPixels(_ shape: some Shape, width: Float, height: Float, scale: Double) -> Path {
+    let k = CGFloat(scale)
+    let path = shape.path(in: CGRect(x: 0, y: 0, width: CGFloat(width) / k, height: CGFloat(height) / k))
+    guard k != 1 else { return path }
+    func px(_ p: CGPoint) -> CGPoint { CGPoint(x: p.x * k, y: p.y * k) }
+    var scaled = Path()
+    for element in path.elements {
+        switch element {
+        case .moveTo(let p): scaled.move(to: px(p))
+        case .lineTo(let p): scaled.addLine(to: px(p))
+        case .curve(let end, let c1, let c2): scaled.addCurve(to: px(end), control1: px(c1), control2: px(c2))
+        case .arc(let center, let radius, let start, let end, let clockwise):
+            scaled.addArc(center: px(center), radius: radius * k, startAngle: start, endAngle: end, clockwise: clockwise)
+        case .ellipse(let center, let rx, let ry):
+            scaled.addEllipse(in: CGRect(x: (center.x - rx) * k, y: (center.y - ry) * k, width: 2 * rx * k, height: 2 * ry * k))
+        case .closeSubpath: scaled.closeSubpath()
+        }
+    }
+    return scaled
 }
 
 /// A window region of `path`, given in points, at `scale` pixels per
@@ -10093,18 +10137,9 @@ func win32RegionFromPath(_ path: Path, scale: Double) -> HRGN? {
         var points = [device(c1), device(c2), device(end)]
         PolyBezierTo(hdc, &points, 3)
     }
-    /// An elliptical arc as cubic Béziers of at most a quarter turn each.
     func arc(_ c: CGPoint, _ rx: CGFloat, _ ry: CGFloat, from start: CGFloat, sweep: CGFloat) {
-        let pieces = max(1, Int((abs(sweep) / (.pi / 2)).rounded(.up)))
-        let step = sweep / CGFloat(pieces)
-        let t = 4.0 / 3.0 * tan(step / 4)
-        var a0 = start
-        for _ in 0..<pieces {
-            let a1 = a0 + step
-            bezier(CGPoint(x: c.x + rx * (cos(a0) - t * sin(a0)), y: c.y + ry * (sin(a0) + t * cos(a0))),
-                   CGPoint(x: c.x + rx * (cos(a1) + t * sin(a1)), y: c.y + ry * (sin(a1) - t * cos(a1))),
-                   CGPoint(x: c.x + rx * cos(a1), y: c.y + ry * sin(a1)))
-            a0 = a1
+        for piece in win32ArcBeziers(center: c, rx: rx, ry: ry, from: start, sweep: sweep) {
+            bezier(piece.0, piece.1, piece.2)
         }
     }
 
@@ -12896,9 +12931,9 @@ extension FilledShape: WinRenderable {
         let r = Float(color.red), g = Float(color.green)
         let b = Float(color.blue), a = Float(color.alpha)
         let shape = self.shape
+        let scale = dpiScaleFactor(for: context.parent)
         return createShapeSurface(draw: { rt, brush, w, h in
-            let rect = CGRect(x: 0, y: 0, width: CGFloat(w), height: CGFloat(h))
-            let path = shape.path(in: rect)
+            let path = win32ShapePathInPixels(shape, width: w, height: h, scale: scale)
             d2dFillPath(path, rt: rt, brush: brush, r: r, g: g, b: b, a: a)
         }, context: context)
     }
@@ -12916,9 +12951,9 @@ extension StrokedShape: WinRenderable {
         strokeStyle.lineWidth *= scale
         strokeStyle.dash = strokeStyle.dash.map { $0 * scale }
         strokeStyle.dashPhase *= scale
+        let pathScale = Double(scale)
         return createShapeSurface(draw: { rt, brush, w, h in
-            let rect = CGRect(x: 0, y: 0, width: CGFloat(w), height: CGFloat(h))
-            let path = shape.path(in: rect)
+            let path = win32ShapePathInPixels(shape, width: w, height: h, scale: pathScale)
             d2dStrokePath(path, rt: rt, brush: brush, r: r, g: g, b: b, a: a,
                           style: strokeStyle)
         }, context: context)
@@ -13323,6 +13358,11 @@ extension DrawingContext {
             return nil
         }
 
+        // The nonzero rule, as SwiftUI fills a path by default: subpaths
+        // drawn the same way round overlap filled, one the other way round
+        // is a hole (#696). Direct2D's default is even-odd.
+        d2d1_GeometrySink_SetFillMode(sink, 1)
+
         var figureOpen = false
         // Where the last subpath started: after a close, a line or curve
         // starts there, as in SwiftUI (#692).
@@ -13366,12 +13406,11 @@ extension DrawingContext {
                 }
 
             case .arc(let center, let radius, let startAngle, let endAngle, let clockwise):
-                // Line segments, in the sweep SwiftUI draws: a full turn for
-                // 0 to 2π, not none (win32ArcSweep, #692). Clockwise is in
-                // y-down coordinates: a negative sweep.
+                // In the sweep SwiftUI draws: a full turn for 0 to 2π, not
+                // none (win32ArcSweep, #692). Clockwise is in y-down
+                // coordinates: a negative sweep. Cubic Béziers of a quarter
+                // turn at most, smooth at any radius (#696).
                 let sweep = win32ArcSweep(from: startAngle, to: endAngle, clockwise: clockwise)
-                let segments = sweep == 0 ? 0 : max(8, Int(abs(sweep) / (CGFloat.pi / 16)))
-                let step = sweep / CGFloat(segments)
                 let sx = center.x + radius * cos(startAngle)
                 let sy = center.y + radius * sin(startAngle)
                 if !figureOpen {
@@ -13379,14 +13418,13 @@ extension DrawingContext {
                     figureOpen = true
                     figureStart = CGPoint(x: sx, y: sy)
                 } else {
+                    // No sweep still goes to the arc's start, as in SwiftUI.
                     d2d1_GeometrySink_AddLine(sink, Float(sx), Float(sy))
                 }
-                // No sweep still goes to the arc's start, as in SwiftUI.
-                for i in stride(from: 1, through: segments, by: 1) {
-                    let angle = startAngle + step * CGFloat(i)
-                    d2d1_GeometrySink_AddLine(sink,
-                        Float(center.x + radius * cos(angle)),
-                        Float(center.y + radius * sin(angle)))
+                for piece in win32ArcBeziers(center: center, rx: radius, ry: radius, from: startAngle, sweep: sweep) {
+                    d2d1_GeometrySink_AddBezier(sink,
+                        Float(piece.0.x), Float(piece.0.y), Float(piece.1.x), Float(piece.1.y),
+                        Float(piece.2.x), Float(piece.2.y))
                 }
 
             case .ellipse(let center, let rx, let ry):
