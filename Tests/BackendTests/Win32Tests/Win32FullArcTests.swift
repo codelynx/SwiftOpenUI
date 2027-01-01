@@ -208,9 +208,13 @@ final class Win32FullArcTests: XCTestCase {
         }
     }
 
-    /// 0 → 540°: a full circle, and clockwise the upper half.
+    /// 0 → 540°: a full circle, and clockwise the upper half. A turn or more
+    /// clockwise is a full circle too: 0 → -540° and 540 → 0° (#696).
     func testMoreThanATurn() throws {
         try assertShare(0, 540, clockwise: false, 1)
+        try assertShare(0, -540, clockwise: true, 1)
+        try assertShare(540, 0, clockwise: true, 1)
+        try assertShare(0, -450, clockwise: true, 1)
         let half = try share(pie(0, 540, clockwise: true))
         XCTAssertEqual(half.share, 0.5, accuracy: 0.04, "half")
         XCTAssertLessThan(half.meanY, -5, "the upper half")
@@ -283,5 +287,17 @@ final class Win32FullArcTests: XCTestCase {
         XCTAssertEqual(sweep(30, 390, true), -360, accuracy: 1e-6)
         XCTAssertEqual(sweep(0, 90, true), -270, accuracy: 1e-6)
         XCTAssertEqual(sweep(0, 0, true), 0)
+        // A turn or more in the direction asked is a full circle, also
+        // clockwise (#696, measured in SwiftUI); else the rest counts.
+        XCTAssertEqual(sweep(0, -540, false), 180, accuracy: 1e-6, "0 → -540: the lower half")
+        XCTAssertEqual(sweep(0, -540, true), -360, accuracy: 1e-6, "0 → -540 clockwise: full")
+        XCTAssertEqual(sweep(540, 0, false), 180, accuracy: 1e-6, "540 → 0: the upper half")
+        XCTAssertEqual(sweep(540, 0, true), -360, accuracy: 1e-6, "540 → 0 clockwise: full")
+        XCTAssertEqual(sweep(0, -450, false), 270, accuracy: 1e-6, "0 → -450: three quarters")
+        XCTAssertEqual(sweep(0, -450, true), -360, accuracy: 1e-6, "0 → -450 clockwise: full")
+        XCTAssertEqual(sweep(0, 450, false), 360, accuracy: 1e-6, "0 → 450: full")
+        XCTAssertEqual(sweep(0, 450, true), -270, accuracy: 1e-6, "0 → 450 clockwise: three quarters")
+        XCTAssertEqual(sweep(0, -720, false), 360, accuracy: 1e-6, "0 → -720: full")
+        XCTAssertEqual(sweep(0, -720, true), -360, accuracy: 1e-6, "0 → -720 clockwise: full")
     }
 }

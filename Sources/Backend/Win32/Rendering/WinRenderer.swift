@@ -10034,8 +10034,8 @@ extension ClipShapeView: WinRendersChildrenUntracked, WinRenderable {
 /// The signed sweep of an arc from `start` to `end`, as SwiftUI draws it
 /// (measured on macOS, #692): negative when `clockwise`, in y-down
 /// coordinates.
-/// - Not clockwise, an end a full turn or more after the start is a full
-///   circle (0 → 540° too).
+/// - An end a full turn or more from the start in the direction asked is a
+///   full circle (0 → 540°; clockwise 0 → -540°, 540 → 0°).
 /// - Otherwise what is left after whole turns counts, and nothing left is a
 ///   full circle (0 → 360°, 360 → 0°, 0 → 720° clockwise).
 /// - Equal angles draw nothing.
@@ -10045,7 +10045,7 @@ func win32ArcSweep(from start: CGFloat, to end: CGFloat, clockwise: Bool) -> CGF
     let tolerance: CGFloat = 1e-9 * max(1, abs(start), abs(end))
     guard abs(end - start) > tolerance else { return 0 }
     let raw = clockwise ? start - end : end - start
-    if !clockwise && raw >= turn - tolerance { return turn }
+    if raw >= turn - tolerance { return clockwise ? -turn : turn }
     var rest = raw.truncatingRemainder(dividingBy: turn)
     if rest < 0 { rest += turn }
     if rest <= tolerance || rest >= turn - tolerance { rest = turn }
