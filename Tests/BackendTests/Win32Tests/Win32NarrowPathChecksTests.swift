@@ -1135,6 +1135,10 @@ final class Win32NarrowPathChecksTests: XCTestCase {
         let root = winRenderView(
             HoldChildHostLabelButtonView(probe: p, counter: counter, withImage: withImage),
             in: testContext())!
+        // Room for the label to grow: a root kept at its first natural width
+        // would squeeze the button, which can be narrower than its label
+        // since #626 (its text cut short with "…").
+        SetWindowPos(root, nil, 0, 0, 400, 100, UINT(SWP_NOZORDER | SWP_NOMOVE))
         let before = customButtons(in: root).first!
         // A tick first, so the parent has taken its narrow path once.
         p.n.wrappedValue = 1
@@ -1149,6 +1153,7 @@ final class Win32NarrowPathChecksTests: XCTestCase {
         let freshRoot = winRenderView(
             HoldChildHostLabelButtonView(probe: Probe(), counter: CountProbe(), count: 100000, withImage: withImage),
             in: testContext())!
+        SetWindowPos(freshRoot, nil, 0, 0, 400, 100, UINT(SWP_NOZORDER | SWP_NOMOVE))
         var fresh = RECT()
         GetClientRect(customButtons(in: freshRoot).first!, &fresh)
         report("#78 | \(withImage ?"Image + " : "")child-host label state 0 -> 100000 | shown=\"\(shown)\" kept=\(after == before) w=\(r.right) (fresh \(fresh.right)) h=\(r.bottom) (fresh \(fresh.bottom))")

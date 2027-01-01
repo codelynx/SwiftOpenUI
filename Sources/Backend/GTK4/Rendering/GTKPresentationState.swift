@@ -25,7 +25,8 @@ final class GTKPresentedContent {
     enum Place { case sheet, cover, popover }
     private let place: Place
     private var environment = EnvironmentValues()
-    private var foreground: Color?
+    /// The color and font around, which the content inherits from its host.
+    private let inheritedCSS = gtk_css_provider_new()!
     private weak var navigation: GTKNavigationContext?
     /// The host the presenting view is in.
     private weak var presenter: GTKViewHost?
@@ -42,32 +43,46 @@ final class GTKPresentedContent {
     /// The presenting view was rebuilt, with this content.
     func update(_ view: any View) {
         self.view = view
+        let previous = (environment.gtkForegroundColor, environment.gtkFontAround)
         takeSurroundings()
         guard let host else { return }
         host.join(presenter)
-        host.contentReplaced(environment: contentEnvironment)
+        let hasNewLook = previous != (environment.gtkForegroundColor, environment.gtkFontAround)
+        if hasNewLook { setInheritedCSS() }
+        host.contentReplaced(environment: contentEnvironment, hasNewLook: hasNewLook)
     }
 
     private func takeSurroundings() {
         environment = getCurrentEnvironment()
         presenter = GTKViewHost.hostAround
+        // On a disabled button, which what it opens isn't part of.
+        if environment.gtkColorIsFaded { environment.gtkForegroundColor = environment.gtkForegroundColor?.gtkUnfaded }
+        // The title of a button keeps its one line; what it opens doesn't.
+        environment.gtkFontAround.settings.removeAll { $0 == .titleLine }
         if place == .sheet {
-            // Not disabled or colored, nor a page of a navigation stack,
-            // because the presenting view is.
+            // Not disabled, nor a page of a navigation stack, because the
+            // presenting view is.
             environment.isEnabled = true
         } else {
-            foreground = _gtkCurrentForegroundColor
             navigation = getCurrentNavigationContext()
         }
+    }
+
+    deinit { g_object_unref(gpointer(inheritedCSS)) }
+
+    private func setInheritedCSS() {
+        gtk_css_provider_load_from_string(inheritedCSS, "* { \(gtkInheritedCSS(in: environment)) }")
     }
 
     /// Close what is open inside, now: before what shows this content.
     func closePresentations() { host?.lifecycle.closePresentations() }
 
     private var contentEnvironment: EnvironmentValues {
-        var result = environment
+        var result = environment.gtkShownElsewhere
+        // It looks as if it were where it is opened (#694).
+        result.gtkForegroundColor = environment.gtkForegroundColor
+        result.gtkFontAround = environment.gtkFontAround
         if let dismiss { result.dismiss = dismiss }
-        result.gtkTextStaysOnOneLine = false
         if place != .popover { result.gtkShortcutScope = shortcutScope }
         return result
     }
@@ -83,22 +98,33 @@ final class GTKPresentedContent {
         let host = GTKViewHost(buildBody: { [self] in
             let previousForeground = _gtkCurrentForegroundColor
             let previousNavigation = getCurrentNavigationContext()
-            gtkSetCurrentForegroundColor(foreground)
+            gtkSetCurrentForegroundColor(getCurrentEnvironment().gtkForegroundColor) // shapes
             setCurrentNavigationContext(navigation)
             defer {
                 gtkSetCurrentForegroundColor(previousForeground)
                 setCurrentNavigationContext(previousNavigation)
             }
-            return gtkRenderAnyView(view)
+            let content = gtkRenderAnyView(view)
+            gtkApplyTextSettingsAround(to: widgetFromOpaque(content))
+            return content
         })
         host.tracksOwnReads = true
         host.describeBody = { [self] in gtkDescribeAnyView(view) }
         // The content fills the window or popover, as if it were its child.
-        gtk_widget_set_layout_manager(
-            host.container, place == .popover ? gtk_swift_popover_content_layout_new() : gtk_bin_layout_new())
+        gtk_widget_set_layout_manager(host.container, gtk_bin_layout_new())
         host.join(presenter)
         self.host = host
-        return widgetFromOpaque(gtkBuildNewHost(host))
+        setInheritedCSS()
+        gtk_swift_add_css_provider_to_widget(host.container, inheritedCSS, UInt32(GTK_STYLE_PROVIDER_PRIORITY_USER))
+        let content = widgetFromOpaque(gtkBuildNewHost(host))
+        guard place != .sheet else { return content }
+        // With the bar of a navigation stack in it; a sheet's is its window's.
+        let withBar = GTKContentBar.wrap(content)
+        guard place == .popover else { return withBar }
+        let box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0)!
+        gtk_widget_set_layout_manager(box, gtk_swift_popover_content_layout_new())
+        gtk_box_append(boxPointer(box), withBar)
+        return box
     }
 }
 
@@ -316,6 +342,26 @@ private final class GTKPopoverOnAnchor {
     }
 }
 
+/// Show `popover`, with the focus on its first control, as GTK does. In a
+/// window without a focus widget GTK doesn't look for that control itself: if
+/// there is none, GTK 4.14 to 4.22 pass the missing focus widget to
+/// `gtk_widget_is_ancestor` (`gtk_popover_focus` in gtkpopover.c), which prints
+/// a critical (#607). Fixed in GTK's main branch: then this can be
+/// `gtk_swift_popover_popup` alone.
+func gtkPopupPopover(_ popover: UnsafeMutablePointer<GtkWidget>) {
+    let gtkPopover = UnsafeMutableRawPointer(popover).assumingMemoryBound(to: GtkPopover.self)
+    guard let root = gtk_widget_get_root(popover), gtk_root_get_focus(root) == nil,
+          gtk_popover_get_autohide(gtkPopover) != 0, gtk_widget_get_visible(popover) == 0,
+          gtk_widget_get_focus_child(popover) == nil,
+          let contents = gtk_widget_get_first_child(popover) else { return gtk_swift_popover_popup(popover) }
+    // GTK leaves the focus alone in a popover with a focus child.
+    gtk_widget_set_focus_child(popover, contents)
+    gtk_swift_popover_popup(popover)
+    if let focus = gtk_root_get_focus(root), gtk_widget_is_ancestor(focus, popover) != 0 { return }
+    gtk_widget_set_focus_child(popover, nil)
+    if gtk_widget_get_mapped(popover) != 0 { gtk_widget_child_focus(contents, GTK_DIR_TAB_FORWARD) }
+}
+
 /// Move the open popover to `anchor`, the rebuilt view's widget, and show
 /// it there.
 func gtkMovePopover(_ popover: UnsafeMutablePointer<GtkWidget>, to anchor: UnsafeMutablePointer<GtkWidget>,
@@ -387,7 +433,7 @@ private final class GTKPopupOnMap {
         guard g_object_get_data(state.object, "swift-popover-widget") == UnsafeMutableRawPointer(popover),
               let parent = gtk_widget_get_parent(popover), gtk_widget_get_mapped(parent) != 0 else { return }
         GTKPopoverDismissal.of(popover)?.update()
-        gtk_swift_popover_popup(popover)
+        gtkPopupPopover(popover)
         GTKPopoverDismissal.of(popover)?.focusContent()
         // At the size of its content now, if that changed while it was hidden.
         gtk_widget_queue_resize(popover)

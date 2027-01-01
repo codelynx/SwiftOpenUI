@@ -23,7 +23,8 @@ private let cssCleanupDataKey = "gtk-swift-css-cleanups"
 func applyCSSToWidget(
     _ widget: UnsafeMutablePointer<GtkWidget>,
     properties: String,
-    disabledProperties: String? = nil
+    disabledProperties: String? = nil,
+    descendant: String = ""
 ) {
     cssCounterLock.lock()
     cssClassCounter += 1
@@ -40,19 +41,19 @@ func applyCSSToWidget(
     default:          cssNode = typeName.lowercased().replacingOccurrences(of: "gtk", with: "")
     }
     var css = """
-        .\(className) { \(properties) }
-        \(cssNode).\(className) { \(properties) }
-        button.\(className) { \(properties) }
-        label.\(className) { \(properties) }
+        .\(className)\(descendant) { \(properties) }
+        \(cssNode).\(className)\(descendant) { \(properties) }
+        button.\(className)\(descendant) { \(properties) }
+        label.\(className)\(descendant) { \(properties) }
         """
 
     if let disabledProperties {
         css += """
 
-            .\(className):disabled { \(disabledProperties) }
-            \(cssNode).\(className):disabled { \(disabledProperties) }
-            button.\(className):disabled { \(disabledProperties) }
-            label.\(className):disabled { \(disabledProperties) }
+            .\(className):disabled\(descendant) { \(disabledProperties) }
+            \(cssNode).\(className):disabled\(descendant) { \(disabledProperties) }
+            button.\(className):disabled\(descendant) { \(disabledProperties) }
+            label.\(className):disabled\(descendant) { \(disabledProperties) }
             """
     }
 

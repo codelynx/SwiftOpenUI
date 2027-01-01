@@ -43,7 +43,7 @@ final class ModifierDistributionTests: XCTestCase {
             ForEach(["a", "b"], id: \.self) { Text($0) }.padding(4)
         }
         XCTAssertEqual(typeNames(stack.children), ["Text", "PaddedView<Text>", "PaddedView<Text>"])
-        let list = stack.content as! ViewList
+        let list = stack.content
         XCTAssertEqual(list.childPaths, [ViewPath([.child(0)]),
                                          ViewPath([.child(1), .element(AnyHashable("a"))]),
                                          ViewPath([.child(1), .element(AnyHashable("b"))])])
@@ -78,7 +78,7 @@ final class ModifierDistributionTests: XCTestCase {
             }
         }
         XCTAssertEqual(typeNames(stack.children), ["Text", "PaddedView<Text>", "PaddedView<Text>"])
-        let list = stack.content as! ViewList
+        let list = stack.content
         XCTAssertEqual(list.childPaths, [ViewPath([.child(0)]),
                                          ViewPath([.child(1), .branch(0), .child(0)]),
                                          ViewPath([.child(1), .branch(0), .child(1)])])

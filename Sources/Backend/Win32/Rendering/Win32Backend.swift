@@ -453,7 +453,9 @@ private let mainWindowProc: WNDPROC = { (hwnd, uMsg, wParam, lParam) in
             win32_SetWindowLongPtrW(hwnd!, GWLP_USERDATA, 0)
         }
         Win32WindowRegistry.shared.hasMainWindow = false
-        PostQuitMessage(0)
+        if !Win32WindowRegistry.shared.hasStatusItem {
+            PostQuitMessage(0)
+        }
         return 0
 
     case UINT(WM_ACTIVATE):
@@ -1081,9 +1083,16 @@ private let windowSceneWndProc: WNDPROC = { (hwnd, uMsg, wParam, lParam) in
 
 // MARK: - TupleScene support
 
+/// Where the scene being rendered sits in the app's scene tree.
+private(set) var win32ScenePath = "0"
+
 extension TupleScene: Win32WindowRenderable {
     func win32Render(hInstance: HINSTANCE) {
+        let path = win32ScenePath
+        defer { win32ScenePath = path }
+        win32ScenePath = path + ".0"
         win32RenderScene(scene0, hInstance: hInstance)
+        win32ScenePath = path + ".1"
         win32RenderScene(scene1, hInstance: hInstance)
     }
 }
@@ -1121,11 +1130,19 @@ class Win32WindowRegistry {
     /// Track whether a WindowGroup main window is alive.
     var hasMainWindow: Bool = false
 
+    /// A `MenuBarExtra` whose icon is in the tray keeps the app running with
+    /// no window open.
+    var hasStatusItem = false
+
+    func liveWindow(id: String) -> HWND? {
+        liveWindows[id]
+    }
+
     /// True when no windows remain at all — no Window scenes and no main
     /// WindowGroup. Used to decide whether closing the last Window should
     /// quit the app.
     var hasNoLiveWindows: Bool {
-        liveWindows.isEmpty && !hasMainWindow
+        liveWindows.isEmpty && !hasMainWindow && !hasStatusItem
     }
 
     /// Open or refocus the window with the given id.

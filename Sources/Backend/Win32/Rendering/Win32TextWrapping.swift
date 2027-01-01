@@ -24,6 +24,7 @@ private func makeWrapPropName(_ name: String) -> UnsafePointer<WCHAR> {
 private let lineLimitPropName = makeWrapPropName("SwiftUI_LineLimit")
 private let fixedSizePropName = makeWrapPropName("SwiftUI_FixedSizeH")
 private let lineSpacingPropName = makeWrapPropName("SwiftUI_LineSpacing")
+private let titleTextPropName = makeWrapPropName("SwiftUI_TitleText")
 private let textWrapSubclassID: UINT_PTR = 0x57524150 // "WRAP"
 
 /// `.lineSpacing(_:)` on a text label, in px (stored as px + 1).
@@ -49,6 +50,116 @@ func win32SetLineLimit(_ label: HWND, _ limit: Int?) {
 func win32LineLimit(_ label: HWND) -> Int? {
     guard let raw = GetPropW(label, lineLimitPropName) else { return nil }
     return Int(bitPattern: raw) - 1
+}
+
+// MARK: - Titles (#626)
+//
+// A text in the view label of a bordered button stays on one line, cut
+// short with "…" when the button is narrower, as a string title does and as
+// in SwiftUI. A `.lineLimit` set on it wins.
+
+/// Mark `label` as a text in a one-line button label.
+func win32MarkTitleText(_ label: HWND) {
+    SetPropW(label, titleTextPropName, HANDLE(bitPattern: 1))
+}
+
+/// Whether `label` is a text of a one-line button label, whatever its
+/// limit: a `.lineLimit` around the button doesn't reach it (#637).
+func win32IsMarkedTitleText(_ label: HWND) -> Bool {
+    GetPropW(label, titleTextPropName) != nil
+}
+
+/// Whether `label` is drawn as a title: on one line, with "…". A
+/// `.lineLimit` of more than one line wins; one line is a title.
+func win32IsTitleText(_ label: HWND) -> Bool {
+    guard GetPropW(label, titleTextPropName) != nil else { return false }
+    let limit = win32LineLimit(label)
+    return limit == nil || limit == 1
+}
+
+/// Mark the texts of a one-line button label as titles: not one with a
+/// line break of its own (it keeps its lines), and not those of another
+/// button in the label, which decides for its own.
+func win32MarkTitleTexts(in hwnd: HWND, isButton: (HWND) -> Bool) {
+    var child = GetWindow(hwnd, UINT(GW_CHILD))
+    while let c = child {
+        if hostedNodeKind(of: c) == .text {
+            let length = GetWindowTextLengthW(c)
+            var buffer = [WCHAR](repeating: 0, count: Int(length) + 1)
+            GetWindowTextW(c, &buffer, length + 1)
+            if !buffer.contains(10) && !buffer.contains(13) { win32MarkTitleText(c) }
+        } else if !isButton(c) {
+            win32MarkTitleTexts(in: c, isButton: isButton)
+        }
+        child = GetWindow(c, UINT(GW_HWNDNEXT))
+    }
+}
+
+/// `text` as a title shows it `width` px wide in `hdc`'s font: whole if it
+/// fits, else its longest start that fits followed by "…" (GDI's
+/// DT_END_ELLIPSIS would end with "...").
+private func titleShown(_ text: String, width: Int32, hdc: HDC?) -> String {
+    if measureLine(text, hdc: hdc).width <= width { return text }
+    let chars = Array(text)
+    var low = 0, high = chars.count
+    while low < high {
+        let mid = (low + high + 1) / 2
+        if measureLine(String(chars[..<mid]) + "…", hdc: hdc).width <= width { low = mid } else { high = mid - 1 }
+    }
+    var kept = chars[..<low]
+    while kept.last == " " { kept = kept.dropLast() }
+    return String(kept) + "…"
+}
+
+/// The label's text and a DC with its font, for `body`.
+private func withLabelFont<R>(_ label: HWND, hdc: HDC?, _ body: (String) -> R) -> R {
+    let hfont = HFONT(bitPattern: UInt(bitPattern: Int(SendMessageW(label, UINT(WM_GETFONT), 0, 0))))
+    let oldFont = hfont.map { SelectObject(hdc, $0) }
+    defer { if let oldFont { SelectObject(hdc, oldFont) } }
+    let length = GetWindowTextLengthW(label)
+    var buffer = [WCHAR](repeating: 0, count: Int(length) + 1)
+    GetWindowTextW(label, &buffer, length + 1)
+    return body(String(decodingCString: buffer, as: UTF16.self))
+}
+
+/// What a title text shows at its current width: the whole text, or cut
+/// short with "…". For tests.
+func win32TitleTextShown(_ label: HWND) -> String {
+    var rect = RECT()
+    GetClientRect(label, &rect)
+    let hdc = CreateCompatibleDC(nil)
+    defer { DeleteDC(hdc) }
+    return withLabelFont(label, hdc: hdc) { titleShown($0, width: rect.right - rect.left, hdc: hdc) }
+}
+
+/// Paint a title text: one line, vertically centered, with "…" when it
+/// doesn't fit; faded when disabled, as a Static is.
+private func paintTitleLabel(_ label: HWND) {
+    var ps = PAINTSTRUCT()
+    guard let hdc = BeginPaint(label, &ps) else { return }
+    defer { EndPaint(label, &ps) }
+    paintTitleLabel(label, into: hdc)
+}
+
+/// Paint a title text into `hdc`: also for WM_PRINTCLIENT, so a snapshot
+/// (`.shadow`, `.blur`) shows the "…".
+private func paintTitleLabel(_ label: HWND, into hdc: HDC) {
+    var rect = RECT()
+    GetClientRect(label, &rect)
+    let brush = SendMessageW(GetParent(label), UINT(WM_CTLCOLORSTATIC),
+                             WPARAM(UInt(bitPattern: Int(bitPattern: hdc))), LPARAM(Int(bitPattern: label)))
+    if brush != 0, let hbrush = HBRUSH(bitPattern: Int(brush)) {
+        FillRect(hdc, &rect, hbrush)
+    }
+    SetBkMode(hdc, TRANSPARENT)
+    if !IsWindowEnabled(label) { SetTextColor(hdc, GetSysColor(COLOR_GRAYTEXT)) }
+    let kind = win32_GetWindowLongPtrW(label, GWL_STYLE) & LONG_PTR(0xF)
+    let align = kind == LONG_PTR(SS_CENTER) ? DT_CENTER : kind == LONG_PTR(SS_RIGHT) ? DT_RIGHT : DT_LEFT
+    let shown = withLabelFont(label, hdc: hdc) { titleShown($0, width: rect.right - rect.left, hdc: hdc) }
+    _ = withLabelFont(label, hdc: hdc) { _ in
+        DrawTextW(hdc, Array(shown.utf16) + [0], -1, &rect,
+                  UINT(Int32(align) | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX))
+    }
 }
 
 /// `.fixedSize()` (horizontally): the subtree keeps its natural size and
@@ -112,6 +223,8 @@ func win32HeightForWidth(_ hwnd: HWND, _ width: Int32, natural: Win32NaturalPair
         let n = host.childNaturalSize.map { (width: $0.width, height: $0.height) } ?? natural
         return win32HeightForWidth(child, width, natural: n)
     }
+    if let height = win32FlatButtonHeight(hwnd, width: width, natural: natural.height) { return height }
+    if let height = win32CustomLabelButtonHeight(hwnd, width: width) { return height }
     switch hostedNodeKind(of: hwnd) {
     case .text:
         return textHeightForWidth(hwnd, width, natural: natural)
@@ -226,8 +339,8 @@ private func labelLines(_ label: HWND, width: Int32) -> (lines: Int32, lineHeigh
 }
 
 private func textHeightForWidth(_ label: HWND, _ width: Int32, natural: Win32NaturalPair) -> Int32 {
-    // At its natural width or wider, it's one line.
-    guard width < natural.width else { return natural.height }
+    // At its natural width or wider, it's one line; so is a title.
+    guard width < natural.width, !win32IsTitleText(label) else { return natural.height }
     guard let (lines, lineHeight) = labelLines(label, width: width), lines > 1 else { return natural.height }
     return natural.height + (lines - 1) * (lineHeight + win32LineSpacing(label))
 }
@@ -329,7 +442,7 @@ func win32UpdateTextWrapStyle(_ label: HWND) {
     GetClientRect(label, &rect)
     let width = rect.right - rect.left, height = rect.bottom - rect.top
     var wraps = false
-    if let (lines, lineHeight) = labelLines(label, width: width), lines > 1 {
+    if !win32IsTitleText(label), let (lines, lineHeight) = labelLines(label, width: width), lines > 1 {
         wraps = height >= 2 * lineHeight
     }
     let style = win32_GetWindowLongPtrW(label, GWL_STYLE)
@@ -351,6 +464,14 @@ func win32UpdateTextWrapStyle(_ label: HWND) {
 private let textWrapProc: SUBCLASSPROC = { hwnd, uMsg, wParam, lParam, _, _ in
     if uMsg == UINT(WM_SIZE), let hwnd {
         win32UpdateTextWrapStyle(hwnd)
+    } else if uMsg == UINT(WM_PAINT), let hwnd, win32IsTitleText(hwnd) {
+        // A Static clips a line that doesn't fit; a title ends with "…".
+        paintTitleLabel(hwnd)
+        return 0
+    } else if uMsg == UINT(WM_PRINTCLIENT), let hwnd, win32IsTitleText(hwnd),
+              let hdc = HDC(bitPattern: Int(bitPattern: UInt(wParam))) {
+        paintTitleLabel(hwnd, into: hdc)
+        return 0
     } else if uMsg == UINT(WM_PAINT), let hwnd, win32LineSpacing(hwnd) > 0,
               win32_GetWindowLongPtrW(hwnd, GWL_STYLE) & LONG_PTR(SS_CENTERIMAGE) == 0 {
         // Wrapped (one line keeps SS_CENTERIMAGE) with spacing: a Static
@@ -426,6 +547,8 @@ func win32MinWidth(_ hwnd: HWND, natural: Win32NaturalPair) -> Int32 {
         let n = host.childNaturalSize.map { (width: $0.width, height: $0.height) } ?? natural
         return min(win32MinWidth(child, natural: n), natural.width)
     }
+    if let width = win32FlatButtonMinWidth(hwnd, natural: natural.width) { return width }
+    if let width = win32CustomLabelButtonMinWidth(hwnd) { return width }
     switch hostedNodeKind(of: hwnd) {
     case .text:
         return textMinWidth(hwnd, natural: natural)
@@ -443,6 +566,15 @@ func win32MinWidth(_ hwnd: HWND, natural: Win32NaturalPair) -> Int32 {
 /// A text's longest word, plus the room around its line. A text kept to
 /// one line keeps its natural width.
 private func textMinWidth(_ label: HWND, natural: Win32NaturalPair) -> Int32 {
+    // A title can be as narrow as "…": it is cut short.
+    if win32IsTitleText(label) {
+        let hdc = GetDC(label)
+        defer { ReleaseDC(label, hdc) }
+        let hfont = HFONT(bitPattern: UInt(bitPattern: Int(SendMessageW(label, UINT(WM_GETFONT), 0, 0))))
+        let oldFont = hfont.map { SelectObject(hdc, $0) }
+        defer { if let oldFont { SelectObject(hdc, oldFont) } }
+        return min(natural.width, measureLine("…", hdc: hdc).width)
+    }
     if win32LineLimit(label) == 1 { return natural.width }
     let length = GetWindowTextLengthW(label)
     guard length > 0 else { return natural.width }

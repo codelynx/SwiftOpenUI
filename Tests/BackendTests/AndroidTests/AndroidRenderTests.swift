@@ -527,12 +527,24 @@ final class AndroidRenderTests: XCTestCase {
         XCTAssertEqual(node.children[0].type, "text")
     }
 
+    /// A stack is as wide as its content, so a frame has to say it fills (#662).
+    func testFlexibleFrame() {
+        func props(_ view: some View) -> [String: String] { androidRenderView(view).props }
+        XCTAssertEqual(props(Text("a").frame(maxWidth: .infinity)), ["maxWidth": "infinity"])
+        XCTAssertEqual(props(Text("a").frame(maxWidth: 200))["maxWidth"], "200.0")
+        XCTAssertTrue(props(Text("a").frame(maxWidth: .infinity, alignment: .leading))["alignment"]?.contains("leading") == true)
+        XCTAssertEqual(props(Text("a").frame(width: 80, height: 60, alignment: .bottomTrailing))["alignment"], "bottomTrailing")
+        XCTAssertEqual(props(Text("a").frame(width: 80)), ["width": "80.0"])
+        XCTAssertEqual(props(Text("a").frame(minWidth: 50, minHeight: 60)), ["minWidth": "50.0", "minHeight": "60.0"])
+        XCTAssertEqual(props(Text("a").frame(minHeight: 60, maxHeight: .infinity)), ["minHeight": "60.0", "maxHeight": "infinity"])
+    }
+
     func testFontModifier() {
         let view = Text("Title").font(.title)
         let node = androidRenderView(view)
         XCTAssertEqual(node.type, "font")
         XCTAssertEqual(node.props["size"], "28")
-        XCTAssertEqual(node.props["weight"], "bold")
+        XCTAssertEqual(node.props["weight"], "400")
     }
 
     func testForegroundColorModifier() {

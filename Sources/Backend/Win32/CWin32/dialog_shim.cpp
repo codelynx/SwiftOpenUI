@@ -54,7 +54,11 @@ extern "C" int win32_TaskDialog(HWND owner, const wchar_t *windowTitle,
     }
 
     TASKDIALOG_BUTTON *buttons = (TASKDIALOG_BUTTON *)calloc(count > 0 ? count : 1, sizeof(TASKDIALOG_BUTTON));
-    if (!buttons) return 0;
+    if (!buttons) {
+        FreeLibrary(comctl);
+        if (activated) DeactivateActCtx(0, cookie);
+        return 0;
+    }
     for (int i = 0; i < count; i++) {
         buttons[i].nButtonID = ids[i];
         buttons[i].pszButtonText = labels[i];

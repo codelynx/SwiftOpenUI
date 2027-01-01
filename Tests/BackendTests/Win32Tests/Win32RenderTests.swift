@@ -4660,6 +4660,165 @@ final class Win32RenderTests: XCTestCase {
             "Leading and trailing items should be at different X positions")
     }
 
+    // MARK: - Toolbar placements and groups (#569)
+
+    private static let allPlacements: [ToolbarItemPlacement] = [
+        .automatic, .leading, .trailing, .primaryAction, .navigation,
+        .confirmationAction, .cancellationAction, .destructiveAction,
+    ]
+
+    /// Every button under `root`, with its title and rect in `root`'s client
+    /// coordinates, left to right.
+    private func toolbarButtons(in root: HWND) -> [(title: String, rect: RECT)] {
+        var found: [(String, RECT)] = []
+        func walk(_ parent: HWND) {
+            var child = GetWindow(parent, UINT(GW_CHILD))
+            while let c = child {
+                if let title = winButtonLabelText(c) {
+                    var r = RECT()
+                    GetWindowRect(c, &r)
+                    var tl = POINT(x: r.left, y: r.top), br = POINT(x: r.right, y: r.bottom)
+                    ScreenToClient(root, &tl)
+                    ScreenToClient(root, &br)
+                    found.append((title, RECT(left: tl.x, top: tl.y, right: br.x, bottom: br.y)))
+                } else {
+                    walk(c)
+                }
+                child = GetWindow(c, UINT(GW_HWNDNEXT))
+            }
+        }
+        walk(root)
+        return found.sorted { $0.1.left < $1.1.left }
+    }
+
+    /// .navigation, .cancellationAction and .leading lead the toolbar; every
+    /// other placement trails it.
+    func testToolbarPlacementsLeadOrTrail() throws {
+        for placement in Self.allPlacements {
+            let view = Color.clear.frame(width: 400, height: 40).toolbar {
+                ToolbarItem(placement: placement) { Button("Item") {} }
+            }
+            let hwnd = try XCTUnwrap(winRenderView(view, in: testContext()))
+            let item = try XCTUnwrap(toolbarButtons(in: hwnd).first, "\(placement)")
+            if placement.barEdge == .leading {
+                XCTAssertLessThan(item.rect.left, 100, "\(placement) should lead")
+            } else {
+                XCTAssertGreaterThan(item.rect.left, 250, "\(placement) should trail")
+            }
+            DestroyWindow(hwnd)
+        }
+        XCTAssertEqual(Self.allPlacements.filter { $0.barEdge == .leading },
+                       [.leading, .navigation, .cancellationAction])
+    }
+
+    /// The same in a NavigationStack's header: a leading item starts at the
+    /// header's leading origin (68), a trailing one doesn't.
+    func testToolbarPlacementsLeadOrTrailInNavigationStack() throws {
+        for placement in Self.allPlacements {
+            let view = NavigationStack {
+                Text("Content").toolbar {
+                    ToolbarItem(placement: placement) { Button("Item") {} }
+                }
+            }
+            let hwnd = try XCTUnwrap(winRenderView(view, in: testContext()))
+            let tagged = collectToolbarTaggedWindows(in: hwnd)
+            XCTAssertEqual(tagged.count, 1, "\(placement)")
+            guard let item = tagged.first else { continue }
+            var r = RECT()
+            GetWindowRect(item, &r)
+            var pt = POINT(x: r.left, y: r.top)
+            ScreenToClient(GetParent(item)!, &pt)
+            if placement.barEdge == .leading {
+                XCTAssertEqual(pt.x, 68, "\(placement) should lead")
+            } else {
+                XCTAssertNotEqual(pt.x, 68, "\(placement) should trail")
+            }
+            DestroyWindow(hwnd)
+        }
+    }
+
+    /// A group's buttons are side by side, in the order written, none on
+    /// another and none cut off: each as wide as when shown alone.
+    func testToolbarItemGroupShowsItsButtonsInOrder() throws {
+        let alone = try XCTUnwrap(winRenderView(VStack {
+            Button("One") {}; Button("Two") {}; Button("Three") {}
+        }, in: testContext()))
+        let natural = Dictionary(uniqueKeysWithValues: toolbarButtons(in: alone).map { ($0.title, $0.rect.right - $0.rect.left) })
+        DestroyWindow(alone)
+
+        let cases: [(String, AnyView)] = [
+            ("bare", AnyView(Color.clear.frame(width: 400, height: 40).toolbar {
+                ToolbarItemGroup(placement: .primaryAction) { Button("One") {}; Button("Two") {}; Button("Three") {} }
+            })),
+            ("in a NavigationStack", AnyView(NavigationStack {
+                Text("Content").toolbar {
+                    ToolbarItemGroup(placement: .confirmationAction) { Button("One") {}; Button("Two") {}; Button("Three") {} }
+                }
+            })),
+            ("leading", AnyView(Color.clear.frame(width: 400, height: 40).toolbar {
+                ToolbarItemGroup(placement: .cancellationAction) { Button("One") {}; Button("Two") {}; Button("Three") {} }
+            })),
+        ]
+        for (name, view) in cases {
+            let hwnd = try XCTUnwrap(winRenderView(view, in: testContext()))
+            SetWindowPos(hwnd, nil, 0, 0, 600, 300, UINT(SWP_NOZORDER | SWP_NOMOVE))
+            pumpWindowMessages(for: hwnd)
+            let buttons = toolbarButtons(in: hwnd)
+            XCTAssertEqual(buttons.map(\.title), ["One", "Two", "Three"], name)
+            for (a, b) in zip(buttons, buttons.dropFirst()) {
+                XCTAssertLessThanOrEqual(a.rect.right, b.rect.left, "\(name): \(a.title) overlaps \(b.title)")
+                XCTAssertEqual(a.rect.top, b.rect.top, "\(name): \(a.title) and \(b.title) aren't in a row")
+            }
+            for button in buttons {
+                XCTAssertEqual(button.rect.right - button.rect.left, natural[button.title],
+                               "\(name): \(button.title) is cut off")
+            }
+            // Visible inside every window above it.
+            // In a NavigationStack the header tags its items; a bare toolbar
+            // puts them at the top of its bar.
+            let tagged = collectToolbarTaggedWindows(in: hwnd)
+            let items = tagged.isEmpty ? collectToolbarBarChildren(in: hwnd).map(\.hwnd) : tagged
+            XCTAssertEqual(items.count, 1, "\(name): one item for the group")
+            if let group = items.first {
+                var g = RECT()
+                GetWindowRect(group, &g)
+                var tl = POINT(x: g.left, y: g.top)
+                ScreenToClient(hwnd, &tl)
+                let groupRect = RECT(left: tl.x, top: tl.y, right: tl.x + g.right - g.left, bottom: tl.y + g.bottom - g.top)
+                for button in buttons {
+                    XCTAssertGreaterThanOrEqual(button.rect.left, groupRect.left, "\(name): \(button.title)")
+                    XCTAssertLessThanOrEqual(button.rect.right, groupRect.right, "\(name): \(button.title) past the group's right edge")
+                    XCTAssertGreaterThanOrEqual(button.rect.top, groupRect.top, "\(name): \(button.title)")
+                    XCTAssertLessThanOrEqual(button.rect.bottom, groupRect.bottom, "\(name): \(button.title) past the group's bottom edge")
+                }
+            }
+            DestroyWindow(hwnd)
+        }
+    }
+
+    /// .toolbar(removing:) with the new placements.
+    func testToolbarRemovingNewPlacements() throws {
+        for removed in [ToolbarItemPlacement.cancellationAction, .confirmationAction, .navigation, .automatic] {
+            let view = Color.clear.frame(width: 400, height: 40)
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) { Button("Cancel") {} }
+                    ToolbarItem(placement: .confirmationAction) { Button("Save") {} }
+                    ToolbarItem(placement: .navigation) { Button("Back") {} }
+                    ToolbarItemGroup { Button("A") {}; Button("B") {} }
+                }
+                .toolbar(removing: removed)
+            let hwnd = try XCTUnwrap(winRenderView(view, in: testContext()))
+            let expected: [String: [String]] = [
+                "cancellationAction": ["Back", "Save", "A", "B"],
+                "confirmationAction": ["Cancel", "Back", "A", "B"],
+                "navigation": ["Cancel", "Save", "A", "B"],
+                "automatic": ["Cancel", "Save", "Back"],
+            ]
+            XCTAssertEqual(Set(toolbarButtons(in: hwnd).map(\.title)), Set(expected["\(removed)"]!), "removing \(removed)")
+            DestroyWindow(hwnd)
+        }
+    }
+
     // MARK: - Toolbar Batch B (visibility and removal)
 
     func testToolbarHiddenVisibilitySkipsRendering() {

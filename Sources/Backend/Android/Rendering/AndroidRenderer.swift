@@ -22,7 +22,13 @@ private struct AndroidLayoutMeasureContext: LayoutMeasureContext {
         case "button":
             // Precision layout admits only text-label buttons (see
             // androidCanUsePrecisionLayout), so the label is there.
-            size = androidEstimatedButtonSize(label: node.props["label"] ?? "")
+            if let label = node.props["label"] {
+                size = androidEstimatedButtonSize(label: label)
+            } else {
+                // Just a text: a plain or borderless one.
+                size = AndroidLayoutMeasureContext(children: node.children)
+                    .measure(LayoutSubview(index: 0), proposal: proposal).size
+            }
         case "textfield", "securefield":
             size = ViewSize(width: proposal.width ?? 200.0, height: 56.0)
         case "toggle":
@@ -257,8 +263,37 @@ extension SwiftOpenUI.Button: AndroidRenderable {
         // We need the id now, so read it from the current path stack
         let nodeId = androidCurrentNodeId()
         androidButtonActions[nodeId] = androidBindingRenderEnvironment(action)
-        androidSetLabel(label, of: node)
+        androidSetStyledLabel(label, of: node)
         return node
+    }
+}
+
+/// The label of a button or link, in the environment's button style.
+private func androidSetStyledLabel<V: View>(_ label: V, of node: RenderNode) {
+    let style = getCurrentEnvironment().buttonStyle
+    if style != .automatic { node.props["buttonStyle"] = "\(style)" }
+    if style == .plain || style == .borderless {
+        // Just the label, laid out as outside a button. Compose dims a
+        // borderless one's texts; shapes get their color here.
+        let color = _androidCurrentForegroundColor
+        if style == .borderless, color == nil {
+            _androidCurrentForegroundColor = Color(red: 0, green: 0, blue: 0, opacity: getCurrentEnvironment().isEnabled ? 0.5 : 0.25)
+        }
+        defer { _androidCurrentForegroundColor = color }
+        node.children = [androidRenderView(label)]
+    } else {
+        androidSetLabel(label, of: node)
+    }
+}
+
+extension ButtonStyleModifier: AndroidRenderable {
+    public func androidCreateNode() -> RenderNode {
+        let previous = getCurrentEnvironment()
+        var environment = previous
+        environment.buttonStyle = style
+        setCurrentEnvironment(environment)
+        defer { setCurrentEnvironment(previous) }
+        return androidRenderView(content)
     }
 }
 
@@ -374,8 +409,10 @@ private func androidCanUsePrecisionLayout(_ children: [RenderNode]) -> Bool {
             return false
         }
         // A button with a non-text label (no "label" prop) can't be
-        // estimated, so its stack falls back to Compose too (#246).
-        if node.type == "button", node.props["label"] == nil {
+        // estimated, so its stack falls back to Compose too (#246). The text
+        // of a plain or borderless one can, like any text.
+        if node.type == "button", node.props["label"] == nil,
+           !(node.props["buttonStyle"] != nil && node.children.map(\.type) == ["text"]) {
             return false
         }
     }
@@ -622,6 +659,12 @@ extension FrameView: AndroidRenderable {
         let node = RenderNode(type: "frame")
         if let w = width { node.props["width"] = "\(w)" }
         if let h = height { node.props["height"] = "\(h)" }
+        func setLimit(_ name: String, _ value: Double?) {
+            if let value { node.props[name] = value == .infinity ? "infinity" : "\(value)" }
+        }
+        if width == nil { setLimit("minWidth", minWidth); setLimit("maxWidth", maxWidth) }
+        if height == nil { setLimit("minHeight", minHeight); setLimit("maxHeight", maxHeight) }
+        if alignment != .center { node.props["alignment"] = "\(alignment)" }
         node.children = [androidRenderView(content)]
         return node
     }
@@ -667,27 +710,25 @@ extension BackgroundView: AndroidRenderable {
 extension FontModifiedView: AndroidRenderable {
     public func androidCreateNode() -> RenderNode {
         let node = RenderNode(type: "font")
+        // As in SwiftUI, of the text styles only a headline isn't regular.
+        var weightValue = font == .headline ? 600 : 400
         switch font {
-        case .largeTitle: node.props["size"] = "34"; node.props["weight"] = "bold"
-        case .title:      node.props["size"] = "28"; node.props["weight"] = "bold"
-        case .title2:     node.props["size"] = "22"; node.props["weight"] = "bold"
-        case .title3:     node.props["size"] = "20"; node.props["weight"] = "semibold"
-        case .headline:   node.props["size"] = "17"; node.props["weight"] = "semibold"
-        case .subheadline: node.props["size"] = "15"; node.props["weight"] = "normal"
-        case .body:       node.props["size"] = "17"; node.props["weight"] = "normal"
-        case .callout:    node.props["size"] = "16"; node.props["weight"] = "normal"
-        case .footnote:   node.props["size"] = "13"; node.props["weight"] = "normal"
-        case .caption:    node.props["size"] = "12"; node.props["weight"] = "normal"
-        case .caption2:   node.props["size"] = "11"; node.props["weight"] = "normal"
+        case .largeTitle: node.props["size"] = "34"
+        case .title:      node.props["size"] = "28"
+        case .title2:     node.props["size"] = "22"
+        case .title3:     node.props["size"] = "20"
+        case .headline:   node.props["size"] = "17"
+        case .subheadline: node.props["size"] = "15"
+        case .body:       node.props["size"] = "17"
+        case .callout:    node.props["size"] = "16"
+        case .footnote:   node.props["size"] = "13"
+        case .caption:    node.props["size"] = "12"
+        case .caption2:   node.props["size"] = "11"
         case .custom(let size, let weight, _):
             node.props["size"] = "\(size)"
-            switch weight {
-            case .bold: node.props["weight"] = "bold"
-            case .semibold: node.props["weight"] = "semibold"
-            case .light: node.props["weight"] = "light"
-            default: node.props["weight"] = "normal"
-            }
+            weightValue = androidFontWeight(weight)
         }
+        node.props["weight"] = "\(weightValue)"
         node.children = [androidRenderView(content)]
         return node
     }
@@ -889,7 +930,7 @@ extension NavigationLink: AndroidRenderable {
         let node = RenderNode(type: "navigationLink")
         androidSetEnabled(node)
         node.props["title"] = title
-        androidSetLabel(labelView, of: node)
+        androidSetStyledLabel(labelView, of: node)
 
         guard let context = _androidNavContext else { return node }
         let value: AnyHashable
@@ -1145,6 +1186,7 @@ extension LongPressGestureView: AndroidRenderable {
 extension DragGestureView: AndroidRenderable {
     public func androidCreateNode() -> RenderNode {
         let node = androidRenderView(content)
+        guard getCurrentEnvironment().isEnabled else { return node }
         node.props["onDrag"] = "true"
         node.props["dragMinDist"] = "\(minimumDistance)"
         androidDragHandlers[node.id] = AndroidDragHandler(

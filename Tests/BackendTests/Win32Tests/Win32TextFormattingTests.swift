@@ -282,7 +282,7 @@ final class Win32TextFormattingTests: XCTestCase {
 
     func testTruncationModeComposition() {
         let ctx = testContext()
-        // Inner .middle sets 0x8000, outer .tail should clear it and set 0x4000
+        // The inner .middle wins over the outer .tail, as in SwiftUI (#646).
         let view = Text("Hello")
             .truncationMode(.middle)
             .truncationMode(.tail)
@@ -294,10 +294,10 @@ final class Win32TextFormattingTests: XCTestCase {
         }
 
         let style = win32_GetWindowLongPtrW(label, GWL_STYLE)
-        XCTAssertTrue(style & LONG_PTR(0x4000) != 0,
-            "Outer .tail should set SS_ENDELLIPSIS")
-        XCTAssertTrue(style & LONG_PTR(0x8000) == 0,
-            "Outer .tail should clear inner SS_PATHELLIPSIS")
+        XCTAssertTrue(style & LONG_PTR(0x8000) != 0,
+            "Inner .middle should keep SS_PATHELLIPSIS")
+        XCTAssertTrue(style & LONG_PTR(0x4000) == 0,
+            "Outer .tail shouldn't set SS_ENDELLIPSIS")
     }
 
     // MARK: - LineSpacingView (pass-through)

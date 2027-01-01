@@ -45,6 +45,10 @@ extension View {
         EnvironmentModifierView(content: self, keyPath: keyPath, value: value)
     }
 
+    public func tint(_ tint: Color?) -> EnvironmentModifierView<Self, Color?> {
+        environment(\.tint, tint)
+    }
+
     /// Inject a reference-typed object (typically `@Observable`) into
     /// the environment for descendant views. Descendants access it via
     /// `@Environment(T.self) var obj: T`, matching SwiftUI's

@@ -8,7 +8,7 @@ Summary: 20 total, 6 implemented, 0 partial, 14 missing.
 
 | Feature | Seen In | SwiftUI Availability | SwiftUI Status | SwiftOpenUI | Evidence | Notes |
 |---|---|---|---|---|---|---|
-| `buttonStyle` | Both | iOS 13 / macOS 10.15 / watchOS 6 / tvOS 13 / visionOS 1 | Current | Implemented | `Sources/SwiftOpenUI/Modifiers/ControlStyleModifiers.swift` | Environment-based: automatic, plain, bordered, borderedProminent |
+| `buttonStyle` | Both | iOS 13 / macOS 10.15 / watchOS 6 / tvOS 13 / visionOS 1 | Current | Implemented | `Sources/SwiftOpenUI/Modifiers/ControlStyleModifiers.swift` | Environment-based: automatic, plain, bordered, borderedProminent, borderless. |
 | `controlGroupStyle` | Both | iOS 15 / macOS 12 / tvOS 17 / visionOS 1 | Current | Missing | `-` | - |
 | `datePickerStyle` | Both | iOS 13 / macOS 10.15 / watchOS 10 / visionOS 1 | Current | Missing | `-` | - |
 | `disclosureGroupStyle` | Both | iOS 16 / macOS 13 / visionOS 1 | Current | Missing | `-` | - |

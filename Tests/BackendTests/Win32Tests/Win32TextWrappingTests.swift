@@ -125,6 +125,87 @@ final class Win32TextWrappingTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(rect(below).top, rect(text).bottom, "the next view moved down")
     }
 
+    // MARK: Button titles: as in SwiftUI, a bordered button keeps one line,
+    // cut short with "…"; a plain one wraps.
+
+    private func buttons(in root: HWND) -> [HWND] {
+        descendants(of: root).filter { className(of: $0) == "SwiftUID2DSurface" }
+    }
+
+    func testBorderedButtonTitlesStayOnOneLine() throws {
+        for style in [ButtonStyleType.bordered, .automatic, .borderedProminent] {
+            let root = try render(VStack(spacing: 0) {
+                Button(long) {}.buttonStyle(style)
+                Button("OK") {}.buttonStyle(style)
+            }, width: 200)
+            let found = buttons(in: root)
+            XCTAssertEqual(found.count, 2, "\(style)")
+            guard found.count == 2 else { continue }
+            XCTAssertLessThanOrEqual(width(found[0]), 200, "\(style): wider than offered")
+            XCTAssertEqual(height(found[0]), height(found[1]), "\(style): its title took more than one line")
+            DestroyWindow(root)
+        }
+    }
+
+    /// A small bordered button shows its whole title when it fits with a
+    /// little room, as in SwiftUI on macOS: "+" down to 20pt, "OK" at 40pt.
+    /// Narrower, "OK" is "…" alone (at 28pt and 24pt); the box a title is
+    /// drawn in is never narrower than "…", so "+" still shows.
+    func testSmallBorderedButtonsShowTheirTitle() throws {
+        let widths: [Double] = [40, 28, 24, 20]
+        for style in [ButtonStyleType.bordered, .automatic, .borderedProminent] {
+            for title in ["+", "OK"] {
+                let root = try render(HStack(spacing: 4) {
+                    ForEach(widths, id: \.self) { w in Button(title) {}.buttonStyle(style).frame(width: w) }
+                }, width: 400, height: 60)
+                let found = buttons(in: root).sorted { rect($0).left < rect($1).left }
+                XCTAssertEqual(found.count, widths.count, "\(style) \(title)")
+                for (button, w) in zip(found, widths) {
+                    let box = try XCTUnwrap(win32FlatButtonTitleBox(button))
+                    let label = "\(style) \"\(title)\" at \(Int(w)): draws \"\(box.text)\" in \(box.width) for a title \(box.titleWidth) wide"
+                    XCTAssertLessThanOrEqual(Int32(box.x + box.width), width(button), label)
+                    if title == "+" || w >= 40 {
+                        XCTAssertEqual(box.text, title, label)
+                        XCTAssertGreaterThanOrEqual(box.width, box.titleWidth, label + " cuts it")
+                    } else {
+                        XCTAssertEqual(box.text, "…", label)
+                    }
+                }
+                DestroyWindow(root)
+            }
+        }
+    }
+
+    func testPlainButtonTitleWraps() throws {
+        let root = try render(VStack(spacing: 0) {
+            Button(long) {}.buttonStyle(.plain)
+            Button("OK") {}.buttonStyle(.plain)
+            Text("below")
+        }, width: 200)
+        let found = buttons(in: root), below = try label("below", in: root)
+        XCTAssertEqual(found.count, 2)
+        guard found.count == 2 else { return }
+        XCTAssertLessThanOrEqual(width(found[0]), 200)
+        XCTAssertGreaterThan(height(found[0]), height(found[1]) + 10, "two or more lines at 200 px")
+        XCTAssertGreaterThanOrEqual(rect(found[1]).top, rect(found[0]).bottom, "the next view moved down")
+        XCTAssertGreaterThanOrEqual(rect(below).top, rect(found[1]).bottom)
+    }
+
+    func testButtonsShareAnHStackWithText() throws {
+        for style in [ButtonStyleType.plain, .bordered] {
+            let root = try render(HStack(spacing: 10) {
+                Button(long) {}.buttonStyle(style)
+                Text(long)
+            }, width: 300)
+            let button = try XCTUnwrap(buttons(in: root).first), text = try label(long, in: root)
+            XCTAssertLessThanOrEqual(rect(text).right - rect(root).left, 300, "\(style): the text runs past the stack")
+            XCTAssertGreaterThan(width(button), 40, "\(style): the button got no room")
+            XCTAssertLessThan(width(button), 250, "\(style): the button kept its whole title's width")
+            XCTAssertGreaterThan(width(text), 40, "\(style): the text got no room")
+            DestroyWindow(root)
+        }
+    }
+
     func testShortTextDoesntChange() throws {
         let root = try render(VStack { Text("Short") }, width: 200)
         let text = try label("Short", in: root)

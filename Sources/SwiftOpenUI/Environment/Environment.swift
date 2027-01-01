@@ -314,6 +314,17 @@ extension EnvironmentValues {
     }
 }
 
+public struct TintKey: EnvironmentKey {
+    public static let defaultValue: Color? = nil
+}
+
+extension EnvironmentValues {
+    public var tint: Color? {
+        get { self[TintKey.self] }
+        set { self[TintKey.self] = newValue }
+    }
+}
+
 /// A callable action that opens a window by its identifier.
 public struct OpenWindowAction {
     let handler: (String) -> Void

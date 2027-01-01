@@ -33,7 +33,12 @@ func gtkRegisterBundledIconFonts() {
 }
 
 /// Recursively search a widget tree for a navigation-provided window titlebar.
+/// Not in a popover on a widget there, which shows its own.
 func findTitlebar(in widget: UnsafeMutablePointer<GtkWidget>) -> UnsafeMutablePointer<GtkWidget>? {
+    // A split view shows the bar of a stack in its detail before its own, and
+    // before that of a stack in another column.
+    if let detail = gtkDetail(ofSplitView: widget), let found = findTitlebar(in: detail) { return found }
+
     let gobject = UnsafeMutableRawPointer(widget).assumingMemoryBound(to: GObject.self)
     if let data = g_object_get_data(gobject, "gtk-swift-window-titlebar") {
         return UnsafeMutableRawPointer(data).assumingMemoryBound(to: GtkWidget.self)
@@ -51,7 +56,7 @@ func findTitlebar(in widget: UnsafeMutablePointer<GtkWidget>) -> UnsafeMutablePo
 
     var child = gtk_widget_get_first_child(widget)
     while let c = child {
-        if let found = findTitlebar(in: c) {
+        if !gtkIsPopover(c), let found = findTitlebar(in: c) {
             return found
         }
         child = gtk_widget_get_next_sibling(c)
@@ -800,7 +805,7 @@ extension Window: GTKWindowRenderable {
         gtk_window_set_title(winPtr, title)
 
         // Set window ID in environment for keyboard shortcut scoping
-        var wsEnv = getCurrentEnvironment()
+        var wsEnv = getCurrentEnvironment().gtkShownElsewhere
         wsEnv.windowID = Int(bitPattern: winPtr)
         setCurrentEnvironment(wsEnv)
 
@@ -853,10 +858,17 @@ extension Window: GTKWindowRenderable {
     }
 }
 
+/// Where the scene being rendered sits in the app's scene tree.
+private(set) var gtkScenePath = "0"
+
 /// GTK4 rendering for TupleScene — renders both child scenes.
 extension TupleScene: GTKWindowRenderable {
     func gtkRender(app: OpaquePointer) {
+        let path = gtkScenePath
+        defer { gtkScenePath = path }
+        gtkScenePath = path + ".0"
         gtkRenderScene(scene0, app: app)
+        gtkScenePath = path + ".1"
         gtkRenderScene(scene1, app: app)
     }
 }
@@ -880,6 +892,10 @@ class GTK4WindowRegistry {
     /// Clear the live window pointer (called from the destroy signal handler).
     func clearLiveWindow(id: String) {
         liveWindows.removeValue(forKey: id)
+    }
+
+    func liveWindow(id: String) -> UnsafeMutablePointer<GtkWindow>? {
+        liveWindows[id]
     }
 
     /// Open or refocus the window with the given id.
