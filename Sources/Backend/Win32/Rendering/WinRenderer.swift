@@ -1720,6 +1720,9 @@ class FlatButtonState {
     /// A NavigationLink's title wraps in a List row, in any style, as in
     /// SwiftUI (#616).
     var wrapsInListRow = false
+    /// The font last set (WM_SETFONT), answered to WM_GETFONT: a style
+    /// modifier adds to it instead of starting from the body font (#646).
+    var font: HFONT?
     /// Whether the title wraps, as with .plain, or stays on one line with
     /// "…", as with .bordered. A wrapping title takes a `.lineLimit` around
     /// it: one line is one line with "…" (#637).
@@ -2006,10 +2009,14 @@ let flatButtonProc: SUBCLASSPROC = { (hwnd, uMsg, wParam, lParam, uIdSubclass, d
         }
         return DefSubclassProc(hwnd, uMsg, wParam, lParam)
 
+    case UINT(WM_GETFONT):
+        return state.font.map { LRESULT(Int(bitPattern: $0)) } ?? 0
+
     case UINT(WM_SETFONT):
         // Font modifier sends WM_SETFONT — extract HFONT metrics and create
         // a matching DirectWrite format for D2D text rendering.
         if wParam != 0, let hfont = HFONT(bitPattern: UInt(wParam)) {
+            state.font = hfont
             var lf = LOGFONTW()
             if GetObjectW(hfont, Int32(MemoryLayout<LOGFONTW>.size), &lf) != 0 {
                 // HFONT was created with -height where height = pointSize * scale.
@@ -11070,8 +11077,13 @@ private func winApplyFontStyle(to hwnd: HWND, weight: Int32? = nil, italic: Bool
 private func applyFontStyle(to hwnd: HWND, isRoot: Bool, weight: Int32?, italic: Bool?,
                             underline: Bool?, strikeout: Bool?) {
     let currentFont = HFONT(bitPattern: UInt(bitPattern: Int(SendMessageW(hwnd, UINT(WM_GETFONT), 0, 0))))
-    // The root as before; below it, the windows with a font of their own.
-    if isRoot || currentFont != nil {
+    // The root as before; below it, the windows with a font of their own
+    // and string titles, but not what is typed in a field or picked in a
+    // picker, as in SwiftUI.
+    let className = getWindowClassName(hwnd)
+    let isInput = (className == "Edit" && !win32IsSelectableText(hwnd)) || className == "ComboBox"
+    // A string title with no font of its own draws in the body font.
+    if isRoot || ((currentFont != nil || flatButtonState(hwnd) != nil) && !isInput) {
         let weight = weight.flatMap { win32DecideText(hwnd, .weight) ? $0 : nil }
         let italic = italic.flatMap { win32DecideText(hwnd, .italic) ? $0 : nil }
         let underline = underline.flatMap { win32DecideText(hwnd, .underline) ? $0 : nil }
@@ -11098,7 +11110,12 @@ private func applyFontStyle(to hwnd: HWND, isRoot: Bool, weight: Int32?, italic:
             if let strikeout { lf.lfStrikeOut = strikeout ? 1 : 0 }
             if let newFont = styledFont(lf) {
                 SendMessageW(hwnd, UINT(WM_SETFONT), WPARAM(UInt(bitPattern: newFont)), 1)
-                remeasureControlIfNeeded(hwnd: hwnd, hfont: newFont)
+                // A symbol keeps its box fitted to its glyph, not a text line's.
+                if GetPropW(hwnd, iconFontLockedPropName) != nil {
+                    win32FitSymbolBoxToGlyph(hwnd)
+                } else {
+                    remeasureControlIfNeeded(hwnd: hwnd, hfont: newFont)
+                }
             }
         }
     }

@@ -271,6 +271,44 @@ final class Win32TwoModifiersTests: XCTestCase {
         XCTAssertEqual(try measure(AnyView(VStack { text }.italic())).font.lfItalic, 1, "italic on a VStack")
     }
 
+    /// A string title keeps its font under a style: .underline(false)
+    /// alone changes nothing, and a style inside or outside a .font adds to
+    /// it.
+    func testAStringTitle() throws {
+        func title(_ view: some View) throws -> (height: Int32, font: LOGFONTW) {
+            let root = try show(VStack { view; Spacer() })
+            defer { DestroyWindow(root); pump() }
+            let button = try XCTUnwrap(all(root).first { win32FlatButtonTitleColor($0) != nil })
+            return (height(button), font(of: button))
+        }
+        let big = try title(Button("Save") {}.font(.title))
+        XCTAssertEqual(try title(Button("Save") {}.font(.title).underline(false)).height, big.height, "underline(false)")
+        let boldOutside = try title(Button("Save") {}.font(.title).bold()).font
+        XCTAssertEqual(boldOutside.lfHeight, big.font.lfHeight)
+        XCTAssertEqual(boldOutside.lfWeight, FW_BOLD)
+        let boldInside = try title(Button("Save") {}.bold().font(.title)).font
+        XCTAssertEqual(boldInside.lfHeight, big.font.lfHeight)
+        XCTAssertEqual(boldInside.lfWeight, FW_BOLD)
+        XCTAssertEqual(try title(VStack { Button("Save") {} }.bold()).font.lfWeight, FW_BOLD, "bold on a VStack")
+    }
+
+    /// A style on a container leaves a symbol's box and a field's input
+    /// alone.
+    func testASymbolAndAField() throws {
+        func box(_ view: some View) throws -> (Int32, Int32, UInt8) {
+            let root = try show(VStack { view; Spacer() })
+            defer { DestroyWindow(root); pump() }
+            let icon = try XCTUnwrap(all(root).first { GetPropW($0, iconFontLockedPropName) != nil })
+            let field = all(root).first { className(of: $0) == "Edit" }
+            return (width(icon), height(icon), field.map { font(of: $0).lfUnderline } ?? 0)
+        }
+        let plain = try box(VStack { Image(systemName: "star"); TextField("f", text: .constant("x")) })
+        let styled = try box(VStack { Image(systemName: "star"); TextField("f", text: .constant("x")) }.bold().underline())
+        XCTAssertEqual(styled.0, plain.0, "the symbol's box")
+        XCTAssertEqual(styled.1, plain.1, "the symbol's box")
+        XCTAssertEqual(styled.2, 0, "the field is underlined")
+    }
+
     /// A .font on a symbol: the inner one wins.
     func testAFontOnASymbol() throws {
         func iconHeight(_ view: some View) throws -> Int32 {
