@@ -256,7 +256,7 @@ final class Win32LazySectionTests: XCTestCase {
         let probe = Probe()
         let root = try show(SectionFeed(probe: probe))
         XCTAssertFalse(probe.built.contains("item 1200"))
-        try XCTUnwrap(probe.proxy).scrollTo(1200)
+        try XCTUnwrap(probe.proxy).scrollTo(1200, anchor: .top)
         pump()
         let scroll = try scrollView(in: root)
         let top = frame(of: try textWindow("item 1200", in: root), in: scroll).top

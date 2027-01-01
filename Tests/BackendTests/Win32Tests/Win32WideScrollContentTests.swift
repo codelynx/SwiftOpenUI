@@ -325,7 +325,7 @@ final class Win32WideScrollContentTests: XCTestCase {
         let g = try columnGeometry(s)
         let target = 900
         XCTAssertGreaterThan(g.first + Int32(target) * g.pitch, 32767)
-        try XCTUnwrap(probe.proxy).scrollTo(target)
+        try XCTUnwrap(probe.proxy).scrollTo(target, anchor: .leading)
         XCTAssertEqual(state.scrollX, g.first + Int32(target) * g.pitch)
         let column = try XCTUnwrap(columns(in: s)[target])
         XCTAssertEqual(shownSpan(column, in: s).left, 0)

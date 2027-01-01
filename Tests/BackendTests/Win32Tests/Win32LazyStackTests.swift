@@ -1151,14 +1151,15 @@ final class Win32LazyScrollToTests: XCTestCase {
         return pt.y
     }
 
-    private func scroll(_ probe: Probe, to id: Int) throws {
-        try XCTUnwrap(probe.proxy).scrollTo(id)
+    private func scroll(_ probe: Probe, to id: Int, anchor: UnitPoint? = .top) throws {
+        try XCTUnwrap(probe.proxy).scrollTo(id, anchor: anchor)
         pump()
     }
 
-    /// Scrolling to a row far below, never built, builds it and puts it at
-    /// the top, though the rows above have other heights than the estimate.
-    /// (Target rows have no padding: their text is at the row's top.)
+    /// Scrolling to a row far below, never built, with `.top`, builds it and
+    /// puts it at the top, though the rows above have other heights than the
+    /// estimate. (Target rows have no padding: their text is at the row's
+    /// top.) Without an anchor, a row far below comes to the bottom (#704).
     func testScrollToUnbuiltRow() throws {
         let probe = Probe()
         let root = try show(ReaderFeed(probe: probe))
@@ -1176,6 +1177,19 @@ final class Win32LazyScrollToTests: XCTestCase {
         try scroll(probe, to: 4)
         XCTAssertLessThanOrEqual(abs(try rowTop(4, in: root)), 2)
         XCTAssertEqual(probe.checkPaired(), Set(try lazyStack(in: root).builtIndices))
+
+        // Without an anchor: to the bottom of the visible area.
+        try scroll(probe, to: 600, anchor: nil)
+        XCTAssertEqual(probe.appeared(600), 1)
+        // (Row 600 has no padding: its text's bottom is the row's.)
+        let scrollWindow = try scrollView(in: root)
+        var client = RECT()
+        GetClientRect(scrollWindow, &client)
+        var r = RECT()
+        GetWindowRect(try textWindow("row 600", in: root), &r)
+        var bottom = POINT(x: r.left, y: r.bottom)
+        ScreenToClient(scrollWindow, &bottom)
+        XCTAssertLessThanOrEqual(abs(bottom.y - client.bottom), 2, "row 600 isn't at the bottom (ends at \(bottom.y))")
     }
 
     /// The last row: the scroll stops at the end, with the row in view.
