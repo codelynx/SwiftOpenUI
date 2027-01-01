@@ -302,7 +302,8 @@ final class Win32TwoModifiersTests: XCTestCase {
             let field = all(root).first { className(of: $0) == "Edit" }
             return (width(icon), height(icon), field.map { font(of: $0).lfUnderline } ?? 0)
         }
-        let plain = try box(VStack { Image(systemName: "star"); TextField("f", text: .constant("x")) })
+        // The box of a bold symbol: fitted to its glyph, not a text line.
+        let plain = try box(VStack { Image(systemName: "star").bold(); TextField("f", text: .constant("x")) })
         let styled = try box(VStack { Image(systemName: "star"); TextField("f", text: .constant("x")) }.bold().underline())
         XCTAssertEqual(styled.0, plain.0, "the symbol's box")
         XCTAssertEqual(styled.1, plain.1, "the symbol's box")

@@ -185,6 +185,33 @@ final class Win32ContainerFontSizeTests: XCTestCase {
                        HStack { Text("Hello world").font(.title); Text("b").font(.title) }, "HStack")
         try assertSame(VStack { VStack { Text("Hello world") }.padding(4) }.font(.title),
                        VStack { VStack { Text("Hello world").font(.title) }.padding(4) }, "nested, padded")
+        try assertSame(VStack { VStack { Text("Hello world") }.font(.title) }.frame(maxWidth: 300),
+                       VStack { VStack { Text("Hello world").font(.title) } }.frame(maxWidth: 300), "a frame outside")
+    }
+
+    /// A color, a background or a border right around the text.
+    func testAWrapperAroundTheText() throws {
+        func sizes(_ view: some View) throws -> ((Int32, Int32), (Int32, Int32)) {
+            let root = try show(VStack { view; Spacer() })
+            defer { DestroyWindow(root); pump() }
+            let text = try staticText("Hello world", in: root)
+            let wrapper = try XCTUnwrap(GetParent(text))
+            return (size(text), size(try XCTUnwrap(GetParent(wrapper))))
+        }
+        for (name, around, inside) in [
+            ("color", AnyView(VStack { Text("Hello world").foregroundColor(.red) }.font(.title)),
+             AnyView(VStack { Text("Hello world").font(.title).foregroundColor(.red) })),
+            ("background", AnyView(VStack { Text("Hello world").background(Color.yellow) }.font(.title)),
+             AnyView(VStack { Text("Hello world").font(.title).background(Color.yellow) })),
+            ("border", AnyView(VStack { Text("Hello world").border(Color.gray) }.font(.title)),
+             AnyView(VStack { Text("Hello world").font(.title).border(Color.gray) })),
+        ] {
+            let a = try sizes(around), b = try sizes(inside)
+            XCTAssertEqual(a.0.0, b.0.0, "\(name): text width")
+            XCTAssertEqual(a.0.1, b.0.1, "\(name): text height")
+            XCTAssertEqual(a.1.0, b.1.0, "\(name): stack width")
+            XCTAssertEqual(a.1.1, b.1.1, "\(name): stack height")
+        }
     }
 
     func testAStyleAroundAStack() throws {
@@ -207,6 +234,18 @@ final class Win32ContainerFontSizeTests: XCTestCase {
         }
         XCTAssertEqual(try neighbour(HStack { VStack { Text("Hello world") }.font(.title); Text("next") }),
                        try neighbour(HStack { VStack { Text("Hello world").font(.title) }; Text("next") }))
+        // Two texts that grow: each takes its size.
+        func second(_ view: some View) throws -> (Int32, Int32) {
+            let root = try show(VStack { view; Spacer() })
+            defer { DestroyWindow(root); pump() }
+            let b = try staticText("b", in: root)
+            var r = RECT(), rr = RECT(); GetWindowRect(b, &r); GetWindowRect(root, &rr)
+            return (width(b), r.left - rr.left)
+        }
+        let a = try second(HStack { Text("Hello world"); Text("b") }.font(.title))
+        let b = try second(HStack { Text("Hello world").font(.title); Text("b").font(.title) })
+        XCTAssertEqual(a.0, b.0, "the second text's width")
+        XCTAssertEqual(a.1, b.1, "where the second text is")
     }
 
     /// A string title in the stack.
@@ -227,11 +266,18 @@ final class Win32ContainerFontSizeTests: XCTestCase {
 
     /// In a ScrollView and in a List row.
     func testInAScrollViewAndAList() throws {
+        /// The text's width, and the height of the List's row or the
+        /// ScrollView's content it is in.
         func textWidthAndRow(_ view: some View) throws -> (Int32, Int32) {
             let root = try show(view)
             defer { DestroyWindow(root); pump() }
             let text = try staticText("Hello world", in: root)
-            return (width(text), height(try XCTUnwrap(GetParent(text))))
+            var node = text
+            while let parent = GetParent(node), parent != root,
+                  winLazyStackState(of: parent) == nil, winScrollViewState(of: parent) == nil {
+                node = parent
+            }
+            return (width(text), height(node))
         }
         let a = try textWidthAndRow(ScrollView { VStack { Text("Hello world") }.font(.title) })
         let b = try textWidthAndRow(ScrollView { VStack { Text("Hello world").font(.title) } })

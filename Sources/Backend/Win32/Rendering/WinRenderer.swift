@@ -11079,11 +11079,13 @@ extension RadialGradient: WinRenderable {
 private func winApplyFontStyle(to hwnd: HWND, weight: Int32? = nil, italic: Bool? = nil, underline: Bool? = nil, strikeout: Bool? = nil, hInstance: HINSTANCE) {
     // Every text below, as .font does, not only the content's root; not
     // what a modifier further in set (#646).
-    // The containers between take the texts' new sizes (#654).
-    winChangeKeepingNaturalSizes(in: hwnd) {
+    let apply = {
         applyFontStyle(to: hwnd, isRoot: true, weight: weight, italic: italic,
                        underline: underline, strikeout: strikeout)
     }
+    // The containers between take the texts' new sizes (#654); a line
+    // under or through a text doesn't change its size.
+    if weight == nil && italic == nil { apply() } else { winChangeKeepingNaturalSizes(in: hwnd, apply) }
 }
 
 private func applyFontStyle(to hwnd: HWND, isRoot: Bool, weight: Int32?, italic: Bool?,

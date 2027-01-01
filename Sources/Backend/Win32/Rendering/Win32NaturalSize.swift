@@ -227,38 +227,65 @@ func winChangeKeepingNaturalSizes(in root: HWND, _ change: () -> Void) {
     change()
     // All of them first: laying out one's container sizes its siblings
     // back to the sizes it recorded.
-    let changed = before.compactMap { hwnd, size -> (HWND, WinSize)? in
+    let changed = before.compactMap { hwnd, size -> (HWND, old: WinSize, new: WinSize)? in
         guard hwnd != root, IsWindow(hwnd) else { return nil }
         let now = windowSize(of: hwnd)
-        return now == size ? nil : (hwnd, now)
+        return now == size ? nil : (hwnd, size, now)
     }
-    for (hwnd, natural) in changed { propagateNaturalSize(of: hwnd, to: natural, within: root) }
+    guard !changed.isEmpty else { return }
+    // Back to their old sizes while the containers record the new ones: a
+    // wrapper (a color, a background) works out its size from its child's
+    // window size (#654 review).
+    for c in changed {
+        SetWindowPos(c.0, nil, 0, 0, c.old.width, c.old.height, UINT(SWP_NOZORDER | SWP_NOMOVE | SWP_NOACTIVATE))
+    }
+    propagateNaturalSizes(changed.map { ($0.0, $0.new) }, within: root)
 }
 
-/// `winPropagateNaturalSize`, stopping at `root`, which takes its new
-/// natural size instead of keeping its size.
-private func propagateNaturalSize(of node: HWND, to natural: WinSize, within root: HWND) {
-    var path: [(hwnd: HWND, natural: WinSize)] = [(node, natural)]
-    while path.last!.hwnd != root, let parent = GetParent(path.last!.hwnd),
-          let sizer = Win32NaturalSizer(container: parent) {
-        path.append((parent, sizer.record(child: path.last!.hwnd, natural: path.last!.natural, in: parent)))
-    }
-    // A container between that doesn't take part keeps its size, as with
-    // a change after the build.
-    guard path.last!.hwnd == root, path.count > 1 else { return }
-    let top = path.last!
-    SetWindowPos(root, nil, 0, 0, top.natural.width, top.natural.height,
-                 UINT(SWP_NOZORDER | SWP_NOMOVE | SWP_NOACTIVATE))
-    for i in stride(from: path.count - 1, through: 1, by: -1) {
-        let child = path[i - 1]
-        if winScrollViewState(of: path[i].hwnd) == nil {
-            let current = windowSize(of: child.hwnd)
-            let width = shouldExpandWidth(child.hwnd) ? max(current.width, child.natural.width) : child.natural.width
-            let height = shouldExpandHeight(child.hwnd) ? max(current.height, child.natural.height) : child.natural.height
-            SetWindowPos(child.hwnd, nil, 0, 0, width, height,
-                         UINT(SWP_NOZORDER | SWP_NOMOVE | SWP_NOACTIVATE))
+/// `winPropagateNaturalSize` for several windows under `root`, which takes
+/// its new natural size instead of keeping its size. Every change is
+/// recorded first, then each container on the way is laid out once, from
+/// the top: a thousand texts in a stack lay it out once, not a thousand
+/// times (#654 review).
+private func propagateNaturalSizes(_ changes: [(HWND, WinSize)], within root: HWND) {
+    var natural: [HWND: WinSize] = [:]
+    var parentOf: [HWND: HWND] = [:]
+    for (leaf, size) in changes {
+        var node = leaf, value = size
+        natural[node] = value
+        while node != root, let parent = GetParent(node), let sizer = Win32NaturalSizer(container: parent) {
+            value = sizer.record(child: node, natural: value, in: parent)
+            parentOf[node] = parent
+            natural[parent] = value
+            node = parent
         }
-        relayout(path[i].hwnd)
+    }
+    // Only what reaches `root`: a container between that doesn't take part
+    // keeps its size, as with a change after the build.
+    func reachesRoot(_ h: HWND) -> Bool {
+        var node = h
+        while node != root { guard let p = parentOf[node] else { return false }; node = p }
+        return true
+    }
+    guard let top = natural[root] else { return }
+    SetWindowPos(root, nil, 0, 0, top.width, top.height, UINT(SWP_NOZORDER | SWP_NOMOVE | SWP_NOACTIVATE))
+    var childrenOf: [HWND: [HWND]] = [:]
+    for (child, parent) in parentOf where reachesRoot(child) { childrenOf[parent, default: []].append(child) }
+    var queue = [root]
+    while !queue.isEmpty {
+        let container = queue.removeFirst()
+        guard let children = childrenOf[container] else { continue }
+        if winScrollViewState(of: container) == nil {
+            for child in children {
+                let size = natural[child]!
+                let current = windowSize(of: child)
+                let width = shouldExpandWidth(child) ? max(current.width, size.width) : size.width
+                let height = shouldExpandHeight(child) ? max(current.height, size.height) : size.height
+                SetWindowPos(child, nil, 0, 0, width, height, UINT(SWP_NOZORDER | SWP_NOMOVE | SWP_NOACTIVATE))
+            }
+        }
+        relayout(container)
+        queue.append(contentsOf: children)
     }
 }
 
