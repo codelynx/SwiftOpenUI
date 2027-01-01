@@ -237,6 +237,54 @@ final class Win32NestedEffectsTests: XCTestCase {
         XCTAssertGreaterThan(redColumns.max() ?? 0, width / 2 + 30, "drawn right of the slot, scaled")
     }
 
+    /// The outer effect's halo and the rows of red it draws, in pixels.
+    private func outerHalo() throws -> (reach: Double, pixels: [UInt32], width: Int, slot: RECT) {
+        let outer = try outerEffect()
+        let layer = try XCTUnwrap(win32LiftedLayer(lifted: outer.lifted))
+        let halo = try XCTUnwrap(layer.halo)
+        var slot = RECT()
+        GetWindowRect(layer.placeholder, &slot)
+        return (halo.reach, halo.lastPushed.pixels, halo.lastPushed.width, slot)
+    }
+
+    /// An effect around a scroll view with effects in its rows: the layers
+    /// far below the viewport don't count, so the halo is only as much
+    /// larger than the view as the blur needs (3 × 4 points).
+    func testAScrollViewWithEffectsInItsRows() throws {
+        try show(ScrollView { VStack { ForEach(0..<300) { Text("row \($0)").rotationEffect(.degrees(5)) } } }
+            .frame(height: 300).blur(radius: 4))
+        let halo = try outerHalo()
+        XCTAssertLessThanOrEqual(halo.reach, 3 * 4 + 1, "the blur's reach, not the rows below")
+        let slotHeight = Int(halo.slot.bottom - halo.slot.top)
+        XCTAssertLessThan(halo.pixels.count / max(halo.width, 1), slotHeight + 2 * Int(px(14, for: testWindow)))
+    }
+
+    /// An inner effect scrolled partly out of the viewport isn't drawn
+    /// outside it.
+    func testAnInnerEffectPartlyScrolledOut() throws {
+        try show(ScrollView {
+            VStack(spacing: 0) {
+                Color.clear.frame(height: 285)
+                text.scaleEffect(2)
+                Color.clear.frame(height: 300)
+            }
+        }.frame(width: 200, height: 300).blur(radius: 1))
+        let halo = try outerHalo()
+        let margin = (halo.width - Int(halo.slot.right - halo.slot.left)) / 2
+        let rows = Set(halo.pixels.indices.filter { reddish([halo.pixels[$0]]) == 1 }.map { $0 / halo.width })
+        XCTAssertFalse(rows.isEmpty, "the visible part is drawn")
+        let bottom = margin + Int(halo.slot.bottom - halo.slot.top)
+        XCTAssertLessThanOrEqual(rows.max() ?? 0, bottom + Int(px(3, for: testWindow)), "nothing past the viewport but the blur")
+    }
+
+    /// A hidden layer inside doesn't count and isn't drawn.
+    func testAHiddenLayerInside() throws {
+        try show(VStack { text.scaleEffect(2).offset(x: 300).hidden(); Text("b") }.blur(radius: 2))
+        let halo = try outerHalo()
+        XCTAssertLessThanOrEqual(halo.reach, 3 * 2 + 1, "the blur's reach, not the hidden offset")
+        XCTAssertEqual(reddish(halo.pixels), 0, "the hidden text isn't drawn")
+    }
+
     /// Where an outer scale below 1 draws nothing of a control inside, the
     /// press goes through, though the inner effect's window is there.
     func testAPressWhereTheOuterEffectDrawsNothing() throws {

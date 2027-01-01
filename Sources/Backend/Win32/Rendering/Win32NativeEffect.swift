@@ -131,27 +131,38 @@ final class Win32NativeEffect {
     /// Pixels the layers lifted into this one reach past it (their halos,
     /// and lifted windows that print themselves, as an `.offset`'s), and
     /// the latter's rectangles in screen pixels: opaque in the snapshot.
+    /// Each counts as `printTree` draws it: clipped to every window between
+    /// it and this one (a scroll view's content reaches far past its
+    /// viewport), and not at all when hidden or inside a layer that draws
+    /// only in its halo (#665).
     private func innerReach() -> (reach: Int, opaque: [RECT]) {
         var own = RECT()
         GetWindowRect(lifted, &own)
         var reach: LONG = 0
         var opaque: [RECT] = []
-        func visit(_ hwnd: HWND) {
+        func visit(_ hwnd: HWND, clip: RECT?) {
             var child = GetWindow(hwnd, UINT(GW_CHILD))
             while let c = child {
                 child = GetWindow(c, UINT(GW_HWNDNEXT))
+                guard win32_GetWindowLongPtrW(c, GWL_STYLE) & LONG_PTR(WS_VISIBLE) != 0 else { continue }
+                var r = RECT()
+                GetWindowRect(c, &r)
+                if let clip {
+                    var clipped = RECT()
+                    guard IntersectRect(&clipped, &r, [clip]) else { continue }
+                    r = clipped
+                }
+                let haloOnly = win32DrawsOnlyInHalo(c)
                 let isHalo = win32IsLiftHalo(c)
-                let printsItself = win32LiftedLayer(lifted: c) != nil && !win32DrawsOnlyInHalo(c)
+                let printsItself = win32LiftedLayer(lifted: c) != nil && !haloOnly
                 if isHalo || printsItself {
-                    var r = RECT()
-                    GetWindowRect(c, &r)
                     reach = max(reach, own.left - r.left, own.top - r.top, r.right - own.right, r.bottom - own.bottom)
                     if printsItself { opaque.append(r) }
                 }
-                visit(c)
+                if !haloOnly { visit(c, clip: r) }
             }
         }
-        visit(lifted)
+        visit(lifted, clip: nil)
         return (Int(reach), opaque)
     }
 
