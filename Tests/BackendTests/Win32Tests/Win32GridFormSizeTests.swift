@@ -161,13 +161,22 @@ private func rect(_ h: HWND, in root: HWND) -> RECT {
 
 private final class TextProbe { var text: Binding<String>? }
 
-private struct ChangingGrid: View {
+/// A cell with state of its own: a change rebuilds only its own host,
+/// whose new size goes up through the grid (not a rebuild of the grid).
+private struct ChangingCell: View {
     let probe: TextProbe
     @State var text = "Hi"
     var body: some View {
         let _ = { probe.text = $text }()
+        Text(text)
+    }
+}
+
+private struct ChangingGrid: View {
+    let probe: TextProbe
+    var body: some View {
         Grid {
-            GridRow { Text(text); Text("x") }
+            GridRow { ChangingCell(probe: probe); Text("x") }
             GridRow { Text("y"); Text("z") }
         }
     }
@@ -292,6 +301,8 @@ final class Win32GridFormSizeTests: XCTestCase {
             XCTAssertGreaterThanOrEqual(r.right, c.right, "\(name): the row holds the control")
             XCTAssertGreaterThanOrEqual(r.bottom - r.top, l.bottom - l.top, "\(name): the row holds the label")
             XCTAssertGreaterThanOrEqual(l.top, r.top, "\(name): label inside the row")
+            XCTAssertLessThanOrEqual(l.bottom, r.bottom, "\(name): the label's bottom inside the row")
+            XCTAssertEqual(Double(c.top - r.top), Double(r.bottom - c.bottom), accuracy: 1, "\(name): the control centered")
         }
     }
 

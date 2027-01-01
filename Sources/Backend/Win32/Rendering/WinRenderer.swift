@@ -7733,7 +7733,7 @@ func win32LabeledRowInfo(of hwnd: HWND) -> Win32LabeledRowInfo? {
         .takeUnretainedValue()
 }
 
-private func width(of hwnd: HWND) -> Int32 { var r = RECT(); GetWindowRect(hwnd, &r); return r.right - r.left }
+private func labeledRowWindowWidth(_ hwnd: HWND) -> Int32 { var r = RECT(); GetWindowRect(hwnd, &r); return r.right - r.left }
 
 extension Picker: WinRenderable {
     public func winCreateWidget(in context: RenderContext) -> HWND? {
@@ -7798,7 +7798,7 @@ extension Picker: WinRenderable {
             SetWindowPos(trigger, nil, m.comboX, 1, m.triggerW, m.rowH - 2, UINT(SWP_NOZORDER))
             if let labelHwnd {
                 win32KeepLabeledRow(container, label: labelHwnd, control: trigger,
-                                    gap: m.comboX - width(of: labelHwnd), controlInset: 1, minimumHeight: m.rowH)
+                                    gap: m.comboX - labeledRowWindowWidth(labelHwnd), controlInset: 1, minimumHeight: m.rowH)
             }
         }
 
@@ -7863,7 +7863,7 @@ extension Picker: WinRenderable {
             SetWindowSubclass(segHwnd, segmentedControlProc, 43, DWORD_PTR(UInt(bitPattern: ptr)))
             if let labelHwnd {
                 win32KeepLabeledRow(container, label: labelHwnd, control: segHwnd,
-                                    gap: x - width(of: labelHwnd), controlInset: 0, minimumHeight: segmentHeight)
+                                    gap: x - labeledRowWindowWidth(labelHwnd), controlInset: 0, minimumHeight: segmentHeight)
             }
         }
 
