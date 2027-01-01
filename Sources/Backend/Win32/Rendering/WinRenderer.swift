@@ -1721,8 +1721,11 @@ class FlatButtonState {
     /// SwiftUI (#616).
     var wrapsInListRow = false
     /// Whether the title wraps, as with .plain, or stays on one line with
-    /// "…", as with .bordered.
-    var wrapsTitle: Bool { buttonStyle.win32IsBare || (wrapsInListRow && win32IsInListRow(hwnd)) }
+    /// "…", as with .bordered. A wrapping title takes a `.lineLimit` around
+    /// it: one line is one line with "…" (#637).
+    var wrapsTitle: Bool {
+        (buttonStyle.win32IsBare || (wrapsInListRow && win32IsInListRow(hwnd))) && win32LineLimit(hwnd) != 1
+    }
     var pressed: Bool = false
     var hovered: Bool = false
     var tracking: Bool = false
@@ -2196,7 +2199,9 @@ func win32FlatButtonHeight(_ hwnd: HWND, width: Int32, natural: Int32) -> Int32?
     guard let state = flatButtonState(hwnd) else { return nil }
     guard state.wrapsTitle, let fmt = state.titleFormat() else { return natural }
     let oneLine = D2DRenderer.shared.measureText(state.title, format: fmt).1
-    let wrapped = D2DRenderer.shared.measureText(state.title, format: fmt, maxWidth: Float(max(1, width))).1
+    var wrapped = D2DRenderer.shared.measureText(state.title, format: fmt, maxWidth: Float(max(1, width))).1
+    // At most as many lines as a .lineLimit around it allows (#637).
+    if let limit = win32LineLimit(hwnd), oneLine > 0 { wrapped = min(wrapped, oneLine * Float(limit)) }
     return natural + Int32(max(0, wrapped - oneLine))
 }
 
@@ -10287,6 +10292,21 @@ private func findAllStaticLabels(in hwnd: HWND) -> [HWND] {
     return result
 }
 
+/// The flat buttons (string titles) at and under `hwnd`.
+private func findAllFlatButtons(in hwnd: HWND) -> [HWND] {
+    var result: [HWND] = []
+    func collect(_ h: HWND) {
+        if flatButtonState(h) != nil { result.append(h) }
+        var child = GetWindow(h, UINT(GW_CHILD))
+        while let c = child {
+            collect(c)
+            child = GetWindow(c, UINT(GW_HWNDNEXT))
+        }
+    }
+    collect(hwnd)
+    return result
+}
+
 private func collectStaticLabels(in hwnd: HWND, into result: inout [HWND]) {
     if className(of: hwnd) == "Static" {
         let style = win32_GetWindowLongPtrW(hwnd, GWL_STYLE)
@@ -10313,7 +10333,11 @@ extension LineLimitView: WinRendersChildrenUntracked, WinRenderable {
     public func winCreateWidget(in context: RenderContext) -> HWND? {
         let hwnd = winRenderView(content, in: context)
         guard let hwnd else { return hwnd }
-        for label in findAllStaticLabels(in: hwnd) {
+        // The limit is an environment value: one set further in wins, and
+        // a one-line (no style, .bordered) button label doesn't take it,
+        // as in SwiftUI (#637).
+        for label in findAllStaticLabels(in: hwnd)
+        where !win32HasLineLimit(label) && !win32IsMarkedTitleText(label) {
             if hostedNodeKind(of: label) == .text {
                 // A Text wraps by itself (#342): record the limit, which its
                 // height for a width and its wrap style read.
@@ -10324,8 +10348,13 @@ extension LineLimitView: WinRendersChildrenUntracked, WinRenderable {
             }
         }
         // Selectable text (an Edit): the limit caps its height for a width.
-        for edit in win32SelectableTextLabels(in: hwnd) {
+        for edit in win32SelectableTextLabels(in: hwnd) where !win32HasLineLimit(edit) {
             win32SetLineLimit(edit, lineLimit)
+        }
+        // A string title that wraps (.plain, .borderless, a link in a List
+        // row) takes it too; a one-line one ignores it.
+        for button in findAllFlatButtons(in: hwnd) where !win32HasLineLimit(button) {
+            win32SetLineLimit(button, lineLimit)
         }
         return hwnd
     }
