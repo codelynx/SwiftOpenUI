@@ -301,6 +301,11 @@ extension Text: WinRendersChildrenUntracked, WinRenderable {
             if !selectable, let hfont = HFONT(bitPattern: UInt(bitPattern: Int(SendMessageW(hwnd, UINT(WM_GETFONT), 0, 0)))) {
                 let size = winTextLineSize(hwnd, text: content, hfont: hfont)
                 SetWindowPos(hwnd, nil, 0, 0, size.width, size.height, UINT(SWP_NOZORDER | SWP_NOMOVE | SWP_NOACTIVATE))
+            } else if selectable, !useEmoji, getCurrentEnvironment().win32TextAround.setsAnything,
+                      let hfont = HFONT(bitPattern: UInt(bitPattern: Int(SendMessageW(hwnd, UINT(WM_GETFONT), 0, 0)))) {
+                // Sized for the font around, as a text modifier sizes it when
+                // it's there at the first build (#681).
+                remeasureControlIfNeeded(hwnd: hwnd, hfont: hfont)
             }
         }
 
@@ -4282,6 +4287,10 @@ struct Win32TextAround {
     var italic: Bool?
     var underline: Bool?
     var strikeout: Bool?
+
+    var setsAnything: Bool {
+        font != nil || weight != nil || italic != nil || underline != nil || strikeout != nil
+    }
 }
 
 private struct Win32TextAroundKey: EnvironmentKey {
@@ -4311,7 +4320,7 @@ private func win32CreateFontAround(hwnd: HWND) -> HFONT? {
     let around = getCurrentEnvironment().win32TextAround
     guard let base = createHFont(for: around.font ?? .body, hwnd: hwnd) else { return nil }
     guard around.weight != nil || around.italic != nil || around.underline != nil || around.strikeout != nil
-    else { return base }
+    else { return base }  // only a font, or nothing
     var lf = LOGFONTW()
     GetObjectW(base, Int32(MemoryLayout<LOGFONTW>.size), &lf)
     DeleteObject(base)

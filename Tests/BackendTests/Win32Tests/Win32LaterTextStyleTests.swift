@@ -146,10 +146,11 @@ final class Win32LaterTextStyleTests: XCTestCase {
         let probe = Probe()
         let root = try show(VStack { make(probe); Spacer() })
         defer { DestroyWindow(root); pump() }
-        _ = try text("Count 0", in: root)
+        XCTAssertNotNil(all(root).first { windowText(of: $0) == "Count 0" })
         probe.count?.wrappedValue = 12
         pump(timeoutMs: 60)
-        let t = try text("Added 12", in: root)
+        let t = try XCTUnwrap(all(root).first { ["Static", "Edit"].contains(className(of: $0)) && windowText(of: $0) == "Added 12" },
+                              "no \"Added 12\"")
         return (font(of: t), width(t), height(t))
     }
 
@@ -182,13 +183,30 @@ final class Win32LaterTextStyleTests: XCTestCase {
 
     /// The inner of two still wins (#646), also after a change.
     func testTheInnerOfTwoWins() throws {
-        let body = try changed { p in VStack { Counter(probe: p).font(.body) }.font(.title) }
-        let ref = try reference("Added 12", VStack { Text("Added 12"); Spacer() })
-        XCTAssertEqual(body.font.lfHeight, ref.font.lfHeight, "the inner body font")
+        let inner = try changed { p in VStack { Counter(probe: p).font(.title3) }.font(.title) }
+        let ref = try reference("Added 12", VStack { Text("Added 12").font(.title3); Spacer() })
+        XCTAssertEqual(inner.font.lfHeight, ref.font.lfHeight, "the inner title3 font")
+        XCTAssertEqual(inner.width, ref.width, "the inner font's width")
         let light = try changed { p in VStack { Counter(probe: p).fontWeight(.light) }.bold() }
         XCTAssertEqual(light.font.lfWeight, FW_LIGHT, "the inner weight")
+        let lined = try changed { p in VStack { Counter(probe: p).underline() }.underline(false) }
+        XCTAssertEqual(lined.font.lfUnderline, 1, "the inner underline()")
+        // Passes without #681 too: the default is no underline.
         let plain = try changed { p in VStack { Counter(probe: p).underline(false) }.underline() }
         XCTAssertEqual(plain.font.lfUnderline, 0, "the inner underline(false)")
+    }
+
+    /// A selectable text built later is sized for the font around it, as
+    /// at the first build.
+    func testASelectableTextBuiltLater() throws {
+        let after = try changed { p in VStack { Counter(probe: p) }.textSelection(.enabled).font(.title) }
+        let probe = Probe()
+        let root = try show(VStack { VStack { Counter(probe: probe, count: 12) }.textSelection(.enabled).font(.title); Spacer() })
+        defer { DestroyWindow(root); pump() }
+        let first = try XCTUnwrap(all(root).first { className(of: $0) == "Edit" && windowText(of: $0) == "Added 12" })
+        XCTAssertEqual(after.font.lfHeight, font(of: first).lfHeight, "the title font")
+        XCTAssertEqual(after.width, width(first), "width")
+        XCTAssertEqual(after.height, height(first), "height")
     }
 
     /// A `LazyVStack` of 200 texts in a `ScrollView` with `.bold()` and a
