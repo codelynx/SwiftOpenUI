@@ -34,6 +34,18 @@ gtk_swift_remove_css_provider_from_display(GdkDisplay *display,
         display, GTK_STYLE_PROVIDER(provider));
 }
 
+/// A provider for one widget, without its children. Deprecated in GTK 4.10,
+/// but nothing else changes the style of one widget on its own.
+static inline void
+gtk_swift_add_css_provider_to_widget(GtkWidget *widget,
+                                     GtkCssProvider *provider,
+                                     guint priority) {
+    G_GNUC_BEGIN_IGNORE_DEPRECATIONS
+    gtk_style_context_add_provider(gtk_widget_get_style_context(widget),
+                                   GTK_STYLE_PROVIDER(provider), priority);
+    G_GNUC_END_IGNORE_DEPRECATIONS
+}
+
 /// Remove a CSS provider using gpointer (Swift-friendly).
 static inline void
 gtk_swift_remove_css_provider_gp(gpointer display, gpointer provider) {
@@ -750,6 +762,37 @@ gtk_swift_allocate_child(GtkWidget *child, int x, int y,
     gtk_widget_allocate(child, width, height, baseline, t);
 }
 
+// Measure a GtkListView or GtkGridView for a size. They claim to be of
+// constant size, so gtk_widget_measure() measures them for -1, whatever the
+// size: as high as with every text wrapped to its least width, for one.
+static inline void
+gtk_swift_list_measure(GtkWidget *list, GtkOrientation orientation, int for_size,
+                       int *minimum, int *natural) {
+    GtkWidgetClass *klass = GTK_WIDGET_GET_CLASS(list);
+    int css_min = 0, css_nat = 0, bare_min = 0, bare_nat = 0;
+    int baseline = -1, natural_baseline = -1;
+    // This also has GTK take note that the list has been measured.
+    gtk_widget_measure(list, orientation, -1, &css_min, &css_nat, NULL, NULL);
+    klass->measure(list, orientation, -1, &bare_min, &bare_nat, &baseline, &natural_baseline);
+    klass->measure(list, orientation, for_size, minimum, natural, &baseline, &natural_baseline);
+    // Its padding and margins.
+    *minimum += css_min - bare_min;
+    *natural += css_nat - bare_nat;
+}
+
+// Tell an adjustment's listeners its value again.
+static inline void
+gtk_swift_adjustment_value_changed(GtkAdjustment *adjustment) {
+    g_signal_emit_by_name(adjustment, "value-changed");
+}
+
+// Whether a handler of `instance` with this data is connected and not blocked.
+static inline gboolean
+gtk_swift_signal_is_heard(gpointer instance, gpointer data) {
+    return g_signal_handler_find(instance, G_SIGNAL_MATCH_DATA | G_SIGNAL_MATCH_UNBLOCKED,
+                                 0, 0, NULL, NULL, data) != 0;
+}
+
 // Allocate a child at a fractional (x, y), as GtkFixed does.
 static inline void
 gtk_swift_allocate_child_at(GtkWidget *child, double x, double y,
@@ -1408,6 +1451,24 @@ gtk_swift_get_active_window(void) {
     GApplication *app = g_application_get_default();
     if (!app || !GTK_IS_APPLICATION(app)) return NULL;
     return gtk_application_get_active_window(GTK_APPLICATION(app));
+}
+
+// A widget's own layout, for one that has a layout manager on top of it.
+static inline GtkSizeRequestMode
+gtk_swift_class_request_mode(GtkWidget *widget) {
+    return GTK_WIDGET_GET_CLASS(widget)->get_request_mode(widget);
+}
+
+static inline void
+gtk_swift_class_measure(GtkWidget *widget, GtkOrientation orientation, int for_size,
+                        int *minimum, int *natural, int *minimum_baseline, int *natural_baseline) {
+    GTK_WIDGET_GET_CLASS(widget)->measure(widget, orientation, for_size, minimum, natural,
+                                          minimum_baseline, natural_baseline);
+}
+
+static inline void
+gtk_swift_class_allocate(GtkWidget *widget, int width, int height, int baseline) {
+    GTK_WIDGET_GET_CLASS(widget)->size_allocate(widget, width, height, baseline);
 }
 
 /// Return the process default GApplication cast to GtkApplication, or NULL if

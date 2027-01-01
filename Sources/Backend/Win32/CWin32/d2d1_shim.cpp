@@ -327,6 +327,19 @@ void dwrite_TextFormat_SetParagraphAlignment(DWriteTextFormat format, int alignm
     AS_TEXT_FORMAT(format)->SetParagraphAlignment(a);
 }
 
+void dwrite_TextFormat_SetSingleLine(DWriteFactory factory, DWriteTextFormat format, int singleLine) {
+    IDWriteTextFormat *fmt = AS_TEXT_FORMAT(format);
+    DWRITE_TRIMMING trimming = {};
+    trimming.granularity = singleLine ? DWRITE_TRIMMING_GRANULARITY_CHARACTER : DWRITE_TRIMMING_GRANULARITY_NONE;
+    IDWriteInlineObject *sign = nullptr;
+    if (singleLine && factory) {
+        AS_DWRITE_FACTORY(factory)->CreateEllipsisTrimmingSign(fmt, &sign);
+    }
+    fmt->SetWordWrapping(singleLine ? DWRITE_WORD_WRAPPING_NO_WRAP : DWRITE_WORD_WRAPPING_WRAP);
+    fmt->SetTrimming(&trimming, sign);   // the format keeps its own reference
+    if (sign) sign->Release();
+}
+
 HRESULT dwrite_CreateTextLayout(
     DWriteFactory factory,
     const WCHAR *text,
@@ -595,6 +608,10 @@ HRESULT d2d1_Factory_CreatePathGeometry(D2DFactory factory, D2DPathGeometry *ppG
 HRESULT d2d1_PathGeometry_Open(D2DPathGeometry geometry, D2DGeometrySink *ppSink) {
     return AS_PATH_GEOMETRY(geometry)->Open(
         reinterpret_cast<ID2D1GeometrySink **>(ppSink));
+}
+
+void d2d1_GeometrySink_SetFillMode(D2DGeometrySink sink, int winding) {
+    AS_GEOMETRY_SINK(sink)->SetFillMode(winding ? D2D1_FILL_MODE_WINDING : D2D1_FILL_MODE_ALTERNATE);
 }
 
 void d2d1_GeometrySink_BeginFigure(D2DGeometrySink sink, float x, float y, int filled) {

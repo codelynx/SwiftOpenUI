@@ -77,4 +77,13 @@ final class AndroidTextStyleTests: XCTestCase {
         XCTAssertEqual(inSheet(Text("a").sheet(isPresented: .constant(true)) { button }.disabled(true)), "false")
         XCTAssertNil(inSheet(Text("a").disabled(true).sheet(isPresented: .constant(true)) { button }))
     }
+
+    /// Of the text styles only a headline isn't regular, as in SwiftUI (#659).
+    func testFontWeights() {
+        func weight(_ font: Font) -> String? { androidRenderView(Text("Hi").font(font)).props["weight"] }
+        XCTAssertEqual(weight(.headline), "600")
+        for font in [Font.largeTitle, .title, .title2, .title3, .body, .caption] { XCTAssertEqual(weight(font), "400") }
+        XCTAssertEqual(weight(.system(size: 20, weight: .thin)), "200")
+        XCTAssertEqual(weight(.system(size: 20, weight: .heavy)), "800")
+    }
 }

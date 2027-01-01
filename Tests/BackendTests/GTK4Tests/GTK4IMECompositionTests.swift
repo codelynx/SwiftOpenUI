@@ -97,9 +97,12 @@ final class GTK4IMECompositionTests: XCTestCase {
         let probe = Probe()
         try withWindow(Rebuilding(probe: probe, kind: .textField, second: true)) { root in
             let input = try XCTUnwrap(imeTarget(in: root))
+            // The rebuild can free `input`.
+            let guardState = try XCTUnwrap(gtkIMECompositionGuard(of: input))
             XCTAssertNotEqual(gtk_widget_grab_focus(input), 0)
             spin()
             emitPreedit(input, "我")
+            XCTAssertTrue(guardState.isComposing)
             probe.version.wrappedValue = 1
             spin()
             XCTAssertNotNil(label("v0", in: root), "rebuilt while composing")
@@ -108,7 +111,7 @@ final class GTK4IMECompositionTests: XCTestCase {
             XCTAssertNotEqual(other, input)
             XCTAssertNotEqual(gtk_widget_grab_focus(other), 0)
             spin()
-            XCTAssertFalse(gtkIsComposing(input), "focus loss didn't end the composition")
+            XCTAssertFalse(guardState.isComposing, "focus loss didn't end the composition")
             XCTAssertNotNil(label("v1", in: root), "no rebuild after focus loss")
         }
     }

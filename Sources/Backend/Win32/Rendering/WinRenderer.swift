@@ -72,8 +72,10 @@ public func winRenderChildren<V: View>(_ view: V, in context: RenderContext) -> 
     if let elements = win32LayoutElements(of: view) {
         // Each child inside its path, so its identity survives an `if`
         // above it showing or hiding (#173).
+        // A ForEach row is a scroll target by its element's id.
         return elements.compactMap { child in
-            withViewPath(child.path) { winRenderAnyView(child.view, in: context) }
+            win32MarkElementRow(withViewPath(child.path) { winRenderAnyView(child.view, in: context) },
+                                path: child.path)
         }
     }
     if let hwnd = winRenderView(view, in: context) {
@@ -96,7 +98,8 @@ private func winRenderDistributedList(_ elements: [(path: ViewPath, view: any Vi
     )!
     let childContext = RenderContext(parent: container, hInstance: context.hInstance)
     let childHwnds = elements.compactMap { child in
-        withViewPath(child.path) { winRenderAnyView(child.view, in: childContext) }
+        win32MarkElementRow(withViewPath(child.path) { winRenderAnyView(child.view, in: childContext) },
+                            path: child.path)
     }
     let info = StackLayoutInfo(direction: .vertical, spacing: 0, children: childHwnds, flexibleIndices: [])
     let infoPtr = Unmanaged.passRetained(info).toOpaque()
@@ -288,14 +291,23 @@ extension Text: WinRendersChildrenUntracked, WinRenderable {
             // Always assign a font: without WM_SETFONT a Static control draws
             // with the legacy bitmap System font (aliased, not the face we
             // measured with). Emoji text gets Segoe UI Emoji for color glyphs.
-            assignOwnedFont(useEmoji ? createEmojiHFont(hwnd: hwnd) : createHFont(for: .body, hwnd: hwnd), to: hwnd)
+            // In the font and style set around it (#681): a text built
+            // after its text modifiers ran (a row scrolled into view, a child
+            // rebuilding itself) gets them too.
+            assignOwnedFont(useEmoji ? createEmojiHFont(hwnd: hwnd) : win32CreateFontAround(hwnd: hwnd), to: hwnd)
             // A Static sized to its line as it draws it, in that font; it was
             // DirectWrite's measure padded twice (+8 × +4 px), so text
             // backgrounds overran their text and centered text sat left.
             if !selectable, let hfont = HFONT(bitPattern: UInt(bitPattern: Int(SendMessageW(hwnd, UINT(WM_GETFONT), 0, 0)))) {
                 let size = winTextLineSize(hwnd, text: content, hfont: hfont)
                 SetWindowPos(hwnd, nil, 0, 0, size.width, size.height, UINT(SWP_NOZORDER | SWP_NOMOVE | SWP_NOACTIVATE))
+            } else if selectable, !useEmoji, getCurrentEnvironment().win32TextAround.setsAnything,
+                      let hfont = HFONT(bitPattern: UInt(bitPattern: Int(SendMessageW(hwnd, UINT(WM_GETFONT), 0, 0)))) {
+                // Sized for the font around, as a text modifier sizes it when
+                // it's there at the first build (#681).
+                remeasureControlIfNeeded(hwnd: hwnd, hfont: hfont)
             }
+            win32ApplyTextLayoutAround(to: hwnd, selectable: selectable)
         }
 
         return hwnd
@@ -359,6 +371,22 @@ private class TextFieldState {
     init(handler: SubclassHandler) { self.handler = handler }
 }
 
+/// A new Edit control showing `text` (#547). The text is set once the control
+/// exists: a window's initial title can't be longer than 65,535 characters,
+/// and creating one with a longer title fails. Its limit is raised first, to
+/// the most an Edit holds: the default 30,000 stopped the user typing past
+/// it, and SwiftUI's text fields have no limit.
+func win32CreateEdit(text: String, style: DWORD, width: Int32, height: Int32,
+                     in context: RenderContext) -> HWND? {
+    guard let hwnd = win32_CreateChildWindow(win32_WC_EDIT(), nil, style, 0, 0, width, height,
+                                             context.parent, nil, context.hInstance) else { return nil }
+    SendMessageW(hwnd, UINT(EM_SETLIMITTEXT), 0, 0)
+    if !text.isEmpty {
+        _ = text.withCString(encodedAs: UTF16.self) { SetWindowTextW(hwnd, $0) }
+    }
+    return hwnd
+}
+
 extension TextField: WinRenderable {
     public func winCreateWidget(in context: RenderContext) -> HWND? {
         let currentText = text.wrappedValue
@@ -367,17 +395,10 @@ extension TextField: WinRenderable {
         let tfStyle = getCurrentEnvironment().textFieldStyle
         let borderStyle: Int32 = (tfStyle == .plain) ? 0 : WS_BORDER
 
-        let hwnd = currentText.withCString(encodedAs: UTF16.self) { wstr in
-            win32_CreateChildWindow(
-                win32_WC_EDIT(),
-                wstr,
-                DWORD(ES_AUTOHSCROLL | borderStyle | WS_TABSTOP),
-                0, 0, max(measured.width + px(16, for: context.parent), px(150, for: context.parent)), measured.height + px(8, for: context.parent),
-                context.parent,
-                nil,
-                context.hInstance
-            )
-        }
+        let hwnd = win32CreateEdit(
+            text: currentText, style: DWORD(ES_AUTOHSCROLL | borderStyle | WS_TABSTOP),
+            width: max(measured.width + px(16, for: context.parent), px(150, for: context.parent)),
+            height: measured.height + px(8, for: context.parent), in: context)
 
         guard let hwnd = hwnd else { return nil }
         // Focus and selection find it again by identity (#291).
@@ -993,10 +1014,12 @@ extension Button: WinRendersChildrenUntracked, WinRenderable {
             hwnd = createNativeButton(title: textLabel.content, action: action,
                                       style: style, context: context)
         } else {
-            // Custom-label buttons: style parameter is available but visual
-            // differences are limited — the container uses native HWND painting,
-            // not D2D. Full style support for custom labels requires D2D conversion.
-            hwnd = createCustomLabelButton(label: label, action: action, context: context)
+            // Custom-label buttons: the container uses native HWND painting,
+            // not D2D. .plain and .borderless have no background; a
+            // borderless label with no color is dimmed
+            // (Win32BorderlessButton.swift). The other styles keep the
+            // button face, so white text in the label stays readable.
+            hwnd = createCustomLabelButton(label: label, action: action, style: style, context: context)
         }
         // Lets the narrow path find this button and refresh it in place (#72).
         if let hwnd {
@@ -1670,7 +1693,8 @@ private func swiftDropTarget_Drop(
 
 /// Create a flat D2D-rendered button with a text label.
 func createNativeButton(title: String, action: @escaping () -> Void,
-                        style: ButtonStyleType = .automatic, context: RenderContext) -> HWND? {
+                        style: ButtonStyleType = .automatic, wrapsInListRow: Bool = false,
+                        context: RenderContext) -> HWND? {
     registerD2DSurfaceClassIfNeeded(hInstance: context.hInstance)
 
     let measured = measureText(title, hwnd: context.parent)
@@ -1687,6 +1711,7 @@ func createNativeButton(title: String, action: @escaping () -> Void,
     guard let hwnd = hwnd else { return nil }
 
     let state = FlatButtonState(hwnd: hwnd, title: title, action: action, buttonStyle: style)
+    state.wrapsInListRow = wrapsInListRow
     let ptr = Unmanaged.passRetained(state).toOpaque()
     SetWindowSubclass(hwnd, flatButtonProc, 48, DWORD_PTR(UInt(bitPattern: ptr)))
 
@@ -1701,6 +1726,18 @@ class FlatButtonState {
     var title: String
     var action: () -> Void
     let buttonStyle: ButtonStyleType
+    /// A NavigationLink's title wraps in a List row, in any style, as in
+    /// SwiftUI (#616).
+    var wrapsInListRow = false
+    /// The font last set (WM_SETFONT), answered to WM_GETFONT: a style
+    /// modifier adds to it instead of starting from the body font (#646).
+    var font: HFONT?
+    /// Whether the title wraps, as with .plain, or stays on one line with
+    /// "…", as with .bordered. A wrapping title takes a `.lineLimit` around
+    /// it: one line is one line with "…" (#637).
+    var wrapsTitle: Bool {
+        (buttonStyle.win32IsBare || (wrapsInListRow && win32IsInListRow(hwnd))) && win32LineLimit(hwnd) != 1
+    }
     var pressed: Bool = false
     var hovered: Bool = false
     var tracking: Bool = false
@@ -1710,6 +1747,16 @@ class FlatButtonState {
     var textColorR: Float?
     var textColorG: Float?
     var textColorB: Float?
+    /// The title's color from a `.foregroundColor` above: the nearest one,
+    /// looked up when it paints, so a button in a row a lazy stack builds
+    /// later has it too (#619); else the one set on it.
+    var foregroundColor: (Float, Float, Float)? {
+        if let c = win32NearestForegroundColor(of: hwnd) { return (c.0, c.1, c.2) }
+        if let r = textColorR, let g = textColorG, let b = textColorB { return (r, g, b) }
+        return nil
+    }
+    /// The color the title was last drawn in (r, g, b, alpha): for tests.
+    var titleColor: (Float, Float, Float, Float)?
     /// Custom DirectWrite text format set by .font(), nil = default
     var customTextFormat: DWriteTextFormat?
 
@@ -1768,7 +1815,7 @@ class FlatButtonState {
         let enabled = IsWindowEnabled(hwnd)
 
         switch buttonStyle {
-        case .plain:
+        case .plain, .borderless:
             // No background or border — just the label
             break
 
@@ -1812,20 +1859,44 @@ class FlatButtonState {
 
         // Text — centered, with optional custom color/font
         let tr: Float, tg: Float, tb: Float
-        if !enabled {
+        var ta: Float = 1
+        let foreground = foregroundColor
+        if buttonStyle == .borderless {
+            // A color set outside the button stays as strong when it is
+            // disabled; else the text color, half as strong (a quarter
+            // disabled).
+            if let (r, g, b) = foreground {
+                tr = r; tg = g; tb = b
+            } else {
+                tr = 0.1; tg = 0.1; tb = 0.1
+                ta = win32BorderlessStrength(enabled: enabled)
+            }
+        } else if !enabled {
             // Faded text for disabled state
             tr = 0.6; tg = 0.6; tb = 0.6
         } else if buttonStyle == .borderedProminent {
-            tr = textColorR ?? 1.0; tg = textColorG ?? 1.0; tb = textColorB ?? 1.0
+            (tr, tg, tb) = foreground ?? (1, 1, 1)
         } else {
-            tr = textColorR ?? 0.1; tg = textColorG ?? 0.1; tb = textColorB ?? 0.1
+            (tr, tg, tb) = foreground ?? (0.1, 0.1, 0.1)
         }
-        d2d1_SolidColorBrush_SetColor(brush, tr, tg, tb, 1)
+        titleColor = (tr, tg, tb, ta)
+        d2d1_SolidColorBrush_SetColor(brush, tr, tg, tb, ta)
         let dpiScale = Float(dpiScaleFactor(for: hwnd))
-        if let fmt = customTextFormat ?? D2DRenderer.shared.textFormat(fontSize: Float(defaultBodyFontSize) * dpiScale) {
+        if let fmt = titleFormat() {
             dwrite_TextFormat_SetTextAlignment(fmt, 2) // center
-            D2DRenderer.shared.drawText(title, target: rt, format: fmt,
-                                         brush: brush, x: 0, y: 0, width: w, height: h)
+            // As in SwiftUI: a bordered button keeps its title on one line,
+            // cut short with "…"; a plain one wraps it, and is as tall as
+            // its lines (win32FlatButtonHeight), and so does a borderless one.
+            if wrapsTitle {
+                D2DRenderer.shared.drawText(limitedTitle(width: w, format: fmt), target: rt, format: fmt,
+                                             brush: brush, x: 0, y: 0, width: w, height: h)
+            } else {
+                let box = singleLineTitleBox(width: w, format: fmt)
+                D2DRenderer.shared.setSingleLine(fmt, true)
+                D2DRenderer.shared.drawText(box.text, target: rt, format: fmt,
+                                             brush: brush, x: box.x, y: 0, width: box.width, height: h)
+                D2DRenderer.shared.setSingleLine(fmt, false)
+            }
             dwrite_TextFormat_SetTextAlignment(fmt, 0) // restore to leading
         }
 
@@ -1947,10 +2018,14 @@ let flatButtonProc: SUBCLASSPROC = { (hwnd, uMsg, wParam, lParam, uIdSubclass, d
         }
         return DefSubclassProc(hwnd, uMsg, wParam, lParam)
 
+    case UINT(WM_GETFONT):
+        return state.font.map { LRESULT(Int(bitPattern: $0)) } ?? 0
+
     case UINT(WM_SETFONT):
         // Font modifier sends WM_SETFONT — extract HFONT metrics and create
         // a matching DirectWrite format for D2D text rendering.
         if wParam != 0, let hfont = HFONT(bitPattern: UInt(wParam)) {
+            state.font = hfont
             var lf = LOGFONTW()
             if GetObjectW(hfont, Int32(MemoryLayout<LOGFONTW>.size), &lf) != 0 {
                 // HFONT was created with -height where height = pointSize * scale.
@@ -2000,7 +2075,9 @@ let flatButtonProc: SUBCLASSPROC = { (hwnd, uMsg, wParam, lParam, uIdSubclass, d
 
 /// Create a clickable container that renders a custom label view inside.
 /// This handles Button(action:) { HStack { Text("★").foregroundColor(.yellow); Text("Star") } }
-func createCustomLabelButton<Label: View>(label: Label, action: @escaping () -> Void, context: RenderContext) -> HWND? {
+func createCustomLabelButton<Label: View>(label: Label, action: @escaping () -> Void,
+                                         style: ButtonStyleType = .automatic, isLink: Bool = false,
+                                         context: RenderContext) -> HWND? {
     registerCustomButtonClassIfNeeded(hInstance: context.hInstance)
 
     // Create a clickable container with WS_TABSTOP for keyboard focus
@@ -2013,9 +2090,40 @@ func createCustomLabelButton<Label: View>(label: Label, action: @escaping () -> 
 
     guard let container = container else { return nil }
 
-    // Render the label view inside the container
+    // Render the label view inside the container. A borderless button's
+    // label with no color set outside it is dimmed: its texts here (in
+    // WM_CTLCOLORSTATIC), its bare shapes through the environment.
+    // Not again in a label that is dimmed already (a button in a
+    // borderless button's label).
+    let borderless = style == .borderless
+    let env = getCurrentEnvironment()
+    let dimmed = borderless && !env.win32HasForegroundColor && !env.win32LabelDimmed
     let childContext = RenderContext(parent: container, hInstance: context.hInstance)
-    let childHwnd = winRenderView(label, in: childContext)
+    // As in SwiftUI, its texts stay on one line with "…", as a string title
+    // does, unless the button is .plain or .borderless, or is a link in a
+    // List row (#626, #616). A .lineLimit in the label wins; one around the
+    // button doesn't reach it (#637), so its texts aren't created with it
+    // (#699).
+    let wraps = style.win32IsBare || (isLink && win32IsInListRow(container))
+    let childHwnd: HWND? = win32WithTextLayoutAround({ if !wraps { $0.lineLimit = nil } }) {
+        if dimmed {
+            let previous = getCurrentEnvironment()
+            var env = previous
+            env.win32LabelDimmed = true
+            setCurrentEnvironment(env)
+            defer { setCurrentEnvironment(previous) }
+            return winRenderView(label, in: childContext)
+        }
+        return winRenderView(label, in: childContext)
+    }
+
+    if !wraps, let child = childHwnd {
+        let isButton: (HWND) -> Bool = {
+            win32CustomLabelButtonChildNatural($0) != nil || win32FlatButtonTitleColor($0) != nil
+        }
+        if hostedNodeKind(of: child) == .text { win32MarkTitleTexts(in: container, isButton: isButton) }
+        else { win32MarkTitleTexts(in: child, isButton: isButton) }
+    }
 
     // Size the container to fit the label + button padding
     var naturalW: Int32 = 24
@@ -2048,10 +2156,115 @@ func createCustomLabelButton<Label: View>(label: Label, action: @escaping () -> 
 
     // Install click handler
     let btnInfo = CustomButtonInfo(action: action, child: childHwnd)
+    btnInfo.childNatural = (naturalW, naturalH)
+    btnInfo.borderless = borderless
+    btnInfo.bare = style.win32IsBare
+    btnInfo.dimmed = dimmed
     let infoPtr = Unmanaged.passRetained(btnInfo).toOpaque()
     SetWindowSubclass(container, customButtonProc, 30, DWORD_PTR(UInt(bitPattern: infoPtr)))
 
     return container
+}
+
+extension FlatButtonState {
+    /// What a bordered button draws as its one-line title, `width` wide,
+    /// and where:
+    /// - the whole title, centered, when it fits with 6pt on each side;
+    /// - if not, the title cut short with "…" inside the button's 12pt
+    ///   padding, in a box never narrower than "…" itself;
+    /// - "…" alone when that box can't hold the first character and "…":
+    ///   DirectWrite keeps the first character, which would spill out.
+    /// Matches SwiftUI on macOS: "+" is whole down to 20pt; "OK" is whole at
+    /// 40pt and "…" at 28pt and 24pt.
+    func singleLineTitleBox(width w: Float, format: DWriteTextFormat) -> (x: Float, width: Float, text: String) {
+        let measure = { (s: String) in D2DRenderer.shared.measureText(s, format: format).0 }
+        if measure(title) + 2 * Float(pxExact(6, for: hwnd)) <= w { return (0, w, title) }
+        let boxWidth = max(w - 2 * Float(px(12, for: hwnd)), measure("…"))
+        let x = (w - boxWidth) / 2
+        guard let first = title.first, measure(title) > boxWidth else { return (x, boxWidth, title) }
+        return (x, boxWidth, measure(String(first) + "…") > boxWidth ? "…" : title)
+    }
+
+    /// The format the title is drawn with.
+    func titleFormat() -> DWriteTextFormat? {
+        customTextFormat ?? D2DRenderer.shared.textFormat(
+            fontSize: Float(defaultBodyFontSize) * Float(dpiScaleFactor(for: hwnd)))
+    }
+}
+
+extension FlatButtonState {
+    /// A wrapping title as drawn at `width`: cut short with "…" to the
+    /// lines a `.lineLimit` around it allows (#637).
+    func limitedTitle(width: Float, format fmt: DWriteTextFormat) -> String {
+        guard let limit = win32LineLimit(hwnd), limit > 1 else { return title }
+        let r = D2DRenderer.shared
+        let oneLine = r.measureText(title, format: fmt).1
+        let most = oneLine * Float(limit) + 0.5
+        func fits(_ s: String) -> Bool { r.measureText(s, format: fmt, maxWidth: max(1, width)).1 <= most }
+        if fits(title) { return title }
+        let chars = Array(title)
+        var low = 0, high = chars.count
+        while low < high {
+            let mid = (low + high + 1) / 2
+            if fits(String(chars[..<mid]) + "…") { low = mid } else { high = mid - 1 }
+        }
+        var end = low
+        while end > 0, chars[end - 1] == " " { end -= 1 }
+        return String(chars[..<end]) + "…"
+    }
+}
+
+/// The title a flat button draws, nil if `hwnd` isn't one. For tests.
+func win32FlatButtonShownTitle(_ hwnd: HWND) -> String? {
+    guard let state = flatButtonState(hwnd), let fmt = state.titleFormat() else { return nil }
+    var r = RECT()
+    GetClientRect(hwnd, &r)
+    return state.wrapsTitle ? state.limitedTitle(width: Float(r.right), format: fmt) : state.title
+}
+
+/// Where a bordered flat button draws its title at its current width, and
+/// the title's whole width: nil if `hwnd` isn't one. For tests.
+func win32FlatButtonTitleBox(_ hwnd: HWND) -> (x: Float, width: Float, text: String, titleWidth: Float)? {
+    guard let state = flatButtonState(hwnd), !state.wrapsTitle, let fmt = state.titleFormat() else { return nil }
+    var r = RECT()
+    GetClientRect(hwnd, &r)
+    let box = state.singleLineTitleBox(width: Float(r.right), format: fmt)
+    return (box.x, box.width, box.text, D2DRenderer.shared.measureText(state.title, format: fmt).0)
+}
+
+/// The color a flat button draws its title in (r, g, b, alpha), painting
+/// it first: nil if `hwnd` isn't one. For tests.
+func win32FlatButtonTitleColor(_ hwnd: HWND) -> (Float, Float, Float, Float)? {
+    guard let state = flatButtonState(hwnd) else { return nil }
+    state.paint()
+    return state.titleColor
+}
+
+/// A flat button's height at `width`, nil if `hwnd` isn't one. A plain
+/// button wraps its title (as in SwiftUI), so it grows by the lines it
+/// adds; a bordered one keeps one line.
+func win32FlatButtonHeight(_ hwnd: HWND, width: Int32, natural: Int32) -> Int32? {
+    guard let state = flatButtonState(hwnd) else { return nil }
+    guard state.wrapsTitle, let fmt = state.titleFormat() else { return natural }
+    let oneLine = D2DRenderer.shared.measureText(state.title, format: fmt).1
+    var wrapped = D2DRenderer.shared.measureText(state.title, format: fmt, maxWidth: Float(max(1, width))).1
+    // At most as many lines as a .lineLimit around it allows (#637).
+    if let limit = win32LineLimit(hwnd), oneLine > 0 { wrapped = min(wrapped, oneLine * Float(limit)) }
+    return natural + Int32(max(0, wrapped - oneLine))
+}
+
+/// A flat button's narrowest width, nil if `hwnd` isn't one: a bordered
+/// button can shrink to its padding and "…"; a plain one to its longest
+/// word.
+func win32FlatButtonMinWidth(_ hwnd: HWND, natural: Int32) -> Int32? {
+    guard let state = flatButtonState(hwnd), let fmt = state.titleFormat() else { return nil }
+    if state.wrapsTitle {
+        let longest = state.title.split(whereSeparator: \.isWhitespace)
+            .map { D2DRenderer.shared.measureText(String($0), format: fmt).0 }.max() ?? 0
+        return min(natural, Int32(longest.rounded(.up)) + 1)
+    }
+    let ellipsis = D2DRenderer.shared.measureText("…", format: fmt).0
+    return min(natural, Int32(ellipsis.rounded(.up)) + 2 * px(12, for: hwnd))
 }
 
 private func flatButtonState(_ hwnd: HWND) -> FlatButtonState? {
@@ -2159,10 +2372,79 @@ private class CustomButtonInfo {
     var action: () -> Void
     let child: HWND?
     var pressed: Bool = false
+    /// `.borderless`: its label keeps its colors when disabled, and may be
+    /// dimmed.
+    var borderless = false
+    /// `.plain` or `.borderless`: no background, what is behind it (#611).
+    var bare = false
+    /// `.borderless` with no color set outside: texts with no color of
+    /// their own are dimmed.
+    var dimmed = false
+    var backgroundCache = InheritedBackgroundCache()
+    /// The label's natural size.
+    var childNatural: Win32NaturalPair = (0, 0)
     init(action: @escaping () -> Void, child: HWND?) {
         self.action = action
         self.child = child
     }
+}
+
+/// A button with a view as its label: its height at `width`, from its
+/// label's. Nil if `hwnd` isn't one.
+func win32CustomLabelButtonHeight(_ hwnd: HWND, width: Int32) -> Int32? {
+    var ref: DWORD_PTR = 0
+    guard GetWindowSubclass(hwnd, customButtonProc, 30, &ref), ref != 0 else { return nil }
+    let info = Unmanaged<CustomButtonInfo>.fromOpaque(UnsafeMutableRawPointer(bitPattern: UInt(ref))!)
+        .takeUnretainedValue()
+    guard let child = info.child else { return nil }
+    return win32HeightForWidth(child, min(width, info.childNatural.width), natural: info.childNatural)
+}
+
+/// A button with a view as its label: its label's natural size, which is
+/// its own. Nil if `hwnd` isn't one.
+func win32CustomLabelButtonChildNatural(_ hwnd: HWND) -> Win32NaturalPair? {
+    var ref: DWORD_PTR = 0
+    guard GetWindowSubclass(hwnd, customButtonProc, 30, &ref), ref != 0 else { return nil }
+    return Unmanaged<CustomButtonInfo>.fromOpaque(UnsafeMutableRawPointer(bitPattern: UInt(ref))!)
+        .takeUnretainedValue().childNatural
+}
+
+/// Record a new natural size of a button's label (its state changed).
+/// False if `hwnd` isn't a button with a view as its label.
+func win32SetCustomLabelButtonChildNatural(_ hwnd: HWND, _ natural: Win32NaturalPair) -> Bool {
+    var ref: DWORD_PTR = 0
+    guard GetWindowSubclass(hwnd, customButtonProc, 30, &ref), ref != 0 else { return false }
+    Unmanaged<CustomButtonInfo>.fromOpaque(UnsafeMutableRawPointer(bitPattern: UInt(ref))!)
+        .takeUnretainedValue().childNatural = natural
+    return true
+}
+
+/// A button with a view as its label: as narrow as its label can be. Nil
+/// if `hwnd` isn't one.
+func win32CustomLabelButtonMinWidth(_ hwnd: HWND) -> Int32? {
+    var ref: DWORD_PTR = 0
+    guard GetWindowSubclass(hwnd, customButtonProc, 30, &ref), ref != 0 else { return nil }
+    let info = Unmanaged<CustomButtonInfo>.fromOpaque(UnsafeMutableRawPointer(bitPattern: UInt(ref))!)
+        .takeUnretainedValue()
+    guard let child = info.child else { return nil }
+    return win32MinWidth(child, natural: info.childNatural)
+}
+
+/// Whether `hwnd` is a borderless button with a view as its label.
+func win32IsBorderlessLabelButton(_ hwnd: HWND) -> Bool {
+    var ref: DWORD_PTR = 0
+    guard GetWindowSubclass(hwnd, customButtonProc, 30, &ref), ref != 0 else { return false }
+    return Unmanaged<CustomButtonInfo>.fromOpaque(UnsafeMutableRawPointer(bitPattern: UInt(ref))!)
+        .takeUnretainedValue().borderless
+}
+
+/// Whether `hwnd` is a borderless button whose label is dimmed: it has no
+/// color set outside it.
+func win32IsDimmedLabelButton(_ hwnd: HWND) -> Bool {
+    var ref: DWORD_PTR = 0
+    guard GetWindowSubclass(hwnd, customButtonProc, 30, &ref), ref != 0 else { return false }
+    return Unmanaged<CustomButtonInfo>.fromOpaque(UnsafeMutableRawPointer(bitPattern: UInt(ref))!)
+        .takeUnretainedValue().dimmed
 }
 
 private let customButtonClassName: UnsafePointer<WCHAR> = {
@@ -2210,6 +2492,9 @@ private let customButtonProc: SUBCLASSPROC = { (hwnd, uMsg, wParam, lParam, uIdS
         }
         invalidateInheritedBackgrounds()  // children's backdrop changed
         InvalidateRect(hwnd, nil, true)
+        // What is behind a bare button, and a borderless label's dimmed
+        // color, depend on it.
+        if info.bare { RedrawWindow(hwnd, nil, nil, UINT(RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN)) }
         return 0
 
     // --- Mouse activation ---
@@ -2292,6 +2577,27 @@ private let customButtonProc: SUBCLASSPROC = { (hwnd, uMsg, wParam, lParam, uIdS
         EndPaint(hwnd, &ps)
         return 0
 
+    case UINT(WM_ERASEBKGND) where info.bare:
+        // No background: what is behind it.
+        return eraseWithInheritedBackground(hwnd: hwnd!, wParam: wParam)
+
+    case UINT(WM_CTLCOLORSTATIC) where info.bare, UINT(WM_CTLCOLORBTN) where info.bare:
+        // The background behind it, and an outer .foregroundColor; a
+        // label's own color is set after this, by the container below.
+        var brush = LRESULT(Int(bitPattern: GetSysColorBrush(COLOR_WINDOW)))
+        if let parent = GetParent(hwnd!) {
+            brush = SendMessageW(parent, uMsg, wParam, lParam)
+        }
+        let ctlDC = HDC(bitPattern: Int(bitPattern: UInt(wParam)))
+        SetBkMode(ctlDC, TRANSPARENT)
+        if info.dimmed {
+            let background = info.backgroundCache.color(for: hwnd!)
+            SetTextColor(ctlDC, win32Blend(GetTextColor(ctlDC),
+                                           strength: win32BorderlessStrength(enabled: IsWindowEnabled(hwnd!)),
+                                           over: background))
+        }
+        return brush
+
     case UINT(WM_ERASEBKGND):
         // Paint button-face background so child text with .foregroundColor(.white)
         // is visible (white text on white background is invisible otherwise)
@@ -2306,11 +2612,11 @@ private let customButtonProc: SUBCLASSPROC = { (hwnd, uMsg, wParam, lParam, uIdS
         if let child = info.child {
             var containerRect = RECT()
             GetClientRect(hwnd, &containerRect)
-            var childRect = RECT()
-            GetWindowRect(child, &childRect)
-            let cw = childRect.right - childRect.left
-            let ch = childRect.bottom - childRect.top
+            // The label gets the width the button has, up to its own: its
+            // texts wrap, or are cut short with "…" (#626).
             let containerW = containerRect.right - containerRect.left
+            let cw = min(info.childNatural.width, max(0, containerW))
+            let ch = win32HeightForWidth(child, cw, natural: info.childNatural)
             let containerH = containerRect.bottom - containerRect.top
             let x = (containerW - cw) / 2
             let y = (containerH - ch) / 2
@@ -2664,9 +2970,13 @@ extension Group: WinRendersChildrenUntracked, WinRenderable {
 extension ForEach: WinRendersChildrenUntracked, WinRenderable, WinMultiChildRenderable {
     public func winRenderChildren(in context: RenderContext) -> [HWND] {
         data.compactMap { item in
-            withViewPathComponent(.element(AnyHashable(item[keyPath: id]))) {
+            let element = AnyHashable(item[keyPath: id])
+            let hwnd = withViewPathComponent(.element(element)) {
                 winRenderView(win32TrackOwnReads { content(item) }, in: context)
             }
+            // A scroll target by its element's id.
+            if let hwnd { win32MarkScrollTarget(hwnd, id: element) }
+            return hwnd
         }
     }
 
@@ -3163,7 +3473,16 @@ extension ForegroundColorView: WinRendersChildrenUntracked, WinRenderable {
         markHostedNodeKind(container, .foregroundColor)
 
         let childContext = RenderContext(parent: container, hInstance: context.hInstance)
-        guard let child = winRenderView(content, in: childContext) else { return container }
+        // Below, the text has a color: a borderless button doesn't dim it.
+        let previousEnv = getCurrentEnvironment()
+        var env = previousEnv
+        env.win32HasForegroundColor = true
+        env.win32LabelDimmed = false
+        env.win32ColorAround = color
+        setCurrentEnvironment(env)
+        let rendered = winRenderView(content, in: childContext)
+        setCurrentEnvironment(previousEnv)
+        guard let child = rendered else { return container }
 
         // Size container to child
         var childRect = RECT()
@@ -3181,6 +3500,7 @@ extension ForegroundColorView: WinRendersChildrenUntracked, WinRenderable {
         let colorRef = win32_RGB(r, g, b)
 
         let fgInfo = ForegroundColorInfo(child: child, colorRef: colorRef)
+        fgInfo.color = (Float(color.red), Float(color.green), Float(color.blue), Float(color.alpha))
         let infoPtr = Unmanaged.passRetained(fgInfo).toOpaque()
         configureForegroundColorChild(child)
         configureFlatButtonForegroundColor(child, r: color.red, g: color.green, b: color.blue)
@@ -3196,6 +3516,8 @@ extension ForegroundColorView: WinRendersChildrenUntracked, WinRenderable {
 class ForegroundColorInfo {
     let child: HWND
     let colorRef: COLORREF
+    /// The color as set (r, g, b, opacity): for shapes, which have alpha.
+    var color: (Float, Float, Float, Float) = (0, 0, 0, 1)
 
     init(child: HWND, colorRef: COLORREF) {
         self.child = child
@@ -3209,6 +3531,16 @@ private func getWindowClassName(_ hwnd: HWND) -> String {
     let length = GetClassNameW(hwnd, buffer, 64)
     guard length > 0 else { return "" }
     return String(decodingCString: buffer, as: UTF16.self)
+}
+
+/// The color a `.foregroundColor` container sets, nil if `hwnd` isn't one.
+func win32ForegroundColor(of hwnd: HWND) -> (Float, Float, Float, Float)? {
+    // The content of a sheet or popover: the color around its presenter.
+    if let presented = win32PresentedColor(of: hwnd) { return presented }
+    var ref: DWORD_PTR = 0
+    guard GetWindowSubclass(hwnd, foregroundColorProc, 10, &ref), ref != 0 else { return nil }
+    return Unmanaged<ForegroundColorInfo>.fromOpaque(UnsafeMutableRawPointer(bitPattern: UInt(ref))!)
+        .takeUnretainedValue().color
 }
 
 /// Set foreground text color on D2D flat buttons (recursively).
@@ -3685,17 +4017,71 @@ let backgroundShapeProc: SUBCLASSPROC = { (hwnd, uMsg, wParam, lParam, uIdSubcla
     }
 }
 
+// MARK: - Two text modifiers of one kind (#646)
+//
+// A text modifier sets its attribute on the windows its content built,
+// after they are built, so the outer one would win. In SwiftUI these are
+// environment values and the inner one wins. So the text modifiers of one
+// build share a scope: each records which attribute of which window it set,
+// and one further out leaves those alone.
+
+enum Win32TextAttribute: Hashable {
+    case font, weight, italic, underline, strikeout, alignment, truncation
+}
+
+/// What the text modifiers of the outermost one's build set; nil outside
+/// it. Rendering is on the UI thread.
+nonisolated(unsafe) private var textAttributesDecided: [HWND: Set<Win32TextAttribute>]?
+
+/// Build a text modifier's content and apply it in one scope.
+func win32WithTextModifierScope<T>(_ body: () -> T) -> T {
+    let outermost = textAttributesDecided == nil
+    if outermost { textAttributesDecided = [:] }
+    defer { if outermost { textAttributesDecided = nil } }
+    return body()
+}
+
+/// Set `attribute` of `hwnd` here: false if a modifier further in did.
+func win32DecideText(_ hwnd: HWND, _ attribute: Win32TextAttribute) -> Bool {
+    guard textAttributesDecided != nil else { return true }
+    return textAttributesDecided![hwnd, default: []].insert(attribute).inserted
+}
+
+/// Whether a modifier further in set `attribute` of `hwnd`.
+private func isTextDecided(_ hwnd: HWND, _ attribute: Win32TextAttribute) -> Bool {
+    textAttributesDecided?[hwnd]?.contains(attribute) == true
+}
+
+/// Fonts made from a LOGFONT, shared and kept: a style added to a font
+/// (`.bold()`, `.underline()`) is one of few.
+nonisolated(unsafe) private var styledFonts: [[UInt8]: HFONT] = [:]
+
+private func styledFont(_ lf: LOGFONTW) -> HFONT? {
+    var lf = lf
+    let key = withUnsafeBytes(of: &lf) { Array($0) }
+    if let font = styledFonts[key] { return font }
+    guard let font = CreateFontIndirectW(&lf) else { return nil }
+    styledFonts[key] = font
+    return font
+}
+
 extension FontModifiedView: WinRendersChildrenUntracked, WinRenderable {
     public func winCreateWidget(in context: RenderContext) -> HWND? {
-        guard let hwnd = winRenderView(content, in: context) else { return nil }
+        win32WithTextModifierScope { createWithFont(in: context) }
+    }
+
+    private func createWithFont(in context: RenderContext) -> HWND? {
+        let font = self.font
+        guard let hwnd = win32WithTextAround({ $0.font = font }, { winRenderView(content, in: context) }) else { return nil }
 
         // Create and apply HFONT
         let hfont = createHFont(for: font, hwnd: context.parent)
         if let hfont = hfont {
             // Apply font to all descendant controls, not just the root HWND.
             // The root may be a wrapper container (from padding, foregroundColor, etc.)
-            // and the actual text/button controls are nested inside it.
-            applyFontRecursively(hwnd: hwnd, hfont: hfont)
+            // and the actual text/button controls are nested inside it. The
+            // containers between take the texts' new sizes (#654).
+            winChangeKeepingNaturalSizes(in: hwnd) { applyFontRecursively(hwnd: hwnd, hfont: hfont) }
 
             // Track the font so it's deleted when the root HWND is destroyed
             let fontInfo = FontCleanupInfo(hfont: hfont)
@@ -3725,14 +4111,17 @@ let iconFontLockedPropName: UnsafePointer<WCHAR> = {
 /// Apply WM_SETFONT to an HWND and all its descendants.
 /// Re-measures text-bearing controls so layout picks up the new size.
 private func applyFontRecursively(hwnd: HWND, hfont: HFONT) {
-    // Icon controls keep their Material Symbols font (else the glyph
-    // becomes a notdef dot) and take only the size.
-    if let ratio = GetPropW(hwnd, iconFontLockedPropName) {
+    // A .font further in won (#646).
+    if !win32DecideText(hwnd, .font) {
+    } else if let ratio = GetPropW(hwnd, iconFontLockedPropName) {
+        // Icon controls keep their Material Symbols font (else the glyph
+        // becomes a notdef dot) and take only the size.
         applyFontSizeToIcon(hwnd, hfont: hfont,
                             scaleRatio: Double(Int(bitPattern: ratio)) / 1000)
     } else {
-        SendMessageW(hwnd, UINT(WM_SETFONT), WPARAM(UInt(bitPattern: hfont)), 1)
-        remeasureControlIfNeeded(hwnd: hwnd, hfont: hfont)
+        let font = keepingDecidedStyle(of: hwnd, in: hfont)
+        SendMessageW(hwnd, UINT(WM_SETFONT), WPARAM(UInt(bitPattern: font)), 1)
+        remeasureControlIfNeeded(hwnd: hwnd, hfont: font)
     }
 
     var child = GetWindow(hwnd, UINT(GW_CHILD))
@@ -3740,6 +4129,29 @@ private func applyFontRecursively(hwnd: HWND, hfont: HFONT) {
         applyFontRecursively(hwnd: c, hfont: hfont)
         child = GetWindow(c, UINT(GW_HWNDNEXT))
     }
+}
+
+/// `hfont`, with the weight, italic, underline and strikeout of `hwnd`'s
+/// font that a modifier further in set: `.bold().font(.title)` is a bold
+/// title (#646).
+private func keepingDecidedStyle(of hwnd: HWND, in hfont: HFONT) -> HFONT {
+    let kept: [Win32TextAttribute] = [.weight, .italic, .underline, .strikeout].filter { isTextDecided(hwnd, $0) }
+    guard !kept.isEmpty else { return hfont }
+    let current = SendMessageW(hwnd, UINT(WM_GETFONT), 0, 0)
+    guard current != 0 else { return hfont }
+    var now = LOGFONTW(), lf = LOGFONTW()
+    GetObjectW(HFONT(bitPattern: Int(current)), Int32(MemoryLayout<LOGFONTW>.size), &now)
+    GetObjectW(hfont, Int32(MemoryLayout<LOGFONTW>.size), &lf)
+    for attribute in kept {
+        switch attribute {
+        case .weight: lf.lfWeight = now.lfWeight
+        case .italic: lf.lfItalic = now.lfItalic
+        case .underline: lf.lfUnderline = now.lfUnderline
+        case .strikeout: lf.lfStrikeOut = now.lfStrikeOut
+        default: break
+        }
+    }
+    return styledFont(lf) ?? hfont
 }
 
 /// Subclass id of the icon font's `FontCleanupInfo` on a glyph control.
@@ -3863,6 +4275,132 @@ private let fontCleanupProc: SUBCLASSPROC = { (hwnd, uMsg, wParam, lParam, uIdSu
         RemoveWindowSubclass(hwnd, fontCleanupProc, uIdSubclass)
     }
     return DefSubclassProc(hwnd, uMsg, wParam, lParam)
+}
+
+// MARK: - The font around a text built later (#681)
+//
+// A text modifier sets up the windows its content built, when it is built.
+// A text built later, in a lazy stack's row that scrolls into view or in a
+// child that rebuilds itself, is built in the environment captured then
+// (Win32LazyStack, Win32ViewHost), so the modifiers also record what they
+// set there, and a text is created in it. Of two, the inner one is set last.
+
+/// The font and style set around a view by text modifiers.
+struct Win32TextAround {
+    var font: Font?
+    var weight: Int32?
+    var italic: Bool?
+    var underline: Bool?
+    var strikeout: Bool?
+
+    var setsAnything: Bool {
+        font != nil || weight != nil || italic != nil || underline != nil || strikeout != nil
+    }
+}
+
+private struct Win32TextAroundKey: EnvironmentKey {
+    static let defaultValue = Win32TextAround()
+}
+
+extension EnvironmentValues {
+    var win32TextAround: Win32TextAround {
+        get { self[Win32TextAroundKey.self] }
+        set { self[Win32TextAroundKey.self] = newValue }
+    }
+}
+
+/// The line limit, truncation and alignment set around a view by text
+/// modifiers (#699): a text built later, as the content of a sheet or
+/// popover is, takes them when it is created, as it does its font.
+struct Win32TextLayoutAround {
+    var lineLimit: Int??
+    var truncation: TruncationMode?
+    var alignment: TextAlignment?
+}
+
+struct Win32TextLayoutAroundKey: EnvironmentKey {
+    static let defaultValue = Win32TextLayoutAround()
+}
+
+/// The color a `.foregroundColor` sets around a view: what the content of a
+/// sheet or popover, in a window of its own, is drawn in (#699).
+struct Win32ColorAroundKey: EnvironmentKey {
+    static let defaultValue: Color? = nil
+}
+
+extension EnvironmentValues {
+    var win32TextLayoutAround: Win32TextLayoutAround {
+        get { self[Win32TextLayoutAroundKey.self] }
+        set { self[Win32TextLayoutAroundKey.self] = newValue }
+    }
+
+    var win32ColorAround: Color? {
+        get { self[Win32ColorAroundKey.self] }
+        set { self[Win32ColorAroundKey.self] = newValue }
+    }
+}
+
+/// What a text takes from around it that a window of its own doesn't pass
+/// on: compared to see whether presented content must be built again.
+func win32TextSettingsAround(_ environment: EnvironmentValues) -> String {
+    let font = environment.win32TextAround, layout = environment.win32TextLayoutAround
+    return "\(String(describing: font.font)) \(String(describing: font.weight)) \(String(describing: font.italic)) "
+        + "\(String(describing: font.underline)) \(String(describing: font.strikeout)) "
+        + "\(String(describing: layout.lineLimit)) \(String(describing: layout.truncation)) "
+        + "\(String(describing: layout.alignment)) \(String(describing: environment.textCase)) \(environment.lineSpacing)"
+}
+
+/// Run `body` with `change` made to the line limit, truncation and
+/// alignment around.
+func win32WithTextLayoutAround<T>(_ change: (inout Win32TextLayoutAround) -> Void, _ body: () -> T) -> T {
+    let previous = getCurrentEnvironment()
+    var environment = previous
+    change(&environment.win32TextLayoutAround)
+    setCurrentEnvironment(environment)
+    defer { setCurrentEnvironment(previous) }
+    return body()
+}
+
+/// Give a text just created the line limit, truncation and alignment set
+/// around it (#699), as the modifiers do to the texts there when they're
+/// built; they do so again then, in their order.
+func win32ApplyTextLayoutAround(to text: HWND, selectable: Bool) {
+    let around = getCurrentEnvironment().win32TextLayoutAround
+    if let limit = around.lineLimit {
+        win32SetLineLimit(text, limit)
+        if !selectable { win32UpdateTextWrapStyle(text) }
+    }
+    if let mode = around.truncation, !selectable { win32ApplyTruncation(to: text, mode) }
+    if let alignment = around.alignment {
+        if selectable { win32ApplyEditAlignment(to: text, alignment) } else { win32ApplyAlignment(to: text, alignment) }
+    }
+}
+
+/// Run `body` with `change` made to the font and style around.
+func win32WithTextAround<T>(_ change: (inout Win32TextAround) -> Void, _ body: () -> T) -> T {
+    let previous = getCurrentEnvironment()
+    var environment = previous
+    change(&environment.win32TextAround)
+    setCurrentEnvironment(environment)
+    defer { setCurrentEnvironment(previous) }
+    return body()
+}
+
+/// A new font for a text built here, owned by the caller: the font set
+/// around it (the body font if none) with the style set around it.
+private func win32CreateFontAround(hwnd: HWND) -> HFONT? {
+    let around = getCurrentEnvironment().win32TextAround
+    guard let base = createHFont(for: around.font ?? .body, hwnd: hwnd) else { return nil }
+    guard around.weight != nil || around.italic != nil || around.underline != nil || around.strikeout != nil
+    else { return base }  // only a font, or nothing
+    var lf = LOGFONTW()
+    GetObjectW(base, Int32(MemoryLayout<LOGFONTW>.size), &lf)
+    DeleteObject(base)
+    if let weight = around.weight { lf.lfWeight = weight }
+    if let italic = around.italic { lf.lfItalic = italic ? 1 : 0 }
+    if let underline = around.underline { lf.lfUnderline = underline ? 1 : 0 }
+    if let strikeout = around.strikeout { lf.lfStrikeOut = strikeout ? 1 : 0 }
+    return CreateFontIndirectW(&lf)
 }
 
 /// Create a Win32 HFONT for the given Font enum.
@@ -5660,14 +6198,10 @@ extension SecureField: WinRenderable {
         let tfStyle = getCurrentEnvironment().textFieldStyle
         let borderStyle: Int32 = (tfStyle == .plain) ? 0 : WS_BORDER
 
-        let hwnd = currentText.withCString(encodedAs: UTF16.self) { wstr in
-            win32_CreateChildWindow(
-                win32_WC_EDIT(), wstr,
-                DWORD(ES_PASSWORD | ES_AUTOHSCROLL | borderStyle | WS_TABSTOP),
-                0, 0, max(measured.width + px(16, for: context.parent), px(150, for: context.parent)), measured.height + px(8, for: context.parent),
-                context.parent, nil, context.hInstance
-            )
-        }
+        let hwnd = win32CreateEdit(
+            text: currentText, style: DWORD(ES_PASSWORD | ES_AUTOHSCROLL | borderStyle | WS_TABSTOP),
+            width: max(measured.width + px(16, for: context.parent), px(150, for: context.parent)),
+            height: measured.height + px(8, for: context.parent), in: context)
 
         guard let hwnd = hwnd else { return nil }
         // Focus and selection find it again by identity (#291).
@@ -5715,14 +6249,10 @@ extension TextEditor: WinRenderable {
         let tfStyle = getCurrentEnvironment().textFieldStyle
         let borderStyle: Int32 = (tfStyle == .plain) ? 0 : WS_BORDER
 
-        let hwnd = currentText.withCString(encodedAs: UTF16.self) { wstr in
-            win32_CreateChildWindow(
-                win32_WC_EDIT(), wstr,
-                DWORD(ES_MULTILINE | ES_WANTRETURN | ES_AUTOVSCROLL | borderStyle | WS_VSCROLL | WS_TABSTOP),
-                0, 0, px(200, for: context.parent), px(100, for: context.parent),
-                context.parent, nil, context.hInstance
-            )
-        }
+        let hwnd = win32CreateEdit(
+            text: currentText,
+            style: DWORD(ES_MULTILINE | ES_WANTRETURN | ES_AUTOVSCROLL | borderStyle | WS_VSCROLL | WS_TABSTOP),
+            width: px(200, for: context.parent), height: px(100, for: context.parent), in: context)
 
         guard let hwnd = hwnd else { return nil }
         // Focus and selection find it again by identity (#291).
@@ -7284,6 +7814,82 @@ extension Picker: WinMeasurable {
     }
 }
 
+/// A label with a control after it (a Picker's row), laid out again when
+/// the label's natural size changes: a font around the Picker (#669). The
+/// control follows the label at `gap`; both are centered in the row, which
+/// is as tall as the taller and at least `minimumHeight`.
+final class Win32LabeledRowInfo {
+    let label: HWND
+    let control: HWND
+    let gap: Int32
+    /// Kept above and below the control inside the row.
+    let controlInset: Int32
+    let minimumHeight: Int32
+    var labelNatural: WinSize
+    let controlSize: WinSize
+
+    init(label: HWND, control: HWND, gap: Int32, controlInset: Int32, minimumHeight: Int32) {
+        self.label = label
+        self.control = control
+        self.gap = gap
+        self.controlInset = controlInset
+        self.minimumHeight = minimumHeight
+        var l = RECT(), c = RECT()
+        GetWindowRect(label, &l)
+        GetWindowRect(control, &c)
+        labelNatural = WinSize(width: l.right - l.left, height: l.bottom - l.top)
+        controlSize = WinSize(width: c.right - c.left, height: c.bottom - c.top)
+    }
+
+    var naturalSize: WinSize {
+        WinSize(width: labelNatural.width + gap + controlSize.width,
+                height: max(minimumHeight, labelNatural.height, controlSize.height + 2 * controlInset))
+    }
+
+    func layout(height: Int32) {
+        SetWindowPos(label, nil, 0, (height - labelNatural.height) / 2, labelNatural.width, labelNatural.height,
+                     UINT(SWP_NOZORDER | SWP_NOACTIVATE))
+        SetWindowPos(control, nil, labelNatural.width + gap, (height - controlSize.height) / 2,
+                     controlSize.width, controlSize.height, UINT(SWP_NOZORDER | SWP_NOACTIVATE))
+    }
+}
+
+private let labeledRowProc: SUBCLASSPROC = { (hwnd, uMsg, wParam, lParam, uIdSubclass, dwRefData) in
+    switch uMsg {
+    case UINT(WM_SIZE):
+        if dwRefData != 0 {
+            Unmanaged<Win32LabeledRowInfo>.fromOpaque(UnsafeMutableRawPointer(bitPattern: UInt(dwRefData))!)
+                .takeUnretainedValue().layout(height: Int32(Int16(truncatingIfNeeded: (lParam >> 16) & 0xFFFF)))
+        }
+        return DefSubclassProc(hwnd, uMsg, wParam, lParam)
+    case UINT(WM_NCDESTROY):
+        if dwRefData != 0 {
+            Unmanaged<Win32LabeledRowInfo>.fromOpaque(UnsafeMutableRawPointer(bitPattern: UInt(dwRefData))!).release()
+        }
+        RemoveWindowSubclass(hwnd, labeledRowProc, uIdSubclass)
+        return DefSubclassProc(hwnd, uMsg, wParam, lParam)
+    default:
+        return DefSubclassProc(hwnd, uMsg, wParam, lParam)
+    }
+}
+
+private func win32KeepLabeledRow(_ row: HWND, label: HWND, control: HWND, gap: Int32, controlInset: Int32,
+                                 minimumHeight: Int32) {
+    let info = Win32LabeledRowInfo(label: label, control: control, gap: gap, controlInset: controlInset,
+                                   minimumHeight: minimumHeight)
+    SetWindowSubclass(row, labeledRowProc, 1, DWORD_PTR(UInt(bitPattern: Unmanaged.passRetained(info).toOpaque())))
+}
+
+/// The labeled row kept on `hwnd`, if it is one.
+func win32LabeledRowInfo(of hwnd: HWND) -> Win32LabeledRowInfo? {
+    var ref: DWORD_PTR = 0
+    guard GetWindowSubclass(hwnd, labeledRowProc, 1, &ref), ref != 0 else { return nil }
+    return Unmanaged<Win32LabeledRowInfo>.fromOpaque(UnsafeMutableRawPointer(bitPattern: UInt(ref))!)
+        .takeUnretainedValue()
+}
+
+private func labeledRowWindowWidth(_ hwnd: HWND) -> Int32 { var r = RECT(); GetWindowRect(hwnd, &r); return r.right - r.left }
+
 extension Picker: WinRenderable {
     public func winCreateWidget(in context: RenderContext) -> HWND? {
         let hwnd: HWND?
@@ -7323,9 +7929,10 @@ extension Picker: WinRenderable {
 
         // Label — rendered only when not hidden by `.labelsHidden()`.
         let displayedLabel = effectiveLabel
+        var labelHwnd: HWND?
         if !displayedLabel.isEmpty {
             let labelW = measureText(displayedLabel, hwnd: context.parent).width
-            _ = withBodyFont(displayedLabel.withCString(encodedAs: UTF16.self) { wstr in
+            labelHwnd = withBodyFont(displayedLabel.withCString(encodedAs: UTF16.self) { wstr in
                 win32_CreateChildWindow(
                     win32_WC_STATIC(), wstr, DWORD(SS_LEFTNOWORDWRAP | SS_NOTIFY | SS_NOPREFIX | SS_CENTERIMAGE),
                     0, 0, labelW + px(4, for: context.parent), m.rowH,
@@ -7344,6 +7951,10 @@ extension Picker: WinRenderable {
             // 1px vertical inset so the trigger's focus ring isn't drawn on
             // the row boundary (where it would be clipped at the top).
             SetWindowPos(trigger, nil, m.comboX, 1, m.triggerW, m.rowH - 2, UINT(SWP_NOZORDER))
+            if let labelHwnd {
+                win32KeepLabeledRow(container, label: labelHwnd, control: trigger,
+                                    gap: m.comboX - labeledRowWindowWidth(labelHwnd), controlInset: 1, minimumHeight: m.rowH)
+            }
         }
 
         SetWindowPos(container, nil, 0, 0, m.comboX + m.triggerW, m.rowH, UINT(SWP_NOZORDER | SWP_NOMOVE))
@@ -7368,9 +7979,10 @@ extension Picker: WinRenderable {
 
         // Optional label — hidden when `.labelsHidden()` wrapped us.
         let displayedLabel = effectiveLabel
+        var labelHwnd: HWND?
         if !displayedLabel.isEmpty {
             let labelMeasured = measureText(displayedLabel, hwnd: context.parent)
-            _ = withBodyFont(displayedLabel.withCString(encodedAs: UTF16.self) { wstr in
+            labelHwnd = withBodyFont(displayedLabel.withCString(encodedAs: UTF16.self) { wstr in
                 win32_CreateChildWindow(
                     win32_WC_STATIC(), wstr, DWORD(SS_LEFTNOWORDWRAP | SS_NOTIFY | SS_NOPREFIX),
                     x, px(4, for: context.parent), labelMeasured.width + px(4, for: context.parent), px(20, for: context.parent),
@@ -7404,6 +8016,10 @@ extension Picker: WinRenderable {
             )
             let ptr = Unmanaged.passRetained(state).toOpaque()
             SetWindowSubclass(segHwnd, segmentedControlProc, 43, DWORD_PTR(UInt(bitPattern: ptr)))
+            if let labelHwnd {
+                win32KeepLabeledRow(container, label: labelHwnd, control: segHwnd,
+                                    gap: x - labeledRowWindowWidth(labelHwnd), controlInset: 0, minimumHeight: segmentHeight)
+            }
         }
 
         SetWindowPos(container, nil, 0, 0, x + totalWidth, segmentHeight,
@@ -7456,7 +8072,9 @@ extension ToolbarConfigurationView: WinRendersChildrenUntracked, WinRenderable {
 /// Its items and configuration are resolved in the host's body.
 extension ToolbarView: WinRendersChildrenUntracked, WinRenderable {
     public func winCreateWidget(in context: RenderContext) -> HWND? {
-        guard let hwnd = winRenderView(content, in: context) else { return nil }
+        // The content and each item at paths of their own (#478): views of
+        // one type in them keep their own state.
+        guard let hwnd = withViewPathComponent(.child(0), { winRenderView(content, in: context) }) else { return nil }
 
         // Prefer the merged configuration carried by ToolbarView itself.
         // Fall back to legacy wrapper discovery so older nested shapes still work.
@@ -7476,9 +8094,11 @@ extension ToolbarView: WinRendersChildrenUntracked, WinRenderable {
 
         // Filter out removed placements
         let removedPlacements = config?.removedPlacements ?? []
-        let filteredItems = removedPlacements.isEmpty
-            ? toolbarItems
-            : toolbarItems.filter { !removedPlacements.contains($0.placement) }
+        // Each with its index among all the items, which gives its path: one
+        // removed doesn't move the others.
+        let filteredItems = toolbarItems.enumerated()
+            .filter { !removedPlacements.contains($0.element.placement) }
+            .map { (index: $0.offset, item: $0.element) }
 
         // Extract toolbar items and render them into the navigation header.
         // If we're inside a NavigationStack, add buttons to the header bar.
@@ -7493,7 +8113,8 @@ extension ToolbarView: WinRendersChildrenUntracked, WinRenderable {
         return hwnd
     }
 
-    private func renderToolbarWithContent(hwnd: HWND, items: [AnyToolbarItem], context: RenderContext) -> HWND? {
+    private func renderToolbarWithContent(hwnd: HWND, items: [(index: Int, item: AnyToolbarItem)],
+                                          context: RenderContext) -> HWND? {
         guard !items.isEmpty else { return hwnd }
         registerStackClassIfNeeded(hInstance: context.hInstance)
 
@@ -7512,16 +8133,18 @@ extension ToolbarView: WinRendersChildrenUntracked, WinRenderable {
         let barH = px(28, for: context.parent)
         let itemGap = px(4, for: context.parent)
 
-        for item in items {
-            guard let itemHwnd = winRenderAnyView(item.wrapped, in: toolbarContext) else { continue }
+        for (index, item) in items {
+            guard let itemHwnd = withViewPathComponent(.child(1 + index), {
+                winRenderAnyView(item.wrapped, in: toolbarContext)
+            }) else { continue }
             var r = RECT()
             GetWindowRect(itemHwnd, &r)
             let w = r.right - r.left
-            switch item.placement {
+            switch item.placement.barEdge {
             case .leading:
                 SetWindowPos(itemHwnd, nil, leadingX, 0, w, barH, UINT(SWP_NOZORDER))
                 leadingX += w + itemGap
-            case .trailing, .primaryAction:
+            case .trailing:
                 trailingRendered.append((hwnd: itemHwnd, width: w))
             }
         }
@@ -7546,7 +8169,8 @@ extension ToolbarView: WinRendersChildrenUntracked, WinRenderable {
         return container
     }
 
-    private func renderToolbarItems(_ items: [AnyToolbarItem], into navCtx: Win32NavigationContext, context: RenderContext) {
+    private func renderToolbarItems(_ items: [(index: Int, item: AnyToolbarItem)], into navCtx: Win32NavigationContext,
+                                    context: RenderContext) {
         clearToolbarItems(from: navCtx.headerContainer)
         let headerContext = RenderContext(parent: navCtx.headerContainer, hInstance: context.hInstance)
         // Header geometry in points (the header itself is DPI-scaled): items
@@ -7556,17 +8180,23 @@ extension ToolbarView: WinRendersChildrenUntracked, WinRenderable {
         var leadingX = px(68, for: header)
         var trailingItems: [(hwnd: HWND, width: Int32)] = []
 
-        for item in items {
-            guard let itemHwnd = winRenderAnyView(item.wrapped, in: headerContext) else { continue }
+        for (index, item) in items {
+            // Not in the content's window: its line limit, truncation and
+            // alignment don't reach the items (#699).
+            guard let itemHwnd = withViewPathComponent(.child(1 + index), {
+                win32WithTextLayoutAround({ $0 = Win32TextLayoutAround() }) {
+                    winRenderAnyView(item.wrapped, in: headerContext)
+                }
+            }) else { continue }
             SetPropW(itemHwnd, toolbarItemPropName, HANDLE(bitPattern: 1))
             var r = RECT()
             GetWindowRect(itemHwnd, &r)
             let w = r.right - r.left
-            switch item.placement {
+            switch item.placement.barEdge {
             case .leading:
                 SetWindowPos(itemHwnd, nil, leadingX, itemTop, w, itemH, UINT(SWP_NOZORDER))
                 leadingX += w + gap
-            case .trailing, .primaryAction:
+            case .trailing:
                 trailingItems.append((hwnd: itemHwnd, width: w))
             }
         }
@@ -7650,12 +8280,31 @@ extension DisabledView: WinDescribable {
     }
 }
 
+/// Disable a row a lazy stack builds under `.disabled` (#619): as the rows
+/// built with it.
+func win32DisableLateRow(_ row: HWND) {
+    var inBorderlessLabel = false
+    var window = GetParent(row)
+    while let w = window, !inBorderlessLabel {
+        inBorderlessLabel = win32IsBorderlessLabelButton(w)
+        window = GetParent(w)
+    }
+    win32DisableTree(row, inBorderlessLabel: inBorderlessLabel)
+}
+
 /// Recursively disable a window and all its children via EnableWindow.
-private func win32DisableTree(_ hwnd: HWND) {
-    EnableWindow(hwnd, false)
+private func win32DisableTree(_ hwnd: HWND, inBorderlessLabel: Bool = false) {
+    // A borderless button's label keeps its own colors, as in SwiftUI: a
+    // disabled Static would be drawn gray, so its Statics stay enabled. The
+    // button dims a label with no color (Win32BorderlessButton.swift), and
+    // any control in the label is still disabled.
+    if !(inBorderlessLabel && className(of: hwnd) == "Static") {
+        EnableWindow(hwnd, false)
+    }
+    let inLabel = inBorderlessLabel || win32IsBorderlessLabelButton(hwnd)
     var child = GetWindow(hwnd, UINT(GW_CHILD))
     while let c = child {
-        win32DisableTree(c)
+        win32DisableTree(c, inBorderlessLabel: inLabel)
         child = GetWindow(c, UINT(GW_HWNDNEXT))
     }
 }
@@ -8102,20 +8751,81 @@ extension LazyHStack: WinRendersChildrenUntracked, WinRenderable {
 /// A rendered grid cell: its HWND, column span, and natural size.
 /// A Grid's cells and natural column widths, kept on its window so it can
 /// lay them out again when resized (#266).
-private final class Win32GridLayoutInfo {
-    let rows: [[GridCellInfo]]
-    let columnWidths: [Int32]
+final class Win32GridLayoutInfo {
+    fileprivate var rows: [[GridCellInfo]]
+    private(set) var columnWidths: [Int32]
     let hSpacing: Int32
     let vSpacing: Int32
     /// A flexible full-width row: the grid takes the width offered.
     let widens: Bool
+    /// Rows that are one view spanning every column.
+    private let fullWidthRows: [Int]
+    private let minimumColumnWidth: Int32
 
-    init(rows: [[GridCellInfo]], columnWidths: [Int32], hSpacing: Int32, vSpacing: Int32, widens: Bool) {
+    fileprivate init(rows: [[GridCellInfo]], hSpacing: Int32, vSpacing: Int32, fullWidthRows: [Int],
+                     minimumColumnWidth: Int32) {
         self.rows = rows
-        self.columnWidths = columnWidths
         self.hSpacing = hSpacing
         self.vSpacing = vSpacing
-        self.widens = widens
+        self.fullWidthRows = fullWidthRows
+        self.minimumColumnWidth = minimumColumnWidth
+        // A full-width row that is flexible (a Divider, a Color with only a
+        // height) makes the grid take the width offered, as in SwiftUI.
+        widens = fullWidthRows.contains { row in rows[row].contains { shouldExpandWidth($0.hwnd) } }
+        columnWidths = []
+        columnWidths = naturalColumnWidths()
+    }
+
+    /// Each column as wide as its widest cell that spans only it; a
+    /// spanning cell wider than its columns widens them equally (core's
+    /// computeExplicitGridLayout, #250), the remainder to the first ones. A
+    /// flexible full-width row doesn't: it takes the grid's width instead
+    /// (#266).
+    private func naturalColumnWidths() -> [Int32] {
+        let count = max(1, rows.enumerated().filter { !fullWidthRows.contains($0.offset) }
+            .map { $0.element.reduce(0) { $0 + $1.span } }.max() ?? 0)
+        var widths = [Int32](repeating: 0, count: count)
+        for cells in rows {
+            var col = 0
+            for cell in cells {
+                if cell.span == 1, col < count { widths[col] = max(widths[col], cell.naturalWidth) }
+                col += cell.span
+            }
+        }
+        for i in widths.indices where widths[i] == 0 { widths[i] = minimumColumnWidth }
+        for (rowIndex, cells) in rows.enumerated() {
+            var col = 0
+            for cell in cells {
+                if cell.span > 1, !(fullWidthRows.contains(rowIndex) && shouldExpandWidth(cell.hwnd)) {
+                    let spanned = col..<min(count, col + cell.span)
+                    let current = spanned.reduce(Int32(0)) { $0 + widths[$1] }
+                        + hSpacing * Int32(max(spanned.count - 1, 0))
+                    if cell.naturalWidth > current, !spanned.isEmpty {
+                        let extra = cell.naturalWidth - current
+                        let each = extra / Int32(spanned.count)
+                        for (k, index) in spanned.enumerated() {
+                            widths[index] += each + (Int32(k) < extra % Int32(spanned.count) ? 1 : 0)
+                        }
+                    }
+                }
+                col += cell.span
+            }
+        }
+        return widths
+    }
+
+    /// A cell's natural size changed (a font around the grid, a text that
+    /// changed later): its column and row follow (#669). Returns the grid's
+    /// new natural size.
+    func cellNaturalSizeChanged(_ hwnd: HWND, to natural: WinSize) -> WinSize {
+        for r in rows.indices {
+            if let c = rows[r].firstIndex(where: { $0.hwnd == hwnd }) {
+                rows[r][c].naturalWidth = natural.width
+                rows[r][c].naturalHeight = natural.height
+                columnWidths = naturalColumnWidths()
+            }
+        }
+        return naturalSize
     }
 
     var naturalSize: WinSize {
@@ -8187,11 +8897,19 @@ private let gridLayoutProc: SUBCLASSPROC = { (hwnd, uMsg, wParam, lParam, _, dwR
     }
 }
 
-private struct GridCellInfo {
+fileprivate struct GridCellInfo {
     let hwnd: HWND
     var span: Int
-    let naturalWidth: Int32
-    let naturalHeight: Int32
+    var naturalWidth: Int32
+    var naturalHeight: Int32
+}
+
+/// The layout a Grid keeps on its window, if `hwnd` is one.
+func win32GridLayoutInfo(of hwnd: HWND) -> Win32GridLayoutInfo? {
+    var ref: DWORD_PTR = 0
+    guard GetWindowSubclass(hwnd, gridLayoutProc, 1, &ref), ref != 0 else { return nil }
+    return Unmanaged<Win32GridLayoutInfo>.fromOpaque(UnsafeMutableRawPointer(bitPattern: UInt(ref))!)
+        .takeUnretainedValue()
 }
 
 /// Extract cells from a GridRow, unwrapping GridCellSpanView to get span metadata.
@@ -8315,57 +9033,14 @@ extension Grid: WinRendersChildrenUntracked, WinRenderable {
                 for i in allRowCells[row].indices { allRowCells[row][i].span = maxLogicalCols }
             }
 
-            // Pass 2: Compute the natural width for each logical column
-            //         by finding the max width among cells that span exactly 1 column
-            var colWidths = [Int32](repeating: 0, count: maxLogicalCols)
-            for cells in allRowCells {
-                var col = 0
-                for cell in cells {
-                    if cell.span == 1 {
-                        colWidths[col] = max(colWidths[col], cell.naturalWidth)
-                    }
-                    col += cell.span
-                }
-            }
-            // Ensure all columns have at least some minimum width
-            for i in 0..<colWidths.count {
-                if colWidths[i] == 0 { colWidths[i] = px(40, for: context.parent) }
-            }
-            // A spanning cell wider than its columns widens them equally
-            // (core's computeExplicitGridLayout, #250). A flexible
-            // full-width row doesn't: it takes the grid's width instead
-            // (#266).
-            for (rowIndex, cells) in allRowCells.enumerated() {
-                var col = 0
-                for cell in cells {
-                    if cell.span > 1,
-                       !(fullWidthRows.contains(rowIndex) && shouldExpandWidth(cell.hwnd)) {
-                        let spanned = col..<min(colWidths.count, col + cell.span)
-                        let current = spanned.reduce(Int32(0)) { $0 + colWidths[$1] }
-                            + Int32(hSpacing) * Int32(max(spanned.count - 1, 0))
-                        if cell.naturalWidth > current, !spanned.isEmpty {
-                            let extra = cell.naturalWidth - current
-                            let each = extra / Int32(spanned.count)
-                            for (k, index) in spanned.enumerated() {
-                                // The remainder goes to the first columns.
-                                colWidths[index] += each + (Int32(k) < extra % Int32(spanned.count) ? 1 : 0)
-                            }
-                        }
-                    }
-                    col += cell.span
-                }
-            }
-
-            // Pass 3: place the cells, now and on every resize (#266). A
-            // full-width row that is flexible (a Divider, a Color with only
-            // a height) makes the grid take the width offered, as in
-            // SwiftUI; the extra is split equally across the columns.
-            let widens = fullWidthRows.contains { row in
-                allRowCells[row].contains { shouldExpandWidth($0.hwnd) }
-            }
-            let info = Win32GridLayoutInfo(rows: allRowCells, columnWidths: colWidths,
-                                           hSpacing: Int32(hSpacing), vSpacing: Int32(vSpacing),
-                                           widens: widens)
+            // Pass 2: each column's natural width (Win32GridLayoutInfo). Pass
+            // 3: place the cells, now and on every resize (#266); the extra
+            // width of a grid that widens is split equally across the
+            // columns.
+            let info = Win32GridLayoutInfo(rows: allRowCells, hSpacing: Int32(hSpacing), vSpacing: Int32(vSpacing),
+                                           fullWidthRows: fullWidthRows,
+                                           minimumColumnWidth: px(40, for: context.parent))
+            let widens = info.widens
             let natural = info.naturalSize
             win32LayoutGrid(info, width: natural.width)
             if widens { markExpandWidth(container) }
@@ -9280,6 +9955,14 @@ extension CornerRadiusView: WinRendersChildrenUntracked, WinRenderable {
             let rx = px(Double(radius), for: hwnd)
             let ry = rx
             let rgn = CreateRoundRectRgn(0, 0, w + 1, h + 1, rx * 2, ry * 2)
+            // A .cornerRadius further in on the same window: both clip, as
+            // in SwiftUI (#655), so keep what both let through.
+            if let existing = CreateRectRgn(0, 0, 0, 0) {
+                if GetWindowRgn(hwnd, existing) != 0 /* ERROR */ {
+                    CombineRgn(rgn, rgn, existing, RGN_AND)
+                }
+                DeleteObject(existing)
+            }
             // SetWindowRgn takes ownership of the region — do not delete
             SetWindowRgn(hwnd, rgn, true)
         }
@@ -9425,8 +10108,10 @@ extension ClipShapeView: WinRendersChildrenUntracked, WinRenderable {
                 return CreateRectRgn(0, 0, w, h)
             } else {
                 // Generic shape: build path and create polygon region
-                let rect = CGRect(x: 0, y: 0, width: CGFloat(w), height: CGFloat(h))
-                return createRegionFromPath(shape.path(in: rect), width: w, height: h)
+                // Its path in points, as SwiftUI gives it, made pixels.
+                let scale = dpiScaleFactor(for: hwnd)
+                let rect = CGRect(x: 0, y: 0, width: CGFloat(Double(w) / scale), height: CGFloat(Double(h) / scale))
+                return win32RegionFromPath(shape.path(in: rect), scale: scale)
             }
         }
         let state = Win32ClipShapeState(makeRegion)
@@ -9437,56 +10122,147 @@ extension ClipShapeView: WinRendersChildrenUntracked, WinRenderable {
     }
 }
 
-/// Build a Win32 region from a Path by sampling points along the path elements.
-private func createRegionFromPath(_ path: Path, width: Int32, height: Int32) -> HRGN? {
-    var points: [POINT] = []
+/// The signed sweep of an arc from `start` to `end`, as SwiftUI draws it
+/// (measured on macOS, #692): negative when `clockwise`, in y-down
+/// coordinates.
+/// - An end a full turn or more from the start in the direction asked is a
+///   full circle (0 → 540°; clockwise 0 → -540°, 540 → 0°).
+/// - Otherwise what is left after whole turns counts, and nothing left is a
+///   full circle (0 → 360°, 360 → 0°, 0 → 720° clockwise).
+/// - Equal angles draw nothing.
+/// Angles a rounding apart count as equal (30° → 390° in radians).
+func win32ArcSweep(from start: CGFloat, to end: CGFloat, clockwise: Bool) -> CGFloat {
+    let turn = 2 * CGFloat.pi
+    let tolerance: CGFloat = 1e-9 * max(1, abs(start), abs(end))
+    guard abs(end - start) > tolerance else { return 0 }
+    let raw = clockwise ? start - end : end - start
+    if raw >= turn - tolerance { return clockwise ? -turn : turn }
+    var rest = raw.truncatingRemainder(dividingBy: turn)
+    if rest < 0 { rest += turn }
+    if rest <= tolerance || rest >= turn - tolerance { rest = turn }
+    return clockwise ? -rest : rest
+}
 
+/// An elliptical arc as cubic Béziers (control 1, control 2, end) of at
+/// most a quarter turn each, from the point at `start`; none for no sweep.
+func win32ArcBeziers(center c: CGPoint, rx: CGFloat, ry: CGFloat,
+                     from start: CGFloat, sweep: CGFloat) -> [(CGPoint, CGPoint, CGPoint)] {
+    guard sweep != 0 else { return [] }
+    let pieces = max(1, Int((abs(sweep) / (.pi / 2)).rounded(.up)))
+    let step = sweep / CGFloat(pieces)
+    let t = 4.0 / 3.0 * tan(step / 4)
+    var result: [(CGPoint, CGPoint, CGPoint)] = []
+    var a0 = start
+    for _ in 0..<pieces {
+        let a1 = a0 + step
+        result.append((CGPoint(x: c.x + rx * (cos(a0) - t * sin(a0)), y: c.y + ry * (sin(a0) + t * cos(a0))),
+                       CGPoint(x: c.x + rx * (cos(a1) + t * sin(a1)), y: c.y + ry * (sin(a1) - t * cos(a1))),
+                       CGPoint(x: c.x + rx * cos(a1), y: c.y + ry * sin(a1))))
+        a0 = a1
+    }
+    return result
+}
+
+/// `shape`'s path for a surface of `width` × `height` pixels: asked for in
+/// points, as SwiftUI gives it, and made pixels at `scale` (#696). A shape
+/// that draws a 40-point square is 60 pixels wide at 150 %.
+func win32ShapePathInPixels(_ shape: some Shape, width: Float, height: Float, scale: Double) -> Path {
+    let k = CGFloat(scale)
+    let path = shape.path(in: CGRect(x: 0, y: 0, width: CGFloat(width) / k, height: CGFloat(height) / k))
+    guard k != 1 else { return path }
+    func px(_ p: CGPoint) -> CGPoint { CGPoint(x: p.x * k, y: p.y * k) }
+    var scaled = Path()
     for element in path.elements {
         switch element {
-        case .moveTo(let pt):
-            points.append(POINT(x: Int32(pt.x), y: Int32(pt.y)))
-        case .lineTo(let pt):
-            points.append(POINT(x: Int32(pt.x), y: Int32(pt.y)))
-        case .curve(let to, _, _):
-            // Approximate curve endpoint (full bezier subdivision
-            // would be needed for pixel-perfect clipping)
-            points.append(POINT(x: Int32(to.x), y: Int32(to.y)))
-        case .arc(let center, let radius, let startAngle, let endAngle, let clockwise):
-            // Sample arc as line segments
-            let sweep: CGFloat
-            if clockwise {
-                sweep = -(((startAngle - endAngle).truncatingRemainder(dividingBy: 2 * .pi) + 2 * .pi)
-                    .truncatingRemainder(dividingBy: 2 * .pi))
-            } else {
-                sweep = ((endAngle - startAngle).truncatingRemainder(dividingBy: 2 * .pi) + 2 * .pi)
-                    .truncatingRemainder(dividingBy: 2 * .pi)
-            }
-            let segments = max(8, Int(abs(sweep) / (CGFloat.pi / 16)))
-            let step = sweep / CGFloat(segments)
-            for i in 0...segments {
-                let angle = startAngle + step * CGFloat(i)
-                let px = center.x + radius * cos(angle)
-                let py = center.y + radius * sin(angle)
-                points.append(POINT(x: Int32(px), y: Int32(py)))
-            }
-        case .ellipse(let center, let radiusX, let radiusY):
-            // Approximate ellipse as polygon
-            let segments = 32
-            for i in 0..<segments {
-                let angle = CGFloat(i) * 2 * .pi / CGFloat(segments)
-                let px = center.x + radiusX * cos(angle)
-                let py = center.y + radiusY * sin(angle)
-                points.append(POINT(x: Int32(px), y: Int32(py)))
-            }
-        case .closeSubpath:
-            break
+        case .moveTo(let p): scaled.move(to: px(p))
+        case .lineTo(let p): scaled.addLine(to: px(p))
+        case .curve(let end, let c1, let c2): scaled.addCurve(to: px(end), control1: px(c1), control2: px(c2))
+        case .arc(let center, let radius, let start, let end, let clockwise):
+            scaled.addArc(center: px(center), radius: radius * k, startAngle: start, endAngle: end, clockwise: clockwise)
+        case .ellipse(let center, let rx, let ry):
+            scaled.addEllipse(in: CGRect(x: (center.x - rx) * k, y: (center.y - ry) * k, width: 2 * rx * k, height: 2 * ry * k))
+        case .closeSubpath: scaled.closeSubpath()
+        }
+    }
+    return scaled
+}
+
+/// A window region of `path`, given in points, at `scale` pixels per
+/// point, for `.clipShape` with a shape of its own (#687). GDI builds it
+/// as it fills a path: curves are flattened at device resolution, each
+/// subpath is a figure of its own, and overlaps fill by the nonzero rule,
+/// `.clipShape`'s default. An empty or degenerate path is an empty
+/// region: nothing shows.
+func win32RegionFromPath(_ path: Path, scale: Double) -> HRGN? {
+    let empty = { CreateRectRgn(0, 0, 0, 0) }
+    guard let hdc = CreateCompatibleDC(nil) else { return empty() }
+    defer { DeleteDC(hdc) }
+    SetPolyFillMode(hdc, WINDING)
+    let k = CGFloat(scale)
+    func device(_ pt: CGPoint) -> POINT {
+        POINT(x: Int32((pt.x * k).rounded()), y: Int32((pt.y * k).rounded()))
+    }
+
+    var figureOpen = false
+    var figureStart: CGPoint?
+    func move(_ pt: CGPoint) {
+        if figureOpen { CloseFigure(hdc) }
+        let d = device(pt)
+        MoveToEx(hdc, d.x, d.y, nil)
+        figureOpen = true
+        figureStart = pt
+    }
+    /// After a closed subpath a line or curve starts from its start.
+    func ensureOpen(_ orStartAt: CGPoint) -> Bool {
+        if figureOpen { return true }
+        if let start = figureStart { move(start); return true }
+        move(orStartAt)
+        return false
+    }
+    func line(_ pt: CGPoint) {
+        guard ensureOpen(pt) else { return }
+        let d = device(pt)
+        LineTo(hdc, d.x, d.y)
+    }
+    func bezier(_ c1: CGPoint, _ c2: CGPoint, _ end: CGPoint) {
+        var points = [device(c1), device(c2), device(end)]
+        PolyBezierTo(hdc, &points, 3)
+    }
+    func arc(_ c: CGPoint, _ rx: CGFloat, _ ry: CGFloat, from start: CGFloat, sweep: CGFloat) {
+        for piece in win32ArcBeziers(center: c, rx: rx, ry: ry, from: start, sweep: sweep) {
+            bezier(piece.0, piece.1, piece.2)
         }
     }
 
-    guard points.count >= 3 else { return nil }
-    return points.withUnsafeMutableBufferPointer { buf in
-        CreatePolygonRgn(buf.baseAddress, Int32(buf.count), WINDING)
+    BeginPath(hdc)
+    for element in path.elements {
+        switch element {
+        case .moveTo(let pt):
+            move(pt)
+        case .lineTo(let pt):
+            line(pt)
+        case .curve(let end, let c1, let c2):
+            if ensureOpen(end) { bezier(c1, c2, end) }
+        case .arc(let center, let radius, let startAngle, let endAngle, let clockwise):
+            // A line from the current point to the arc's start, as SwiftUI.
+            let start = CGPoint(x: center.x + radius * cos(startAngle), y: center.y + radius * sin(startAngle))
+            if figureOpen { line(start) } else { move(start) }
+            arc(center, radius, radius, from: startAngle,
+                sweep: win32ArcSweep(from: startAngle, to: endAngle, clockwise: clockwise))
+        case .ellipse(let center, let rx, let ry):
+            // A closed figure of its own.
+            move(CGPoint(x: center.x + rx, y: center.y))
+            arc(center, rx, ry, from: 0, sweep: 2 * .pi)
+            CloseFigure(hdc)
+            figureOpen = false
+            figureStart = nil
+        case .closeSubpath:
+            if figureOpen { CloseFigure(hdc); figureOpen = false }
+        }
     }
+    if figureOpen { CloseFigure(hdc) }
+    EndPath(hdc)
+    return PathToRegion(hdc) ?? empty()
 }
 
 /// Property name for shadow info on container HWNDs.
@@ -9963,7 +10739,7 @@ private func win32NativeEffectLayer<V: View & _D2DFoldableEffect>(_ outer: V, in
 private func win32NativeEffectLayer<Content: View>(content: Content, target: D2DEffectValues,
                                                    from: D2DEffectValues?, in context: RenderContext) -> HWND? {
     let animation = getCurrentAnimation() ?? consumePendingAnimation()
-    let placeholder = win32CreateLiftedLayer(in: context, geometry: Win32LiftGeometry()) {
+    let placeholder = win32CreateLiftedLayer(in: context, geometry: Win32LiftGeometry(holdsNestedLayers: true)) {
         winRenderView(content, in: $0)
     }
     if let placeholder, let layer = win32LiftedLayer(placeholder: placeholder) {
@@ -10004,6 +10780,25 @@ private func findAllStaticLabels(in hwnd: HWND) -> [HWND] {
     return result
 }
 
+/// The labels a `.lineLimit` decided in the outermost one's build; nil
+/// outside it. Rendering is on the UI thread.
+nonisolated(unsafe) private var lineLimitDecided: Set<HWND>?
+
+/// The flat buttons (string titles) at and under `hwnd`.
+private func findAllFlatButtons(in hwnd: HWND) -> [HWND] {
+    var result: [HWND] = []
+    func collect(_ h: HWND) {
+        if flatButtonState(h) != nil { result.append(h) }
+        var child = GetWindow(h, UINT(GW_CHILD))
+        while let c = child {
+            collect(c)
+            child = GetWindow(c, UINT(GW_HWNDNEXT))
+        }
+    }
+    collect(hwnd)
+    return result
+}
+
 private func collectStaticLabels(in hwnd: HWND, into result: inout [HWND]) {
     if className(of: hwnd) == "Static" {
         let style = win32_GetWindowLongPtrW(hwnd, GWL_STYLE)
@@ -10028,9 +10823,20 @@ private func className(of hwnd: HWND) -> String {
 
 extension LineLimitView: WinRendersChildrenUntracked, WinRenderable {
     public func winCreateWidget(in context: RenderContext) -> HWND? {
-        let hwnd = winRenderView(content, in: context)
+        // The limit is an environment value: one set further in, in this
+        // build, wins, and a one-line (no style, .bordered) button label
+        // doesn't take it, as in SwiftUI (#637). What a limit decides is
+        // kept for the outermost one's build only: a kept lazy row takes a
+        // changed limit around it again.
+        let outermost = lineLimitDecided == nil
+        if outermost { lineLimitDecided = [] }
+        defer { if outermost { lineLimitDecided = nil } }
+        let lineLimit = self.lineLimit
+        let hwnd = win32WithTextLayoutAround({ $0.lineLimit = .some(lineLimit) }, { winRenderView(content, in: context) })
         guard let hwnd else { return hwnd }
-        for label in findAllStaticLabels(in: hwnd) {
+        func decide(_ h: HWND) -> Bool { lineLimitDecided!.insert(h).inserted }
+        for label in findAllStaticLabels(in: hwnd)
+        where !win32IsMarkedTitleText(label) && decide(label) {
             if hostedNodeKind(of: label) == .text {
                 // A Text wraps by itself (#342): record the limit, which its
                 // height for a width and its wrap style read.
@@ -10041,8 +10847,13 @@ extension LineLimitView: WinRendersChildrenUntracked, WinRenderable {
             }
         }
         // Selectable text (an Edit): the limit caps its height for a width.
-        for edit in win32SelectableTextLabels(in: hwnd) {
+        for edit in win32SelectableTextLabels(in: hwnd) where decide(edit) {
             win32SetLineLimit(edit, lineLimit)
+        }
+        // A string title that wraps (.plain, .borderless, a link in a List
+        // row) takes it too; a one-line one ignores it.
+        for button in findAllFlatButtons(in: hwnd) where decide(button) {
+            win32SetLineLimit(button, lineLimit)
         }
         return hwnd
     }
@@ -10125,34 +10936,49 @@ extension LineLimitView: WinRendersChildrenUntracked, WinRenderable {
 
 extension TruncationModeView: WinRendersChildrenUntracked, WinRenderable {
     public func winCreateWidget(in context: RenderContext) -> HWND? {
-        let hwnd = winRenderView(content, in: context)
+        win32WithTextModifierScope { createTruncating(in: context) }
+    }
+
+    private func createTruncating(in context: RenderContext) -> HWND? {
+        let mode = self.mode
+        // An alignment around this one: in one window its modifier aligns
+        // the texts again after this; in a sheet or popover it doesn't run
+        // on them, so it's kept here (#699).
+        let alignmentAround = getCurrentEnvironment().win32TextLayoutAround.alignment
+        let hwnd = win32WithTextLayoutAround({ $0.truncation = mode }, { winRenderView(content, in: context) })
         guard let hwnd else { return hwnd }
-        for label in findAllStaticLabels(in: hwnd) {
-            let style = win32_GetWindowLongPtrW(label, GWL_STYLE)
-
-            // Clear alignment (low nibble) and ellipsis bits (0x4000, 0x8000)
-            // so nested truncation modifiers compose correctly.
-            let cleared = style & ~LONG_PTR(0xF | 0x4000 | 0x8000)
-
-            switch mode {
-            case .tail:
-                // SS_ENDELLIPSIS = 0x4000
-                win32_SetWindowLongPtrW(label, GWL_STYLE,
-                    cleared | LONG_PTR(SS_LEFTNOWORDWRAP) | LONG_PTR(0x4000) | LONG_PTR(SS_NOTIFY) | LONG_PTR(SS_NOPREFIX))
-            case .middle:
-                // SS_PATHELLIPSIS = 0x8000
-                win32_SetWindowLongPtrW(label, GWL_STYLE,
-                    cleared | LONG_PTR(SS_LEFTNOWORDWRAP) | LONG_PTR(0x8000) | LONG_PTR(SS_NOTIFY) | LONG_PTR(SS_NOPREFIX))
-            case .head:
-                // Win32 has no head-ellipsis — use end ellipsis as fallback
-                win32_SetWindowLongPtrW(label, GWL_STYLE,
-                    cleared | LONG_PTR(SS_LEFTNOWORDWRAP) | LONG_PTR(0x4000) | LONG_PTR(SS_NOTIFY) | LONG_PTR(SS_NOPREFIX))
-            }
-
-            InvalidateRect(label, nil, true)
+        for label in findAllStaticLabels(in: hwnd) where win32DecideText(label, .truncation) {
+            win32ApplyTruncation(to: label, mode)
+            if let alignmentAround { win32ApplyAlignment(to: label, alignmentAround) }
         }
         return hwnd
     }
+}
+
+/// Truncate a Static's text in `mode`.
+func win32ApplyTruncation(to label: HWND, _ mode: TruncationMode) {
+    let style = win32_GetWindowLongPtrW(label, GWL_STYLE)
+
+    // Clear alignment (low nibble) and ellipsis bits (0x4000, 0x8000)
+    // so nested truncation modifiers compose correctly.
+    let cleared = style & ~LONG_PTR(0xF | 0x4000 | 0x8000)
+
+    switch mode {
+    case .tail:
+        // SS_ENDELLIPSIS = 0x4000
+        win32_SetWindowLongPtrW(label, GWL_STYLE,
+            cleared | LONG_PTR(SS_LEFTNOWORDWRAP) | LONG_PTR(0x4000) | LONG_PTR(SS_NOTIFY) | LONG_PTR(SS_NOPREFIX))
+    case .middle:
+        // SS_PATHELLIPSIS = 0x8000
+        win32_SetWindowLongPtrW(label, GWL_STYLE,
+            cleared | LONG_PTR(SS_LEFTNOWORDWRAP) | LONG_PTR(0x8000) | LONG_PTR(SS_NOTIFY) | LONG_PTR(SS_NOPREFIX))
+    case .head:
+        // Win32 has no head-ellipsis — use end ellipsis as fallback
+        win32_SetWindowLongPtrW(label, GWL_STYLE,
+            cleared | LONG_PTR(SS_LEFTNOWORDWRAP) | LONG_PTR(0x4000) | LONG_PTR(SS_NOTIFY) | LONG_PTR(SS_NOPREFIX))
+    }
+
+    InvalidateRect(label, nil, true)
 }
 
 extension LineSpacingView: WinRendersChildrenUntracked, WinRenderable {
@@ -10170,42 +10996,57 @@ extension LineSpacingView: WinRendersChildrenUntracked, WinRenderable {
 
 extension MultilineTextAlignmentView: WinRendersChildrenUntracked, WinRenderable {
     public func winCreateWidget(in context: RenderContext) -> HWND? {
-        let hwnd = winRenderView(content, in: context)
+        win32WithTextModifierScope { createAligned(in: context) }
+    }
+
+    private func createAligned(in context: RenderContext) -> HWND? {
+        let alignment = self.alignment
+        let hwnd = win32WithTextLayoutAround({ $0.alignment = alignment }, { winRenderView(content, in: context) })
         guard let hwnd else { return hwnd }
-        for label in findAllStaticLabels(in: hwnd) {
-            let style = win32_GetWindowLongPtrW(label, GWL_STYLE)
-            // Clear SS_LEFT (0), SS_CENTER (1), SS_RIGHT (2), SS_LEFTNOWORDWRAP (0xC)
-            let cleared = style & ~LONG_PTR(0xF)
-
-            switch alignment {
-            case .leading:
-                win32_SetWindowLongPtrW(label, GWL_STYLE,
-                    cleared | LONG_PTR(SS_LEFT) | LONG_PTR(SS_NOTIFY) | LONG_PTR(SS_NOPREFIX))
-            case .center:
-                win32_SetWindowLongPtrW(label, GWL_STYLE,
-                    cleared | LONG_PTR(SS_CENTER) | LONG_PTR(SS_NOTIFY) | LONG_PTR(SS_NOPREFIX))
-            case .trailing:
-                win32_SetWindowLongPtrW(label, GWL_STYLE,
-                    cleared | LONG_PTR(SS_RIGHT) | LONG_PTR(SS_NOTIFY) | LONG_PTR(SS_NOPREFIX))
-            }
-
-            InvalidateRect(label, nil, true)
+        for label in findAllStaticLabels(in: hwnd) where win32DecideText(label, .alignment) {
+            win32ApplyAlignment(to: label, alignment)
         }
         // Selectable text is an Edit: its own alignment bits, keeping
         // ES_MULTILINE and ES_READONLY.
-        for edit in win32SelectableTextLabels(in: hwnd) {
-            let style = win32_GetWindowLongPtrW(edit, GWL_STYLE) & ~LONG_PTR(ES_CENTER | ES_RIGHT)
-            let bits: Int32
-            switch alignment {
-            case .leading: bits = ES_LEFT
-            case .center: bits = ES_CENTER
-            case .trailing: bits = ES_RIGHT
-            }
-            win32_SetWindowLongPtrW(edit, GWL_STYLE, style | LONG_PTR(bits))
-            InvalidateRect(edit, nil, true)
+        for edit in win32SelectableTextLabels(in: hwnd) where win32DecideText(edit, .alignment) {
+            win32ApplyEditAlignment(to: edit, alignment)
         }
         return hwnd
     }
+}
+
+/// Align a Static's lines.
+func win32ApplyAlignment(to label: HWND, _ alignment: TextAlignment) {
+    let style = win32_GetWindowLongPtrW(label, GWL_STYLE)
+    // Clear SS_LEFT (0), SS_CENTER (1), SS_RIGHT (2), SS_LEFTNOWORDWRAP (0xC)
+    let cleared = style & ~LONG_PTR(0xF)
+
+    switch alignment {
+    case .leading:
+        win32_SetWindowLongPtrW(label, GWL_STYLE,
+            cleared | LONG_PTR(SS_LEFT) | LONG_PTR(SS_NOTIFY) | LONG_PTR(SS_NOPREFIX))
+    case .center:
+        win32_SetWindowLongPtrW(label, GWL_STYLE,
+            cleared | LONG_PTR(SS_CENTER) | LONG_PTR(SS_NOTIFY) | LONG_PTR(SS_NOPREFIX))
+    case .trailing:
+        win32_SetWindowLongPtrW(label, GWL_STYLE,
+            cleared | LONG_PTR(SS_RIGHT) | LONG_PTR(SS_NOTIFY) | LONG_PTR(SS_NOPREFIX))
+    }
+
+    InvalidateRect(label, nil, true)
+}
+
+/// Align a selectable text's (an Edit's) lines.
+func win32ApplyEditAlignment(to edit: HWND, _ alignment: TextAlignment) {
+    let style = win32_GetWindowLongPtrW(edit, GWL_STYLE) & ~LONG_PTR(ES_CENTER | ES_RIGHT)
+    let bits: Int32
+    switch alignment {
+    case .leading: bits = ES_LEFT
+    case .center: bits = ES_CENTER
+    case .trailing: bits = ES_RIGHT
+    }
+    win32_SetWindowLongPtrW(edit, GWL_STYLE, style | LONG_PTR(bits))
+    InvalidateRect(edit, nil, true)
 }
 
 // MARK: - onSubmit Win32 extension
@@ -10623,54 +11464,96 @@ extension RadialGradient: WinRenderable {
 /// Apply font style modifications to an HWND, preserving existing attributes.
 /// Pass nil for parameters that should keep their current value.
 private func winApplyFontStyle(to hwnd: HWND, weight: Int32? = nil, italic: Bool? = nil, underline: Bool? = nil, strikeout: Bool? = nil, hInstance: HINSTANCE) {
-    // Get current font to preserve all existing attributes
+    // Every text below, as .font does, not only the content's root; not
+    // what a modifier further in set (#646).
+    let apply = {
+        applyFontStyle(to: hwnd, isRoot: true, weight: weight, italic: italic,
+                       underline: underline, strikeout: strikeout)
+    }
+    // The containers between take the texts' new sizes (#654); a line
+    // under or through a text doesn't change its size.
+    if weight == nil && italic == nil { apply() } else { winChangeKeepingNaturalSizes(in: hwnd, apply) }
+}
+
+private func applyFontStyle(to hwnd: HWND, isRoot: Bool, weight: Int32?, italic: Bool?,
+                            underline: Bool?, strikeout: Bool?) {
     let currentFont = HFONT(bitPattern: UInt(bitPattern: Int(SendMessageW(hwnd, UINT(WM_GETFONT), 0, 0))))
-    var lf = LOGFONTW()
-    if let currentFont {
-        GetObjectW(currentFont, Int32(MemoryLayout<LOGFONTW>.size), &lf)
-    } else {
-        // Match the default body size Text is measured with (14px × DPI scale).
-        lf.lfHeight = -Int32(defaultBodyFontSize * dpiScaleFactor(for: hwnd))
-        lf.lfQuality = BYTE(CLEARTYPE_QUALITY)
-        lf.lfWeight = FW_REGULAR
-        let name: [WCHAR] = Array("Segoe UI".utf16) + [0]
-        withUnsafeMutablePointer(to: &lf.lfFaceName) { ptr in
-            ptr.withMemoryRebound(to: WCHAR.self, capacity: 32) { dest in
-                for i in 0..<min(name.count, 32) { dest[i] = name[i] }
+    // The root as before; below it, the windows with a font of their own
+    // and string titles, but not what is typed in a field or picked in a
+    // picker, as in SwiftUI.
+    let className = getWindowClassName(hwnd)
+    let isInput = (className == "Edit" && !win32IsSelectableText(hwnd)) || className == "ComboBox"
+    // A string title with no font of its own draws in the body font.
+    if isRoot || ((currentFont != nil || flatButtonState(hwnd) != nil) && !isInput) {
+        let weight = weight.flatMap { win32DecideText(hwnd, .weight) ? $0 : nil }
+        let italic = italic.flatMap { win32DecideText(hwnd, .italic) ? $0 : nil }
+        let underline = underline.flatMap { win32DecideText(hwnd, .underline) ? $0 : nil }
+        let strikeout = strikeout.flatMap { win32DecideText(hwnd, .strikeout) ? $0 : nil }
+        if weight != nil || italic != nil || underline != nil || strikeout != nil {
+            var lf = LOGFONTW()
+            if let currentFont {
+                GetObjectW(currentFont, Int32(MemoryLayout<LOGFONTW>.size), &lf)
+            } else {
+                // Match the default body size Text is measured with (14px × DPI scale).
+                lf.lfHeight = -Int32(defaultBodyFontSize * dpiScaleFactor(for: hwnd))
+                lf.lfQuality = BYTE(CLEARTYPE_QUALITY)
+                lf.lfWeight = FW_REGULAR
+                let name: [WCHAR] = Array("Segoe UI".utf16) + [0]
+                withUnsafeMutablePointer(to: &lf.lfFaceName) { ptr in
+                    ptr.withMemoryRebound(to: WCHAR.self, capacity: 32) { dest in
+                        for i in 0..<min(name.count, 32) { dest[i] = name[i] }
+                    }
+                }
+            }
+            if let weight { lf.lfWeight = weight }
+            if let italic { lf.lfItalic = italic ? 1 : 0 }
+            if let underline { lf.lfUnderline = underline ? 1 : 0 }
+            if let strikeout { lf.lfStrikeOut = strikeout ? 1 : 0 }
+            if let newFont = styledFont(lf) {
+                SendMessageW(hwnd, UINT(WM_SETFONT), WPARAM(UInt(bitPattern: newFont)), 1)
+                // A symbol keeps its box fitted to its glyph, not a text line's.
+                if GetPropW(hwnd, iconFontLockedPropName) != nil {
+                    win32FitSymbolBoxToGlyph(hwnd)
+                } else {
+                    remeasureControlIfNeeded(hwnd: hwnd, hfont: newFont)
+                }
             }
         }
     }
-    // Only override the attributes that were explicitly requested
-    if let weight { lf.lfWeight = weight }
-    if let italic { lf.lfItalic = italic ? 1 : 0 }
-    if let underline { lf.lfUnderline = underline ? 1 : 0 }
-    if let strikeout { lf.lfStrikeOut = strikeout ? 1 : 0 }
-    let newFont = CreateFontIndirectW(&lf)
-    if let newFont {
-        SendMessageW(hwnd, UINT(WM_SETFONT), WPARAM(UInt(bitPattern: newFont)), 1)
-        remeasureControlIfNeeded(hwnd: hwnd, hfont: newFont)
+    var child = GetWindow(hwnd, UINT(GW_CHILD))
+    while let c = child {
+        applyFontStyle(to: c, isRoot: false, weight: weight, italic: italic,
+                       underline: underline, strikeout: strikeout)
+        child = GetWindow(c, UINT(GW_HWNDNEXT))
     }
 }
 
 extension BoldView: WinRendersChildrenUntracked, WinRenderable {
     public func winCreateWidget(in context: RenderContext) -> HWND? {
-        guard let hwnd = winRenderView(content, in: context) else { return nil }
-        winApplyFontStyle(to: hwnd, weight: FW_BOLD, hInstance: context.hInstance)
-        return hwnd
+        win32WithTextModifierScope {
+            guard let hwnd = win32WithTextAround({ $0.weight = FW_BOLD }, { winRenderView(content, in: context) }) else { return nil }
+            winApplyFontStyle(to: hwnd, weight: FW_BOLD, hInstance: context.hInstance)
+            return hwnd
+        }
     }
 }
 
 extension ItalicView: WinRendersChildrenUntracked, WinRenderable {
     public func winCreateWidget(in context: RenderContext) -> HWND? {
-        guard let hwnd = winRenderView(content, in: context) else { return nil }
-        winApplyFontStyle(to: hwnd, italic: true, hInstance: context.hInstance)
-        return hwnd
+        win32WithTextModifierScope {
+            guard let hwnd = win32WithTextAround({ $0.italic = true }, { winRenderView(content, in: context) }) else { return nil }
+            winApplyFontStyle(to: hwnd, italic: true, hInstance: context.hInstance)
+            return hwnd
+        }
     }
 }
 
 extension FontWeightView: WinRendersChildrenUntracked, WinRenderable {
     public func winCreateWidget(in context: RenderContext) -> HWND? {
-        guard let hwnd = winRenderView(content, in: context) else { return nil }
+        win32WithTextModifierScope { createWithWeight(in: context) }
+    }
+
+    private func createWithWeight(in context: RenderContext) -> HWND? {
         let w: Int32
         switch weight {
         case .ultraLight: w = FW_ULTRALIGHT
@@ -10683,6 +11566,7 @@ extension FontWeightView: WinRendersChildrenUntracked, WinRenderable {
         case .heavy:      w = FW_HEAVY
         case .black:      w = FW_BLACK
         }
+        guard let hwnd = win32WithTextAround({ $0.weight = w }, { winRenderView(content, in: context) }) else { return nil }
         winApplyFontStyle(to: hwnd, weight: w, hInstance: context.hInstance)
         return hwnd
     }
@@ -10690,21 +11574,25 @@ extension FontWeightView: WinRendersChildrenUntracked, WinRenderable {
 
 extension UnderlineView: WinRendersChildrenUntracked, WinRenderable {
     public func winCreateWidget(in context: RenderContext) -> HWND? {
-        guard let hwnd = winRenderView(content, in: context) else { return nil }
-        if isActive {
-            winApplyFontStyle(to: hwnd, underline: true, hInstance: context.hInstance)
+        win32WithTextModifierScope {
+            let isActive = self.isActive
+            guard let hwnd = win32WithTextAround({ $0.underline = isActive }, { winRenderView(content, in: context) }) else { return nil }
+            // Off decides too: `.underline(false)` inside one that's on wins.
+            winApplyFontStyle(to: hwnd, underline: isActive, hInstance: context.hInstance)
+            return hwnd
         }
-        return hwnd
     }
 }
 
 extension StrikethroughView: WinRendersChildrenUntracked, WinRenderable {
     public func winCreateWidget(in context: RenderContext) -> HWND? {
-        guard let hwnd = winRenderView(content, in: context) else { return nil }
-        if isActive {
-            winApplyFontStyle(to: hwnd, strikeout: true, hInstance: context.hInstance)
+        win32WithTextModifierScope {
+            let isActive = self.isActive
+            guard let hwnd = win32WithTextAround({ $0.strikeout = isActive }, { winRenderView(content, in: context) }) else { return nil }
+            // Off decides too: `.strikethrough(false)` inside one that's on wins.
+            winApplyFontStyle(to: hwnd, strikeout: isActive, hInstance: context.hInstance)
+            return hwnd
         }
-        return hwnd
     }
 }
 
@@ -10729,7 +11617,8 @@ extension IdView: WinRendersChildrenUntracked, WinRenderable {
         guard let hwnd = withViewPathComponent(.explicit(AnyHashable(id)), {
             winRenderView(content, in: context)
         }) else { return nil }
-        registerViewID(id, element: hwnd)
+        // Found by the ScrollViewReader it is in (Win32ScrollTargets.swift).
+        win32MarkScrollTarget(hwnd, id: AnyHashable(id))
         return hwnd
     }
 }
@@ -10737,71 +11626,113 @@ extension IdView: WinRendersChildrenUntracked, WinRenderable {
 extension ScrollViewReader: WinRendersChildrenUntracked, WinRenderable {
     public func winCreateWidget(in context: RenderContext) -> HWND? {
         var proxy = ScrollViewProxy()
-        // The reader's content window, set once it is rendered.
-        var root: HWND?
-        proxy.scrollToAction = { anyID, anchor in
-            // A lazy stack's row, by its ForEach element's id: built or not,
-            // the stack scrolls to it and builds it (#287 phase 3).
-            if let root, IsWindow(root), let (lazy, index) = winLazyStackRow(withID: anyID, under: root) {
-                lazy.scrollToRow(index)
-                return
-            }
-            // A view rendered with `.id(_:)`; its window is gone if it was in
-            // a lazy row that scrolled out.
-            guard let target = lookupViewID(anyID) as? HWND, IsWindow(target) else { return }
-            // Find the enclosing scroll container and scroll to make target visible
-            var targetRect = RECT()
-            GetWindowRect(target, &targetRect)
-
-            var parent = GetParent(target)
-            while let p = parent {
-                var cls: [WCHAR] = Array(repeating: 0, count: 64)
-                GetClassNameW(p, &cls, 64)
-                let name = String(decodingCString: cls, as: UTF16.self)
-                if name == "SwiftUIScrollView" {
-                    // Convert target screen position to scroll container client coords.
-                    // ScreenToClient gives viewport-relative Y, but the content child
-                    // is already offset by -scrollY. Add current scroll offset to get
-                    // the true content-relative position.
-                    var pt = POINT(x: targetRect.left, y: targetRect.top)
-                    ScreenToClient(p, &pt)
-
-                    var si = SCROLLINFO()
-                    si.cbSize = UINT(MemoryLayout<SCROLLINFO>.size)
-                    si.fMask = UINT(SIF_POS)
-                    GetScrollInfo(p, INT(SB_VERT), &si)
-                    var contentY = pt.y + si.nPos  // viewport-relative + current scroll = content-relative
-                    var contentX = pt.x + (winScrollViewState(of: p)?.scrollX ?? 0)
-                    // In tall or wide content, by where layout put it: on
-                    // screen it may be clamped or shifted (#292, #435).
-                    if let state = winScrollViewState(of: p), state.isTall || state.isWide,
-                       let content = state.child,
-                       let logical = win32LogicalOffset(of: target, in: content, state: state) {
-                        if state.isTall { contentY = logical.y }
-                        if state.isWide { contentX = logical.x }
-                    }
-
-                    // Scroll by a 32-bit position: a scroll message carries
-                    // only 16 bits, too few for a long lazy stack (#287).
-                    // Note: anchor parameter is ignored — always scrolls target
-                    // to the leading edge of the viewport. Anchor-based
-                    // positioning deferred.
-                    if let state = winScrollViewState(of: p) {
-                        if state.scrollsVertically {
-                            state.requestedY = nil
-                            winScrollViewScroll(p, state: state, to: max(contentY, 0))
-                        }
-                        if state.scrollsHorizontally {
-                            winScrollViewScrollX(p, state: state, to: max(contentX, 0))
-                        }
-                    }
-                    break
-                }
-                parent = GetParent(p)
+        // Where the reader's content window is, set once it is rendered.
+        // Kept under the reader's identity, so a proxy from an earlier build
+        // reaches the content that replaced it.
+        var target = Win32ScrollReaderTarget()
+        if let lifecycle = win32CurrentPassLifecycle(), let identity = lifecycle.recorder.record(Self.self) {
+            if let kept = lifecycle.restorable.value(Win32ScrollReaderTarget.self, for: identity) {
+                target = kept
+            } else {
+                lifecycle.restorable.set(target, for: identity)
             }
         }
-        root = winRenderView(win32TrackOwnReads { content(proxy) }, in: context)
+        proxy.scrollToAction = { [target] anyID, anchor in
+            // Only in this reader's content (Win32ScrollTargets.swift).
+            guard let root = target.root, IsWindow(root) else { return }
+            // A lazy stack's row, by its ForEach element's id: built or not,
+            // the stack scrolls to it and builds it (#287 phase 3).
+            if let (lazy, index) = winLazyStackRow(withID: anyID, under: root) {
+                lazy.scrollToRow(index, anchor: anchor)
+                return
+            }
+            // A view rendered with `.id(_:)`, or a ForEach row by its
+            // element's id: the first in the content.
+            guard let target = win32ScrollTarget(withID: anyID, under: root) else { return }
+            win32ScrollToWindow(target, anchor: anchor)
+        }
+        let root = winRenderView(win32TrackOwnReads { content(proxy) }, in: context)
+        target.root = root
         return root
+    }
+}
+
+/// Where a scroll view scrolls to along one axis to show a view from
+/// `start`, `length` long, in a visible area `view` long now at `current`,
+/// as `scrollTo(_:anchor:)` does in SwiftUI (#704):
+/// - with an anchor (its part along this axis, 0 the start, 1 the end), the
+///   point `anchor` of the view meets the point `anchor` of the visible
+///   area;
+/// - without one, it moves as little as needed: not at all for a view in
+///   view, else until its near edge is at the area's edge. A view longer
+///   than the area stays where it fills the area.
+/// The scroll functions keep the result between 0 and the end.
+func win32ScrollOffset(start: Int32, length: Int32, view: Int32, current: Int32, anchor: Double?) -> Int32 {
+    if let anchor {
+        return start + Int32((anchor * Double(length - view)).rounded())
+    }
+    // Between the two offsets at which one edge of the view meets the same
+    // edge of the area: those at which it is whole in view, or for a view
+    // longer than the area, those at which it fills it.
+    let end = start + length - view
+    return min(max(current, min(start, end)), max(start, end))
+}
+
+/// Scroll the scroll view around `target` to it, by `anchor` (#704). Only
+/// the innermost scroll view moves, along its own axes, as in SwiftUI.
+private func win32ScrollToWindow(_ target: HWND, anchor: UnitPoint?) {
+    // Find the enclosing scroll container and scroll to make target visible
+    var targetRect = RECT()
+    GetWindowRect(target, &targetRect)
+
+    var parent = GetParent(target)
+    while let p = parent {
+        var cls: [WCHAR] = Array(repeating: 0, count: 64)
+        GetClassNameW(p, &cls, 64)
+        let name = String(decodingCString: cls, as: UTF16.self)
+        if name == "SwiftUIScrollView" {
+            // Convert target screen position to scroll container client coords.
+            // ScreenToClient gives viewport-relative Y, but the content child
+            // is already offset by -scrollY. Add current scroll offset to get
+            // the true content-relative position.
+            var pt = POINT(x: targetRect.left, y: targetRect.top)
+            ScreenToClient(p, &pt)
+
+            var si = SCROLLINFO()
+            si.cbSize = UINT(MemoryLayout<SCROLLINFO>.size)
+            si.fMask = UINT(SIF_POS)
+            GetScrollInfo(p, INT(SB_VERT), &si)
+            var contentY = pt.y + si.nPos  // viewport-relative + current scroll = content-relative
+            var contentX = pt.x + (winScrollViewState(of: p)?.scrollX ?? 0)
+            // In tall or wide content, by where layout put it: on
+            // screen it may be clamped or shifted (#292, #435).
+            if let state = winScrollViewState(of: p), state.isTall || state.isWide,
+               let content = state.child,
+               let logical = win32LogicalOffset(of: target, in: content, state: state) {
+                if state.isTall { contentY = logical.y }
+                if state.isWide { contentX = logical.x }
+            }
+
+            // Scroll by a 32-bit position: a scroll message carries
+            // only 16 bits, too few for a long lazy stack (#287).
+            if let state = winScrollViewState(of: p) {
+                var area = RECT()
+                GetClientRect(p, &area)
+                if state.scrollsVertically {
+                    state.requestedY = nil
+                    winScrollViewScroll(p, state: state, to: win32ScrollOffset(
+                        start: contentY, length: targetRect.bottom - targetRect.top,
+                        view: area.bottom - area.top, current: state.scrollY, anchor: anchor.map { Double($0.y) }))
+                }
+                if state.scrollsHorizontally {
+                    winScrollViewScrollX(p, state: state, to: win32ScrollOffset(
+                        start: contentX, length: targetRect.right - targetRect.left,
+                        view: area.right - area.left, current: state.scrollX, anchor: anchor.map { Double($0.x) }))
+                }
+            }
+            break
+        }
+        parent = GetParent(p)
     }
 }
 
@@ -11199,8 +12130,37 @@ private struct BlurValue: Equatable {
     let radius: Double
 }
 
+/// A `.blur` inside another: the two are drawn as one, as two Gaussian
+/// blurs make one of radius √(a² + b²). An outer one drawn from a snapshot
+/// of the inner one's lifted layer would see nothing of it (#655).
+protocol _Win32BlurFolding {
+    func _createFoldedBlur(outerRadius: Double, in context: RenderContext) -> HWND?
+}
+
+extension BlurView: _Win32BlurFolding {
+    func _createFoldedBlur(outerRadius: Double, in context: RenderContext) -> HWND? {
+        let combined = (radius * radius + outerRadius * outerRadius).squareRoot()
+        if let inner = content as? any _Win32BlurFolding {
+            return inner._createFoldedBlur(outerRadius: combined, in: context)
+        }
+        return win32CreateBlur(content: content, radius: combined, kept: Self.self, in: context)
+    }
+}
+
 extension BlurView: WinRendersChildrenUntracked, WinRenderable {
     public func winCreateWidget(in context: RenderContext) -> HWND? {
+        if let inner = content as? any _Win32BlurFolding {
+            return inner._createFoldedBlur(outerRadius: radius, in: context)
+        }
+        return win32CreateBlur(content: content, radius: radius, kept: Self.self, in: context)
+    }
+}
+
+/// `content` blurred by `radius`; `kept` is the type its last radius is
+/// kept under.
+private func win32CreateBlur<Content: View, Kept>(content: Content, radius: Double, kept: Kept.Type,
+                                                  in context: RenderContext) -> HWND? {
+    do {
         // Content drawn with Direct2D (Text, Color, Divider and the
         // modifiers over them) is drawn on a surface that blurs its pixels.
         // Native controls can't be redrawn blurred: they're shown as is.
@@ -11211,8 +12171,10 @@ extension BlurView: WinRendersChildrenUntracked, WinRenderable {
         // The last radius is kept by identity, so a change under an
         // animation blurs or sharpens from it; the spread has room for
         // the larger of the two.
-        guard isD2DRenderable(content) else { return winCreateNativeBlur(in: context) }
-        let previous = win32SwapKeptValue(Self.self, BlurValue(radius: radius))?.radius
+        guard isD2DRenderable(content) else {
+            return win32CreateNativeBlur(content: content, radius: radius, kept: kept, in: context)
+        }
+        let previous = win32SwapKeptValue(kept, BlurValue(radius: radius))?.radius
         let largest = max(radius, previous ?? 0)
         guard largest > 0 else { return winRenderView(content, in: context) }
         let spread = 3 * largest
@@ -11243,17 +12205,16 @@ extension BlurView: WinRendersChildrenUntracked, WinRenderable {
     }
 }
 
-extension BlurView {
-    /// Native controls: live in a nearly invisible lifted window, drawn
-    /// blurred from snapshots in its halo (Win32NativeBlur.swift). Without
-    /// layered child windows they're shown unblurred.
-    fileprivate func winCreateNativeBlur(in context: RenderContext) -> HWND? {
-        guard win32LayeredChildrenSupported else { return winRenderView(content, in: context) }
-        let previous = win32SwapKeptValue(Self.self, BlurValue(radius: radius))?.radius
-        guard max(radius, previous ?? 0) > 0 else { return winRenderView(content, in: context) }
-        return win32NativeEffectLayer(content: content, target: D2DEffectValues(blur: Float(radius)),
-                                      from: previous.map { D2DEffectValues(blur: Float($0)) }, in: context)
-    }
+/// Native controls: live in a nearly invisible lifted window, drawn
+/// blurred from snapshots in its halo (Win32NativeBlur.swift). Without
+/// layered child windows they're shown unblurred.
+private func win32CreateNativeBlur<Content: View, Kept>(content: Content, radius: Double, kept: Kept.Type,
+                                                        in context: RenderContext) -> HWND? {
+    guard win32LayeredChildrenSupported else { return winRenderView(content, in: context) }
+    let previous = win32SwapKeptValue(kept, BlurValue(radius: radius))?.radius
+    guard max(radius, previous ?? 0) > 0 else { return winRenderView(content, in: context) }
+    return win32NativeEffectLayer(content: content, target: D2DEffectValues(blur: Float(radius)),
+                                  from: previous.map { D2DEffectValues(blur: Float($0)) }, in: context)
 }
 
 // MARK: - Gesture Win32 extensions
@@ -12024,25 +12985,59 @@ private func d2dStrokePath(_ path: Path, rt: D2DRenderTarget, brush: D2DBrush,
     Unmanaged<D2DCanvasContext>.fromOpaque(ctxPtr).release()
 }
 
-// Bare shapes — filled with foreground color (default black)
+// Bare shapes — filled with the foreground color (default black)
+
+/// A shape with no fill: the nearest `.foregroundColor` above it, else
+/// black, looked up when it paints (win32BareShapeColor).
+private func createBareShape(_ makePath: @escaping (CGRect) -> Path, context: RenderContext) -> HWND? {
+    final class WindowBox { var hwnd: HWND? }
+    let box = WindowBox()
+    let hwnd = createShapeSurface(draw: { rt, brush, w, h in
+        let path = makePath(CGRect(x: 0, y: 0, width: CGFloat(w), height: CGFloat(h)))
+        let c = box.hwnd.map(win32BareShapeColor) ?? (r: 0, g: 0, b: 0, a: 1, dimmed: false)
+        d2dFillPath(path, rt: rt, brush: brush, r: c.r, g: c.g, b: c.b, a: c.a)
+    }, context: context)
+    if let hwnd {
+        box.hwnd = hwnd
+        SetPropW(hwnd, bareShapePropName, HANDLE(bitPattern: 1))
+    }
+    return hwnd
+}
+
+private let bareShapePropName: UnsafePointer<WCHAR> = {
+    "SwiftUIBareShape".withCString(encodedAs: UTF16.self) { ptr in
+        let len = wcslen(ptr) + 1
+        let buf = UnsafeMutablePointer<WCHAR>.allocate(capacity: len)
+        buf.initialize(from: ptr, count: len)
+        return UnsafePointer(buf)
+    }
+}()
+
+/// The color a bare shape is filled with now (r, g, b, alpha), nil if
+/// `hwnd` isn't a bare shape. For tests.
+func win32BareShapeFill(_ hwnd: HWND) -> (Float, Float, Float, Float)? {
+    guard GetPropW(hwnd, bareShapePropName) != nil else { return nil }
+    let c = win32BareShapeColor(hwnd)
+    return (c.r, c.g, c.b, c.a)
+}
+
+/// The alpha a bare shape is filled with in a borderless label with no
+/// color, nil if `hwnd` isn't a bare shape in one. For tests.
+func win32DimmedShapeAlpha(_ hwnd: HWND) -> Float? {
+    guard GetPropW(hwnd, bareShapePropName) != nil else { return nil }
+    let c = win32BareShapeColor(hwnd)
+    return c.dimmed ? c.a : nil
+}
 
 extension Circle: WinRenderable {
     public func winCreateWidget(in context: RenderContext) -> HWND? {
-        createShapeSurface(draw: { rt, brush, w, h in
-            let rect = CGRect(x: 0, y: 0, width: CGFloat(w), height: CGFloat(h))
-            let path = Circle().path(in: rect)
-            d2dFillPath(path, rt: rt, brush: brush, r: 0, g: 0, b: 0, a: 1)
-        }, context: context)
+        createBareShape({ Circle().path(in: $0) }, context: context)
     }
 }
 
 extension SwiftOpenUI.Rectangle: WinRenderable {
     public func winCreateWidget(in context: RenderContext) -> HWND? {
-        createShapeSurface(draw: { rt, brush, w, h in
-            let rect = CGRect(x: 0, y: 0, width: CGFloat(w), height: CGFloat(h))
-            let path = SwiftOpenUI.Rectangle().path(in: rect)
-            d2dFillPath(path, rt: rt, brush: brush, r: 0, g: 0, b: 0, a: 1)
-        }, context: context)
+        createBareShape({ SwiftOpenUI.Rectangle().path(in: $0) }, context: context)
     }
 }
 
@@ -12050,32 +13045,20 @@ extension RoundedRectangle: WinRenderable {
     public func winCreateWidget(in context: RenderContext) -> HWND? {
         // Corner radius is in logical points; the D2D surface draws in pixels.
         let cr = pxExact(Double(cornerRadius), for: context.parent)
-        return createShapeSurface(draw: { rt, brush, w, h in
-            let rect = CGRect(x: 0, y: 0, width: CGFloat(w), height: CGFloat(h))
-            let path = RoundedRectangle(cornerRadius: cr).path(in: rect)
-            d2dFillPath(path, rt: rt, brush: brush, r: 0, g: 0, b: 0, a: 1)
-        }, context: context)
+        return createBareShape({ RoundedRectangle(cornerRadius: cr).path(in: $0) }, context: context)
     }
 }
 
 extension Capsule: WinRenderable {
     public func winCreateWidget(in context: RenderContext) -> HWND? {
         let s = style
-        return createShapeSurface(draw: { rt, brush, w, h in
-            let rect = CGRect(x: 0, y: 0, width: CGFloat(w), height: CGFloat(h))
-            let path = Capsule(style: s).path(in: rect)
-            d2dFillPath(path, rt: rt, brush: brush, r: 0, g: 0, b: 0, a: 1)
-        }, context: context)
+        return createBareShape({ Capsule(style: s).path(in: $0) }, context: context)
     }
 }
 
 extension Ellipse: WinRenderable {
     public func winCreateWidget(in context: RenderContext) -> HWND? {
-        createShapeSurface(draw: { rt, brush, w, h in
-            let rect = CGRect(x: 0, y: 0, width: CGFloat(w), height: CGFloat(h))
-            let path = Ellipse().path(in: rect)
-            d2dFillPath(path, rt: rt, brush: brush, r: 0, g: 0, b: 0, a: 1)
-        }, context: context)
+        createBareShape({ Ellipse().path(in: $0) }, context: context)
     }
 }
 
@@ -12086,9 +13069,9 @@ extension FilledShape: WinRenderable {
         let r = Float(color.red), g = Float(color.green)
         let b = Float(color.blue), a = Float(color.alpha)
         let shape = self.shape
+        let scale = dpiScaleFactor(for: context.parent)
         return createShapeSurface(draw: { rt, brush, w, h in
-            let rect = CGRect(x: 0, y: 0, width: CGFloat(w), height: CGFloat(h))
-            let path = shape.path(in: rect)
+            let path = win32ShapePathInPixels(shape, width: w, height: h, scale: scale)
             d2dFillPath(path, rt: rt, brush: brush, r: r, g: g, b: b, a: a)
         }, context: context)
     }
@@ -12106,9 +13089,9 @@ extension StrokedShape: WinRenderable {
         strokeStyle.lineWidth *= scale
         strokeStyle.dash = strokeStyle.dash.map { $0 * scale }
         strokeStyle.dashPhase *= scale
+        let pathScale = Double(scale)
         return createShapeSurface(draw: { rt, brush, w, h in
-            let rect = CGRect(x: 0, y: 0, width: CGFloat(w), height: CGFloat(h))
-            let path = shape.path(in: rect)
+            let path = win32ShapePathInPixels(shape, width: w, height: h, scale: pathScale)
             d2dStrokePath(path, rt: rt, brush: brush, r: r, g: g, b: b, a: a,
                           style: strokeStyle)
         }, context: context)
@@ -12513,8 +13496,30 @@ extension DrawingContext {
             return nil
         }
 
+        // The nonzero rule, as SwiftUI fills a path by default: subpaths
+        // drawn the same way round overlap filled, one the other way round
+        // is a hole (#696). Direct2D's default is even-odd.
+        d2d1_GeometrySink_SetFillMode(sink, 1)
+
         var figureOpen = false
+        // Where the last subpath started: after a close, a line or curve
+        // starts there, as in SwiftUI (#692).
+        var figureStart: CGPoint?
         let fillMode: Int32 = filled ? 1 : 0
+        /// Begin a figure for a line or curve to `pt` if none is open: at
+        /// the last subpath's start, then true; else at `pt`, then false.
+        func ensureOpen(_ pt: CGPoint) -> Bool {
+            if figureOpen { return true }
+            if let start = figureStart {
+                d2d1_GeometrySink_BeginFigure(sink, Float(start.x), Float(start.y), fillMode)
+                figureOpen = true
+                return true
+            }
+            d2d1_GeometrySink_BeginFigure(sink, Float(pt.x), Float(pt.y), fillMode)
+            figureOpen = true
+            figureStart = pt
+            return false
+        }
 
         for element in path.elements {
             switch element {
@@ -12522,19 +13527,15 @@ extension DrawingContext {
                 if figureOpen { d2d1_GeometrySink_EndFigure(sink, 0) }
                 d2d1_GeometrySink_BeginFigure(sink, Float(pt.x), Float(pt.y), fillMode)
                 figureOpen = true
+                figureStart = pt
 
             case .lineTo(let pt):
-                if !figureOpen {
-                    d2d1_GeometrySink_BeginFigure(sink, Float(pt.x), Float(pt.y), fillMode)
-                    figureOpen = true
-                } else {
+                if ensureOpen(pt) {
                     d2d1_GeometrySink_AddLine(sink, Float(pt.x), Float(pt.y))
                 }
 
             case .curve(let end, let c1, let c2):
-                if !figureOpen {
-                    d2d1_GeometrySink_BeginFigure(sink, Float(end.x), Float(end.y), fillMode)
-                    figureOpen = true
+                if !ensureOpen(end) {
                 } else {
                     d2d1_GeometrySink_AddBezier(sink,
                         Float(c1.x), Float(c1.y),
@@ -12543,28 +13544,25 @@ extension DrawingContext {
                 }
 
             case .arc(let center, let radius, let startAngle, let endAngle, let clockwise):
-                // Approximate with line segments, respecting sweep direction.
-                // SwiftUI's clockwise is in the flipped coordinate system (y-down),
-                // which means clockwise=true → negative angle sweep in math coords.
-                let sweep: CGFloat = clockwise
-                    ? -(((startAngle - endAngle).truncatingRemainder(dividingBy: 2 * .pi) + 2 * .pi).truncatingRemainder(dividingBy: 2 * .pi))
-                    : ((endAngle - startAngle).truncatingRemainder(dividingBy: 2 * .pi) + 2 * .pi).truncatingRemainder(dividingBy: 2 * .pi)
-                _ = startAngle + sweep  // actualEnd — available for future arc endpoint validation
-                let segments = max(8, Int(abs(sweep) / (CGFloat.pi / 16)))
-                let step = sweep / CGFloat(segments)
+                // In the sweep SwiftUI draws: a full turn for 0 to 2π, not
+                // none (win32ArcSweep, #692). Clockwise is in y-down
+                // coordinates: a negative sweep. Cubic Béziers of a quarter
+                // turn at most, smooth at any radius (#696).
+                let sweep = win32ArcSweep(from: startAngle, to: endAngle, clockwise: clockwise)
                 let sx = center.x + radius * cos(startAngle)
                 let sy = center.y + radius * sin(startAngle)
                 if !figureOpen {
                     d2d1_GeometrySink_BeginFigure(sink, Float(sx), Float(sy), fillMode)
                     figureOpen = true
+                    figureStart = CGPoint(x: sx, y: sy)
                 } else {
+                    // No sweep still goes to the arc's start, as in SwiftUI.
                     d2d1_GeometrySink_AddLine(sink, Float(sx), Float(sy))
                 }
-                for i in 1...segments {
-                    let angle = startAngle + step * CGFloat(i)
-                    d2d1_GeometrySink_AddLine(sink,
-                        Float(center.x + radius * cos(angle)),
-                        Float(center.y + radius * sin(angle)))
+                for piece in win32ArcBeziers(center: center, rx: radius, ry: radius, from: startAngle, sweep: sweep) {
+                    d2d1_GeometrySink_AddBezier(sink,
+                        Float(piece.0.x), Float(piece.0.y), Float(piece.1.x), Float(piece.1.y),
+                        Float(piece.2.x), Float(piece.2.y))
                 }
 
             case .ellipse(let center, let rx, let ry):
@@ -12576,6 +13574,7 @@ extension DrawingContext {
                     Float(center.x - rx), Float(center.y), Float(rx), Float(ry), 0, 0, 1)
                 d2d1_GeometrySink_EndFigure(sink, 1)
                 figureOpen = false
+                figureStart = nil
 
             case .closeSubpath:
                 if figureOpen { d2d1_GeometrySink_EndFigure(sink, 1); figureOpen = false }
@@ -12611,7 +13610,7 @@ extension ViewList: WinRendersChildrenUntracked, WinRenderable {
         var maxW: Int32 = 0
 
         for (path, child) in win32TrackOwnReads({ identifiedChildren(of: self) }) {
-            if let hwnd = withViewPath(path, { winRenderAnyView(child, in: childContext) }) {
+            if let hwnd = win32MarkElementRow(withViewPath(path, { winRenderAnyView(child, in: childContext) }), path: path) {
                 var r = RECT()
                 GetWindowRect(hwnd, &r)
                 let w = r.right - r.left

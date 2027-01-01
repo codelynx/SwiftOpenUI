@@ -34,7 +34,7 @@ public enum GTK4DescriptorKind: Equatable {
     case vStack
     case zStack
     /// A value-carrying passthrough modifier (`.textSelection` /
-    /// `.accessibilityLabel` / `.accessibilityIdentifier`) whose effect is applied in `gtkCreateWidget`
+    /// `.accessibilityLabel` / `.accessibilityIdentifier` / `.buttonStyle`) whose effect is applied in `gtkCreateWidget`
     /// but must also be re-applied when its value changes on reconcile.
     case widgetProperty
 }
@@ -51,6 +51,9 @@ public enum GTK4WidgetPropertyValue: Equatable {
     case textSelectable(Bool)
     case accessibilityLabel(String)
     case accessibilityIdentifier(String)
+    /// `.buttonStyle()`: the style is applied when a button is created, so a
+    /// change rebuilds; an unchanged one keeps the buttons inside (#58).
+    case buttonStyle(ButtonStyleType)
     case layoutPriority(Double)
     case interactiveDismissDisabled(Bool)
 }
@@ -1633,7 +1636,7 @@ public func gtkAllSlotsValid(action: GTK4ExecutorAction) -> Bool {
 public func gtkSetTextContent(slotID: Int, text: String) -> Bool {
     guard let widget = gtkWidgetFromSlotID(slotID) else { return false }
     guard gtk_swift_is_widget(widget) != 0 else { return false }
-    gtk_swift_label_set_text(widget, text)
+    gtk_swift_label_set_text(widget, gtkInCase(of: widget, text))
     return true
 }
 

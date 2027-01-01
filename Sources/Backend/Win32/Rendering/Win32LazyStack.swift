@@ -236,6 +236,8 @@ final class Win32DeferredRenderContext {
     /// this context would render the same under another
     /// (`win32EnvironmentSignature`).
     private(set) lazy var environmentSignature = win32EnvironmentSignature(environment)
+    /// Whether the rows are enabled: false under `.disabled` (#619).
+    var isEnabled: Bool { environment.isEnabled }
 
     init() {
         environment = getCurrentEnvironment()
@@ -269,6 +271,13 @@ final class Win32DeferredRenderContext {
 /// keeps such a closure from its environment when its parent updates
 /// narrowly. An object inside a value (a struct holding a class) is
 /// compared by its type only.
+/// Values the rows don't need rebuilding for: a kept row takes a changed
+/// line limit, truncation or alignment from the modifier around, and a color
+/// from the windows above it; a row built later, from the environment (#699).
+private let win32UnsignedEnvironmentKeys: Set<ObjectIdentifier> = [
+    ObjectIdentifier(Win32TextLayoutAroundKey.self), ObjectIdentifier(Win32ColorAroundKey.self),
+]
+
 func win32EnvironmentSignature(_ environment: EnvironmentValues) -> String {
     var parts: [String] = []
     for child in Mirror(reflecting: environment).children {
@@ -276,7 +285,7 @@ func win32EnvironmentSignature(_ environment: EnvironmentValues) -> String {
             parts.append("\(child.label ?? "") \(String(reflecting: child.value))")
             continue
         }
-        for key in entries.keys.sorted() {
+        for key in entries.keys.sorted() where !win32UnsignedEnvironmentKeys.contains(key) {
             let value = entries[key]!
             let described = type(of: value) is AnyObject.Type
                 ? "@\(ObjectIdentifier(value as AnyObject))"
@@ -748,6 +757,14 @@ final class Win32LazyStackState: Win32ViewportObserver {
         var width: Int32 = 0
         var naturalMain: Int32 = 0
         if let rowHwnd {
+            // What the views above set when they were created reaches a
+            // row built later too (#619). Colors are looked up when they
+            // paint; under .disabled, every row is disabled here, as the
+            // rows built with the stack were: also one a kept stack builds
+            // again when only a host below the .disabled rebuilds. (Rows
+            // built while .disabled renders are disabled again after it;
+            // that is harmless.)
+            if !context.isEnabled { win32DisableLateRow(rowHwnd) }
             let size = windowSize(of: rowHwnd)
             width = cross(size)
             naturalMain = main(size)
@@ -994,6 +1011,10 @@ final class Win32LazyStackState: Win32ViewportObserver {
         SetParent(hwnd, parent)
         win32PostAppearanceActions(rows.beginGeneration(rows: newPaths), from: hwnd)
         let sameEnvironment = context.environmentSignature == newContext.environmentSignature
+        // .disabled turned off: the stack window was disabled with its
+        // rows (#619). Turned on, .disabled disables it again after this
+        // render.
+        if newContext.isEnabled { EnableWindow(hwnd, true) }
         self.paths = newPaths
         self.makeRow = makeRow
         self.describeRow = describeRow
@@ -1075,19 +1096,26 @@ final class Win32LazyStackState: Win32ViewportObserver {
     /// element's), if there is one.
     func index(ofElement id: AnyHashable) -> Int? {
         if let index = paths.firstIndex(of: ViewPath([.element(id)])) { return index }
-        // An item in a section, by its own id, and the first of the rows a
-        // row's views were split into, by the whole row's id: as
-        // `LazyStackRow.scrollID`.
+        // A row's id wraps the element's: in a section's item id, in a split
+        // row's id (the first of the rows a row's views were split into is
+        // found by the whole row's id), and for a ForEach beside other
+        // views, in a path ending in the element's id. Unwrapped in any
+        // order they are nested: a split row in a section is a split row
+        // around a section item around a path.
         return paths.firstIndex { path in
-            guard path.components.count == 1, case .element(let element) = path.components[0] else { return false }
-            let whole = (element.base as? LazyRowPartID)?.row ?? element
-            if whole == id || (whole.base as? LazySectionItemID)?.element == id { return true }
-            // A ForEach beside other views: its rows' ids are their paths,
-            // which end in the element's id.
-            if let path = whole.base as? ViewPath, case .element(let last)? = path.components.last {
-                return last == id
+            guard path.components.count == 1, case .element(var element) = path.components[0] else { return false }
+            while true {
+                if element == id { return true }
+                if let part = element.base as? LazyRowPartID {
+                    element = part.row
+                } else if let item = element.base as? LazySectionItemID {
+                    element = item.element
+                } else if let inner = element.base as? ViewPath, case .element(let last)? = inner.components.last {
+                    return last == id
+                } else {
+                    return false
+                }
             }
-            return false
         }
     }
 
@@ -1108,19 +1136,27 @@ final class Win32LazyStackState: Win32ViewportObserver {
         isVertical ? state.scrollY : state.scrollX
     }
 
-    /// Scroll the enclosing ScrollView so row `index` is at the start of the
-    /// visible area (or as near as the end allows), building it if it isn't
-    /// built (#287 phase 3). Until the row and those above it are measured,
-    /// its offset is estimated; each scroll builds and measures the rows it
-    /// shows, and the next corrects the position.
-    func scrollToRow(_ index: Int) {
+    /// Scroll the enclosing ScrollView to row `index`, by `anchor` (#704:
+    /// `win32ScrollOffset`), building it if it isn't built (#287 phase 3).
+    /// Until the row and those above it are measured, its offset is
+    /// estimated; each scroll builds and measures the rows it shows, and the
+    /// next corrects the position.
+    func scrollToRow(_ index: Int, anchor: UnitPoint? = nil) {
         guard index < paths.count, let scrollState, IsWindow(scrollView) else { return }
         if isVertical { scrollState.requestedY = nil } else { scrollState.requestedX = nil }
+        // Without an anchor, how little to move is from where it was.
+        let start = scrollPosition(scrollState)
+        let part = anchor.map { Double(isVertical ? $0.y : $0.x) }
         for _ in 0..<6 where !isDestroyed {
             let ys = offsets()
             let line = lineTable().line(of: index)
             guard line < ys.count - 1 else { return }
-            let target = contentTop() + ys[line]
+            let length = ys[line + 1] - ys[line] - (line + 1 < ys.count - 1 ? spacing : 0)
+            var area = RECT()
+            GetClientRect(scrollView, &area)
+            let view = main(WinSize(width: area.right - area.left, height: area.bottom - area.top))
+            let target = win32ScrollOffset(start: contentTop() + ys[line], length: length,
+                                           view: view, current: start, anchor: part)
             let before = scrollPosition(scrollState)
             if isVertical {
                 winScrollViewScroll(scrollView, state: scrollState, to: target)
@@ -1302,6 +1338,19 @@ func win32RenderingListStack<R>(_ body: () -> R) -> R {
 private func win32TakeListStackMarker() -> Bool {
     defer { win32ListStackPending = false }
     return win32ListStackPending
+}
+
+/// Whether `hwnd` is in a row of a List: below a List's lazy stack. What a
+/// row opens isn't: a pushed page goes to its NavigationStack, a sheet or a
+/// window is a window of its own. A lifted layer counts where its
+/// placeholder is.
+func win32IsInListRow(_ hwnd: HWND) -> Bool {
+    var window = win32LiftedLayer(lifted: hwnd)?.placeholder ?? GetParent(hwnd)
+    while let w = window {
+        if let stack = winLazyStackState(of: w), stack.isListStack { return true }
+        window = win32LiftedLayer(lifted: w)?.placeholder ?? GetParent(w)
+    }
+    return false
 }
 
 // MARK: - Parking across a host's full rebuild (#287 phase 3b)

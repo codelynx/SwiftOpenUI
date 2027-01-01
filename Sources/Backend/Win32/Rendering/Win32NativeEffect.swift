@@ -87,23 +87,29 @@ final class Win32NativeEffect {
         let width = Int(rect.right), height = Int(rect.bottom)
         guard width > 0, height > 0 else { return }
         let scale = Float(pxExact(1, for: lifted))
+        // A layer lifted into this one draws past it in its halo (an inner
+        // scale's overflow, #665): the snapshot takes that in too.
+        let (inner, opaque) = innerReach()
+        let sourceWidth = width + 2 * inner, sourceHeight = height + 2 * inner
         // The halo grows to what the drawing needs; its margin is whole points.
-        let needed = Double(Float(reach(width: width, height: height, pixelsPerPoint: scale)) / scale).rounded(.up)
+        let reachPixels = reach(width: sourceWidth, height: sourceHeight, pixelsPerPoint: scale) + inner
+        let needed = Double(Float(reachPixels) / scale).rounded(.up)
         if needed != halo.reach {
             halo.reach = needed
             win32SyncLiftedLayer(layer, raise: false)
         }
         let margin = Int(px(halo.reach, for: lifted))
-        guard let source = snapshot(width: width, height: height) else { return }
+        guard let source = snapshot(width: width, height: height, inner: inner, opaque: opaque) else { return }
         snapshots += 1
         let fullWidth = width + 2 * margin, fullHeight = height + 2 * margin
         var pixels = [UInt32](repeating: 0, count: fullWidth * fullHeight)
         if !transformed {
-            for y in 0..<height {
-                for x in 0..<width { pixels[(y + margin) * fullWidth + x + margin] = source[y * width + x] }
+            let at = margin - inner
+            for y in 0..<sourceHeight {
+                for x in 0..<sourceWidth { pixels[(y + at) * fullWidth + x + at] = source[y * sourceWidth + x] }
             }
         } else {
-            draw(source, width: width, height: height, into: &pixels, fullWidth: fullWidth, fullHeight: fullHeight)
+            draw(source, width: sourceWidth, height: sourceHeight, into: &pixels, fullWidth: fullWidth, fullHeight: fullHeight)
         }
         pixels.withUnsafeMutableBufferPointer {
             win32GaussianBlur($0, width: fullWidth, height: fullHeight, sigma: current.blur * scale)
@@ -122,16 +128,57 @@ final class Win32NativeEffect {
         win32PushHalo(halo, pixels: pixels, width: fullWidth, height: fullHeight)
     }
 
-    /// The subtree's pixels, opaque, `width` × `height`, top-down.
-    private func snapshot(width: Int, height: Int) -> [UInt32]? {
+    /// Pixels the layers lifted into this one reach past it (their halos,
+    /// and lifted windows that print themselves, as an `.offset`'s), and
+    /// the latter's rectangles in screen pixels: opaque in the snapshot.
+    /// Each counts as `printTree` draws it: clipped to every window between
+    /// it and this one (a scroll view's content reaches far past its
+    /// viewport), and not at all when hidden or inside a layer that draws
+    /// only in its halo (#665).
+    private func innerReach() -> (reach: Int, opaque: [RECT]) {
+        var own = RECT()
+        GetWindowRect(lifted, &own)
+        var reach: LONG = 0
+        var opaque: [RECT] = []
+        func visit(_ hwnd: HWND, clip: RECT?) {
+            var child = GetWindow(hwnd, UINT(GW_CHILD))
+            while let c = child {
+                child = GetWindow(c, UINT(GW_HWNDNEXT))
+                guard win32_GetWindowLongPtrW(c, GWL_STYLE) & LONG_PTR(WS_VISIBLE) != 0 else { continue }
+                var r = RECT()
+                GetWindowRect(c, &r)
+                if let clip {
+                    var clipped = RECT()
+                    guard IntersectRect(&clipped, &r, [clip]) else { continue }
+                    r = clipped
+                }
+                let haloOnly = win32DrawsOnlyInHalo(c)
+                let isHalo = win32IsLiftHalo(c)
+                let printsItself = win32LiftedLayer(lifted: c) != nil && !haloOnly
+                if isHalo || printsItself {
+                    reach = max(reach, own.left - r.left, own.top - r.top, r.right - own.right, r.bottom - own.bottom)
+                    if printsItself { opaque.append(r) }
+                }
+                if !haloOnly { visit(c, clip: r) }
+            }
+        }
+        visit(lifted, clip: nil)
+        return (Int(reach), opaque)
+    }
+
+    /// The subtree's pixels, top-down: `width` × `height`, opaque, with
+    /// `inner` pixels around them on every side where only the halos of
+    /// layers inside draw (see-through where they don't).
+    private func snapshot(width: Int, height: Int, inner: Int = 0, opaque: [RECT] = []) -> [UInt32]? {
+        let fullWidth = width + 2 * inner, fullHeight = height + 2 * inner
         let screen = GetDC(nil)
         defer { ReleaseDC(nil, screen) }
         guard let memory = CreateCompatibleDC(screen) else { return nil }
         defer { DeleteDC(memory) }
         var info = BITMAPINFO()
         info.bmiHeader.biSize = DWORD(MemoryLayout<BITMAPINFOHEADER>.size)
-        info.bmiHeader.biWidth = LONG(width)
-        info.bmiHeader.biHeight = -LONG(height)  // top-down rows
+        info.bmiHeader.biWidth = LONG(fullWidth)
+        info.bmiHeader.biHeight = -LONG(fullHeight)  // top-down rows
         info.bmiHeader.biPlanes = 1
         info.bmiHeader.biBitCount = 32
         info.bmiHeader.biCompression = DWORD(BI_RGB)
@@ -139,15 +186,76 @@ final class Win32NativeEffect {
         guard let dib = CreateDIBSection(memory, &info, UINT(DIB_RGB_COLORS), &bits, nil, 0),
               let bits else { return nil }
         defer { DeleteObject(dib) }
+        bits.initializeMemory(as: UInt32.self, repeating: 0, count: fullWidth * fullHeight)
         let previous = SelectObject(memory, dib)
         defer { SelectObject(memory, previous) }
-        SendMessageW(lifted, UINT(WM_PRINT), WPARAM(UInt(bitPattern: Int(bitPattern: memory))),
-                     LPARAM(PRF_CLIENT | PRF_CHILDREN | PRF_NONCLIENT | PRF_ERASEBKGND))
+        let outerTarget = win32SnapshotTarget
+        win32SnapshotTarget = lifted
+        defer { win32SnapshotTarget = outerTarget }
+        printTree(lifted, into: memory, at: POINT(x: LONG(inner), y: LONG(inner)))
         GdiFlush()
-        // GDI leaves alpha alone: the subtree is opaque.
-        let count = width * height
-        let pixels = bits.bindMemory(to: UInt32.self, capacity: count)
-        return (0..<count).map { pixels[$0] | 0xFF00_0000 }
+        // GDI leaves alpha alone: the subtree is opaque, and so are lifted
+        // windows inside that print themselves. Elsewhere around it only
+        // halos drew, blended with their own alpha; what has none is
+        // see-through (GDI may have drawn there with alpha 0).
+        var own = RECT()
+        GetWindowRect(lifted, &own)
+        var solid = [RECT(left: LONG(inner), top: LONG(inner), right: LONG(inner + width), bottom: LONG(inner + height))]
+        for r in opaque {
+            let dx = LONG(inner) - own.left, dy = LONG(inner) - own.top
+            solid.append(RECT(left: r.left + dx, top: r.top + dy, right: r.right + dx, bottom: r.bottom + dy))
+        }
+        let pixels = bits.bindMemory(to: UInt32.self, capacity: fullWidth * fullHeight)
+        var result = [UInt32](repeating: 0, count: fullWidth * fullHeight)
+        for y in 0..<fullHeight {
+            for x in 0..<fullWidth {
+                let p = pixels[y * fullWidth + x]
+                let inSolid = solid.contains { LONG(x) >= $0.left && LONG(x) < $0.right && LONG(y) >= $0.top && LONG(y) < $0.bottom }
+                result[y * fullWidth + x] = inSolid ? p | 0xFF00_0000 : (p >> 24 == 0 ? 0 : p)
+            }
+        }
+        return result
+    }
+
+    /// Prints `hwnd` at `origin`, then its shown children from the bottom
+    /// of the z-order up, each clipped to its rectangle: a layer lifted
+    /// into this one and its halo are children that overlap the others, so
+    /// the order matters (WM_PRINT's own PRF_CHILDREN prints the top one
+    /// first). A layer that draws only in its halo is left out: its halo
+    /// prints what it shows (#665).
+    private func printTree(_ hwnd: HWND, into hdc: HDC, at origin: POINT) {
+        let saved = SaveDC(hdc)
+        defer { RestoreDC(hdc, saved) }
+        var previousOrigin = POINT()
+        SetViewportOrgEx(hdc, origin.x, origin.y, &previousOrigin)
+        SendMessageW(hwnd, UINT(WM_PRINT), WPARAM(UInt(bitPattern: Int(bitPattern: hdc))),
+                     LPARAM(PRF_CLIENT | PRF_NONCLIENT | PRF_ERASEBKGND))
+        var parentRect = RECT()
+        GetWindowRect(hwnd, &parentRect)
+        var child = GetWindow(hwnd, UINT(GW_CHILD)).flatMap { GetWindow($0, UINT(GW_HWNDLAST)) }
+        while let c = child {
+            child = GetWindow(c, UINT(GW_HWNDPREV))
+            guard win32_GetWindowLongPtrW(c, GWL_STYLE) & LONG_PTR(WS_VISIBLE) != 0,
+                  !win32DrawsOnlyInHalo(c) else { continue }
+            var r = RECT()
+            GetWindowRect(c, &r)
+            let at = POINT(x: origin.x + r.left - parentRect.left, y: origin.y + r.top - parentRect.top)
+            let inner = SaveDC(hdc)
+            SetViewportOrgEx(hdc, 0, 0, nil)
+            IntersectClipRect(hdc, at.x, at.y, at.x + r.right - r.left, at.y + r.bottom - r.top)
+            // A window region (.clipShape, .cornerRadius, .clipped) clips
+            // what it and everything in it print, as on screen: WM_PRINT
+            // doesn't apply it (#680).
+            if let region = CreateRectRgn(0, 0, 0, 0) {
+                if GetWindowRgn(c, region) != ERROR {
+                    OffsetRgn(region, at.x, at.y)
+                    ExtSelectClipRgn(hdc, region, RGN_AND)
+                }
+                DeleteObject(region)
+            }
+            printTree(c, into: hdc, at: at)
+            RestoreDC(hdc, inner)
+        }
     }
 
     /// Draws `source`, scaled and turned about the center, into the middle
@@ -246,6 +354,26 @@ private var nativeEffectHalos: [HWND: HWND] = [:]
 /// The native effect drawn from `lifted`, if any.
 func win32NativeEffect(_ lifted: HWND) -> Win32NativeEffect? { nativeEffects[lifted] }
 
+/// The lifted window whose snapshot is being taken.
+nonisolated(unsafe) var win32SnapshotTarget: HWND?
+
+/// A lifted window whose content is drawn only through its halo: a native
+/// effect's (nearly invisible), or one with an empty region (a blurred,
+/// scaled or turned surface).
+func win32DrawsOnlyInHalo(_ lifted: HWND) -> Bool {
+    guard let layer = win32LiftedLayer(lifted: lifted), layer.halo != nil else { return false }
+    if nativeEffects[lifted] != nil { return true }
+    guard let region = CreateRectRgn(0, 0, 0, 0) else { return false }
+    defer { DeleteObject(region) }
+    return GetWindowRgn(lifted, region) == NULLREGION
+}
+
+/// Something under `hwnd` drew anew: the effect around it, if any, takes a
+/// new snapshot.
+func win32SubtreeChanged(_ hwnd: HWND) {
+    owningEffect(hwnd)?.requestRefresh()
+}
+
 /// Draws the native subtree in `layer`'s lifted window with `target`
 /// (blur, scale, angle) into a halo around it.
 func win32ApplyNativeEffect(_ layer: Win32LiftedLayer, target: D2DEffectValues, from: D2DEffectValues?,
@@ -288,6 +416,20 @@ private func owningEffect(_ hwnd: HWND) -> Win32NativeEffect? {
     return nil
 }
 
+/// The effect that draws `hwnd`'s pixels from its snapshots: none if a
+/// layer in between draws only in its halo (a blurred or turned surface),
+/// whose pushes ask for a new snapshot themselves, only when they change.
+/// Its window repaints whenever it's printed; asking on that would loop.
+private func effectDrawing(_ hwnd: HWND) -> Win32NativeEffect? {
+    var node: HWND? = hwnd
+    while let n = node {
+        if let effect = nativeEffects[n] { return effect }
+        if win32LiftedLayer(lifted: n) != nil, win32DrawsOnlyInHalo(n) { return nil }
+        node = GetParent(n)
+    }
+    return nil
+}
+
 /// Each window in the subtree asks for a new snapshot when it paints or
 /// changes, and lets hits through where it isn't drawn.
 private func watchSubtree(below hwnd: HWND) {
@@ -300,9 +442,19 @@ private func watchSubtree(below hwnd: HWND) {
 }
 
 /// Outside a transformed drawing, hits go through to what is beneath.
+/// Inside nested effects, nothing is drawn where any of them draws nothing
+/// (an outer scale below 1 around a blurred control, #665).
 private func passesHitThrough(_ hwnd: HWND, lParam: LPARAM) -> Bool {
-    guard GetCapture() == nil, let effect = owningEffect(hwnd), effect.transformed else { return false }
-    return effect.subtreePoint(atScreen: screenPoint(lParam)) == nil
+    guard GetCapture() == nil else { return false }
+    let screen = screenPoint(lParam)
+    var node: HWND? = hwnd
+    while let n = node {
+        if let effect = nativeEffects[n], effect.transformed, effect.subtreePoint(atScreen: screen) == nil {
+            return true
+        }
+        node = GetParent(n)
+    }
+    return false
 }
 
 private let nativeEffectChildProc: SUBCLASSPROC = { (hwnd, uMsg, wParam, lParam, uIdSubclass, _) in
@@ -312,7 +464,7 @@ private let nativeEffectChildProc: SUBCLASSPROC = { (hwnd, uMsg, wParam, lParam,
     let result = DefSubclassProc(hwnd, uMsg, wParam, lParam)
     switch uMsg {
     case UINT(WM_PAINT), UINT(WM_SETTEXT), UINT(WM_CHAR), UINT(BM_SETSTATE), UINT(BM_SETCHECK), UINT(WM_SIZE):
-        if let hwnd, let parent = GetParent(hwnd) { owningEffect(parent)?.requestRefresh() }
+        if let hwnd, let parent = GetParent(hwnd) { effectDrawing(parent)?.requestRefresh() }
     case UINT(WM_NCDESTROY):
         RemoveWindowSubclass(hwnd, nativeEffectChildProc, uIdSubclass)
     default:

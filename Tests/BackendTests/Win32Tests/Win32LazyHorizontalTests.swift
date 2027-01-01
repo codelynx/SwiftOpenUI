@@ -382,7 +382,7 @@ final class Win32LazyHorizontalTests: XCTestCase {
         let root = try show(ReaderStrip(probe: probe))
         let scroll = try scrollView(in: root)
         XCTAssertEqual(probe.appeared(700), 0)
-        try XCTUnwrap(probe.proxy).scrollTo(700)
+        try XCTUnwrap(probe.proxy).scrollTo(700, anchor: .leading)
         pump()
         XCTAssertEqual(probe.appeared(700), 1)
         // The text is centered in its frame; the frame is the cell's

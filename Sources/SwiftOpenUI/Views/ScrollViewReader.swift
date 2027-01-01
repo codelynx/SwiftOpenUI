@@ -18,30 +18,6 @@ extension View {
     }
 }
 
-// MARK: - ID Registry
-
-/// Runtime registry mapping Hashable IDs to rendered platform objects.
-/// Backends register elements during rendering; ScrollViewProxy reads them.
-/// Global, not per-host — same limitation as onChange tracking.
-private var _idRegistry: [AnyHashable: Any] = [:]
-
-/// Register a rendered element for an ID.
-public func registerViewID<ID: Hashable>(_ id: ID, element: Any) {
-    _idRegistry[AnyHashable(id)] = element
-}
-
-/// Look up a rendered element by ID.
-public func lookupViewID<ID: Hashable>(_ id: ID) -> Any? {
-    _idRegistry[AnyHashable(id)]
-}
-
-/// Clear the ID registry. Available for testing and explicit cleanup.
-/// NOT called during host rebuilds — the global registry relies on
-/// overwrite-on-re-render + platform liveness guards for stale entries.
-public func clearViewIDRegistry() {
-    _idRegistry.removeAll()
-}
-
 // MARK: - ScrollViewProxy
 
 /// Provides programmatic scrolling to identified child views.

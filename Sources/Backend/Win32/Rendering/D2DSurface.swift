@@ -870,8 +870,13 @@ private let d2dSurfaceProc: SUBCLASSPROC = { (hwnd, uMsg, wParam, lParam, uIdSub
         if let hdc = HDC(bitPattern: UInt(wParam)) { state.print(hdc) }
         return 0
     case UINT(WM_PAINT):
+        // BeginPaint/EndPaint, not just ValidateRect: under a nearly
+        // invisible layered window (a native effect around a stack, #665)
+        // only they end the paint, or WM_PAINT comes again without end.
+        var ps = PAINTSTRUCT()
+        BeginPaint(hwnd, &ps)
         state.paint()
-        _ = ValidateRect(hwnd, nil)
+        EndPaint(hwnd, &ps)
         // Started at creation; this catches a surface whose clock didn't.
         if state.animationProgress < 1.0 && state.animationStartTime == 0 {
             state.startAnimation()

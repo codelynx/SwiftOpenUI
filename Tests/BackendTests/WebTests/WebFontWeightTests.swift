@@ -8,12 +8,12 @@ import XCTest
 /// Win32's counterpart is `Win32FontWeightTests` (#408).
 final class WebFontWeightTests: XCTestCase {
 
-    /// The `font-weight` a `.font(_:)` sets, or nil when it leaves the
-    /// weight alone (regular, unless a `.bold()` around it says otherwise).
+    /// The weight a `.font(_:)` has unless a `.bold()` or `.fontWeight(_:)`
+    /// says otherwise.
     private func weight(_ font: Font) -> String? {
         let css = webFontCSS(font)
-        guard let range = css.range(of: "font-weight: ") else { return nil }
-        return String(css[range.upperBound...].prefix { $0 != ";" })
+        guard let range = css.range(of: "font-weight: var(--swiftopenui-weight, ") else { return nil }
+        return String(css[range.upperBound...].prefix { $0 != ")" })
     }
 
     func testOnlyHeadlineIsSemibold() {
@@ -24,7 +24,8 @@ final class WebFontWeightTests: XCTestCase {
             ("footnote", .footnote), ("caption", .caption), ("caption2", .caption2),
         ]
         for (name, font) in regular {
-            XCTAssertNil(weight(font), name)
+            // Set, so that it isn't semibold in a headline.
+            XCTAssertEqual(weight(font), "400", name)
         }
     }
 
@@ -38,7 +39,13 @@ final class WebFontWeightTests: XCTestCase {
 
     /// A custom font keeps the weight it names.
     func testCustomWeightIsKept() {
-        XCTAssertEqual(webFontCSS(.system(size: 56, weight: .thin)), "font-size: 56.0px; font-weight: 200;")
+        XCTAssertTrue(webFontCSS(.system(size: 56, weight: .thin)).hasPrefix("font-size: 56.0px;"))
+        XCTAssertEqual(weight(.system(size: 56, weight: .thin)), "200")
         XCTAssertEqual(weight(.system(size: 16, weight: .bold)), "700")
+    }
+
+    /// A weight is for the texts inside, and for the fonts inside (#659).
+    func testAWeightReplacesTheFontsOwn() {
+        XCTAssertEqual(webTextWeightCSS(300), "font-weight: 300; --swiftopenui-weight: 300;")
     }
 }

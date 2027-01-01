@@ -89,7 +89,7 @@ extension GTK4Backend {
         // environment is saved and restored around the render rather than left
         // mutated — unlike WindowGroup.gtkRender, which runs during app setup.
         let callerEnv: EnvironmentValues = getCurrentEnvironment()
-        var windowEnv: EnvironmentValues = callerEnv
+        var windowEnv: EnvironmentValues = callerEnv.gtkShownElsewhere
         windowEnv.windowID = Int(bitPattern: winPtr)
         setCurrentEnvironment(windowEnv)
 

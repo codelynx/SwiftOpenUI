@@ -105,6 +105,10 @@ public func gtkRenderView<V: View>(_ view: V) -> OpaquePointer {
         if view is GTKKeyedInput {
             gtkKeyInput(widgetFromOpaque(widget), V.self)
         }
+        // And an effect, for animations across rebuilds (#677).
+        if view is GTKAnimatedEffect {
+            gtkKeyEffects(widgetFromOpaque(widget), V.self)
+        }
         return widget
     }
 
@@ -228,7 +232,25 @@ private func gtkWrap(_ label: UnsafeMutablePointer<GtkWidget>) {
     gtk_label_set_natural_wrap_mode(label, GTK_NATURAL_WRAP_NONE)
 }
 
+/// How a Text's label takes its lines where `environment` holds.
+private func gtkSetTextLines(of label: UnsafeMutablePointer<GtkWidget>, _ environment: EnvironmentValues) {
+    if !environment.gtkTextStaysOnOneLine {
+        gtkWrap(label)
+    } else if environment.gtkTextIsShortened {
+        gtk_label_set_ellipsize(OpaquePointer(label), PANGO_ELLIPSIZE_END)
+        gtkLayOutShortenedText(label)
+    }
+}
+
 private struct GTKTextStaysOnOneLineKey: EnvironmentKey {
+    static let defaultValue = false
+}
+
+private struct GTKTextIsShortenedKey: EnvironmentKey {
+    static let defaultValue = false
+}
+
+private struct GTKIsInListRowKey: EnvironmentKey {
     static let defaultValue = false
 }
 
@@ -239,13 +261,61 @@ extension EnvironmentValues {
         get { self[GTKTextStaysOnOneLineKey.self] }
         set { self[GTKTextStaysOnOneLineKey.self] = newValue }
     }
+
+    /// Whether that line is shortened, with "…", where the whole doesn't fit:
+    /// in a button drawn as one.
+    var gtkTextIsShortened: Bool {
+        get { self[GTKTextIsShortenedKey.self] }
+        set { self[GTKTextIsShortenedKey.self] = newValue }
+    }
+
+    /// In a row of a `List`, where a NavigationLink's title wraps.
+    var gtkIsInListRow: Bool {
+        get { self[GTKIsInListRowKey.self] }
+        set { self[GTKIsInListRowKey.self] = newValue }
+    }
+
+    /// For content shown elsewhere than the view that opens it: a page, a
+    /// sheet, a window. It isn't scrolled by the List or ScrollView that view
+    /// is in (#558), nor in its List's row, its toolbar or its button. The
+    /// color, font and text settings around that view are left out too; a
+    /// page, sheet, cover or popover puts back those it has.
+    var gtkShownElsewhere: EnvironmentValues {
+        var result = self
+        (result.gtkScrollAxes, result.gtkListIsScrollViewsContent) = ([], false)
+        result.gtkTextStaysOnOneLine = false
+        result.gtkIsInListRow = false
+        (result.gtkForegroundColor, result.gtkBorderlessLabelIsEnabled) = (nil, nil)
+        (result.gtkFadesColors, result.gtkColorIsFaded) = (false, false)
+        result.gtkFontAround = GTKFontAround()
+        return result
+    }
 }
 
-/// Render `body` with its Texts on one line each, or not.
-func gtkWithTextOnOneLine<R>(_ oneLine: Bool = true, _ body: () -> R) -> R {
+/// Render the title of a Button or NavigationLink: as any Text, or on one
+/// line, with "…" if it doesn't fit. In a title bar it is whole.
+func gtkRenderingTitle<R>(wraps: Bool, _ body: () -> R) -> R {
+    let whole = getCurrentEnvironment().gtkTextStaysOnOneLine
+    return gtkWithTextOnOneLine(!wraps || whole, shortened: !whole) {
+        wraps ? body() : gtkWithTextSetting(.titleLine, body)
+    }
+}
+
+/// A button with this title.
+func gtkButton(titled title: String, wraps: Bool) -> UnsafeMutablePointer<GtkWidget> {
+    let button = gtk_button_new_with_label(title)!
+    let label = gtk_button_get_child(UnsafeMutableRawPointer(button).assumingMemoryBound(to: GtkButton.self))!
+    gtkRenderingTitle(wraps: wraps) { gtkSetTextLines(of: label, getCurrentEnvironment()) }
+    return button
+}
+
+/// Render `body` with its Texts on one line each, or not; shortened where
+/// that doesn't fit, or not.
+func gtkWithTextOnOneLine<R>(_ oneLine: Bool = true, shortened: Bool = false, _ body: () -> R) -> R {
     let previous = getCurrentEnvironment()
     var environment = previous
     environment.gtkTextStaysOnOneLine = oneLine
+    environment.gtkTextIsShortened = shortened
     setCurrentEnvironment(environment)
     defer { setCurrentEnvironment(previous) }
     return body()
@@ -256,7 +326,7 @@ extension Text: GTKRendersChildrenUntracked, GTKRenderable, GTKDescribable {
         let label = gtk_label_new(content)!
         gtk_swift_label_set_xalign(label, 0)
         gtk_swift_label_set_yalign(label, 0.5)
-        if !getCurrentEnvironment().gtkTextStaysOnOneLine { gtkWrap(label) }
+        gtkSetTextLines(of: label, getCurrentEnvironment())
         // SwiftUI Text wraps to intrinsic size — prevent GTK expansion.
         gtk_widget_set_hexpand(label, 0)
         gtk_widget_set_vexpand(label, 0)
@@ -562,6 +632,8 @@ final class GTKButtonBox {
 
     func setTitle(_ title: String) {
         let pointer = UnsafeMutableRawPointer(button).assumingMemoryBound(to: GtkButton.self)
+        guard let label = gtk_button_get_child(pointer) else { return }
+        let title = gtkInCase(of: label, title)
         if gtk_button_get_label(pointer).map({ String(cString: $0) }) != title {
             gtk_button_set_label(pointer, title)
         }
@@ -624,81 +696,41 @@ extension Button: GTKRendersChildrenUntracked, GTKRenderable, GTKDescribable {
         // wants full width — it then falls back to fixed/centered placement.
         var childWantsHExpand = false
 
+        // A plain or borderless button's title wraps, as any Text. Another's stays on one
+        // line, with "…" if it doesn't fit; in a title bar it is whole.
+        let buttonStyleType = getCurrentEnvironment().buttonStyle
+        let wraps = buttonStyleType.gtkIsBare
+
         if let textLabel = label as? Text {
             // Simple text label — use native label button
-            button = gtk_button_new_with_label(textLabel.content)!
+            button = gtkButton(titled: textLabel.content, wraps: wraps)
         } else {
             // Custom label view — render it and set as button child
             button = gtk_button_new()!
-            let oneLine = getCurrentEnvironment().buttonStyle != .plain
-            let childWidget = widgetFromOpaque(gtkWithTextOnOneLine(oneLine) { gtkRenderView(label) })
+            let childWidget = widgetFromOpaque(gtkRenderingTitle(wraps: wraps) { gtkRenderButtonLabel(label) })
             childWantsHExpand = gtk_widget_get_hexpand(childWidget) != 0
             let btnPtr = UnsafeMutableRawPointer(button).assumingMemoryBound(to: GtkButton.self)
             gtk_button_set_child(btnPtr, childWidget)
             // Remove GTK default button border/padding so custom-styled
-            // labels (with .background/.frame) render cleanly.
-            applyCSSToWidget(button, properties: """
-                border: none;
-                outline: none;
-                padding: 0;
-                min-height: 0;
-                min-width: 0;
-                """)
+            // labels (with .background/.frame) render cleanly. A borderless
+            // one keeps the outline, which shows the focus.
+            if buttonStyleType != .borderless {
+                applyCSSToWidget(button, properties: """
+                    border: none;
+                    outline: none;
+                    padding: 0;
+                    min-height: 0;
+                    min-width: 0;
+                    """)
+            }
         }
+
+        if !wraps { GTKTextSetting.titleLine.apply(to: button) }
 
         gtk_widget_set_hexpand(button, childWantsHExpand ? 1 : 0)
         gtk_widget_set_halign(button, childWantsHExpand ? GTK_ALIGN_FILL : GTK_ALIGN_START)
 
-        // Apply button style from environment
-        let buttonStyleType = getCurrentEnvironment().buttonStyle
-        switch buttonStyleType {
-        case .plain:
-            applyCSSToWidget(button, properties: """
-                border: none; background: none; padding: 0;
-                min-height: 0; min-width: 0;
-                """)
-        case .borderedProminent:
-            // Concrete macOS-like accent blue with explicit overrides of
-            // GTK's default button gradient and inset shadow, both of which
-            // stack on top of `background-color` and render it invisible
-            // otherwise. App-configurable tint via a future `.tint()`
-            // modifier; theme-aware tint via `@theme_selected_bg_color` /
-            // `@accent_bg_color` is a future refinement — a previous attempt
-            // at a CSS cascade `background-color: X; background-color: Y;`
-            // made the button vanish (GTK CSS doesn't skip undefined-named-
-            // color declarations gracefully), so that's parked.
-            //
-            // Disabled state: use a faded translucent blue with muted text
-            // so .disabled() has a visual signal. Without this override, our
-            // base rules apply even when the button is insensitive, so a
-            // .borderedProminent + .disabled() button looks identical to the
-            // enabled version (only click handling differs).
-            applyCSSToWidget(
-                button,
-                properties: """
-                    background-color: #3584e4;
-                    background-image: none;
-                    color: white;
-                    border: none;
-                    border-radius: 6px;
-                    padding: 6px 12px;
-                    box-shadow: none;
-                    text-shadow: none;
-                    min-height: 0;
-                    """,
-                disabledProperties: """
-                    background-color: rgba(53, 132, 228, 0.4);
-                    color: rgba(255, 255, 255, 0.7);
-                    """
-            )
-        case .bordered:
-            applyCSSToWidget(button, properties: """
-                border: 1px solid @borders; border-radius: 6px;
-                padding: 6px 12px;
-                """)
-        case .automatic:
-            break // default GTK button styling
-        }
+        gtkApplyButtonStyle(buttonStyleType, to: button)
 
         let buttonBox = GTKButtonBox(button: button, action: action)
         gtkMarkHostedNodeKind(button, kind: .button)
@@ -739,8 +771,63 @@ extension Button: GTKRendersChildrenUntracked, GTKRenderable, GTKDescribable {
             )
         }
 
+        gtkColorTitle(of: button)
         gtkApplyEnabledState(to: button)
         return opaqueFromWidget(button)
+    }
+}
+
+/// The look of a Button or NavigationLink in `style`.
+func gtkApplyButtonStyle(_ style: ButtonStyleType, to button: UnsafeMutablePointer<GtkWidget>) {
+    switch style {
+    case .borderless:
+        gtkMakeBorderless(button)
+    case .plain:
+        applyCSSToWidget(button, properties: """
+            border: none; background: none; box-shadow: none; padding: 0;
+            min-height: 0; min-width: 0;
+            """)
+    case .borderedProminent:
+        // Concrete macOS-like accent blue with explicit overrides of
+        // GTK's default button gradient and inset shadow, both of which
+        // stack on top of `background-color` and render it invisible
+        // otherwise. App-configurable tint via a future `.tint()`
+        // modifier; theme-aware tint via `@theme_selected_bg_color` /
+        // `@accent_bg_color` is a future refinement — a previous attempt
+        // at a CSS cascade `background-color: X; background-color: Y;`
+        // made the button vanish (GTK CSS doesn't skip undefined-named-
+        // color declarations gracefully), so that's parked.
+        //
+        // Disabled state: use a faded translucent blue with muted text
+        // so .disabled() has a visual signal. Without this override, our
+        // base rules apply even when the button is insensitive, so a
+        // .borderedProminent + .disabled() button looks identical to the
+        // enabled version (only click handling differs).
+        applyCSSToWidget(
+            button,
+            properties: """
+                background-color: #3584e4;
+                background-image: none;
+                color: white;
+                border: none;
+                border-radius: 6px;
+                padding: 6px 12px;
+                box-shadow: none;
+                text-shadow: none;
+                min-height: 0;
+                """,
+            disabledProperties: """
+                background-color: rgba(53, 132, 228, 0.4);
+                color: rgba(255, 255, 255, 0.7);
+                """
+        )
+    case .bordered:
+        applyCSSToWidget(button, properties: """
+            border: 1px solid @borders; border-radius: 6px;
+            padding: 6px 12px;
+            """)
+    case .automatic:
+        break // default GTK button styling
     }
 }
 
@@ -1394,6 +1481,7 @@ extension FrameView: GTKRendersChildrenUntracked, GTKRenderable, GTKDescribable 
 
     public func gtkCreateWidget() -> OpaquePointer {
         let child = widgetFromOpaque(gtkRenderView(content))
+        gtkFitText(of: child, to: height ?? maxHeight)
         let widget = gtkFrameWidget(around: child)
         // A frame sets its own size, so only the content's priority passes
         // through it to a stack (#142).
@@ -2110,10 +2198,22 @@ extension ForegroundColorView: GTKRendersChildrenUntracked, GTKRenderable, GTKDe
 
     public func gtkCreateWidget() -> OpaquePointer {
         let prev = _gtkCurrentForegroundColor
+        let environment = getCurrentEnvironment()
+        let color = environment.gtkFadesColors ? self.color.gtkFaded : self.color
         gtkSetCurrentForegroundColor(color)
+        var colored = environment
+        colored.gtkForegroundColor = color
+        colored.gtkColorIsFaded = environment.gtkFadesColors
+        setCurrentEnvironment(colored)
         let widget = widgetFromOpaque(gtkRenderView(content))
+        setCurrentEnvironment(environment)
         gtkSetCurrentForegroundColor(prev)
-        applyCSSToWidget(widget, properties: "color: \(color.hex);")
+        // The inner of two colors on one widget wins.
+        if gtk_widget_has_css_class(widget, gtkHasColorClass) == 0 {
+            applyCSSToWidget(widget, properties: "color: \(color.hex);")
+            gtk_widget_add_css_class(widget, gtkHasColorClass)
+        }
+        if environment.gtkFadesColors { gtkMarkIconsAsFaded(in: widget) }
         return opaqueFromWidget(widget)
     }
 }
@@ -2146,8 +2246,7 @@ extension BackgroundView: GTKRendersChildrenUntracked, GTKRenderable, GTKDescrib
 
     public func gtkCreateWidget() -> OpaquePointer {
         if let color = background as? Color {
-            let widget = widgetFromOpaque(gtkRenderView(content))
-            applyCSSToWidget(widget, properties: "background-color: \(color.hex);")
+            let widget = gtkAddBackground(color, to: widgetFromOpaque(gtkRenderView(content)))
             // A color change takes the full rebuild (`.backgroundColor` isn't
             // a narrow intent), so this marker is never left stale.
             if color.alpha > 0 {
@@ -2246,6 +2345,7 @@ private func gtkRenderFilledShapeBackground(
     applyCSSToWidget(wrapper, properties: css)
     gtkMarkLayoutTraitsPassthrough(wrapper)
     gtk_box_append(boxPointer(wrapper), contentWidget)
+    gtkRecordBackground(color, rounded: cornerRadius > 0, of: wrapper)
     return opaqueFromWidget(wrapper)
 }
 
@@ -2258,12 +2358,7 @@ extension FontModifiedView: GTKRendersChildrenUntracked, GTKRenderable, GTKDescr
     }
 
     public func gtkCreateWidget() -> OpaquePointer {
-        let widget = widgetFromOpaque(gtkRenderView(content))
-        applyCSSToWidget(widget, properties: gtkFontCSS(font))
-        // Symbols take their size from the font too (#422). Their markup
-        // fixes the size, which CSS can't override, so size them here.
-        gtkSizeSymbols(in: widget, fontSize: gtkFontPixelSize(font))
-        return opaqueFromWidget(widget)
+        opaqueFromWidget(gtkRender(content, in: font))
     }
 }
 
@@ -2288,19 +2383,6 @@ func gtkFontPixelSize(_ font: Font) -> Double {
 /// `.font(.body)`'s size, the size a symbol with no font is drawn for.
 let gtkBodyFontSize: Double = 14
 
-/// CSS for `.font(_:)`. A font changed in place takes a full rebuild
-/// (`.fontStyle` isn't a narrow intent), so this is the only mapping.
-///
-/// As in SwiftUI, every text style is regular weight except `.headline`,
-/// which is semibold (bold here, as before), so only `.headline` sets a
-/// weight, and no size (the text keeps the size around it). Leaving the
-/// weight out elsewhere keeps a `.bold()` or `.fontWeight(_:)` on the same
-/// text; a `.custom` font sets only its size.
-func gtkFontCSS(_ font: Font) -> String {
-    if case .headline = font { return "font-weight: bold;" }
-    return "font-size: \(Int(gtkFontPixelSize(font)))px;"
-}
-
 extension BorderView: GTKRendersChildrenUntracked, GTKRenderable, GTKDescribable {
     public func gtkDescribeNode() -> GTK4DescriptorNode {
         GTK4DescriptorNode(
@@ -2312,7 +2394,7 @@ extension BorderView: GTKRendersChildrenUntracked, GTKRenderable, GTKDescribable
 
     public func gtkCreateWidget() -> OpaquePointer {
         let widget = widgetFromOpaque(gtkRenderView(content))
-        applyCSSToWidget(widget, properties: "border: \(width)px solid \(color.hex);")
+        gtkAddBorder(color: color.hex, width: Double(width), to: widget)
         return opaqueFromWidget(widget)
     }
 }
@@ -2322,14 +2404,15 @@ extension BorderView: GTKRendersChildrenUntracked, GTKRenderable, GTKDescribable
 /// Collect all GtkLabel descendants in a widget subtree via DFS.
 /// Text modifiers apply to every label in the subtree, not just the first,
 /// so that container-level modifiers like VStack { ... }.lineLimit(1) work.
-private func findAllGtkLabels(in widget: UnsafeMutablePointer<GtkWidget>) -> [UnsafeMutablePointer<GtkWidget>] {
+/// Not to those in a popover or menu, which is shown elsewhere.
+func findAllGtkLabels(in widget: UnsafeMutablePointer<GtkWidget>) -> [UnsafeMutablePointer<GtkWidget>] {
     var result: [UnsafeMutablePointer<GtkWidget>] = []
     collectGtkLabels(in: widget, into: &result)
     return result
 }
 
 private func collectGtkLabels(in widget: UnsafeMutablePointer<GtkWidget>, into result: inout [UnsafeMutablePointer<GtkWidget>]) {
-    guard gtk_swift_is_widget(widget) != 0 else { return }
+    guard gtk_swift_is_widget(widget) != 0, !gtkIsPopover(widget) else { return }
     let typeName = String(cString: g_type_name(gtk_swift_get_widget_type(widget)))
     if typeName == "GtkLabel" {
         result.append(widget)
@@ -2343,101 +2426,19 @@ private func collectGtkLabels(in widget: UnsafeMutablePointer<GtkWidget>, into r
 }
 
 extension LineLimitView: GTKRendersChildrenUntracked, GTKRenderable {
-    public func gtkCreateWidget() -> OpaquePointer {
-        let widget = widgetFromOpaque(gtkRenderView(content))
-        for label in findAllGtkLabels(in: widget) {
-            let labelOp = OpaquePointer(label)
-            if let limit = lineLimit {
-                if limit == 1 {
-                    gtk_label_set_wrap(labelOp, 0)
-                    gtk_label_set_lines(labelOp, 1)
-                    // Default tail truncation for single-line, but don't
-                    // overwrite an explicit truncation mode already set.
-                    if gtk_label_get_ellipsize(labelOp) == PANGO_ELLIPSIZE_NONE {
-                        gtk_label_set_ellipsize(labelOp, PANGO_ELLIPSIZE_END)
-                    }
-                    // Leave hexpand/halign alone. SwiftUI semantics for
-                    // Text(...).lineLimit(1) is "draw at natural size;
-                    // ellipsize only if the parent allocates less than
-                    // natural." The label must not grab horizontal space
-                    // — a trailing `Text(value).lineLimit(1)` inside a
-                    // Spacer-packed HStack (e.g. a settings row) must
-                    // stay at natural width and let the Spacer fill the
-                    // gap so the value ends up right-aligned.
-                    //
-                    // `max-width-chars = -1` keeps the natural request
-                    // at the full text width so short text displays in
-                    // full; ellipsize kicks in only when the allocation
-                    // is smaller than natural.
-                    gtk_label_set_width_chars(labelOp, -1)
-                    gtk_label_set_max_width_chars(labelOp, -1)
-                } else {
-                    gtk_label_set_wrap(labelOp, 1)
-                    gtk_label_set_wrap_mode(labelOp, PANGO_WRAP_WORD_CHAR)
-                    gtk_label_set_lines(labelOp, gint(limit))
-                    // Default tail truncation for multi-line overflow, but
-                    // don't overwrite an explicit truncation mode already set.
-                    if gtk_label_get_ellipsize(labelOp) == PANGO_ELLIPSIZE_NONE {
-                        gtk_label_set_ellipsize(labelOp, PANGO_ELLIPSIZE_END)
-                    }
-                }
-            } else {
-                // nil = unlimited wrapping — reset any prior line/ellipsis constraints
-                gtk_label_set_wrap(labelOp, 1)
-                gtk_label_set_wrap_mode(labelOp, PANGO_WRAP_WORD_CHAR)
-                gtk_label_set_lines(labelOp, -1)
-                gtk_label_set_ellipsize(labelOp, PANGO_ELLIPSIZE_NONE)
-            }
-        }
-        return opaqueFromWidget(widget)
-    }
+    public func gtkCreateWidget() -> OpaquePointer { gtkRender(content, .lineLimit(lineLimit)) }
 }
 
 extension TruncationModeView: GTKRendersChildrenUntracked, GTKRenderable {
-    public func gtkCreateWidget() -> OpaquePointer {
-        let widget = widgetFromOpaque(gtkRenderView(content))
-        for label in findAllGtkLabels(in: widget) {
-            let labelOp = OpaquePointer(label)
-            switch mode {
-            case .head:   gtk_label_set_ellipsize(labelOp, PANGO_ELLIPSIZE_START)
-            case .tail:   gtk_label_set_ellipsize(labelOp, PANGO_ELLIPSIZE_END)
-            case .middle: gtk_label_set_ellipsize(labelOp, PANGO_ELLIPSIZE_MIDDLE)
-            }
-        }
-        return opaqueFromWidget(widget)
-    }
+    public func gtkCreateWidget() -> OpaquePointer { gtkRender(content, .truncation(mode)) }
 }
 
 extension LineSpacingView: GTKRendersChildrenUntracked, GTKRenderable {
-    public func gtkCreateWidget() -> OpaquePointer {
-        let widget = widgetFromOpaque(gtkRenderView(content))
-        let lineHeight = String(format: "%.1f", spacing)
-        for label in findAllGtkLabels(in: widget) {
-            applyCSSToWidget(label, properties: "line-height: calc(1em + \(lineHeight)px);")
-        }
-        return opaqueFromWidget(widget)
-    }
+    public func gtkCreateWidget() -> OpaquePointer { gtkRender(content, .lineSpacing(spacing)) }
 }
 
 extension MultilineTextAlignmentView: GTKRendersChildrenUntracked, GTKRenderable {
-    public func gtkCreateWidget() -> OpaquePointer {
-        let widget = widgetFromOpaque(gtkRenderView(content))
-        for label in findAllGtkLabels(in: widget) {
-            let labelOp = OpaquePointer(label)
-            switch alignment {
-            case .leading:
-                gtk_label_set_justify(labelOp, GTK_JUSTIFY_LEFT)
-                gtk_swift_label_set_xalign(label, 0)
-            case .center:
-                gtk_label_set_justify(labelOp, GTK_JUSTIFY_CENTER)
-                gtk_swift_label_set_xalign(label, 0.5)
-            case .trailing:
-                gtk_label_set_justify(labelOp, GTK_JUSTIFY_RIGHT)
-                gtk_swift_label_set_xalign(label, 1.0)
-            }
-        }
-        return opaqueFromWidget(widget)
-    }
+    public func gtkCreateWidget() -> OpaquePointer { gtkRender(content, .alignment(alignment)) }
 }
 
 // MARK: - fullScreenCover GTK extension
@@ -2647,109 +2648,34 @@ extension RadialGradient: GTKRenderable {
 
 // MARK: - Text decoration GTK extensions
 
-private let gtkSwiftOriginalLabelTextKey = "gtk-swift-original-label-text"
-
-private final class WidgetStringBox {
-    let value: String
-    init(_ value: String) { self.value = value }
-}
-
-private func storeOriginalLabelTextIfNeeded(_ label: UnsafeMutablePointer<GtkWidget>) {
-    let gobject = UnsafeMutableRawPointer(label).assumingMemoryBound(to: GObject.self)
-    guard g_object_get_data(gobject, gtkSwiftOriginalLabelTextKey) == nil else { return }
-    let current = String(cString: gtk_label_get_text(OpaquePointer(label)))
-    let retained = Unmanaged.passRetained(WidgetStringBox(current)).toOpaque()
-    g_object_set_data_full(gobject, gtkSwiftOriginalLabelTextKey, retained) { userData in
-        Unmanaged<WidgetStringBox>.fromOpaque(userData!).release()
-    }
-}
-
-private func originalLabelText(_ label: UnsafeMutablePointer<GtkWidget>) -> String? {
-    let gobject = UnsafeMutableRawPointer(label).assumingMemoryBound(to: GObject.self)
-    guard let raw = g_object_get_data(gobject, gtkSwiftOriginalLabelTextKey) else { return nil }
-    return Unmanaged<WidgetStringBox>.fromOpaque(raw).takeUnretainedValue().value
-}
-
 extension BoldView: GTKRendersChildrenUntracked, GTKRenderable {
     public func gtkCreateWidget() -> OpaquePointer {
-        let widget = widgetFromOpaque(gtkRenderView(content))
-        applyCSSToWidget(widget, properties: "font-weight: bold;")
-        return opaqueFromWidget(widget)
+        opaqueFromWidget(gtkRender(content, weight: 700))
     }
 }
 
 extension ItalicView: GTKRendersChildrenUntracked, GTKRenderable {
     public func gtkCreateWidget() -> OpaquePointer {
-        let widget = widgetFromOpaque(gtkRenderView(content))
-        applyCSSToWidget(widget, properties: "font-style: italic;")
-        return opaqueFromWidget(widget)
+        opaqueFromWidget(gtkRenderItalic(content))
     }
 }
 
 extension FontWeightView: GTKRendersChildrenUntracked, GTKRenderable {
     public func gtkCreateWidget() -> OpaquePointer {
-        let widget = widgetFromOpaque(gtkRenderView(content))
-        let css: String
-        switch weight {
-        case .ultraLight: css = "font-weight: 100;"
-        case .thin:       css = "font-weight: 200;"
-        case .light:      css = "font-weight: 300;"
-        case .regular:    css = "font-weight: 400;"
-        case .medium:     css = "font-weight: 500;"
-        case .semibold:   css = "font-weight: 600;"
-        case .bold:       css = "font-weight: 700;"
-        case .heavy:      css = "font-weight: 800;"
-        case .black:      css = "font-weight: 900;"
-        }
-        applyCSSToWidget(widget, properties: css)
-        return opaqueFromWidget(widget)
+        return opaqueFromWidget(gtkRender(content, weight: gtkCSSWeight(weight)))
     }
 }
 
 extension UnderlineView: GTKRendersChildrenUntracked, GTKRenderable {
-    public func gtkCreateWidget() -> OpaquePointer {
-        let widget = widgetFromOpaque(gtkRenderView(content))
-        // GTK4 CSS does not support text-decoration. Use Pango attributes.
-        for label in findAllGtkLabels(in: widget) {
-            gtk_swift_label_set_underline(label, isActive ? 1 : 0)
-        }
-        return opaqueFromWidget(widget)
-    }
+    public func gtkCreateWidget() -> OpaquePointer { gtkRender(content, .underline(isActive)) }
 }
 
 extension StrikethroughView: GTKRendersChildrenUntracked, GTKRenderable {
-    public func gtkCreateWidget() -> OpaquePointer {
-        let widget = widgetFromOpaque(gtkRenderView(content))
-        // GTK4 CSS does not support text-decoration. Use Pango attributes.
-        for label in findAllGtkLabels(in: widget) {
-            gtk_swift_label_set_strikethrough(label, isActive ? 1 : 0)
-        }
-        return opaqueFromWidget(widget)
-    }
+    public func gtkCreateWidget() -> OpaquePointer { gtkRender(content, .strikethrough(isActive)) }
 }
 
 extension TextCaseView: GTKRendersChildrenUntracked, GTKRenderable {
-    public func gtkCreateWidget() -> OpaquePointer {
-        let widget = widgetFromOpaque(gtkRenderView(content))
-        // GTK4 CSS does not support text-transform. Transform label text directly.
-        // Skip markup labels — transforming markup source would break entities
-        // like &amp; → &AMP; and potentially corrupt tag syntax.
-        for label in findAllGtkLabels(in: widget) {
-            guard gtk_swift_label_get_use_markup(label) == 0 else { continue }
-            storeOriginalLabelTextIfNeeded(label)
-            let base = originalLabelText(label)
-                ?? String(cString: gtk_label_get_text(OpaquePointer(label)))
-            switch textCase {
-            case .uppercase?:
-                gtk_swift_label_set_text(label, base.uppercased())
-            case .lowercase?:
-                gtk_swift_label_set_text(label, base.lowercased())
-            case nil:
-                gtk_swift_label_set_text(label, base)
-            }
-        }
-        return opaqueFromWidget(widget)
-    }
+    public func gtkCreateWidget() -> OpaquePointer { gtkRender(content, .textCase(textCase)) }
 }
 
 // MARK: - ScrollViewReader + ID GTK extensions
@@ -2759,7 +2685,7 @@ extension IdView: GTKRendersChildrenUntracked, GTKRenderable {
         let widget = widgetFromOpaque(withViewPathComponent(.explicit(AnyHashable(id))) {
             gtkRenderView(content)
         })
-        registerViewID(id, element: widget)
+        gtkMarkScrollTarget(widget, id: AnyHashable(id))
         return opaqueFromWidget(widget)
     }
 }
@@ -2767,29 +2693,14 @@ extension IdView: GTKRendersChildrenUntracked, GTKRenderable {
 extension ScrollViewReader: GTKRendersChildrenUntracked, GTKRenderable {
     public func gtkCreateWidget() -> OpaquePointer {
         var proxy = ScrollViewProxy()
-        let content = GTKWeakWidget()
-        proxy.scrollToAction = { anyID, anchor in
-            // A row of a lazy stack or grid: it may have no widget yet.
-            if content.with({ GTKLazyScrollTarget.scroll(to: anyID, in: $0) }) == true { return }
-            guard let widget = lookupViewID(anyID) as? UnsafeMutablePointer<GtkWidget> else { return }
-            // Verify the widget is still alive before operating on it
-            guard gtk_swift_is_widget(widget) != 0 else { return }
-            // Find the enclosing GtkScrolledWindow and scroll to the widget.
-            var parent = gtk_widget_get_parent(widget)
-            while let p = parent {
-                let typeName = String(cString: g_type_name(gtk_swift_get_widget_type(p)))
-                if typeName == "GtkScrolledWindow" {
-                    // Temporarily make the widget focusable so grab_focus
-                    // triggers GTK4 auto-scroll. Restore after.
-                    let wasFocusable = gtk_widget_get_focusable(widget)
-                    gtk_widget_set_focusable(widget, 1)
-                    gtk_widget_grab_focus(widget)
-                    gtk_widget_set_focusable(widget, wasFocusable)
-                    break
-                }
-                parent = gtk_widget_get_parent(p)
-            }
-        }
+        let lifecycle = gtkCurrentPassLifecycle()
+        let identity = lifecycle?.recorder.record(Self.self)
+        // Not when two readers claim one identity: each has its own content.
+        let isOnlyOne = identity.map { lifecycle?.recorder.timesRecorded($0) == 1 } ?? false
+        let kept = isOnlyOne ? lifecycle?.restorable.value(GTKReaderContent.self, for: identity) : nil
+        let content = kept ?? GTKReaderContent()
+        lifecycle?.restorable.set(content, for: identity)
+        proxy.scrollToAction = { id, anchor in content.scroll(to: id, anchor: anchor) }
         let widget = gtkRenderView(gtkTrackOwnReads { self.content(proxy) })
         content.set(widgetFromOpaque(widget))
         return widget
@@ -3094,16 +3005,31 @@ extension HiddenView: GTKRendersChildrenUntracked, GTKRenderable {
 extension BlurView: GTKRendersChildrenUntracked, GTKRenderable {
     public func gtkCreateWidget() -> OpaquePointer {
         let widget = widgetFromOpaque(gtkRenderView(content))
-        if radius > 0 {
-            applyCSSToWidget(widget, properties: "filter: blur(\(radius)px);")
-        }
+        gtkAddBlur(radius: radius, to: widget)
         return opaqueFromWidget(widget)
     }
 }
 
 // MARK: - Style modifier GTK extensions
 
-extension ButtonStyleModifier: GTKRendersChildrenUntracked, GTKRenderable {
+extension ButtonStyleModifier: GTKRendersChildrenUntracked, GTKRenderable, GTKDescribable {
+    /// Described like `.accessibilityIdentifier`, so a button inside is kept
+    /// and refreshed in place while the style is unchanged: an opaque leaf
+    /// rebuilt it on every update, which lost a press or activation in
+    /// progress. A changed style plans an update, and the full rebuild
+    /// applies it. The content is described in the style's environment.
+    public func gtkDescribeNode() -> GTK4DescriptorNode {
+        let previous = getCurrentEnvironment()
+        var env = previous
+        env.buttonStyle = style
+        setCurrentEnvironment(env)
+        defer { setCurrentEnvironment(previous) }
+        return GTK4DescriptorNode(
+            kind: .widgetProperty, typeName: "ButtonStyleModifier",
+            props: .widgetProperty(GTK4WidgetPropertyDescriptor(value: .buttonStyle(style))),
+            children: [gtkDescribeView(content)])
+    }
+
     public func gtkCreateWidget() -> OpaquePointer {
         var env = getCurrentEnvironment()
         env.buttonStyle = style
@@ -3141,6 +3067,28 @@ extension TextFieldStyleModifier: GTKRendersChildrenUntracked, GTKRenderable {
 
 // MARK: - Gesture GTK extensions
 
+/// The widget a gesture on `content` goes on.
+/// A disabled control hears no events, but a gesture around it does: it gets
+/// a box of its own.
+private func gtkGestureTarget(_ content: OpaquePointer) -> UnsafeMutablePointer<GtkWidget> {
+    var target = widgetFromOpaque(content)
+    if getCurrentEnvironment().isEnabled, gtk_widget_get_sensitive(target) == 0 {
+        let control = target
+        target = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0)!
+        gtk_widget_set_hexpand(target, gtk_widget_get_hexpand(control))
+        gtk_widget_set_vexpand(target, gtk_widget_get_vexpand(control))
+        gtk_widget_set_halign(target, gtk_widget_get_halign(control))
+        gtk_widget_set_valign(target, gtk_widget_get_valign(control))
+        gtkMarkLayoutTraitsPassthrough(target)
+        gtk_box_append(boxPointer(target), control)
+    }
+    // The rendered content may be a hit-transparent layout wrapper
+    // (gtkMarkLayoutTransparent); an attached gesture needs its widget
+    // to be a pointer target again (approximates SwiftUI .contentShape).
+    gtkMarkInteractive(target)
+    return target
+}
+
 /// Box for tap gesture that carries the required tap count.
 private class TapClosureBox {
     let requiredCount: Int
@@ -3165,11 +3113,9 @@ extension TapGestureView: GTKRendersChildrenUntracked, GTKRenderable, GTKDescrib
     }
 
     public func gtkCreateWidget() -> OpaquePointer {
-        let widget = widgetFromOpaque(gtkRenderView(content))
-        // The rendered content may be a hit-transparent layout wrapper
-        // (gtkMarkLayoutTransparent); an attached gesture needs its widget
-        // to be a pointer target again (approximates SwiftUI .contentShape).
-        gtkMarkInteractive(widget)
+        let widget = gtkGestureTarget(gtkRenderView(content))
+        // A gesture inside `.disabled(true)` doesn't run.
+        guard getCurrentEnvironment().isEnabled else { return opaqueFromWidget(widget) }
         let gesture = gtk_gesture_click_new()!
 
         let boundAction = bindActionToCurrentEnvironment(action)
@@ -3197,8 +3143,8 @@ extension TapGestureView: GTKRendersChildrenUntracked, GTKRenderable, GTKDescrib
 
 extension LongPressGestureView: GTKRendersChildrenUntracked, GTKRenderable {
     public func gtkCreateWidget() -> OpaquePointer {
-        let widget = widgetFromOpaque(gtkRenderView(content))
-        gtkMarkInteractive(widget)  // see TapGestureView note
+        let widget = gtkGestureTarget(gtkRenderView(content))
+        guard getCurrentEnvironment().isEnabled else { return opaqueFromWidget(widget) }  // see TapGestureView
         let gesture = gtk_gesture_long_press_new()!
 
         let boundAction = bindActionToCurrentEnvironment(action)
@@ -3351,8 +3297,8 @@ extension DragGestureView: GTKRendersChildrenUntracked, GTKRenderable, GTKDescri
     }
 
     public func gtkCreateWidget() -> OpaquePointer {
-        let widget = widgetFromOpaque(gtkRenderView(content))
-        gtkMarkInteractive(widget)  // see TapGestureView note
+        let widget = gtkGestureTarget(gtkRenderView(content))
+        guard getCurrentEnvironment().isEnabled else { return opaqueFromWidget(widget) }  // see TapGestureView
         let gesture = gtk_gesture_drag_new()!
 
         let dragState = GTKDragState()
@@ -3469,13 +3415,6 @@ extension DragGestureView: GTKRendersChildrenUntracked, GTKRenderable, GTKDescri
 
 // MARK: - Animation & Transform GTK extensions
 
-/// GObject data keys for storing animatable state on widgets.
-private let gtkSwiftOffsetXKey = "gtk-swift-offset-x"
-private let gtkSwiftOffsetYKey = "gtk-swift-offset-y"
-private let gtkSwiftScaleXKey = "gtk-swift-scale-x"
-private let gtkSwiftScaleYKey = "gtk-swift-scale-y"
-private let gtkSwiftRotationKey = "gtk-swift-rotation"
-
 /// Box for storing a Double in GObject data without losing 0.0 as nil.
 private final class WidgetDoubleBox {
     let value: Double
@@ -3483,7 +3422,7 @@ private final class WidgetDoubleBox {
 }
 
 /// Store a Double value on a widget via GObject data (bit-pattern encoded).
-private func setWidgetDouble(_ widget: UnsafeMutablePointer<GtkWidget>, key: String, value: Double) {
+func setWidgetDouble(_ widget: UnsafeMutablePointer<GtkWidget>, key: String, value: Double) {
     let gobject = UnsafeMutableRawPointer(widget).assumingMemoryBound(to: GObject.self)
     let retained = Unmanaged.passRetained(WidgetDoubleBox(value)).toOpaque()
     g_object_set_data_full(gobject, key, retained) { userData in
@@ -3498,23 +3437,6 @@ func getWidgetDouble(_ widget: UnsafeMutablePointer<GtkWidget>, key: String) -> 
     return Unmanaged<WidgetDoubleBox>.fromOpaque(raw).takeUnretainedValue().value
 }
 
-/// Build a combined CSS transform string from offset, scale, and rotation values.
-/// Order: translate → rotate → scale (matches CSS transform application order).
-func buildTransformCSS(offsetX: Double, offsetY: Double, scaleX: Double, scaleY: Double, rotation: Double = 0) -> String {
-    var parts: [String] = []
-    if offsetX != 0 || offsetY != 0 {
-        parts.append("translate(\(Int(offsetX))px, \(Int(offsetY))px)")
-    }
-    if rotation != 0 {
-        parts.append("rotate(\(rotation)deg)")
-    }
-    if scaleX != 1 || scaleY != 1 {
-        parts.append("scale(\(scaleX), \(scaleY))")
-    }
-    guard !parts.isEmpty else { return "" }
-    return "transform: \(parts.joined(separator: " "));"
-}
-
 extension OpacityView: GTKRendersChildrenUntracked, GTKRenderable, GTKDescribable {
     public func gtkDescribeNode() -> GTK4DescriptorNode {
         GTK4DescriptorNode(
@@ -3525,7 +3447,7 @@ extension OpacityView: GTKRendersChildrenUntracked, GTKRenderable, GTKDescribabl
 
     public func gtkCreateWidget() -> OpaquePointer {
         let widget = widgetFromOpaque(gtkRenderView(content))
-        gtk_widget_set_opacity(widget, opacity)
+        gtkAddOpacity(opacity, to: widget)
         return opaqueFromWidget(widget)
     }
 }
@@ -3540,14 +3462,7 @@ extension OffsetView: GTKRendersChildrenUntracked, GTKRenderable, GTKDescribable
 
     public func gtkCreateWidget() -> OpaquePointer {
         let widget = widgetFromOpaque(gtkRenderView(content))
-        setWidgetDouble(widget, key: gtkSwiftOffsetXKey, value: x)
-        setWidgetDouble(widget, key: gtkSwiftOffsetYKey, value: y)
-        if x != 0 || y != 0 {
-            let scaleX = getWidgetDouble(widget, key: gtkSwiftScaleXKey) ?? 1
-            let scaleY = getWidgetDouble(widget, key: gtkSwiftScaleYKey) ?? 1
-            let rotation = getWidgetDouble(widget, key: gtkSwiftRotationKey) ?? 0
-            applyCSSToWidget(widget, properties: buildTransformCSS(offsetX: x, offsetY: y, scaleX: scaleX, scaleY: scaleY, rotation: rotation))
-        }
+        gtkAddTransform(.offset(x: x, y: y), to: widget)
         return opaqueFromWidget(widget)
     }
 }
@@ -3562,14 +3477,7 @@ extension ScaleEffectView: GTKRendersChildrenUntracked, GTKRenderable, GTKDescri
 
     public func gtkCreateWidget() -> OpaquePointer {
         let widget = widgetFromOpaque(gtkRenderView(content))
-        setWidgetDouble(widget, key: gtkSwiftScaleXKey, value: scaleX)
-        setWidgetDouble(widget, key: gtkSwiftScaleYKey, value: scaleY)
-        if scaleX != 1 || scaleY != 1 {
-            let offsetX = getWidgetDouble(widget, key: gtkSwiftOffsetXKey) ?? 0
-            let offsetY = getWidgetDouble(widget, key: gtkSwiftOffsetYKey) ?? 0
-            let rotation = getWidgetDouble(widget, key: gtkSwiftRotationKey) ?? 0
-            applyCSSToWidget(widget, properties: buildTransformCSS(offsetX: offsetX, offsetY: offsetY, scaleX: scaleX, scaleY: scaleY, rotation: rotation))
-        }
+        gtkAddTransform(.scale(x: scaleX, y: scaleY), to: widget)
         return opaqueFromWidget(widget)
     }
 }
@@ -3990,7 +3898,13 @@ private func gtkMakeSheetWindow(_ info: SheetInfo, over root: UnsafeMutablePoint
     gtk_window_set_title(dialogWin, "")
     gtk_window_set_default_size(dialogWin, 400, 300)
     gtk_window_set_transient_for(dialogWin, root)
-    gtk_window_set_child(dialogWin, info.content.makeWidget())
+    let content = info.content.makeWidget()
+    gtk_window_set_child(dialogWin, content)
+    // A NavigationStack's header bar, with its title and toolbar, as a main
+    // window has it. A rebuild of the content replaces it later (GTKViewHost).
+    if let titlebar = findTitlebar(in: content) {
+        gtk_window_set_titlebar(dialogWin, titlebar)
+    }
     // Dismissed by its own content while that was rendered.
     guard info.isCurrent else {
         gtk_window_destroy(dialogWin)
@@ -4394,7 +4308,7 @@ extension Label: GTKRenderable {
 extension CornerRadiusView: GTKRendersChildrenUntracked, GTKRenderable {
     public func gtkCreateWidget() -> OpaquePointer {
         let widget = widgetFromOpaque(gtkRenderView(content))
-        applyCSSToWidget(widget, properties: "border-radius: \(Int(radius))px;")
+        gtkAddCornerRadius(radius, to: widget)
         return opaqueFromWidget(widget)
     }
 }
@@ -4480,7 +4394,7 @@ extension ClipShapeView: GTKRendersChildrenUntracked, GTKRenderable {
 extension ShadowView: GTKRendersChildrenUntracked, GTKRenderable {
     public func gtkCreateWidget() -> OpaquePointer {
         let widget = widgetFromOpaque(gtkRenderView(content))
-        applyCSSToWidget(widget, properties: gtkShadowCSS(color: color, radius: radius, x: x, y: y))
+        gtkAddShadow(gtkShadowValue(color: color, radius: radius, x: x, y: y), to: widget)
         return opaqueFromWidget(widget)
     }
 }
@@ -4498,12 +4412,16 @@ extension ShadowView: GTKRendersChildrenUntracked, GTKRenderable {
 /// its content, a scroll viewport or the window edge, which clip in SwiftUI
 /// too.
 func gtkShadowCSS(color: Color, radius: Double, x: Double, y: Double) -> String {
+    "box-shadow: \(gtkShadowValue(color: color, radius: radius, x: x, y: y));"
+}
+
+private func gtkShadowValue(color: Color, radius: Double, x: Double, y: Double) -> String {
     let r = Int(color.red * 255)
     let g = Int(color.green * 255)
     let b = Int(color.blue * 255)
     let a = String(format: "%.2f", color.alpha)
     let blur = Int((2 * max(radius, 0)).rounded())
-    return "box-shadow: \(Int(x))px \(Int(y))px \(blur)px rgba(\(r),\(g),\(b),\(a));"
+    return "\(Int(x))px \(Int(y))px \(blur)px rgba(\(r),\(g),\(b),\(a))"
 }
 
 // MARK: - Rotation GTK extension
@@ -4518,12 +4436,7 @@ extension RotationView: GTKRendersChildrenUntracked, GTKRenderable, GTKDescribab
 
     public func gtkCreateWidget() -> OpaquePointer {
         let widget = widgetFromOpaque(gtkRenderView(content))
-        setWidgetDouble(widget, key: gtkSwiftRotationKey, value: angle)
-        let offsetX = getWidgetDouble(widget, key: gtkSwiftOffsetXKey) ?? 0
-        let offsetY = getWidgetDouble(widget, key: gtkSwiftOffsetYKey) ?? 0
-        let scaleX = getWidgetDouble(widget, key: gtkSwiftScaleXKey) ?? 1
-        let scaleY = getWidgetDouble(widget, key: gtkSwiftScaleYKey) ?? 1
-        applyCSSToWidget(widget, properties: buildTransformCSS(offsetX: offsetX, offsetY: offsetY, scaleX: scaleX, scaleY: scaleY, rotation: angle))
+        gtkAddTransform(.rotation(degrees: angle), to: widget)
         return opaqueFromWidget(widget)
     }
 }
@@ -4827,7 +4740,10 @@ extension ScrollView: GTKRendersChildrenUntracked, GTKRenderable, GTKDescribable
         gtk_scrolled_window_set_propagate_natural_width(scrolledOp, axes.contains(.horizontal) ? 0 : 1)
         gtk_scrolled_window_set_propagate_natural_height(scrolledOp, axes.contains(.vertical) ? 0 : 1)
 
-        let child = widgetFromOpaque(gtkRenderView(content))
+        // A lazy list along a scroll axis is what this scrolls.
+        let lazyAxis = (content as? GTKLazyScrollContent)?.gtkLazyAxis
+        let scrollsList = lazyAxis.map { axes.contains($0) } ?? false
+        let child = widgetFromOpaque(gtkScrolled(along: axes, listIsContent: scrollsList) { gtkRenderView(content) })
         // Read the content's expand flags before clearing them on the
         // scroll axes below: they decide the cross-axis sizing.
         let childHExpand = gtk_widget_get_hexpand(child) != 0
@@ -4837,15 +4753,19 @@ extension ScrollView: GTKRendersChildrenUntracked, GTKRenderable, GTKDescribable
         // would let GtkViewport stretch it over the whole viewport, and a
         // stretched GtkLabel then centers its text (#107). The cross axis
         // keeps its alignment.
+        // A list the ScrollView scrolls itself starts at the start anyway.
         if axes.contains(.vertical) {
             gtk_widget_set_vexpand(child, 0)
-            gtk_widget_set_valign(child, GTK_ALIGN_START)
+            if !scrollsList { gtk_widget_set_valign(child, GTK_ALIGN_START) }
         }
         if axes.contains(.horizontal) {
             gtk_widget_set_hexpand(child, 0)
-            gtk_widget_set_halign(child, GTK_ALIGN_START)
+            if !scrollsList { gtk_widget_set_halign(child, GTK_ALIGN_START) }
         }
         gtk_scrolled_window_set_child(scrolledOp, child)
+        if scrollsList {
+            gtkKeepListAtItsOffset(child, lazyAxis == .horizontal ? GTK_ORIENTATION_HORIZONTAL : GTK_ORIENTATION_VERTICAL)
+        }
         // Scrolled sideways, text stays on one line, however wide.
         if axes.contains(.horizontal), let viewport = gtk_scrolled_window_get_child(scrolledOp) {
             gtk_scrollable_set_hscroll_policy(OpaquePointer(viewport), GTK_SCROLL_NATURAL)
@@ -5097,7 +5017,8 @@ private let symbolBoxAllocateCallback: @convention(c) (
 
 /// Size the symbols in `widget`'s subtree for a `.font()` of `fontSize`
 /// px, except those an inner `.font()` already sized.
-private func gtkSizeSymbols(in widget: UnsafeMutablePointer<GtkWidget>, fontSize: Double) {
+func gtkSizeSymbols(in widget: UnsafeMutablePointer<GtkWidget>, fontSize: Double) {
+    if gtkIsPopover(widget) { return }
     let gobject = UnsafeMutableRawPointer(widget).assumingMemoryBound(to: GObject.self)
     if getWidgetDouble(widget, key: gtkSymbolScaleRatioKey) != nil {
         guard g_object_get_data(gobject, gtkSymbolFontSizedKey) == nil else { return }
@@ -5301,6 +5222,12 @@ func gtkLazyRowPaths<Data>(_ items: [Data]) -> [ViewPath] {
 
 extension List: GTKRendersChildrenUntracked, GTKRenderable {
     public func gtkCreateWidget() -> OpaquePointer {
+        let around = getCurrentEnvironment()
+        var environment = around
+        environment.gtkIsInListRow = true
+        setCurrentEnvironment(environment)
+        defer { setCurrentEnvironment(around) }
+
         // If the list's content is itself a self-scrolling widget (a
         // virtualized OutlineGroup tree), render it directly as the
         // list's body rather than nesting it in a one-row-tall listbox.
@@ -5330,8 +5257,8 @@ extension List: GTKRendersChildrenUntracked, GTKRenderable {
 
         // Content that makes its own widgets has a row for each.
         let children = content is GTKMultiChildRenderable
-            ? gtkRenderChildren(content)
-            : rows.map { row in withViewPath(row.path) { row.build() } }
+            ? gtkScrolled(along: .vertical) { gtkRenderChildren(content) }
+            : gtkScrolled(along: .vertical) { rows.map { row in gtkRenderElement(at: row.path) { row.build() } } }
         for child in children {
             let widget = widgetFromOpaque(child)
             gtk_widget_set_hexpand(widget, 1)
@@ -5429,7 +5356,7 @@ extension DisabledView: GTKRendersChildrenUntracked, GTKRenderable, GTKDescribab
 }
 
 /// Apply GTK sensitivity from the current environment's isEnabled state.
-private func gtkApplyEnabledState(to widget: UnsafeMutablePointer<GtkWidget>) {
+func gtkApplyEnabledState(to widget: UnsafeMutablePointer<GtkWidget>) {
     let env = getCurrentEnvironment()
     if !env.isEnabled {
         gtk_widget_set_sensitive(widget, 0)
@@ -5449,7 +5376,7 @@ extension TupleView: GTKRendersChildrenUntracked, GTKRenderable {
         let box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0)!
         gtkMarkSpacingEdge(box, .vStack)
         for (path, child) in gtkTrackOwnReads({ gtkSplittingLists(identifiedChildren(of: self), bodies: gtkBody) }) {
-            let widget = withViewPath(path) { gtkRenderAnyView(child) }
+            let widget = gtkRenderElement(at: path) { gtkRenderAnyView(child) }
             gtk_box_append(boxPointer(box), widgetFromOpaque(widget))
         }
         return opaqueFromWidget(box)
@@ -5782,6 +5709,8 @@ private func gtkCollectGridRows<V: View>(_ view: V) -> [[GTKGridCell]] {
                 rows.append([GTKGridCell(widget: render(child), columnSpan: 1)])
             }
         }
+        // A row of a `ForEach`: its first cell.
+        if let cell = rows.last?.first { gtkMarkScrollTarget(widgetFromOpaque(cell.widget), path: rowPath) }
     }
     columnCount = max(columnCount, 1)
     for row in fullWidthRows {
@@ -5799,7 +5728,9 @@ private func gtkCollectGridRows<V: View>(_ view: V) -> [[GTKGridCell]] {
 /// The cells of a GridRow; nil for any other view.
 private func gtkExtractRowCells(_ view: any View) -> [GTKGridCell]? {
     gtkTrackOwnReads { gridRowCells(of: view, bodies: gtkBody) }?.map { path, child in
-        withViewPath(path) { gtkMakeCell(from: child) }
+        let cell = withViewPath(path) { gtkMakeCell(from: child) }
+        gtkMarkScrollTarget(widgetFromOpaque(cell.widget), path: path)
+        return cell
     }
 }
 
@@ -5953,18 +5884,7 @@ extension TextSelectionView: GTKRendersChildrenUntracked, GTKRenderable, GTKDesc
     }
 
     public func gtkCreateWidget() -> OpaquePointer {
-        // `.textSelection(_:)` → gtk_label_set_selectable on every GtkLabel
-        // in the wrapped content, mirroring how LineLimitView/
-        // TruncationModeView reach labels. Walking the subtree (rather than
-        // touching only the top widget) keeps this robust when a Text's
-        // modifiers render to a container, and matches SwiftUI's
-        // subtree-propagating semantics.
-        let widget = widgetFromOpaque(gtkRenderView(content))
-        let selectable: gboolean = selectability == .enabled ? 1 : 0
-        for label in findAllGtkLabels(in: widget) {
-            gtk_swift_label_set_selectable(label, selectable)
-        }
-        return opaqueFromWidget(widget)
+        gtkRender(content, .selectable(selectability == .enabled))
     }
 }
 
@@ -6139,9 +6059,14 @@ final class GTKDeferredRenderContext {
     /// when the container isn't rendered in a pass.
     private let rows: GTKLazyRows?
 
-    /// `rowPaths` is every row's path below the container, by row index.
-    init(rowPaths: [ViewPath]) {
-        environment = getCurrentEnvironment()
+    /// `rowPaths` is every row's path below the container, by row index. The
+    /// container's rows scroll along `axis`.
+    init(rowPaths: [ViewPath], scrolledAlong axis: Axis) {
+        var environment = getCurrentEnvironment()
+        environment.gtkScrollAxes.formUnion(axis)
+        // That is the container, not a lazy list in one of its rows (#558).
+        environment.gtkListIsScrollViewsContent = false
+        self.environment = environment
         foregroundColor = _gtkCurrentForegroundColor
         navigationContext = getCurrentNavigationContext()
         host = GTKViewHost.getCurrentRebuilding()
@@ -6157,6 +6082,7 @@ final class GTKDeferredRenderContext {
                 _ makeRow: @escaping () -> OpaquePointer) -> UnsafeMutablePointer<GtkWidget> {
         guard let lifecycle = rows?.row(at: path, index: index) else { return render(makeRow) }
         let widget = render { gtkBuildLazyRow(lifecycle, makeRow) }
+        GTKEffectStates.animateLate(row: widget)
         // A row shown again without being bound again renders again in
         // place, so its views appear (#218).
         lifecycle.rowAppearance?.rendered(widget) { [weak self] in
@@ -6178,8 +6104,9 @@ final class GTKDeferredRenderContext {
             gtkSetCurrentForegroundColor(previousForeground)
             setCurrentNavigationContext(previousNavigation)
         }
-        let row = host.map { $0.trackDeferredChildRender(makeRow) } ?? makeRow()
-        return widgetFromOpaque(row)
+        let row = widgetFromOpaque(host.map { $0.trackDeferredChildRender(makeRow) } ?? makeRow())
+        gtkApplyTextSettingsAround(to: row)
+        return row
     }
 }
 
@@ -6253,11 +6180,12 @@ private class LazyListContext {
     let itemCount: Int
     let renderItem: (Int) -> UnsafeMutablePointer<GtkWidget>
     let layout: GTKLazyStackLayout
-    /// What `scrollTo` finds each row by; none for a `List`.
-    let scrollIDs: [AnyHashable?]
+    /// What `scrollTo` finds each row by.
+    let scrollIDs: [[AnyHashable]]
 
     init(items: GTKLazyItems, layout: GTKLazyStackLayout) {
-        let renderContext = GTKDeferredRenderContext(rowPaths: items.paths)
+        let renderContext = GTKDeferredRenderContext(
+            rowPaths: items.paths, scrolledAlong: layout.horizontal ? .horizontal : .vertical)
         self.itemCount = items.paths.count
         self.scrollIDs = items.scrollIDs
         self.layout = layout
@@ -6271,9 +6199,9 @@ private class LazyListContext {
 
     init(rows: [GTKListRow]) {
         let paths = rows.map(\.path)
-        let renderContext = GTKDeferredRenderContext(rowPaths: paths)
+        let renderContext = GTKDeferredRenderContext(rowPaths: paths, scrolledAlong: .vertical)
         self.itemCount = rows.count
-        self.scrollIDs = []
+        self.scrollIDs = paths.map { $0.components.compactMap { if case .element(let id) = $0 { id } else { nil } } }
         self.layout = .none
         self.renderItem = { index in renderContext.render(row: index, at: paths[index], rows[index].build) }
     }
@@ -6337,22 +6265,16 @@ private func gtkCreateLazyListWidget(
     if orientation == GTK_ORIENTATION_HORIZONTAL {
         gtk_scrollable_set_hscroll_policy(OpaquePointer(listView), GTK_SCROLL_NATURAL)
     }
-    GTKLazyScrollTarget.mark(listView, ids: context.scrollIDs) {
+    GTKLazyScrollTarget.mark(listView, ids: context.scrollIDs, isList: style == .list) {
         gtk_list_view_scroll_to(OpaquePointer($0), guint($1), GTK_LIST_SCROLL_NONE, nil)
     }
 
-    let scrolled = gtk_scrolled_window_new()!
-    gtk_scrolled_window_set_policy(OpaquePointer(scrolled),
-        GTK_POLICY_AUTOMATIC, GTK_POLICY_AUTOMATIC)
-    gtk_scrolled_window_set_child(OpaquePointer(scrolled), listView)
-    gtk_widget_set_vexpand(scrolled, 1)
-    gtk_widget_set_hexpand(scrolled, 1)
-
-    switch style {
-    case .transparent:
+    if style == .transparent {
         // Transparent background so parent shows through
         applyCSSToWidget(listView, properties: "background-color: transparent;")
-        let rowCSS = "listview.gtk-swift-lazy-transparent row { background-color: transparent; }"
+        // The theme's padding would make the rows, and the offsets, longer.
+        let rowCSS = "listview.gtk-swift-lazy-transparent.gtk-swift-lazy-stack > row { padding: 0; } "
+            + "listview.gtk-swift-lazy-transparent row { background-color: transparent; }"
         let rowProvider = gtk_css_provider_new()!
         gtk_css_provider_load_from_string(rowProvider, rowCSS)
         gtk_swift_add_css_provider_to_display(
@@ -6362,6 +6284,21 @@ private func gtkCreateLazyListWidget(
         )
         g_object_unref(gpointer(rowProvider))
         gtk_widget_add_css_class(listView, "gtk-swift-lazy-transparent")
+        gtk_widget_add_css_class(listView, "gtk-swift-lazy-stack")
+        // In a ScrollView it doesn't scroll by itself.
+        if let widget = gtkLazyListInScrollView(listView, orientation) { return opaqueFromWidget(widget) }
+    }
+
+    let scrolled = gtk_scrolled_window_new()!
+    gtk_scrolled_window_set_policy(OpaquePointer(scrolled),
+        GTK_POLICY_AUTOMATIC, GTK_POLICY_AUTOMATIC)
+    gtk_scrolled_window_set_child(OpaquePointer(scrolled), listView)
+    gtkKeepListAtItsOffset(listView, orientation)
+    gtk_widget_set_vexpand(scrolled, 1)
+    gtk_widget_set_hexpand(scrolled, 1)
+
+    switch style {
+    case .transparent:
         applyCSSToWidget(scrolled, properties: "background-color: transparent;")
     case .list:
         // Same look as the eager GtkListBox List; `.swiftopenui-list row`
@@ -6417,6 +6354,7 @@ private let lazyListBindCallback: @convention(c) (
         gtk_box_remove(boxPointer(box), child)
     }
     context.layout.layOut(box, index: index)
+    GTKLazyScrollTarget.setRow(index, of: box)
     gtk_box_append(boxPointer(box), context.renderItem(index))
 }
 
@@ -6429,6 +6367,7 @@ private let lazyListUnbindCallback: @convention(c) (
 
 private func lazyListClearChild(_ listItem: gpointer) {
     guard let box = gtk_swift_list_item_get_child(listItem) else { return }
+    GTKLazyScrollTarget.setRow(nil, of: box)
     while let child = gtk_widget_get_first_child(box) {
         gtk_box_remove(boxPointer(box), child)
     }
@@ -6510,7 +6449,7 @@ private final class LazyTreeContext {
         // A node is identified by its ids from the root, so its row state
         // follows the node (#192).
         func rowPath(_ ids: [AnyHashable]) -> ViewPath { ViewPath(ids.map { .element($0) }) }
-        let renderContext = GTKDeferredRenderContext(rowPaths: idPaths.values.map(rowPath))
+        let renderContext = GTKDeferredRenderContext(rowPaths: idPaths.values.map(rowPath), scrolledAlong: .vertical)
         self.renderRow = { key in
             guard let element = nodesByKey[key], let ids = idPaths[key], let index = Int(key) else {
                 return widgetFromOpaque(
@@ -6775,6 +6714,7 @@ private func gtkCreateLazyTreeWidget(_ context: LazyTreeContext) -> OpaquePointe
     gtk_scrolled_window_set_policy(OpaquePointer(scrolled),
         GTK_POLICY_AUTOMATIC, GTK_POLICY_AUTOMATIC)
     gtk_scrolled_window_set_child(OpaquePointer(scrolled), listView)
+    gtkKeepListAtItsOffset(listView, GTK_ORIENTATION_VERTICAL)
     gtk_widget_set_vexpand(scrolled, 1)
     gtk_widget_set_hexpand(scrolled, 1)
     applyCSSToWidget(scrolled, properties: "background-color: transparent;")
@@ -6815,7 +6755,8 @@ private class LazyGridContext {
     let layout: GTKLazyGridLayout
 
     init(items: GTKLazyItems, layout: GTKLazyGridLayout) {
-        let renderContext = GTKDeferredRenderContext(rowPaths: items.paths)
+        let renderContext = GTKDeferredRenderContext(
+            rowPaths: items.paths, scrolledAlong: layout.horizontal ? .horizontal : .vertical)
         self.itemCount = items.paths.count
         self.layout = layout
         self.renderItem = { index in
@@ -6893,7 +6834,7 @@ private func gtkCreateLazyGridWidget<Data, Content: View>(
         }
     }
 
-    return opaqueFromWidget(gridView)
+    return opaqueFromWidget(gtkLazyListInScrollView(gridView, orientation) ?? gridView)
 }
 
 // Factory callbacks for lazy grids
@@ -6937,6 +6878,7 @@ private let lazyGridBindCallback: @convention(c) (
         gtk_box_remove(boxPointer(box), child)
     }
     gtkSetLazyGridCell(box, context.layout.cell(at: index))
+    GTKLazyScrollTarget.setRow(index, of: box)
     gtk_box_append(boxPointer(box), context.renderItem(index))
 }
 
@@ -6949,6 +6891,7 @@ private let lazyGridUnbindCallback: @convention(c) (
 
 private func lazyGridClearChild(_ listItem: gpointer) {
     guard let box = gtk_swift_list_item_get_child(listItem) else { return }
+    GTKLazyScrollTarget.setRow(nil, of: box)
     while let child = gtk_widget_get_first_child(box) {
         gtk_box_remove(boxPointer(box), child)
     }
@@ -7601,7 +7544,9 @@ extension Menu: GTKRendersChildrenUntracked, GTKRenderable, GTKDescribable {
         // (Buttons), so their actions + env capture already work via the
         // normal Button render path.
         let popover = gtk_popover_new()!
-        let contentWidget = widgetFromOpaque(withViewPathComponent(.child(1)) { gtkRenderView(content) })
+        let contentWidget = widgetFromOpaque(withViewPathComponent(.child(1)) {
+            gtkWithoutColorAround { gtkRenderView(content) }
+        })
         gtk_swift_popover_set_child(popover, contentWidget)
         gtk_swift_menu_button_set_popover(button, popover)
 
@@ -7941,15 +7886,16 @@ extension DrawingContext {
                     Double(c2.x), Double(c2.y),
                     Double(end.x), Double(end.y))
             case .arc(let center, let radius, let startAngle, let endAngle, let clockwise):
-                // SwiftUI clockwise = visually CW in y-down = cairo_arc_negative
+                // `clockwise` is toward smaller angles, as in SwiftUI: cairo_arc_negative.
+                let endAngle = gtkArcEnd(from: Double(startAngle), to: Double(endAngle), clockwise: clockwise)
                 if clockwise {
                     gtk_swift_cairo_arc_negative(cr,
                         Double(center.x), Double(center.y), Double(radius),
-                        Double(startAngle), Double(endAngle))
+                        Double(startAngle), endAngle)
                 } else {
                     gtk_swift_cairo_arc(cr,
                         Double(center.x), Double(center.y), Double(radius),
-                        Double(startAngle), Double(endAngle))
+                        Double(startAngle), endAngle)
                 }
             case .ellipse(let center, let rx, let ry):
                 guard rx > 0 && ry > 0 else { continue }
@@ -7964,6 +7910,24 @@ extension DrawingContext {
             }
         }
     }
+}
+
+/// The end angle with which Cairo draws an arc as SwiftUI does (#693): if the
+/// end is a turn or more away in the direction asked, or whole turns away in
+/// the other, it is a full circle. Cairo draws nothing in the second case.
+func gtkArcEnd(from start: Double, to end: Double, clockwise: Bool) -> Double {
+    let turn = 2 * Double.pi, rounding = 1e-6
+    guard abs(end - start) > rounding else { return start }
+    let angle = clockwise ? start - end : end - start
+    var rest = angle.truncatingRemainder(dividingBy: turn)
+    if rest < 0 { rest += turn }
+    if rest < rounding {
+        rest = turn
+    } else if angle >= turn {
+        // The whole circle, and on to `end`, but not every turn.
+        rest += turn
+    }
+    return clockwise ? start - rest : start + rest
 }
 
 extension Canvas: GTKRenderable, GTKDescribable {
@@ -8057,6 +8021,8 @@ private class ShapeDrawBox {
     enum Mode {
         case fill(r: Double, g: Double, b: Double, a: Double)
         case stroke(r: Double, g: Double, b: Double, a: Double, style: StrokeStyle)
+        /// Filled with the text color where it is.
+        case textColor
     }
     let pathGenerator: (CGRect) -> Path
     let mode: Mode
@@ -8110,6 +8076,8 @@ private func gtkCreateShapeWidget(box: ShapeDrawBox) -> OpaquePointer {
             switch box.mode {
             case .fill(let r, let g, let b, let a):
                 context.fill(path, with: .color(Color(red: r, green: g, blue: b, opacity: a)))
+            case .textColor:
+                if let widget { context.fill(path, with: .color(gtkTextColor(at: widget))) }
             case .stroke(let r, let g, let b, let a, let style):
                 context.stroke(path, with: .color(Color(red: r, green: g, blue: b, opacity: a)), style: style)
             }
@@ -8195,12 +8163,14 @@ private let shapeOutsetAllocateCallback: @convention(c) (
 }
 
 /// Render a bare shape (no .fill() or .stroke()) filled with the current
-/// foreground color (default black).
+/// foreground color (default black); in a borderless button's label with its
+/// text color, dimmed or set.
 private func gtkRenderBareShape<S: Shape>(_ shape: S) -> OpaquePointer {
     let fg = gtkGetCurrentForegroundColor()
+    let isInLabel = getCurrentEnvironment().gtkBorderlessLabelIsEnabled != nil
     let box = ShapeDrawBox(
         pathGenerator: { rect in shape.path(in: rect) },
-        mode: .fill(r: fg.red, g: fg.green, b: fg.blue, a: fg.alpha))
+        mode: isInLabel ? .textColor : .fill(r: fg.red, g: fg.green, b: fg.blue, a: fg.alpha))
     return gtkCreateShapeWidget(box: box)
 }
 
@@ -8265,7 +8235,7 @@ private func gtkRenderStatefulView<V: View>(_ view: V) -> OpaquePointer {
     // pass; a lazy row has a pass of its own (#192), the innermost while
     // it builds.
     let lifecycle = gtkCurrentPassLifecycle()?.adoptChild(view)
-    let host = GTKViewHost(buildBody: {
+    let host = GTKViewHost(buildBody: gtkWithStackAndColorAround {
         gtkRenderView(gtkTrackOwnReads { view.body })
     }, lifecycle: lifecycle)
     host.tracksOwnReads = true
@@ -8476,6 +8446,10 @@ extension SafeAreaPaddingView: GTKRendersChildrenUntracked, GTKRenderable, GTKDe
 
 // MARK: - ViewThatFits GTK extension
 
+/// Set on a ViewThatFits' stack until it has picked its view: it shows the
+/// first until then.
+let gtkViewThatFitsIsUndecided = "gtk-swift-view-that-fits-is-undecided"
+
 private class GTKViewThatFitsContext {
     let stack: UnsafeMutablePointer<GtkWidget>
     let childWidgets: [UnsafeMutablePointer<GtkWidget>]
@@ -8502,6 +8476,7 @@ private class GTKViewThatFitsContext {
         lastWidth = w
         lastHeight = h
         selectBestFit(allocWidth: w, allocHeight: h)
+        g_object_set_data(UnsafeMutableRawPointer(stack).assumingMemoryBound(to: GObject.self), gtkViewThatFitsIsUndecided, nil)
     }
 
     private func selectBestFit(allocWidth: Int, allocHeight: Int) {
@@ -8558,6 +8533,8 @@ extension ViewThatFits: GTKRendersChildrenUntracked, GTKRenderable {
 
         if !children.isEmpty {
             gtk_stack_set_visible_child_name(stackOp, "vtf-0")
+            g_object_set_data(UnsafeMutableRawPointer(stack).assumingMemoryBound(to: GObject.self),
+                              gtkViewThatFitsIsUndecided, UnsafeMutableRawPointer(bitPattern: 1))
         }
 
         let context = GTKViewThatFitsContext(

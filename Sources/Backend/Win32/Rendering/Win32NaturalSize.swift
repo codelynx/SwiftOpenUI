@@ -40,6 +40,10 @@ private enum Win32NaturalSizer {
     /// A ScrollView keeps its own size; its content takes the new size,
     /// and the scroll range follows (#287).
     case scrollView(ScrollViewState)
+    /// A Grid: a cell's column and row follow it (#669).
+    case grid(Win32GridLayoutInfo)
+    /// A Picker's label and control: the control follows the label (#669).
+    case labeledRow(Win32LabeledRowInfo)
 
     init?(container: HWND) {
         var ref: DWORD_PTR = 0
@@ -65,6 +69,10 @@ private enum Win32NaturalSizer {
             self = .lazyGrid(grid)
         } else if let scroll = winScrollViewState(of: container), scroll.child != nil {
             self = .scrollView(scroll)
+        } else if let grid = win32GridLayoutInfo(of: container) {
+            self = .grid(grid)
+        } else if let row = win32LabeledRowInfo(of: container) {
+            self = .labeledRow(row)
         } else {
             switch hostedNodeKind(of: container) {
             case .foregroundColor, .background, .border, .button:
@@ -102,6 +110,11 @@ private enum Win32NaturalSizer {
             return WinSize(width: Int32(ceil(result.containerSize.width)),
                            height: Int32(ceil(result.containerSize.height)))
         case .wrapper:
+            // A button with a view as its label is as big as its label's
+            // natural size; it may lay the label out narrower (#626).
+            if let natural = win32CustomLabelButtonChildNatural(container) {
+                return WinSize(width: natural.width, height: natural.height)
+            }
             return windowSize(of: container)
         case .host(let host):
             return host.childNaturalSize ?? windowSize(of: container)
@@ -111,6 +124,10 @@ private enum Win32NaturalSizer {
             return grid.naturalSize
         case .scrollView:
             return windowSize(of: container)
+        case .grid(let grid):
+            return grid.naturalSize
+        case .labeledRow(let row):
+            return row.naturalSize
         }
     }
 
@@ -130,6 +147,9 @@ private enum Win32NaturalSizer {
         case .frame(let info):
             info.childNaturalSize = natural.viewSize
         case .wrapper:
+            if win32SetCustomLabelButtonChildNatural(container, (natural.width, natural.height)) {
+                return natural
+            }
             // The insets around the child stay the same.
             let container = windowSize(of: container), old = windowSize(of: child)
             return WinSize(width: container.width + natural.width - old.width,
@@ -140,6 +160,10 @@ private enum Win32NaturalSizer {
             lazy.rowNaturalSizeChanged(child, to: natural)
         case .lazyGrid(let grid):
             return grid.cellNaturalSizeChanged(child, to: natural)
+        case .grid(let grid):
+            return grid.cellNaturalSizeChanged(child, to: natural)
+        case .labeledRow(let row):
+            if child == row.label { row.labelNatural = natural }
         case .scrollView(let scroll):
             if child == scroll.child {
                 scroll.contentWidth = natural.width
@@ -197,6 +221,96 @@ func winPropagateNaturalSize(of node: HWND, to natural: WinSize) {
         relayout(path[i].hwnd)
     }
     InvalidateRect(path.last!.hwnd, nil, true)
+}
+
+/// Change what `root` built, then let its containers take the new sizes
+/// (#654). `root` is built but not placed yet: a modifier (a `.font`, a
+/// style) changes the windows its content built, after it built them, and
+/// each window that got another size (a text in a larger font) is
+/// propagated up to `root`, which takes its new natural size. Its parent
+/// reads that when it places it.
+func winChangeKeepingNaturalSizes(in root: HWND, _ change: () -> Void) {
+    var before: [HWND: WinSize] = [:]
+    func snapshot(_ hwnd: HWND) {
+        before[hwnd] = windowSize(of: hwnd)
+        var child = GetWindow(hwnd, UINT(GW_CHILD))
+        while let c = child {
+            snapshot(c)
+            child = GetWindow(c, UINT(GW_HWNDNEXT))
+        }
+    }
+    snapshot(root)
+    change()
+    // All of them first: laying out one's container sizes its siblings
+    // back to the sizes it recorded.
+    let changed = before.compactMap { hwnd, size -> (HWND, old: WinSize, new: WinSize)? in
+        guard hwnd != root, IsWindow(hwnd) else { return nil }
+        let now = windowSize(of: hwnd)
+        return now == size ? nil : (hwnd, size, now)
+    }
+    guard !changed.isEmpty else { return }
+    // Back to their old sizes while the containers record the new ones: a
+    // wrapper (a color, a background) works out its size from its child's
+    // window size (#654 review).
+    for c in changed {
+        SetWindowPos(c.0, nil, 0, 0, c.old.width, c.old.height, UINT(SWP_NOZORDER | SWP_NOMOVE | SWP_NOACTIVATE))
+    }
+    propagateNaturalSizes(changed.map { ($0.0, $0.new) }, within: root)
+}
+
+/// `winPropagateNaturalSize` for several windows under `root`, which takes
+/// its new natural size instead of keeping its size. Every change is
+/// recorded first, then each container on the way is laid out once, from
+/// the top: a thousand texts in a stack lay it out once, not a thousand
+/// times (#654 review).
+private func propagateNaturalSizes(_ changes: [(HWND, WinSize)], within root: HWND) {
+    var natural: [HWND: WinSize] = [:]
+    var parentOf: [HWND: HWND] = [:]
+    for (leaf, size) in changes {
+        var node = leaf, value = size
+        natural[node] = value
+        while node != root, let parent = GetParent(node), let sizer = Win32NaturalSizer(container: parent) {
+            value = sizer.record(child: node, natural: value, in: parent)
+            parentOf[node] = parent
+            natural[parent] = value
+            node = parent
+        }
+    }
+    // Only what reaches `root`: a container between that doesn't take part
+    // keeps its size, as with a change after the build.
+    func reachesRoot(_ h: HWND) -> Bool {
+        var node = h
+        while node != root { guard let p = parentOf[node] else { return false }; node = p }
+        return true
+    }
+    // A changed window no layout here reaches (a container above it
+    // doesn't take part: a Grid, a Form) gets its new size back: too large
+    // for that container, as before, not cut off (#654 review).
+    defer {
+        for (leaf, size) in changes where !reachesRoot(leaf) {
+            SetWindowPos(leaf, nil, 0, 0, size.width, size.height, UINT(SWP_NOZORDER | SWP_NOMOVE | SWP_NOACTIVATE))
+        }
+    }
+    guard let top = natural[root] else { return }
+    SetWindowPos(root, nil, 0, 0, top.width, top.height, UINT(SWP_NOZORDER | SWP_NOMOVE | SWP_NOACTIVATE))
+    var childrenOf: [HWND: [HWND]] = [:]
+    for (child, parent) in parentOf where reachesRoot(child) { childrenOf[parent, default: []].append(child) }
+    var queue = [root]
+    while !queue.isEmpty {
+        let container = queue.removeFirst()
+        guard let children = childrenOf[container] else { continue }
+        if winScrollViewState(of: container) == nil {
+            for child in children {
+                let size = natural[child]!
+                let current = windowSize(of: child)
+                let width = shouldExpandWidth(child) ? max(current.width, size.width) : size.width
+                let height = shouldExpandHeight(child) ? max(current.height, size.height) : size.height
+                SetWindowPos(child, nil, 0, 0, width, height, UINT(SWP_NOZORDER | SWP_NOMOVE | SWP_NOACTIVATE))
+            }
+        }
+        relayout(container)
+        queue.append(contentsOf: children)
+    }
 }
 
 private let contentFittingPropName: UnsafePointer<WCHAR> = {

@@ -34,6 +34,9 @@ final class GTKLifecycle {
     var presentations: [ViewIdentity: GTKPresentationState] = [:]
     /// For a GeometryReader's content: the size it was last built for.
     var geometrySize: GeometrySize?
+    /// In a lazy row: what its views showed in the last rebuild that removed
+    /// them without building the row again, for when it is built (#677).
+    var effectsLeft: [GTKEffectStates.Spot: GTKEffectStates.State] = [:]
     /// Lifecycles of the stateful children rendered in this host's passes.
     var children: [ViewIdentity: GTKLifecycle] = [:]
     /// For a view split into its container's content (`gtkBody(of:)`): the
@@ -632,7 +635,7 @@ private func gtkOutermostHosts(in widget: UnsafeMutablePointer<GtkWidget>) -> [G
 }
 
 /// Run `work` from the main loop when it is idle.
-private func gtkOnIdle(_ work: @escaping () -> Void) {
+func gtkOnIdle(_ work: @escaping () -> Void) {
     let box = Unmanaged.passRetained(ClosureBox(work)).toOpaque()
     g_idle_add({ userData -> gboolean in
         Unmanaged<ClosureBox>.fromOpaque(userData!).takeRetainedValue().closure()
@@ -858,6 +861,7 @@ public class GTKViewHost: AnyViewHost, DependencyTrackingHost {
     private var fullRebuildRequested = false
     /// See `contentReplaced(environment:)`.
     private var isContentReplaced = false
+    private var isLookReplaced = false
     /// True when this host's view owns `@State`-like storage.
     var holdsState = false
     var capturedEnvironment: EnvironmentValues
@@ -976,15 +980,28 @@ public class GTKViewHost: AnyViewHost, DependencyTrackingHost {
 
     /// What the body shows was replaced from outside (an open sheet's
     /// content, by its presenting view's rebuild): rebuild, though no state
-    /// the body read changed. In place if that's enough.
-    func contentReplaced(environment: EnvironmentValues) {
+    /// the body read changed. In place if that's enough, which it isn't for
+    /// another color, font or text setting around it (`hasNewLook`).
+    func contentReplaced(environment: EnvironmentValues, hasNewLook: Bool) {
         capturedEnvironment = environment
         // The objects the last body read may have been replaced too; those
         // from outside the body are in `environment`.
         capturedInjectedObjects = [:]
         lock.lock()
         isContentReplaced = true
+        if hasNewLook { isLookReplaced = true }
         lock.unlock()
+        scheduleRebuildInside()
+    }
+
+    /// Schedule a rebuild that is part of the one running now, and so has its
+    /// animation.
+    private func scheduleRebuildInside() {
+        if let animation = GTKViewHost.runningAnimation {
+            lock.lock()
+            pendingAnimation = animation
+            lock.unlock()
+        }
         scheduleRebuild()
     }
 
@@ -1022,12 +1039,19 @@ public class GTKViewHost: AnyViewHost, DependencyTrackingHost {
         hostsInside.contains { $0.ownReadsChanged || $0.readsInsideChanged }
     }
 
+    /// The animation of the rebuild that is scheduled, if any.
+    var waitingAnimation: Animation? {
+        lock.lock()
+        defer { lock.unlock() }
+        return scheduled ? pendingAnimation : nil
+    }
+
     /// Update the hosts inside this one that read changed state, after an
     /// update in place. That goes by a description of a new copy of each
     /// child, which can't show what the child reads in its current state.
     private func updateHostsInside() {
         for host in hostsInside {
-            if host.ownReadsChanged { host.scheduleRebuild() } else { host.updateHostsInside() }
+            if host.ownReadsChanged { host.scheduleRebuildInside() } else { host.updateHostsInside() }
         }
     }
 
@@ -1254,6 +1278,9 @@ public class GTKViewHost: AnyViewHost, DependencyTrackingHost {
     /// How many hosts are in `rebuild()`. Render thread only.
     static var fullRebuildDepth = 0
 
+    /// The animation of the rebuild running now. Render thread only.
+    private static var runningAnimation: Animation?
+
     /// How many times any host has replaced its widgets. Render thread only.
     private static var widgetRebuildCount = 0
     /// That count when `retainedExecutor`'s slots were last known current.
@@ -1278,7 +1305,13 @@ public class GTKViewHost: AnyViewHost, DependencyTrackingHost {
         fullRebuildRequested = false
         let hasNewContent = isContentReplaced
         isContentReplaced = false
+        let hasNewLook = isLookReplaced
+        isLookReplaced = false
         lock.unlock()
+
+        let animationAround = GTKViewHost.runningAnimation
+        GTKViewHost.runningAnimation = animation
+        defer { GTKViewHost.runningAnimation = animationAround }
 
         // --- Narrow mutation path: try text/color in-place update ---
         // An @Observable change normally skips it and takes the full rebuild:
@@ -1303,7 +1336,8 @@ public class GTKViewHost: AnyViewHost, DependencyTrackingHost {
         //   away, a leaf without a description such as a Toggle or TextField,
         //   a modifier other than text, color, padding or slider value).
         let duringDrag = fromObservation && hasDragInFlight()
-        if !forceFull, !fromObservation || duringDrag,
+        // A new look waits for the drag to end too.
+        if !forceFull, !fromObservation || duringDrag, !hasNewLook || hasDragInFlight(),
            let describeBody = describeBody,
            let oldRetained = lastRetainedDescriptor,
            let retainedExecutor,
@@ -1347,7 +1381,7 @@ public class GTKViewHost: AnyViewHost, DependencyTrackingHost {
                         self.retainedExecutor = action.resultingNode
                         slotsRebuildCount = GTKViewHost.widgetRebuildCount
                         updateHostsInside()
-                        if duringDrag {
+                        if duringDrag || hasNewLook {
                             GTKViewHost.hostsToReconcile[ObjectIdentifier(self)] = self
                         }
                         return
@@ -1387,6 +1421,7 @@ public class GTKViewHost: AnyViewHost, DependencyTrackingHost {
             if fromObservation { observationDidFire = true }
             if forceFull { fullRebuildRequested = true }
             if hasNewContent { isContentReplaced = true }
+            if hasNewLook { isLookReplaced = true }
             if pendingAnimation == nil { pendingAnimation = animation }
             if !shouldRestoreFocus { suppressFocusRestoreOnce = true }
             lock.unlock()
@@ -1420,21 +1455,8 @@ public class GTKViewHost: AnyViewHost, DependencyTrackingHost {
             gtk_root_set_focus(root, nil)
         }
 
-        // Capture old animatable state before teardown
-        var oldOpacity: Double? = nil
-        var oldOffsetX: Double? = nil
-        var oldOffsetY: Double? = nil
-        var oldScaleX: Double? = nil
-        var oldScaleY: Double? = nil
-        var oldRotation: Double? = nil
-        if animation != nil, let oldChild = gtk_widget_get_first_child(container) {
-            oldOpacity = gtk_widget_get_opacity(oldChild)
-            oldOffsetX = getWidgetDouble(oldChild, key: "gtk-swift-offset-x")
-            oldOffsetY = getWidgetDouble(oldChild, key: "gtk-swift-offset-y")
-            oldScaleX = getWidgetDouble(oldChild, key: "gtk-swift-scale-x")
-            oldScaleY = getWidgetDouble(oldChild, key: "gtk-swift-scale-y")
-            oldRotation = getWidgetDouble(oldChild, key: "gtk-swift-rotation")
-        }
+        // What the views' effects show, for animations.
+        let oldEffects = GTKEffectStates(of: self, animation)
 
         GTKViewHost.widgetRebuildCount += 1
 
@@ -1462,13 +1484,9 @@ public class GTKViewHost: AnyViewHost, DependencyTrackingHost {
         let previousEnv = getCurrentEnvironment()
         installRebuildEnvironment()
         resetOnChangeTracking()
-        // Note: clearViewIDRegistry() is NOT called here because the registry
-        // is global. Clearing it during one host's rebuild would wipe IDs from
-        // sibling hosts. Instead, registerViewID() overwrites stale entries
-        // during rebuild, and the scrollTo liveness check handles any remaining
-        // stale pointers.
         beginDependencyTracking()
         let widget = buildBodyWithTracking()
+        gtkApplyTextSettingsAround(to: widgetFromOpaque(widget))
         if let tracking = endDependencyTracking() {
             lastReadSet = tracking.readSet
             lastInputSnapshot = tracking.snapshots
@@ -1490,79 +1508,10 @@ public class GTKViewHost: AnyViewHost, DependencyTrackingHost {
         }
         gtk_box_append(boxPointer(container), newChild)
 
-        // If this subtree contains a NavigationStack titlebar, refresh it on the window.
-        // We intentionally do NOT clear (pass nil) when no titlebar is found, because
-        // sibling ViewHosts (e.g. GestureDemo) would clear the NavigationStack's
-        // header bar that lives in a different subtree.
-        if let titlebar = findTitlebarInRebuiltTree(newChild) {
-            gtk_swift_set_root_window_titlebar(newChild, titlebar)
-        }
+        // A NavigationStack in this subtree has a new header bar.
+        GTKContentBar.rebuilt(newChild)
 
-        // Animate the transition: set old values, add CSS transition, then
-        // schedule idle callback to apply new values — triggers CSS transition.
-        if let animation = animation {
-            let newOpacity = gtk_widget_get_opacity(newChild)
-            let newOffsetX = getWidgetDouble(newChild, key: "gtk-swift-offset-x") ?? 0
-            let newOffsetY = getWidgetDouble(newChild, key: "gtk-swift-offset-y") ?? 0
-            let newScaleX = getWidgetDouble(newChild, key: "gtk-swift-scale-x") ?? 1
-            let newScaleY = getWidgetDouble(newChild, key: "gtk-swift-scale-y") ?? 1
-            let newRotation = getWidgetDouble(newChild, key: "gtk-swift-rotation") ?? 0
-
-            let opacityChanged = oldOpacity != nil && oldOpacity != newOpacity
-            let transformChanged = (oldOffsetX != nil && (oldOffsetX != newOffsetX || oldOffsetY != newOffsetY))
-                || (oldScaleX != nil && (oldScaleX != newScaleX || oldScaleY != newScaleY))
-                || (oldRotation != nil && oldRotation != newRotation)
-
-            if opacityChanged || transformChanged {
-                let timing: String
-                switch animation.curve {
-                case .linear:    timing = "linear"
-                case .easeIn:    timing = "ease-in"
-                case .easeOut:   timing = "ease-out"
-                case .easeInOut: timing = "ease-in-out"
-                case .spring:    timing = "cubic-bezier(0.5, 1.8, 0.3, 0.8)"
-                }
-                let duration = String(format: "%.2f", animation.duration)
-                applyCSSToWidget(newChild, properties: "transition: all \(duration)s \(timing);")
-
-                // Set old values on the new widget
-                if opacityChanged, let oldOp = oldOpacity {
-                    gtk_widget_set_opacity(newChild, oldOp)
-                }
-                if transformChanged {
-                    let ox = oldOffsetX ?? newOffsetX
-                    let oy = oldOffsetY ?? newOffsetY
-                    let sx = oldScaleX ?? newScaleX
-                    let sy = oldScaleY ?? newScaleY
-                    let r = oldRotation ?? newRotation
-                    let oldTransform = buildTransformCSS(offsetX: ox, offsetY: oy, scaleX: sx, scaleY: sy, rotation: r)
-                    if !oldTransform.isEmpty {
-                        applyCSSToWidget(newChild, properties: oldTransform)
-                    }
-                }
-
-                // On next frame, apply final values — CSS transition interpolates
-                let ctx = AnimationTransitionContext(
-                    widget: newChild,
-                    targetOpacity: opacityChanged ? newOpacity : nil,
-                    targetTransform: transformChanged
-                        ? buildTransformCSS(offsetX: newOffsetX, offsetY: newOffsetY, scaleX: newScaleX, scaleY: newScaleY, rotation: newRotation)
-                        : nil
-                )
-                let retained = Unmanaged.passRetained(ctx).toOpaque()
-                g_idle_add({ userData -> gboolean in
-                    let ctx = Unmanaged<AnimationTransitionContext>.fromOpaque(userData!).takeRetainedValue()
-                    guard gtk_swift_is_widget(ctx.widget) != 0 else { return 0 }
-                    if let opacity = ctx.targetOpacity {
-                        gtk_widget_set_opacity(ctx.widget, opacity)
-                    }
-                    if let transform = ctx.targetTransform {
-                        applyCSSToWidget(ctx.widget, properties: transform)
-                    }
-                    return 0 // G_SOURCE_REMOVE
-                }, retained)
-            }
-        }
+        oldEffects.animate(in: container)
 
         // Restore focus/cursor to the matching input after rebuild.
         // When suppressed, skip grab_focus but still restore cursor/selection.
@@ -1622,52 +1571,6 @@ public class GTKViewHost: AnyViewHost, DependencyTrackingHost {
         } else {
             pthread_setspecific(rebuildingViewHostKey, nil)
         }
-    }
-}
-
-/// Recursively search a rebuilt subtree for a window titlebar attachment point.
-private func findTitlebarInRebuiltTree(_ widget: UnsafeMutablePointer<GtkWidget>) -> UnsafeMutablePointer<GtkWidget>? {
-    let gobject = UnsafeMutableRawPointer(widget).assumingMemoryBound(to: GObject.self)
-    if let data = g_object_get_data(gobject, "gtk-swift-window-titlebar") {
-        return UnsafeMutableRawPointer(data).assumingMemoryBound(to: GtkWidget.self)
-    }
-
-    let typeName = String(cString: g_type_name(gtk_swift_get_widget_type(widget)))
-    if typeName == "GtkStack" {
-        let stackOp = OpaquePointer(widget)
-        if let visibleChild = gtk_stack_get_visible_child(stackOp) {
-            return findTitlebarInRebuiltTree(visibleChild)
-        }
-        return nil
-    }
-
-    var child = gtk_widget_get_first_child(widget)
-    while let c = child {
-        if let found = findTitlebarInRebuiltTree(c) {
-            return found
-        }
-        child = gtk_widget_get_next_sibling(c)
-    }
-    return nil
-}
-
-// MARK: - Animation transition context
-
-/// Holds state for deferred animation on a rebuilt widget.
-private class AnimationTransitionContext {
-    let widget: UnsafeMutablePointer<GtkWidget>
-    let targetOpacity: Double?
-    let targetTransform: String?
-
-    init(widget: UnsafeMutablePointer<GtkWidget>, targetOpacity: Double?, targetTransform: String?) {
-        self.widget = widget
-        self.targetOpacity = targetOpacity
-        self.targetTransform = targetTransform
-        g_object_ref(gpointer(widget))
-    }
-
-    deinit {
-        g_object_unref(gpointer(widget))
     }
 }
 
