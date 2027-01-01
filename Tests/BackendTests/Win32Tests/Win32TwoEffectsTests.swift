@@ -164,8 +164,9 @@ final class Win32TwoEffectsTests: XCTestCase {
         XCTAssertEqual(halos.count, 2)
     }
 
-    /// Two borders: both drawn, the outer around the inner.
-    func testTwoBorders() throws {
+    /// Two borders: the outer is laid out around the inner, each its own
+    /// container that draws its border (layout only: no pixels are read).
+    func testTwoBordersAreNested() throws {
         let one = size(try show(Color.red.frame(width: 40, height: 40).border(Color.blue, width: 2)).firstChild)
         clear()
         let two = size(try show(Color.red.frame(width: 40, height: 40).border(Color.blue, width: 2).border(Color.green, width: 4)).firstChild)
@@ -174,9 +175,10 @@ final class Win32TwoEffectsTests: XCTestCase {
         XCTAssertEqual(two.1, one.1 + 2 * four)
     }
 
-    /// Two backgrounds: the inner covers the outer (same size); with
-    /// padding between, the outer shows around it.
-    func testTwoBackgrounds() throws {
+    /// Two backgrounds: the inner's container is as large as the outer's,
+    /// and drawn over it; with padding between, the outer is larger (layout
+    /// only: no pixels are read).
+    func testTwoBackgroundsAreNested() throws {
         let inner = size(try show(Color.clear.frame(width: 40, height: 40).background(Color.red)).firstChild)
         clear()
         let both = size(try show(Color.clear.frame(width: 40, height: 40).background(Color.red).background(Color.blue)).firstChild)
@@ -194,9 +196,11 @@ final class Win32TwoEffectsTests: XCTestCase {
         for (name, view) in [("one view", AnyView(c.cornerRadius(20).cornerRadius(5))),
                              ("VStack between", AnyView(VStack { c.cornerRadius(20) }.cornerRadius(5)))] {
             try show(view)
-            let clipped = descendants(of: testWindow).filter { regionContains($0, 2, 2) != nil }
+            // Inside the 5's corner, outside the 20's, at any scale.
+            let p = px(3, for: testWindow)
+            let clipped = descendants(of: testWindow).filter { regionContains($0, p, p) != nil }
             XCTAssertFalse(clipped.isEmpty, name)
-            XCTAssertTrue(clipped.contains { regionContains($0, 2, 2) == false }, "\(name): the 20 doesn't clip")
+            XCTAssertTrue(clipped.contains { regionContains($0, p, p) == false }, "\(name): the 20 doesn't clip")
             XCTAssertTrue(clipped.allSatisfy { regionContains($0, 20, 20) == true }, "\(name): the middle is clipped")
             clear()
         }
@@ -208,6 +212,7 @@ final class Win32TwoEffectsTests: XCTestCase {
     func testAnEffectOverAnotherLayerIsOnlyPartlyDrawn() throws {
         try show(VStack { text.scaleEffect(2) }.scaleEffect(1.5))
         let outer = try XCTUnwrap(nativeEffects().first, "the outer scale")
+        XCTAssertFalse(outer.lastPushed.isEmpty, "no snapshot was drawn")
         let red = outer.lastPushed.filter { $0 >> 24 > 200 && ($0 >> 16) & 0xFF > 200 && ($0 >> 8) & 0xFF < 80 }.count
         XCTAssertEqual(red, 0, "the outer scale now draws the inner content: update #655's report and this test")
     }
