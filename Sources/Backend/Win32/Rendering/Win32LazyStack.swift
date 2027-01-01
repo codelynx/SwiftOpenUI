@@ -271,6 +271,13 @@ final class Win32DeferredRenderContext {
 /// keeps such a closure from its environment when its parent updates
 /// narrowly. An object inside a value (a struct holding a class) is
 /// compared by its type only.
+/// Values the rows don't need rebuilding for: a kept row takes a changed
+/// line limit, truncation or alignment from the modifier around, and a color
+/// from the windows above it; a row built later, from the environment (#699).
+private let win32UnsignedEnvironmentKeys: Set<ObjectIdentifier> = [
+    ObjectIdentifier(Win32TextLayoutAroundKey.self), ObjectIdentifier(Win32ColorAroundKey.self),
+]
+
 func win32EnvironmentSignature(_ environment: EnvironmentValues) -> String {
     var parts: [String] = []
     for child in Mirror(reflecting: environment).children {
@@ -278,7 +285,7 @@ func win32EnvironmentSignature(_ environment: EnvironmentValues) -> String {
             parts.append("\(child.label ?? "") \(String(reflecting: child.value))")
             continue
         }
-        for key in entries.keys.sorted() {
+        for key in entries.keys.sorted() where !win32UnsignedEnvironmentKeys.contains(key) {
             let value = entries[key]!
             let described = type(of: value) is AnyObject.Type
                 ? "@\(ObjectIdentifier(value as AnyObject))"

@@ -307,6 +307,7 @@ extension Text: WinRendersChildrenUntracked, WinRenderable {
                 // it's there at the first build (#681).
                 remeasureControlIfNeeded(hwnd: hwnd, hfont: hfont)
             }
+            win32ApplyTextLayoutAround(to: hwnd, selectable: selectable)
         }
 
         return hwnd
@@ -2098,22 +2099,24 @@ func createCustomLabelButton<Label: View>(label: Label, action: @escaping () -> 
     let env = getCurrentEnvironment()
     let dimmed = borderless && !env.win32HasForegroundColor && !env.win32LabelDimmed
     let childContext = RenderContext(parent: container, hInstance: context.hInstance)
-    let childHwnd: HWND?
-    if dimmed {
-        let previous = getCurrentEnvironment()
-        var env = previous
-        env.win32LabelDimmed = true
-        setCurrentEnvironment(env)
-        childHwnd = winRenderView(label, in: childContext)
-        setCurrentEnvironment(previous)
-    } else {
-        childHwnd = winRenderView(label, in: childContext)
-    }
-
     // As in SwiftUI, its texts stay on one line with "…", as a string title
     // does, unless the button is .plain or .borderless, or is a link in a
-    // List row (#626, #616). A .lineLimit in the label wins.
+    // List row (#626, #616). A .lineLimit in the label wins; one around the
+    // button doesn't reach it (#637), so its texts aren't created with it
+    // (#699).
     let wraps = style.win32IsBare || (isLink && win32IsInListRow(container))
+    let childHwnd: HWND? = win32WithTextLayoutAround({ if !wraps { $0.lineLimit = nil } }) {
+        if dimmed {
+            let previous = getCurrentEnvironment()
+            var env = previous
+            env.win32LabelDimmed = true
+            setCurrentEnvironment(env)
+            defer { setCurrentEnvironment(previous) }
+            return winRenderView(label, in: childContext)
+        }
+        return winRenderView(label, in: childContext)
+    }
+
     if !wraps, let child = childHwnd {
         let isButton: (HWND) -> Bool = {
             win32CustomLabelButtonChildNatural($0) != nil || win32FlatButtonTitleColor($0) != nil
@@ -3475,6 +3478,7 @@ extension ForegroundColorView: WinRendersChildrenUntracked, WinRenderable {
         var env = previousEnv
         env.win32HasForegroundColor = true
         env.win32LabelDimmed = false
+        env.win32ColorAround = color
         setCurrentEnvironment(env)
         let rendered = winRenderView(content, in: childContext)
         setCurrentEnvironment(previousEnv)
@@ -3531,6 +3535,8 @@ private func getWindowClassName(_ hwnd: HWND) -> String {
 
 /// The color a `.foregroundColor` container sets, nil if `hwnd` isn't one.
 func win32ForegroundColor(of hwnd: HWND) -> (Float, Float, Float, Float)? {
+    // The content of a sheet or popover: the color around its presenter.
+    if let presented = win32PresentedColor(of: hwnd) { return presented }
     var ref: DWORD_PTR = 0
     guard GetWindowSubclass(hwnd, foregroundColorProc, 10, &ref), ref != 0 else { return nil }
     return Unmanaged<ForegroundColorInfo>.fromOpaque(UnsafeMutableRawPointer(bitPattern: UInt(ref))!)
@@ -4300,6 +4306,73 @@ extension EnvironmentValues {
     var win32TextAround: Win32TextAround {
         get { self[Win32TextAroundKey.self] }
         set { self[Win32TextAroundKey.self] = newValue }
+    }
+}
+
+/// The line limit, truncation and alignment set around a view by text
+/// modifiers (#699): a text built later, as the content of a sheet or
+/// popover is, takes them when it is created, as it does its font.
+struct Win32TextLayoutAround {
+    var lineLimit: Int??
+    var truncation: TruncationMode?
+    var alignment: TextAlignment?
+}
+
+struct Win32TextLayoutAroundKey: EnvironmentKey {
+    static let defaultValue = Win32TextLayoutAround()
+}
+
+/// The color a `.foregroundColor` sets around a view: what the content of a
+/// sheet or popover, in a window of its own, is drawn in (#699).
+struct Win32ColorAroundKey: EnvironmentKey {
+    static let defaultValue: Color? = nil
+}
+
+extension EnvironmentValues {
+    var win32TextLayoutAround: Win32TextLayoutAround {
+        get { self[Win32TextLayoutAroundKey.self] }
+        set { self[Win32TextLayoutAroundKey.self] = newValue }
+    }
+
+    var win32ColorAround: Color? {
+        get { self[Win32ColorAroundKey.self] }
+        set { self[Win32ColorAroundKey.self] = newValue }
+    }
+}
+
+/// What a text takes from around it that a window of its own doesn't pass
+/// on: compared to see whether presented content must be built again.
+func win32TextSettingsAround(_ environment: EnvironmentValues) -> String {
+    let font = environment.win32TextAround, layout = environment.win32TextLayoutAround
+    return "\(String(describing: font.font)) \(String(describing: font.weight)) \(String(describing: font.italic)) "
+        + "\(String(describing: font.underline)) \(String(describing: font.strikeout)) "
+        + "\(String(describing: layout.lineLimit)) \(String(describing: layout.truncation)) "
+        + "\(String(describing: layout.alignment)) \(String(describing: environment.textCase)) \(environment.lineSpacing)"
+}
+
+/// Run `body` with `change` made to the line limit, truncation and
+/// alignment around.
+func win32WithTextLayoutAround<T>(_ change: (inout Win32TextLayoutAround) -> Void, _ body: () -> T) -> T {
+    let previous = getCurrentEnvironment()
+    var environment = previous
+    change(&environment.win32TextLayoutAround)
+    setCurrentEnvironment(environment)
+    defer { setCurrentEnvironment(previous) }
+    return body()
+}
+
+/// Give a text just created the line limit, truncation and alignment set
+/// around it (#699), as the modifiers do to the texts there when they're
+/// built; they do so again then, in their order.
+func win32ApplyTextLayoutAround(to text: HWND, selectable: Bool) {
+    let around = getCurrentEnvironment().win32TextLayoutAround
+    if let limit = around.lineLimit {
+        win32SetLineLimit(text, limit)
+        if !selectable { win32UpdateTextWrapStyle(text) }
+    }
+    if let mode = around.truncation, !selectable { win32ApplyTruncation(to: text, mode) }
+    if let alignment = around.alignment {
+        if selectable { win32ApplyEditAlignment(to: text, alignment) } else { win32ApplyAlignment(to: text, alignment) }
     }
 }
 
@@ -10740,7 +10813,8 @@ extension LineLimitView: WinRendersChildrenUntracked, WinRenderable {
         let outermost = lineLimitDecided == nil
         if outermost { lineLimitDecided = [] }
         defer { if outermost { lineLimitDecided = nil } }
-        let hwnd = winRenderView(content, in: context)
+        let lineLimit = self.lineLimit
+        let hwnd = win32WithTextLayoutAround({ $0.lineLimit = .some(lineLimit) }, { winRenderView(content, in: context) })
         guard let hwnd else { return hwnd }
         func decide(_ h: HWND) -> Bool { lineLimitDecided!.insert(h).inserted }
         for label in findAllStaticLabels(in: hwnd)
@@ -10848,34 +10922,40 @@ extension TruncationModeView: WinRendersChildrenUntracked, WinRenderable {
     }
 
     private func createTruncating(in context: RenderContext) -> HWND? {
-        let hwnd = winRenderView(content, in: context)
+        let mode = self.mode
+        let hwnd = win32WithTextLayoutAround({ $0.truncation = mode }, { winRenderView(content, in: context) })
         guard let hwnd else { return hwnd }
         for label in findAllStaticLabels(in: hwnd) where win32DecideText(label, .truncation) {
-            let style = win32_GetWindowLongPtrW(label, GWL_STYLE)
-
-            // Clear alignment (low nibble) and ellipsis bits (0x4000, 0x8000)
-            // so nested truncation modifiers compose correctly.
-            let cleared = style & ~LONG_PTR(0xF | 0x4000 | 0x8000)
-
-            switch mode {
-            case .tail:
-                // SS_ENDELLIPSIS = 0x4000
-                win32_SetWindowLongPtrW(label, GWL_STYLE,
-                    cleared | LONG_PTR(SS_LEFTNOWORDWRAP) | LONG_PTR(0x4000) | LONG_PTR(SS_NOTIFY) | LONG_PTR(SS_NOPREFIX))
-            case .middle:
-                // SS_PATHELLIPSIS = 0x8000
-                win32_SetWindowLongPtrW(label, GWL_STYLE,
-                    cleared | LONG_PTR(SS_LEFTNOWORDWRAP) | LONG_PTR(0x8000) | LONG_PTR(SS_NOTIFY) | LONG_PTR(SS_NOPREFIX))
-            case .head:
-                // Win32 has no head-ellipsis — use end ellipsis as fallback
-                win32_SetWindowLongPtrW(label, GWL_STYLE,
-                    cleared | LONG_PTR(SS_LEFTNOWORDWRAP) | LONG_PTR(0x4000) | LONG_PTR(SS_NOTIFY) | LONG_PTR(SS_NOPREFIX))
-            }
-
-            InvalidateRect(label, nil, true)
+            win32ApplyTruncation(to: label, mode)
         }
         return hwnd
     }
+}
+
+/// Truncate a Static's text in `mode`.
+func win32ApplyTruncation(to label: HWND, _ mode: TruncationMode) {
+    let style = win32_GetWindowLongPtrW(label, GWL_STYLE)
+
+    // Clear alignment (low nibble) and ellipsis bits (0x4000, 0x8000)
+    // so nested truncation modifiers compose correctly.
+    let cleared = style & ~LONG_PTR(0xF | 0x4000 | 0x8000)
+
+    switch mode {
+    case .tail:
+        // SS_ENDELLIPSIS = 0x4000
+        win32_SetWindowLongPtrW(label, GWL_STYLE,
+            cleared | LONG_PTR(SS_LEFTNOWORDWRAP) | LONG_PTR(0x4000) | LONG_PTR(SS_NOTIFY) | LONG_PTR(SS_NOPREFIX))
+    case .middle:
+        // SS_PATHELLIPSIS = 0x8000
+        win32_SetWindowLongPtrW(label, GWL_STYLE,
+            cleared | LONG_PTR(SS_LEFTNOWORDWRAP) | LONG_PTR(0x8000) | LONG_PTR(SS_NOTIFY) | LONG_PTR(SS_NOPREFIX))
+    case .head:
+        // Win32 has no head-ellipsis — use end ellipsis as fallback
+        win32_SetWindowLongPtrW(label, GWL_STYLE,
+            cleared | LONG_PTR(SS_LEFTNOWORDWRAP) | LONG_PTR(0x4000) | LONG_PTR(SS_NOTIFY) | LONG_PTR(SS_NOPREFIX))
+    }
+
+    InvalidateRect(label, nil, true)
 }
 
 extension LineSpacingView: WinRendersChildrenUntracked, WinRenderable {
@@ -10897,42 +10977,53 @@ extension MultilineTextAlignmentView: WinRendersChildrenUntracked, WinRenderable
     }
 
     private func createAligned(in context: RenderContext) -> HWND? {
-        let hwnd = winRenderView(content, in: context)
+        let alignment = self.alignment
+        let hwnd = win32WithTextLayoutAround({ $0.alignment = alignment }, { winRenderView(content, in: context) })
         guard let hwnd else { return hwnd }
         for label in findAllStaticLabels(in: hwnd) where win32DecideText(label, .alignment) {
-            let style = win32_GetWindowLongPtrW(label, GWL_STYLE)
-            // Clear SS_LEFT (0), SS_CENTER (1), SS_RIGHT (2), SS_LEFTNOWORDWRAP (0xC)
-            let cleared = style & ~LONG_PTR(0xF)
-
-            switch alignment {
-            case .leading:
-                win32_SetWindowLongPtrW(label, GWL_STYLE,
-                    cleared | LONG_PTR(SS_LEFT) | LONG_PTR(SS_NOTIFY) | LONG_PTR(SS_NOPREFIX))
-            case .center:
-                win32_SetWindowLongPtrW(label, GWL_STYLE,
-                    cleared | LONG_PTR(SS_CENTER) | LONG_PTR(SS_NOTIFY) | LONG_PTR(SS_NOPREFIX))
-            case .trailing:
-                win32_SetWindowLongPtrW(label, GWL_STYLE,
-                    cleared | LONG_PTR(SS_RIGHT) | LONG_PTR(SS_NOTIFY) | LONG_PTR(SS_NOPREFIX))
-            }
-
-            InvalidateRect(label, nil, true)
+            win32ApplyAlignment(to: label, alignment)
         }
         // Selectable text is an Edit: its own alignment bits, keeping
         // ES_MULTILINE and ES_READONLY.
         for edit in win32SelectableTextLabels(in: hwnd) where win32DecideText(edit, .alignment) {
-            let style = win32_GetWindowLongPtrW(edit, GWL_STYLE) & ~LONG_PTR(ES_CENTER | ES_RIGHT)
-            let bits: Int32
-            switch alignment {
-            case .leading: bits = ES_LEFT
-            case .center: bits = ES_CENTER
-            case .trailing: bits = ES_RIGHT
-            }
-            win32_SetWindowLongPtrW(edit, GWL_STYLE, style | LONG_PTR(bits))
-            InvalidateRect(edit, nil, true)
+            win32ApplyEditAlignment(to: edit, alignment)
         }
         return hwnd
     }
+}
+
+/// Align a Static's lines.
+func win32ApplyAlignment(to label: HWND, _ alignment: TextAlignment) {
+    let style = win32_GetWindowLongPtrW(label, GWL_STYLE)
+    // Clear SS_LEFT (0), SS_CENTER (1), SS_RIGHT (2), SS_LEFTNOWORDWRAP (0xC)
+    let cleared = style & ~LONG_PTR(0xF)
+
+    switch alignment {
+    case .leading:
+        win32_SetWindowLongPtrW(label, GWL_STYLE,
+            cleared | LONG_PTR(SS_LEFT) | LONG_PTR(SS_NOTIFY) | LONG_PTR(SS_NOPREFIX))
+    case .center:
+        win32_SetWindowLongPtrW(label, GWL_STYLE,
+            cleared | LONG_PTR(SS_CENTER) | LONG_PTR(SS_NOTIFY) | LONG_PTR(SS_NOPREFIX))
+    case .trailing:
+        win32_SetWindowLongPtrW(label, GWL_STYLE,
+            cleared | LONG_PTR(SS_RIGHT) | LONG_PTR(SS_NOTIFY) | LONG_PTR(SS_NOPREFIX))
+    }
+
+    InvalidateRect(label, nil, true)
+}
+
+/// Align a selectable text's (an Edit's) lines.
+func win32ApplyEditAlignment(to edit: HWND, _ alignment: TextAlignment) {
+    let style = win32_GetWindowLongPtrW(edit, GWL_STYLE) & ~LONG_PTR(ES_CENTER | ES_RIGHT)
+    let bits: Int32
+    switch alignment {
+    case .leading: bits = ES_LEFT
+    case .center: bits = ES_CENTER
+    case .trailing: bits = ES_RIGHT
+    }
+    win32_SetWindowLongPtrW(edit, GWL_STYLE, style | LONG_PTR(bits))
+    InvalidateRect(edit, nil, true)
 }
 
 // MARK: - onSubmit Win32 extension
