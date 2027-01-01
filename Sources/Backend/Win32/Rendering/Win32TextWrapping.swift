@@ -63,6 +63,12 @@ func win32MarkTitleText(_ label: HWND) {
     SetPropW(label, titleTextPropName, HANDLE(bitPattern: 1))
 }
 
+/// Whether `label` is a text of a one-line button label, whatever its
+/// limit: a `.lineLimit` around the button doesn't reach it (#637).
+func win32IsMarkedTitleText(_ label: HWND) -> Bool {
+    GetPropW(label, titleTextPropName) != nil
+}
+
 /// Whether `label` is drawn as a title: on one line, with "…". A
 /// `.lineLimit` of more than one line wins; one line is a title.
 func win32IsTitleText(_ label: HWND) -> Bool {
