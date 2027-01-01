@@ -18,12 +18,19 @@ struct GTKNavigationEntry {
     let title: String
     let name: String
     let widget: UnsafeMutablePointer<GtkWidget>
+    /// Held by the entry, as the bar has only those of the page shown; see
+    /// `freeToolbarWidgets()`.
     var toolbarWidgets: [(widget: UnsafeMutablePointer<GtkWidget>, placement: ToolbarItemPlacement)] = []
     /// Pushed for an element of the bound path, so the path owns it.
     var fromPath = false
     /// Kept in the stack's memory (a closure link, or a value with no bound
     /// path), so the memory owns it (#193).
     var fromMemory = false
+
+    /// The page is gone: let go of its toolbar items.
+    func freeToolbarWidgets() {
+        for item in toolbarWidgets { g_object_unref(gpointer(item.widget)) }
+    }
 }
 
 /// What a NavigationStack rendered in a host's pass remembers across the
@@ -219,6 +226,8 @@ class GTKNavigationContext {
         self.backButton = backButton
     }
 
+    deinit { entries.forEach { $0.freeToolbarWidgets() } }
+
     /// Push a new view onto the navigation stack.
     func push(title: String, toolbarItems: [AnyToolbarItem] = [], content: @escaping () -> OpaquePointer) {
         let name = "nav-\(nameCounter)"
@@ -335,6 +344,7 @@ class GTKNavigationContext {
     private func removeTop() {
         removeCurrentToolbarWidgets()
         let removed = entries.removeLast()
+        removed.freeToolbarWidgets()
         let previous = entries.last!
         recordShownCount()
 
@@ -560,12 +570,18 @@ private func gtkCustomBody<V: View>(of view: V) -> Any? {
 /// Extract toolbar items from a view tree via ToolbarProvider protocol.
 /// Walks Mirror children recursively (depth-limited) to find ToolbarProvider
 /// regardless of modifier ordering.
-func gtkExtractToolbarItems<V: View>(from view: V) -> [AnyToolbarItem] {
-    return gtkExtractToolbarItemsAny(from: view)
+/// Not those of a `NavigationStack` or split view there, which has its own
+/// bar, if `withoutBars`.
+func gtkExtractToolbarItems<V: View>(from view: V, withoutBars: Bool = false) -> [AnyToolbarItem] {
+    return gtkExtractToolbarItemsAny(from: view, withoutBars: withoutBars)
 }
 
-private func gtkExtractToolbarItemsAny(from view: Any, depth: Int = 0) -> [AnyToolbarItem] {
-    guard depth < 20 else { return [] }
+private protocol GTKHasItsOwnBar {}
+extension NavigationStack: GTKHasItsOwnBar {}
+extension NavigationSplitView: GTKHasItsOwnBar {}
+
+private func gtkExtractToolbarItemsAny(from view: Any, withoutBars: Bool, depth: Int = 0) -> [AnyToolbarItem] {
+    guard depth < 20, !(withoutBars && view is GTKHasItsOwnBar) else { return [] }
 
     if let provider = view as? ToolbarProvider {
         return provider.toolbarItems
@@ -580,7 +596,7 @@ private func gtkExtractToolbarItemsAny(from view: Any, depth: Int = 0) -> [AnyTo
 
     for child in mirror.children {
         if child.value is any View {
-            let result = gtkExtractToolbarItemsAny(from: child.value, depth: depth + 1)
+            let result = gtkExtractToolbarItemsAny(from: child.value, withoutBars: withoutBars, depth: depth + 1)
             if !result.isEmpty { return result }
         }
     }
@@ -761,8 +777,9 @@ extension NavigationStack: GTKRendersChildrenUntracked, GTKRenderable {
                 popSnapshot: snapshot)
         }
 
-        // Expose the header bar to Window via widget data
-        g_object_ref(gpointer(headerBar))
+        // Expose the header bar to Window via widget data, which owns it: a
+        // bar that no window takes goes with the stack.
+        g_object_ref_sink(gpointer(headerBar))
         let stackObject = UnsafeMutableRawPointer(stack).assumingMemoryBound(to: GObject.self)
         g_object_set_data_full(stackObject, "gtk-swift-window-titlebar", headerBar, { userData in
             g_object_unref(userData)
@@ -922,17 +939,34 @@ private func gtkExtractColumnWidth<V: View>(from view: V) -> Double? {
     gtkExtractColumnWidthProvider(from: view)?.columnIdealWidth
 }
 
-/// Install toolbar items from a view tree into a GtkHeaderBar, attaching
-/// it to the given widget via "gtk-swift-window-titlebar" for Window pickup.
-private func gtkInstallToolbar<V: View>(from view: V, on widget: UnsafeMutablePointer<GtkWidget>) {
-    let rawItems = gtkExtractToolbarItems(from: view)
+private let gtkSplitViewKey = "swiftopenui-split-view"
+
+/// The detail column, if `widget` is a split view.
+func gtkDetail(ofSplitView widget: UnsafeMutablePointer<GtkWidget>) -> UnsafeMutablePointer<GtkWidget>? {
+    let object = UnsafeMutableRawPointer(widget).assumingMemoryBound(to: GObject.self)
+    guard g_object_get_data(object, gtkSplitViewKey) != nil else { return nil }
+    return gtk_paned_get_end_child(OpaquePointer(widget))
+}
+
+/// Install the toolbar items of a split view's detail column. A stack or split
+/// view in it has a bar with its own items (#641); those around it go there too.
+/// Without one they get a GtkHeaderBar, attached to the split view via
+/// "gtk-swift-window-titlebar" for Window pickup.
+private func gtkInstallToolbar<V: View>(
+    from view: V, in detail: UnsafeMutablePointer<GtkWidget>, on widget: UnsafeMutablePointer<GtkWidget>
+) {
+    let gobject = UnsafeMutableRawPointer(widget).assumingMemoryBound(to: GObject.self)
+    g_object_set_data(gobject, gtkSplitViewKey, gpointer(widget))
+
+    let rawItems = gtkExtractToolbarItems(from: view, withoutBars: true)
     let config = gtkExtractToolbarConfiguration(from: view)
     let (toolbarItems, hidden) = gtkApplyToolbarConfiguration(items: rawItems, configuration: config)
     guard !hidden, !toolbarItems.isEmpty else { return }
 
-    let headerBar = gtk_header_bar_new()!
+    let innerBar = findTitlebar(in: detail)
+    let headerBar = innerBar ?? gtk_header_bar_new()!
     let headerBarOp = OpaquePointer(headerBar)
-    gtk_header_bar_set_title_widget(headerBarOp, gtk_label_new(""))
+    if innerBar == nil { gtk_header_bar_set_title_widget(headerBarOp, gtk_label_new("")) }
     for item in toolbarItems {
         let itemWidget = widgetFromOpaque(gtkWithTextOnOneLine { gtkWithoutColorAround { gtkRenderAnyView(item.wrapped) } })
         switch item.placement.barEdge {
@@ -943,8 +977,8 @@ private func gtkInstallToolbar<V: View>(from view: V, on widget: UnsafeMutablePo
         }
     }
 
-    g_object_ref(gpointer(headerBar))
-    let gobject = UnsafeMutableRawPointer(widget).assumingMemoryBound(to: GObject.self)
+    guard innerBar == nil else { return }
+    g_object_ref_sink(gpointer(headerBar))
     g_object_set_data_full(gobject, "gtk-swift-window-titlebar", headerBar,
         { userData in g_object_unref(userData) })
 }
@@ -993,7 +1027,7 @@ extension NavigationSplitView: GTKRendersChildrenUntracked, GTKRenderable {
             gtk_widget_set_size_request(sidebarWidget, gint(minW), -1)
         }
 
-        gtkInstallToolbar(from: detail, on: paned)
+        gtkInstallToolbar(from: detail, in: detailWidget, on: paned)
 
         gtk_swift_paned_set_start_child(paned, sidebarWidget)
         gtk_swift_paned_set_end_child(paned, detailWidget)
@@ -1049,7 +1083,7 @@ extension NavigationSplitView: GTKRendersChildrenUntracked, GTKRenderable {
         gtk_swift_paned_set_shrink_start_child(outerPaned, 0)
         gtk_swift_paned_set_shrink_end_child(outerPaned, 0)
 
-        gtkInstallToolbar(from: detail, on: outerPaned)
+        gtkInstallToolbar(from: detail, in: detailWidget, on: outerPaned)
 
         gtk_widget_set_hexpand(outerPaned, 1)
         gtk_widget_set_vexpand(outerPaned, 1)
