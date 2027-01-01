@@ -263,7 +263,7 @@ final class Win32LazyMultiViewRowsTests: XCTestCase {
     func testScrollToASplitRow() throws {
         let p = Probe()
         let root = try show(ManyRows(probe: p, reader: true))
-        try XCTUnwrap(p.proxy).scrollTo(150)
+        try XCTUnwrap(p.proxy).scrollTo(150, anchor: .top)
         pump()
         let found = frames(["name 150", "count 150 = 0"], in: root)
         let first = try XCTUnwrap(found["name 150"], "row 150 not built")
@@ -283,7 +283,7 @@ final class Win32LazyMultiViewRowsTests: XCTestCase {
             for split in [true, false] {
                 let p = Probe()
                 let root = try show(SectionRows(probe: p, list: list, split: split))
-                try XCTUnwrap(p.proxy).scrollTo(150)
+                try XCTUnwrap(p.proxy).scrollTo(150, anchor: .top)
                 pump()
                 let name = "\(list ? "List" : "LazyVStack"), \(split ? "two" : "one")-view rows"
                 let found = frames(["name 150"], in: root)

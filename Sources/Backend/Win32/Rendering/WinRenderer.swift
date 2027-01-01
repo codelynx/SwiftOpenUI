@@ -11629,13 +11629,13 @@ extension ScrollViewReader: WinRendersChildrenUntracked, WinRenderable {
             // A lazy stack's row, by its ForEach element's id: built or not,
             // the stack scrolls to it and builds it (#287 phase 3).
             if let (lazy, index) = winLazyStackRow(withID: anyID, under: root) {
-                lazy.scrollToRow(index)
+                lazy.scrollToRow(index, anchor: anchor)
                 return
             }
             // A view rendered with `.id(_:)`, or a ForEach row by its
             // element's id: the first in the content.
             guard let target = win32ScrollTarget(withID: anyID, under: root) else { return }
-            win32ScrollToWindow(target)
+            win32ScrollToWindow(target, anchor: anchor)
         }
         let root = winRenderView(win32TrackOwnReads { content(proxy) }, in: context)
         target.root = root
@@ -11643,9 +11643,30 @@ extension ScrollViewReader: WinRendersChildrenUntracked, WinRenderable {
     }
 }
 
-/// Scroll the scroll view around `target` so it is at the top (and leading
-/// edge) of its visible area.
-private func win32ScrollToWindow(_ target: HWND) {
+/// Where a scroll view scrolls to along one axis to show a view from
+/// `start`, `length` long, in a visible area `view` long now at `current`,
+/// as `scrollTo(_:anchor:)` does in SwiftUI (#704):
+/// - with an anchor (its part along this axis, 0 the start, 1 the end), the
+///   point `anchor` of the view meets the point `anchor` of the visible
+///   area;
+/// - without one, it moves as little as needed: not at all for a view in
+///   view, else until its near edge is at the area's edge. A view longer
+///   than the area stays where it fills the area.
+/// The scroll functions keep the result between 0 and the end.
+func win32ScrollOffset(start: Int32, length: Int32, view: Int32, current: Int32, anchor: Double?) -> Int32 {
+    if let anchor {
+        return start + Int32((anchor * Double(length - view)).rounded())
+    }
+    // Between the two offsets at which one edge of the view meets the same
+    // edge of the area: those at which it is whole in view, or for a view
+    // longer than the area, those at which it fills it.
+    let end = start + length - view
+    return min(max(current, min(start, end)), max(start, end))
+}
+
+/// Scroll the scroll view around `target` to it, by `anchor` (#704). Only
+/// the innermost scroll view moves, along its own axes, as in SwiftUI.
+private func win32ScrollToWindow(_ target: HWND, anchor: UnitPoint?) {
     // Find the enclosing scroll container and scroll to make target visible
     var targetRect = RECT()
     GetWindowRect(target, &targetRect)
@@ -11680,16 +11701,19 @@ private func win32ScrollToWindow(_ target: HWND) {
 
             // Scroll by a 32-bit position: a scroll message carries
             // only 16 bits, too few for a long lazy stack (#287).
-            // Note: anchor parameter is ignored — always scrolls target
-            // to the leading edge of the viewport. Anchor-based
-            // positioning deferred.
             if let state = winScrollViewState(of: p) {
+                var area = RECT()
+                GetClientRect(p, &area)
                 if state.scrollsVertically {
                     state.requestedY = nil
-                    winScrollViewScroll(p, state: state, to: max(contentY, 0))
+                    winScrollViewScroll(p, state: state, to: win32ScrollOffset(
+                        start: contentY, length: targetRect.bottom - targetRect.top,
+                        view: area.bottom - area.top, current: state.scrollY, anchor: anchor.map { Double($0.y) }))
                 }
                 if state.scrollsHorizontally {
-                    winScrollViewScrollX(p, state: state, to: max(contentX, 0))
+                    winScrollViewScrollX(p, state: state, to: win32ScrollOffset(
+                        start: contentX, length: targetRect.right - targetRect.left,
+                        view: area.right - area.left, current: state.scrollX, anchor: anchor.map { Double($0.x) }))
                 }
             }
             break

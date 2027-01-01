@@ -1136,19 +1136,27 @@ final class Win32LazyStackState: Win32ViewportObserver {
         isVertical ? state.scrollY : state.scrollX
     }
 
-    /// Scroll the enclosing ScrollView so row `index` is at the start of the
-    /// visible area (or as near as the end allows), building it if it isn't
-    /// built (#287 phase 3). Until the row and those above it are measured,
-    /// its offset is estimated; each scroll builds and measures the rows it
-    /// shows, and the next corrects the position.
-    func scrollToRow(_ index: Int) {
+    /// Scroll the enclosing ScrollView to row `index`, by `anchor` (#704:
+    /// `win32ScrollOffset`), building it if it isn't built (#287 phase 3).
+    /// Until the row and those above it are measured, its offset is
+    /// estimated; each scroll builds and measures the rows it shows, and the
+    /// next corrects the position.
+    func scrollToRow(_ index: Int, anchor: UnitPoint? = nil) {
         guard index < paths.count, let scrollState, IsWindow(scrollView) else { return }
         if isVertical { scrollState.requestedY = nil } else { scrollState.requestedX = nil }
+        // Without an anchor, how little to move is from where it was.
+        let start = scrollPosition(scrollState)
+        let part = anchor.map { Double(isVertical ? $0.y : $0.x) }
         for _ in 0..<6 where !isDestroyed {
             let ys = offsets()
             let line = lineTable().line(of: index)
             guard line < ys.count - 1 else { return }
-            let target = contentTop() + ys[line]
+            let length = ys[line + 1] - ys[line] - (line + 1 < ys.count - 1 ? spacing : 0)
+            var area = RECT()
+            GetClientRect(scrollView, &area)
+            let view = main(WinSize(width: area.right - area.left, height: area.bottom - area.top))
+            let target = win32ScrollOffset(start: contentTop() + ys[line], length: length,
+                                           view: view, current: start, anchor: part)
             let before = scrollPosition(scrollState)
             if isVertical {
                 winScrollViewScroll(scrollView, state: scrollState, to: target)

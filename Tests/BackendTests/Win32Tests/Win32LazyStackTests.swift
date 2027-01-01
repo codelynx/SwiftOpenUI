@@ -1151,14 +1151,15 @@ final class Win32LazyScrollToTests: XCTestCase {
         return pt.y
     }
 
-    private func scroll(_ probe: Probe, to id: Int) throws {
-        try XCTUnwrap(probe.proxy).scrollTo(id)
+    private func scroll(_ probe: Probe, to id: Int, anchor: UnitPoint? = .top) throws {
+        try XCTUnwrap(probe.proxy).scrollTo(id, anchor: anchor)
         pump()
     }
 
-    /// Scrolling to a row far below, never built, builds it and puts it at
-    /// the top, though the rows above have other heights than the estimate.
-    /// (Target rows have no padding: their text is at the row's top.)
+    /// Scrolling to a row far below, never built, with `.top`, builds it and
+    /// puts it at the top, though the rows above have other heights than the
+    /// estimate. (Target rows have no padding: their text is at the row's
+    /// top.) Without an anchor, a row far below comes to the bottom (#704).
     func testScrollToUnbuiltRow() throws {
         let probe = Probe()
         let root = try show(ReaderFeed(probe: probe))
@@ -1176,6 +1177,15 @@ final class Win32LazyScrollToTests: XCTestCase {
         try scroll(probe, to: 4)
         XCTAssertLessThanOrEqual(abs(try rowTop(4, in: root)), 2)
         XCTAssertEqual(probe.checkPaired(), Set(try lazyStack(in: root).builtIndices))
+
+        // Without an anchor: to the bottom of the visible area.
+        try scroll(probe, to: 600, anchor: nil)
+        XCTAssertEqual(probe.appeared(600), 1)
+        var client = RECT()
+        GetClientRect(try scrollView(in: root), &client)
+        let bottomTop = try rowTop(600, in: root)
+        XCTAssertLessThan(bottomTop, client.bottom, "row 600 isn't in view (at \(bottomTop))")
+        XCTAssertGreaterThan(bottomTop, client.bottom / 2, "row 600 isn't at the bottom (at \(bottomTop))")
     }
 
     /// The last row: the scroll stops at the end, with the row in view.

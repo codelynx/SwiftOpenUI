@@ -183,11 +183,11 @@ final class Win32ScrollReaderScopeTests: XCTestCase {
             Reader(name: "R", probe: p) { Rows(prefix: "R") }
         })
         let inset = try XCTUnwrap(top(of: "L 0", in: root)), right = try scrollView(showing: "R 0", in: root)
-        try XCTUnwrap(p.proxies["L"]).scrollTo(50)
+        try XCTUnwrap(p.proxies["L"]).scrollTo(50, anchor: .top)
         pump()
         XCTAssertEqual(top(of: "L 50", in: root), inset, "the left list didn't scroll to 50")
         XCTAssertEqual(offset(of: right), 0, "the left proxy scrolled the right list")
-        try XCTUnwrap(p.proxies["R"]).scrollTo(70)
+        try XCTUnwrap(p.proxies["R"]).scrollTo(70, anchor: .top)
         pump()
         XCTAssertEqual(top(of: "R 70", in: root), inset, "the right list didn't scroll to 70")
         XCTAssertEqual(top(of: "L 50", in: root), inset, "the right proxy moved the left list")
@@ -204,7 +204,7 @@ final class Win32ScrollReaderScopeTests: XCTestCase {
             }
         })
         let inset = try XCTUnwrap(top(of: "in 0", in: root))
-        try XCTUnwrap(p.proxies["outer"]).scrollTo(40)
+        try XCTUnwrap(p.proxies["outer"]).scrollTo(40, anchor: .top)
         pump()
         XCTAssertEqual(top(of: "in 40", in: root), inset)
     }
@@ -217,7 +217,7 @@ final class Win32ScrollReaderScopeTests: XCTestCase {
             Rows(prefix: "other")
         })
         let other = try scrollView(showing: "other 0", in: root)
-        try XCTUnwrap(p.proxies["mine"]).scrollTo(50)
+        try XCTUnwrap(p.proxies["mine"]).scrollTo(50, anchor: .top)
         pump()
         XCTAssertEqual(offset(of: other), 0, "a list outside the reader scrolled")
     }
@@ -230,7 +230,7 @@ final class Win32ScrollReaderScopeTests: XCTestCase {
                 .sheet(isPresented: .constant(true)) { Rows(prefix: "sheet") }
         })
         let sheetList = try scrollView(showing: "sheet 0", in: root)
-        try XCTUnwrap(p.proxies["mine"]).scrollTo(50)
+        try XCTUnwrap(p.proxies["mine"]).scrollTo(50, anchor: .top)
         pump()
         XCTAssertEqual(offset(of: sheetList), 0, "the sheet's list scrolled")
     }
@@ -243,7 +243,7 @@ final class Win32ScrollReaderScopeTests: XCTestCase {
         })
         let second = try scrollView(showing: "second 0", in: root)
         let inset = try XCTUnwrap(top(of: "first 0", in: root))
-        try XCTUnwrap(p.proxies["mine"]).scrollTo(50)
+        try XCTUnwrap(p.proxies["mine"]).scrollTo(50, anchor: .top)
         pump()
         XCTAssertEqual(top(of: "first 50", in: root), inset, "the first list didn't scroll")
         XCTAssertEqual(offset(of: second), 0, "the second list scrolled")
@@ -270,7 +270,7 @@ final class Win32ScrollReaderScopeTests: XCTestCase {
             p.generation?.wrappedValue = 1
             pump()
             let inset = try XCTUnwrap(top(of: "b 0", in: root), "lazy \(lazy): the content wasn't rebuilt")
-            kept.scrollTo(50)
+            kept.scrollTo(50, anchor: .top)
             pump()
             XCTAssertEqual(top(of: "b 50", in: root), inset, "lazy \(lazy): the kept proxy didn't scroll the new list")
             DestroyWindow(root)
@@ -314,7 +314,7 @@ final class Win32ScrollReaderScopeTests: XCTestCase {
         let shown = win32ScrollTargetCount - before
         XCTAssertGreaterThan(shown, 0, "no built row was marked")
         for target in [500, 1000, 1999, 0] {
-            try XCTUnwrap(p.proxies["mine"]).scrollTo(target)
+            try XCTUnwrap(p.proxies["mine"]).scrollTo(target, anchor: .top)
             pump()
         }
         XCTAssertLessThan(win32ScrollTargetCount - before, shown * 3, "rows scrolled out left entries")
@@ -329,7 +329,7 @@ final class Win32ScrollReaderScopeTests: XCTestCase {
         let p = Probe()
         let root = try show(Reader(name: "mine", probe: p) { Rows(prefix: "row", ids: false) })
         let inset = try XCTUnwrap(top(of: "row 0", in: root))
-        try XCTUnwrap(p.proxies["mine"]).scrollTo(50)
+        try XCTUnwrap(p.proxies["mine"]).scrollTo(50, anchor: .top)
         pump()
         XCTAssertEqual(top(of: "row 50", in: root), inset)
     }
