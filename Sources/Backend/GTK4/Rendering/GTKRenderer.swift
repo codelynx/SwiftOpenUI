@@ -295,7 +295,9 @@ extension EnvironmentValues {
 /// line, with "…" if it doesn't fit. In a title bar it is whole.
 func gtkRenderingTitle<R>(wraps: Bool, _ body: () -> R) -> R {
     let whole = getCurrentEnvironment().gtkTextStaysOnOneLine
-    return gtkWithTextOnOneLine(!wraps || whole, shortened: !whole, body)
+    return gtkWithTextOnOneLine(!wraps || whole, shortened: !whole) {
+        wraps ? body() : gtkWithTextSetting(.titleLine, body)
+    }
 }
 
 /// A button with this title.
@@ -629,6 +631,8 @@ final class GTKButtonBox {
 
     func setTitle(_ title: String) {
         let pointer = UnsafeMutableRawPointer(button).assumingMemoryBound(to: GtkButton.self)
+        guard let label = gtk_button_get_child(pointer) else { return }
+        let title = gtkInCase(of: label, title)
         if gtk_button_get_label(pointer).map({ String(cString: $0) }) != title {
             gtk_button_set_label(pointer, title)
         }
@@ -720,7 +724,7 @@ extension Button: GTKRendersChildrenUntracked, GTKRenderable, GTKDescribable {
             }
         }
 
-        gtkKeepTitleLines(of: button, wraps: wraps)
+        if !wraps { GTKTextSetting.titleLine.apply(to: button) }
 
         gtk_widget_set_hexpand(button, childWantsHExpand ? 1 : 0)
         gtk_widget_set_halign(button, childWantsHExpand ? GTK_ALIGN_FILL : GTK_ALIGN_START)
@@ -2353,11 +2357,7 @@ extension FontModifiedView: GTKRendersChildrenUntracked, GTKRenderable, GTKDescr
     }
 
     public func gtkCreateWidget() -> OpaquePointer {
-        let widget = gtkRender(content, in: font)
-        // Symbols take their size from the font too (#422). Their markup
-        // fixes the size, which CSS can't override, so size them here.
-        gtkSizeSymbols(in: widget, fontSize: gtkFontPixelSize(font))
-        return opaqueFromWidget(widget)
+        opaqueFromWidget(gtkRender(content, in: font))
     }
 }
 
@@ -2403,14 +2403,15 @@ extension BorderView: GTKRendersChildrenUntracked, GTKRenderable, GTKDescribable
 /// Collect all GtkLabel descendants in a widget subtree via DFS.
 /// Text modifiers apply to every label in the subtree, not just the first,
 /// so that container-level modifiers like VStack { ... }.lineLimit(1) work.
-private func findAllGtkLabels(in widget: UnsafeMutablePointer<GtkWidget>) -> [UnsafeMutablePointer<GtkWidget>] {
+/// Not to those in a popover or menu, which is shown elsewhere.
+func findAllGtkLabels(in widget: UnsafeMutablePointer<GtkWidget>) -> [UnsafeMutablePointer<GtkWidget>] {
     var result: [UnsafeMutablePointer<GtkWidget>] = []
     collectGtkLabels(in: widget, into: &result)
     return result
 }
 
 private func collectGtkLabels(in widget: UnsafeMutablePointer<GtkWidget>, into result: inout [UnsafeMutablePointer<GtkWidget>]) {
-    guard gtk_swift_is_widget(widget) != 0 else { return }
+    guard gtk_swift_is_widget(widget) != 0, !gtkIsPopover(widget) else { return }
     let typeName = String(cString: g_type_name(gtk_swift_get_widget_type(widget)))
     if typeName == "GtkLabel" {
         result.append(widget)
@@ -2423,114 +2424,20 @@ private func collectGtkLabels(in widget: UnsafeMutablePointer<GtkWidget>, into r
     }
 }
 
-/// Keep the title of a Button or NavigationLink on its one line, unless it
-/// `wraps`: only a `.lineLimit` in the title gives it more (#638).
-func gtkKeepTitleLines(of button: UnsafeMutablePointer<GtkWidget>, wraps: Bool) {
-    guard !wraps else { return }
-    for label in findAllGtkLabels(in: button) { _ = GTKTextSettings.titleLine.decide(on: label, unless: .lineLimit) }
-}
-
 extension LineLimitView: GTKRendersChildrenUntracked, GTKRenderable {
-    public func gtkCreateWidget() -> OpaquePointer {
-        let widget = widgetFromOpaque(gtkRenderView(content))
-        for label in findAllGtkLabels(in: widget) {
-            guard GTKTextSettings.lineLimit.decide(on: label, unless: lineLimit == 1 ? [] : .titleLine) else { continue }
-            let labelOp = OpaquePointer(label)
-            if let limit = lineLimit {
-                if limit == 1 {
-                    gtk_label_set_wrap(labelOp, 0)
-                    gtk_label_set_lines(labelOp, 1)
-                    // Default tail truncation for single-line, but don't
-                    // overwrite an explicit truncation mode already set.
-                    if gtk_label_get_ellipsize(labelOp) == PANGO_ELLIPSIZE_NONE {
-                        gtk_label_set_ellipsize(labelOp, PANGO_ELLIPSIZE_END)
-                    }
-                    // Leave hexpand/halign alone. SwiftUI semantics for
-                    // Text(...).lineLimit(1) is "draw at natural size;
-                    // ellipsize only if the parent allocates less than
-                    // natural." The label must not grab horizontal space
-                    // — a trailing `Text(value).lineLimit(1)` inside a
-                    // Spacer-packed HStack (e.g. a settings row) must
-                    // stay at natural width and let the Spacer fill the
-                    // gap so the value ends up right-aligned.
-                    //
-                    // `max-width-chars = -1` keeps the natural request
-                    // at the full text width so short text displays in
-                    // full; ellipsize kicks in only when the allocation
-                    // is smaller than natural.
-                    gtk_label_set_width_chars(labelOp, -1)
-                    gtk_label_set_max_width_chars(labelOp, -1)
-                } else {
-                    gtk_label_set_wrap(labelOp, 1)
-                    gtk_label_set_wrap_mode(labelOp, PANGO_WRAP_WORD_CHAR)
-                    gtk_label_set_lines(labelOp, gint(limit))
-                    // Default tail truncation for multi-line overflow, but
-                    // don't overwrite an explicit truncation mode already set.
-                    if gtk_label_get_ellipsize(labelOp) == PANGO_ELLIPSIZE_NONE {
-                        gtk_label_set_ellipsize(labelOp, PANGO_ELLIPSIZE_END)
-                    }
-                }
-            } else {
-                // nil = unlimited wrapping — reset any prior line/ellipsis constraints
-                gtk_label_set_wrap(labelOp, 1)
-                gtk_label_set_wrap_mode(labelOp, PANGO_WRAP_WORD_CHAR)
-                gtk_label_set_lines(labelOp, -1)
-                gtk_label_set_ellipsize(labelOp, PANGO_ELLIPSIZE_NONE)
-            }
-        }
-        return opaqueFromWidget(widget)
-    }
+    public func gtkCreateWidget() -> OpaquePointer { gtkRender(content, .lineLimit(lineLimit)) }
 }
 
 extension TruncationModeView: GTKRendersChildrenUntracked, GTKRenderable {
-    public func gtkCreateWidget() -> OpaquePointer {
-        let widget = widgetFromOpaque(gtkRenderView(content))
-        for label in findAllGtkLabels(in: widget) where GTKTextSettings.truncation.decide(on: label) {
-            let labelOp = OpaquePointer(label)
-            switch mode {
-            case .head:   gtk_label_set_ellipsize(labelOp, PANGO_ELLIPSIZE_START)
-            case .tail:   gtk_label_set_ellipsize(labelOp, PANGO_ELLIPSIZE_END)
-            case .middle: gtk_label_set_ellipsize(labelOp, PANGO_ELLIPSIZE_MIDDLE)
-            }
-            // It says where the "…" goes, not that there is only one line.
-            if gtk_label_get_wrap(labelOp) != 0, gtk_label_get_lines(labelOp) < 0 {
-                gtk_label_set_lines(labelOp, gtkAnyNumberOfLines)
-            }
-        }
-        return opaqueFromWidget(widget)
-    }
+    public func gtkCreateWidget() -> OpaquePointer { gtkRender(content, .truncation(mode)) }
 }
 
 extension LineSpacingView: GTKRendersChildrenUntracked, GTKRenderable {
-    public func gtkCreateWidget() -> OpaquePointer {
-        let widget = widgetFromOpaque(gtkRenderView(content))
-        let lineHeight = String(format: "%.1f", spacing)
-        for label in findAllGtkLabels(in: widget) where GTKTextSettings.lineSpacing.decide(on: label) {
-            applyCSSToWidget(label, properties: "line-height: calc(1em + \(lineHeight)px);")
-        }
-        return opaqueFromWidget(widget)
-    }
+    public func gtkCreateWidget() -> OpaquePointer { gtkRender(content, .lineSpacing(spacing)) }
 }
 
 extension MultilineTextAlignmentView: GTKRendersChildrenUntracked, GTKRenderable {
-    public func gtkCreateWidget() -> OpaquePointer {
-        let widget = widgetFromOpaque(gtkRenderView(content))
-        for label in findAllGtkLabels(in: widget) where GTKTextSettings.alignment.decide(on: label) {
-            let labelOp = OpaquePointer(label)
-            switch alignment {
-            case .leading:
-                gtk_label_set_justify(labelOp, GTK_JUSTIFY_LEFT)
-                gtk_swift_label_set_xalign(label, 0)
-            case .center:
-                gtk_label_set_justify(labelOp, GTK_JUSTIFY_CENTER)
-                gtk_swift_label_set_xalign(label, 0.5)
-            case .trailing:
-                gtk_label_set_justify(labelOp, GTK_JUSTIFY_RIGHT)
-                gtk_swift_label_set_xalign(label, 1.0)
-            }
-        }
-        return opaqueFromWidget(widget)
-    }
+    public func gtkCreateWidget() -> OpaquePointer { gtkRender(content, .alignment(alignment)) }
 }
 
 // MARK: - fullScreenCover GTK extension
@@ -2761,47 +2668,15 @@ extension FontWeightView: GTKRendersChildrenUntracked, GTKRenderable {
 }
 
 extension UnderlineView: GTKRendersChildrenUntracked, GTKRenderable {
-    public func gtkCreateWidget() -> OpaquePointer {
-        let widget = widgetFromOpaque(gtkRenderView(content))
-        // GTK4 CSS does not support text-decoration. Use Pango attributes.
-        for label in findAllGtkLabels(in: widget) where GTKTextSettings.underline.decide(on: label) {
-            gtk_swift_label_set_underline(label, isActive ? 1 : 0)
-        }
-        return opaqueFromWidget(widget)
-    }
+    public func gtkCreateWidget() -> OpaquePointer { gtkRender(content, .underline(isActive)) }
 }
 
 extension StrikethroughView: GTKRendersChildrenUntracked, GTKRenderable {
-    public func gtkCreateWidget() -> OpaquePointer {
-        let widget = widgetFromOpaque(gtkRenderView(content))
-        // GTK4 CSS does not support text-decoration. Use Pango attributes.
-        for label in findAllGtkLabels(in: widget) where GTKTextSettings.strikethrough.decide(on: label) {
-            gtk_swift_label_set_strikethrough(label, isActive ? 1 : 0)
-        }
-        return opaqueFromWidget(widget)
-    }
+    public func gtkCreateWidget() -> OpaquePointer { gtkRender(content, .strikethrough(isActive)) }
 }
 
 extension TextCaseView: GTKRendersChildrenUntracked, GTKRenderable {
-    public func gtkCreateWidget() -> OpaquePointer {
-        let widget = widgetFromOpaque(gtkRenderView(content))
-        // GTK4 CSS does not support text-transform. Transform label text directly.
-        // Skip markup labels — transforming markup source would break entities
-        // like &amp; → &AMP; and potentially corrupt tag syntax.
-        for label in findAllGtkLabels(in: widget) {
-            guard gtk_swift_label_get_use_markup(label) == 0, GTKTextSettings.textCase.decide(on: label) else { continue }
-            let base = String(cString: gtk_label_get_text(OpaquePointer(label)))
-            switch textCase {
-            case .uppercase?:
-                gtk_swift_label_set_text(label, base.uppercased())
-            case .lowercase?:
-                gtk_swift_label_set_text(label, base.lowercased())
-            case nil:
-                break
-            }
-        }
-        return opaqueFromWidget(widget)
-    }
+    public func gtkCreateWidget() -> OpaquePointer { gtkRender(content, .textCase(textCase)) }
 }
 
 // MARK: - ScrollViewReader + ID GTK extensions
@@ -5135,7 +5010,8 @@ private let symbolBoxAllocateCallback: @convention(c) (
 
 /// Size the symbols in `widget`'s subtree for a `.font()` of `fontSize`
 /// px, except those an inner `.font()` already sized.
-private func gtkSizeSymbols(in widget: UnsafeMutablePointer<GtkWidget>, fontSize: Double) {
+func gtkSizeSymbols(in widget: UnsafeMutablePointer<GtkWidget>, fontSize: Double) {
+    if gtkIsPopover(widget) { return }
     let gobject = UnsafeMutableRawPointer(widget).assumingMemoryBound(to: GObject.self)
     if getWidgetDouble(widget, key: gtkSymbolScaleRatioKey) != nil {
         guard g_object_get_data(gobject, gtkSymbolFontSizedKey) == nil else { return }
@@ -6001,18 +5877,7 @@ extension TextSelectionView: GTKRendersChildrenUntracked, GTKRenderable, GTKDesc
     }
 
     public func gtkCreateWidget() -> OpaquePointer {
-        // `.textSelection(_:)` → gtk_label_set_selectable on every GtkLabel
-        // in the wrapped content, mirroring how LineLimitView/
-        // TruncationModeView reach labels. Walking the subtree (rather than
-        // touching only the top widget) keeps this robust when a Text's
-        // modifiers render to a container, and matches SwiftUI's
-        // subtree-propagating semantics.
-        let widget = widgetFromOpaque(gtkRenderView(content))
-        let selectable: gboolean = selectability == .enabled ? 1 : 0
-        for label in findAllGtkLabels(in: widget) {
-            gtk_swift_label_set_selectable(label, selectable)
-        }
-        return opaqueFromWidget(widget)
+        gtkRender(content, .selectable(selectability == .enabled))
     }
 }
 
@@ -6232,8 +6097,9 @@ final class GTKDeferredRenderContext {
             gtkSetCurrentForegroundColor(previousForeground)
             setCurrentNavigationContext(previousNavigation)
         }
-        let row = host.map { $0.trackDeferredChildRender(makeRow) } ?? makeRow()
-        return widgetFromOpaque(row)
+        let row = widgetFromOpaque(host.map { $0.trackDeferredChildRender(makeRow) } ?? makeRow())
+        gtkApplyTextSettingsAround(to: row)
+        return row
     }
 }
 

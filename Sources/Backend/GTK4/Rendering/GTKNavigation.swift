@@ -185,7 +185,7 @@ class GTKNavigationContext {
 
     private var pageEnvironment: EnvironmentValues {
         var result = surrounding.gtkShownElsewhere
-        // The color and font set around the stack: its pages' texts have them by CSS.
+        // The color, font and text settings around the stack are those of its pages.
         result.gtkForegroundColor = surrounding.gtkForegroundColor
         result.gtkFontAround = surrounding.gtkFontAround
         result[NavigateKey.self] = NavigateAction(
@@ -210,7 +210,9 @@ class GTKNavigationContext {
             let (toolbarItems, isHidden) = gtkApplyToolbarConfiguration(
                 items: gtkExtractToolbarItems(from: view),
                 configuration: gtkExtractToolbarConfiguration(from: view))
-            return GTKResolvedDestination(widget: gtkRenderRoot(view), title: title, toolbarItems: isHidden ? [] : toolbarItems)
+            let page = gtkRenderRoot(view)
+            gtkApplyTextSettingsAround(to: widgetFromOpaque(page))
+            return GTKResolvedDestination(widget: page, title: title, toolbarItems: isHidden ? [] : toolbarItems)
         }
     }
 
@@ -813,7 +815,7 @@ extension NavigationLink: GTKRendersChildrenUntracked, GTKRenderable {
         } else {
             button = gtkButton(titled: label, wraps: wraps)
         }
-        gtkKeepTitleLines(of: button, wraps: wraps)
+        if !wraps { GTKTextSetting.titleLine.apply(to: button) }
         gtkApplyButtonStyle(environment.buttonStyle, to: button)
         gtkApplyEnabledState(to: button)
 
