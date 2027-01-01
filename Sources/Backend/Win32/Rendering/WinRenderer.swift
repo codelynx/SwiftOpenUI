@@ -4271,7 +4271,6 @@ private let fontCleanupProc: SUBCLASSPROC = { (hwnd, uMsg, wParam, lParam, uIdSu
     return DefSubclassProc(hwnd, uMsg, wParam, lParam)
 }
 
-/// Create a Win32 HFONT for the given Font enum.
 // MARK: - The font around a text built later (#681)
 //
 // A text modifier sets up the windows its content built, when it is built.
@@ -4331,6 +4330,7 @@ private func win32CreateFontAround(hwnd: HWND) -> HFONT? {
     return CreateFontIndirectW(&lf)
 }
 
+/// Create a Win32 HFONT for the given Font enum.
 private func createHFont(for font: Font, hwnd: HWND) -> HFONT? {
     let scale = dpiScaleFactor(for: hwnd)
 
@@ -10031,15 +10031,25 @@ extension ClipShapeView: WinRendersChildrenUntracked, WinRenderable {
     }
 }
 
-/// The signed sweep of an arc from `start` to `end`, as SwiftUI draws it:
-/// in (0, 2π] in the direction asked (negative when `clockwise`, in y-down
-/// coordinates), so an arc from 0 to 2π is a full circle, not none (#687).
+/// The signed sweep of an arc from `start` to `end`, as SwiftUI draws it
+/// (measured on macOS, #692): negative when `clockwise`, in y-down
+/// coordinates.
+/// - Not clockwise, an end a full turn or more after the start is a full
+///   circle (0 → 540° too).
+/// - Otherwise what is left after whole turns counts, and nothing left is a
+///   full circle (0 → 360°, 360 → 0°, 0 → 720° clockwise).
+/// - Equal angles draw nothing.
+/// Angles a rounding apart count as equal (30° → 390° in radians).
 func win32ArcSweep(from start: CGFloat, to end: CGFloat, clockwise: Bool) -> CGFloat {
+    let turn = 2 * CGFloat.pi
+    let tolerance: CGFloat = 1e-9 * max(1, abs(start), abs(end))
+    guard abs(end - start) > tolerance else { return 0 }
     let raw = clockwise ? start - end : end - start
-    guard raw != 0 else { return 0 }
-    var sweep = raw.truncatingRemainder(dividingBy: 2 * .pi)
-    if sweep <= 0 { sweep += 2 * .pi }
-    return clockwise ? -sweep : sweep
+    if !clockwise && raw >= turn - tolerance { return turn }
+    var rest = raw.truncatingRemainder(dividingBy: turn)
+    if rest < 0 { rest += turn }
+    if rest <= tolerance || rest >= turn - tolerance { rest = turn }
+    return clockwise ? -rest : rest
 }
 
 /// A window region of `path`, given in points, at `scale` pixels per
@@ -13314,7 +13324,24 @@ extension DrawingContext {
         }
 
         var figureOpen = false
+        // Where the last subpath started: after a close, a line or curve
+        // starts there, as in SwiftUI (#692).
+        var figureStart: CGPoint?
         let fillMode: Int32 = filled ? 1 : 0
+        /// Begin a figure for a line or curve to `pt` if none is open: at
+        /// the last subpath's start, then true; else at `pt`, then false.
+        func ensureOpen(_ pt: CGPoint) -> Bool {
+            if figureOpen { return true }
+            if let start = figureStart {
+                d2d1_GeometrySink_BeginFigure(sink, Float(start.x), Float(start.y), fillMode)
+                figureOpen = true
+                return true
+            }
+            d2d1_GeometrySink_BeginFigure(sink, Float(pt.x), Float(pt.y), fillMode)
+            figureOpen = true
+            figureStart = pt
+            return false
+        }
 
         for element in path.elements {
             switch element {
@@ -13322,19 +13349,15 @@ extension DrawingContext {
                 if figureOpen { d2d1_GeometrySink_EndFigure(sink, 0) }
                 d2d1_GeometrySink_BeginFigure(sink, Float(pt.x), Float(pt.y), fillMode)
                 figureOpen = true
+                figureStart = pt
 
             case .lineTo(let pt):
-                if !figureOpen {
-                    d2d1_GeometrySink_BeginFigure(sink, Float(pt.x), Float(pt.y), fillMode)
-                    figureOpen = true
-                } else {
+                if ensureOpen(pt) {
                     d2d1_GeometrySink_AddLine(sink, Float(pt.x), Float(pt.y))
                 }
 
             case .curve(let end, let c1, let c2):
-                if !figureOpen {
-                    d2d1_GeometrySink_BeginFigure(sink, Float(end.x), Float(end.y), fillMode)
-                    figureOpen = true
+                if !ensureOpen(end) {
                 } else {
                     d2d1_GeometrySink_AddBezier(sink,
                         Float(c1.x), Float(c1.y),
@@ -13343,24 +13366,23 @@ extension DrawingContext {
                 }
 
             case .arc(let center, let radius, let startAngle, let endAngle, let clockwise):
-                // Approximate with line segments, respecting sweep direction.
-                // SwiftUI's clockwise is in the flipped coordinate system (y-down),
-                // which means clockwise=true → negative angle sweep in math coords.
-                let sweep: CGFloat = clockwise
-                    ? -(((startAngle - endAngle).truncatingRemainder(dividingBy: 2 * .pi) + 2 * .pi).truncatingRemainder(dividingBy: 2 * .pi))
-                    : ((endAngle - startAngle).truncatingRemainder(dividingBy: 2 * .pi) + 2 * .pi).truncatingRemainder(dividingBy: 2 * .pi)
-                _ = startAngle + sweep  // actualEnd — available for future arc endpoint validation
-                let segments = max(8, Int(abs(sweep) / (CGFloat.pi / 16)))
+                // Line segments, in the sweep SwiftUI draws: a full turn for
+                // 0 to 2π, not none (win32ArcSweep, #692). Clockwise is in
+                // y-down coordinates: a negative sweep.
+                let sweep = win32ArcSweep(from: startAngle, to: endAngle, clockwise: clockwise)
+                let segments = sweep == 0 ? 0 : max(8, Int(abs(sweep) / (CGFloat.pi / 16)))
                 let step = sweep / CGFloat(segments)
                 let sx = center.x + radius * cos(startAngle)
                 let sy = center.y + radius * sin(startAngle)
                 if !figureOpen {
                     d2d1_GeometrySink_BeginFigure(sink, Float(sx), Float(sy), fillMode)
                     figureOpen = true
+                    figureStart = CGPoint(x: sx, y: sy)
                 } else {
                     d2d1_GeometrySink_AddLine(sink, Float(sx), Float(sy))
                 }
-                for i in 1...segments {
+                // No sweep still goes to the arc's start, as in SwiftUI.
+                for i in stride(from: 1, through: segments, by: 1) {
                     let angle = startAngle + step * CGFloat(i)
                     d2d1_GeometrySink_AddLine(sink,
                         Float(center.x + radius * cos(angle)),
@@ -13376,6 +13398,7 @@ extension DrawingContext {
                     Float(center.x - rx), Float(center.y), Float(rx), Float(ry), 0, 0, 1)
                 d2d1_GeometrySink_EndFigure(sink, 1)
                 figureOpen = false
+                figureStart = nil
 
             case .closeSubpath:
                 if figureOpen { d2d1_GeometrySink_EndFigure(sink, 1); figureOpen = false }
