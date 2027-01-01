@@ -1309,7 +1309,9 @@ private func webScrollToElement(_ element: JSValue, anchor: UnitPoint?) {
         /// Along one axis. The boxes are as shown, so under a `.scaleEffect`.
         func scroll(_ offset: JSValue, _ viewport: JSValue, _ border: JSValue, _ start: JSValue, _ length: JSValue,
                     _ boxStart: JSValue, _ boxLength: JSValue, _ unscaled: JSValue, _ anchor: Double?) -> JSValue {
-            let scale = isPage || webNumber(unscaled) == 0 || webNumber(boxLength) == 0 ? 1 : webNumber(boxLength) / webNumber(unscaled)
+            // `unscaled` is rounded, so a difference below a point is no scale.
+            let shown = webNumber(boxLength), full = webNumber(unscaled)
+            let scale = isPage || shown == 0 || full == 0 || abs(shown - full) < 1 ? 1 : shown / full
             let inView = isPage ? webNumber(start) : (webNumber(start) - webNumber(boxStart)) / scale - webNumber(border)
             return .number(webScrollOffset(from: webNumber(offset), viewport: webNumber(viewport), to: inView + webNumber(offset),
                                            length: webNumber(length) / scale, anchor: anchor))
@@ -1329,8 +1331,9 @@ private func webScrollToElement(_ element: JSValue, anchor: UnitPoint?) {
 
     var view: JSValue = element.parentElement
     while !view.isNull, !view.isUndefined, view != document.body, view != document.documentElement {
-        // What is behind a sheet or popover isn't around its content.
-        if scroll(view) || view.matches("[\(webModalAttribute)], [\(webPopoverAttribute)]").boolean == true { return }
+        // What is behind a sheet isn't around its content. A popover moves with
+        // the page, which may be all that can show the rest of a tall one.
+        if scroll(view) || view.matches("[\(webModalAttribute)]").boolean == true { return }
         view = view.parentElement
     }
     _ = scroll(document.scrollingElement, isPage: true)
