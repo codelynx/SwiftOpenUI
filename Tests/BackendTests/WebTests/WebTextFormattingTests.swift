@@ -35,6 +35,16 @@ final class WebTextFormattingTests: XCTestCase {
         XCTAssertFalse(webLineLimitCSS(1).contains("white-space: normal"))
     }
 
+    /// On the text itself, in a view that fills its space (#650).
+    func testLineLimitOnTheText() {
+        XCTAssertTrue(webExpandingLineLimitCSS(1, multiline: false).hasPrefix("display: block; white-space: nowrap;"))
+        XCTAssertEqual(webExpandingLineLimitCSS(2, multiline: false), webLineLimitCSS(2))
+        // It keeps its own line breaks.
+        XCTAssertTrue(webExpandingLineLimitCSS(1, multiline: true).contains("-webkit-line-clamp: 1"))
+        XCTAssertTrue(webExpandingLineLimitCSS(2, multiline: true).hasSuffix("white-space: pre-line;"))
+        XCTAssertEqual(webExpandingLineLimitCSS(nil, multiline: true), "")
+    }
+
     // MARK: - Settings that undo one further out (#647)
 
     func testDecorationsSetVariablesTheTextsRead() {

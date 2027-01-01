@@ -492,6 +492,7 @@ extension OpacityView: WebRendersChildrenUntracked, WebRenderable {
         wrapper.style = .string("display: inline-block; opacity: \(opacity);")
         webMarkAnimatable(wrapper, role: "opacity")
         _ = wrapper.appendChild(child)
+        webAdoptFlexRoot(wrapper, child: child)
         return wrapper
     }
 }
@@ -503,6 +504,7 @@ extension OffsetView: WebRendersChildrenUntracked, WebRenderable {
         wrapper.style = .string("display: inline-block; transform: translate(\(x)px, \(y)px);")
         webMarkAnimatable(wrapper, role: "offset")
         _ = wrapper.appendChild(child)
+        webAdoptFlexRoot(wrapper, child: child)
         return wrapper
     }
 }
@@ -515,6 +517,7 @@ extension ScaleEffectView: WebRendersChildrenUntracked, WebRenderable {
         wrapper.style = .string("display: inline-block; transform: \(scale); transform-origin: center;")
         webMarkAnimatable(wrapper, role: "scale")
         _ = wrapper.appendChild(child)
+        webAdoptFlexRoot(wrapper, child: child)
         return wrapper
     }
 }
@@ -541,13 +544,24 @@ extension AnimatedView: WebRendersChildrenUntracked, WebRenderable {
 extension LineLimitView: WebRendersChildrenUntracked, WebRenderable {
     public func webCreateElement() -> JSValue {
         let child = webRenderView(content)
+        if webExpands(child) {
+            // A wrapper would change its size, so each text gets the limit,
+            // but one with a nearer limit, a mode, or a button's one line.
+            for text in webTexts(in: child) where webIsOutside(
+                ["[\(webLineLimitAttribute)]", "[\(webTruncationAttribute)]", "[\(webTitleAttribute)]"], text) {
+                let multiline = text.hasAttribute(webMultilineTextAttribute).boolean == true
+                webAddCSS(text, webExpandingLineLimitCSS(lineLimit, multiline: multiline))
+                _ = text.setAttribute(webLineLimitAttribute, webLineLimitKind(lineLimit))
+            }
+            return child
+        }
         let wrapper = document.createElement("div")
         // A Text with line breaks keeps them (pre-line), so one line is a
         // clamp rather than nowrap.
         let multiline = child.matches("[\(webMultilineTextAttribute)]").boolean == true
             || !child.querySelector("[\(webMultilineTextAttribute)]").isNull
         wrapper.style = .string(webLineLimitCSS(lineLimit, multiline: multiline))
-        if let lineLimit, lineLimit > 1 { _ = wrapper.setAttribute(webLineClampAttribute, "") }
+        _ = wrapper.setAttribute(webLineLimitAttribute, webLineLimitKind(lineLimit))
         _ = wrapper.appendChild(child)
         guard lineLimit == 1 && !multiline else { return wrapper }
         // One line that doesn't fit is cut with "…" instead of overflowing:
@@ -583,13 +597,25 @@ extension TruncationModeView: WebRendersChildrenUntracked, WebRenderable {
     public func webCreateElement() -> JSValue {
         let child = webRenderView(content)
         // The inner of two modes wins.
-        if webTextsAreInside("[\(webTruncationAttribute)]", child) { return child }
+        let texts = webTexts(in: child).filter { webIsOutside(["[\(webTruncationAttribute)]"], $0) }
+        if texts.isEmpty && child.querySelector("[\(webTruncationAttribute)]").isNull == false { return child }
         // A truncation mode shows one line, also of a text with a limit above 1.
-        let clamps = child.querySelectorAll("[\(webLineClampAttribute)]")
-        for clamp in [child] + (0..<Int(clamps.length.number ?? 0)).map({ clamps[$0] })
-        where clamp.hasAttribute(webLineClampAttribute).boolean == true {
+        for clamp in webElements("[\(webLineLimitAttribute)=\"lines\"]", in: child) {
             _ = clamp.style.removeProperty("white-space")
         }
+        if webExpands(child) {
+            // A wrapper would change its size, so each text gets the mode.
+            for text in texts where webIsOutside(["[\(webTitleAttribute)]"], text) {
+                let place = document.createElement("span")
+                _ = text.replaceWith(place)
+                _ = place.replaceWith(webTruncated(text))
+            }
+            return child
+        }
+        return webTruncated(child)
+    }
+
+    private func webTruncated(_ child: JSValue) -> JSValue {
         let wrapper = document.createElement("div")
         _ = wrapper.setAttribute(webTruncationAttribute, "")
         let css: String
@@ -612,15 +638,41 @@ extension TruncationModeView: WebRendersChildrenUntracked, WebRenderable {
 }
 
 private let webTruncationAttribute = "data-truncation"
-private let webLineClampAttribute = "data-line-clamp"
+/// On what has a line limit: "lines" for more than one line, else "".
+private let webLineLimitAttribute = "data-line-limit"
 
-/// Whether `element` has texts, and all of them are inside a `selector`.
-private func webTextsAreInside(_ selector: String, _ element: JSValue) -> Bool {
-    let isText = "[data-hosted-kind=\"text\"]"
-    if element.matches(isText).boolean == true { return false }
-    let texts = element.querySelectorAll(isText)
-    let count = Int(texts.length.number ?? 0)
-    return count > 0 && (0..<count).allSatisfy { !texts[$0].closest(selector).isNull }
+private func webLineLimitKind(_ limit: Int?) -> String { (limit ?? 1) > 1 ? "lines" : "" }
+
+/// Whether `element` takes all the space it's offered along an axis.
+private func webExpands(_ element: JSValue) -> Bool {
+    !webFlexAxes(fromAttribute: element.getAttribute(webFlexAttribute).string).isEmpty
+}
+
+/// `element` and what is in it, as far as they match `selector`.
+private func webElements(_ selector: String, in element: JSValue) -> [JSValue] {
+    let found = element.querySelectorAll(selector)
+    return (element.matches(selector).boolean == true ? [element] : [])
+        + (0..<Int(found.length.number ?? 0)).map { found[$0] }
+}
+
+private func webTexts(in element: JSValue) -> [JSValue] {
+    webElements("[data-hosted-kind=\"text\"]", in: element)
+}
+
+/// Whether neither `element` nor anything around it matches a selector.
+private func webIsOutside(_ selectors: [String], _ element: JSValue) -> Bool {
+    element.closest(selectors.joined(separator: ", ")).isNull
+}
+
+private func webAddCSS(_ element: JSValue, _ css: String) {
+    element.style.object?.cssText = .string((element.style.cssText.string ?? "") + css)
+}
+
+/// `webLineLimitCSS` for the text itself.
+func webExpandingLineLimitCSS(_ limit: Int?, multiline: Bool) -> String {
+    guard let limit else { return multiline ? "" : "white-space: normal;" }
+    if limit == 1 && !multiline { return "display: block; " + webLineLimitCSS(1) }
+    return webLineLimitCSS(limit, multiline: multiline) + (multiline ? " white-space: pre-line;" : "")
 }
 
 // MARK: - Middle truncation (#130)
@@ -737,6 +789,7 @@ extension LineSpacingView: WebRendersChildrenUntracked, WebRenderable {
         let wrapper = document.createElement("div")
         wrapper.style = .string("display: inline-block; line-height: calc(1em + \(spacing)px);")
         _ = wrapper.appendChild(child)
+        webAdoptFlexRoot(wrapper, child: child)
         return wrapper
     }
 }
@@ -753,6 +806,7 @@ extension MultilineTextAlignmentView: WebRendersChildrenUntracked, WebRenderable
         }
         wrapper.style = .string("text-align: \(align);")
         _ = wrapper.appendChild(child)
+        webAdoptFlexRoot(wrapper, child: child)
         return wrapper
     }
 }
@@ -966,6 +1020,7 @@ extension FullScreenCoverView: WebRendersChildrenUntracked, WebRenderable {
         let wrapper = document.createElement("div")
         wrapper.style = .string("display: inline-block;")
         _ = wrapper.appendChild(child)
+        webAdoptFlexRoot(wrapper, child: child)
 
         // Tracked as a sheet is: onDismiss runs once when the cover goes
         // away, by its dismiss action or by isPresented set to false.
@@ -1086,6 +1141,7 @@ extension BoldView: WebRendersChildrenUntracked, WebRenderable {
         wrapper.style = .string("font-weight: bold;")
         webSetSpacingRole(wrapper, .content)
         _ = wrapper.appendChild(child)
+        webAdoptFlexRoot(wrapper, child: child)
         return wrapper
     }
 }
@@ -1097,6 +1153,7 @@ extension ItalicView: WebRendersChildrenUntracked, WebRenderable {
         wrapper.style = .string("font-style: italic;")
         webSetSpacingRole(wrapper, .content)
         _ = wrapper.appendChild(child)
+        webAdoptFlexRoot(wrapper, child: child)
         return wrapper
     }
 }
@@ -1120,6 +1177,7 @@ extension FontWeightView: WebRendersChildrenUntracked, WebRenderable {
         wrapper.style = .string("font-weight: \(w);")
         webSetSpacingRole(wrapper, .content)
         _ = wrapper.appendChild(child)
+        webAdoptFlexRoot(wrapper, child: child)
         return wrapper
     }
 }
@@ -1281,6 +1339,7 @@ extension PopoverView: WebRendersChildrenUntracked, WebRenderable {
         let wrapper = document.createElement("div")
         wrapper.style = .string("display: inline-block; position: relative;")
         _ = wrapper.appendChild(child)
+        webAdoptFlexRoot(wrapper, child: child)
 
         if webTrackOwnReads({ isPresented.wrappedValue }) {
             let overlay = document.createElement("div")
@@ -1415,6 +1474,7 @@ extension ContextMenuView: WebRendersChildrenUntracked, WebRenderable {
         let wrapper = document.createElement("div")
         wrapper.style = .string("display: inline-block; position: relative;")
         _ = wrapper.appendChild(child)
+        webAdoptFlexRoot(wrapper, child: child)
 
         // Build menu overlay (initially hidden)
         let menu = document.createElement("div")
@@ -1515,6 +1575,7 @@ extension HiddenView: WebRendersChildrenUntracked, WebRenderable {
         // pointer-events: none blocks interaction on the invisible content.
         wrapper.style = .string("visibility: hidden; pointer-events: none;")
         _ = wrapper.appendChild(child)
+        webAdoptFlexRoot(wrapper, child: child)
         return wrapper
     }
 }
@@ -1526,6 +1587,7 @@ extension BlurView: WebRendersChildrenUntracked, WebRenderable {
             let wrapper = document.createElement("div")
             wrapper.style = .string("display: inline-block; filter: blur(\(radius)px);")
             _ = wrapper.appendChild(child)
+            webAdoptFlexRoot(wrapper, child: child)
             return wrapper
         }
         return child
@@ -3675,6 +3737,7 @@ extension ShadowView: WebRendersChildrenUntracked, WebRenderable {
         let wrapper = document.createElement("div")
         wrapper.style = .string("display: inline-block; box-shadow: \(webBoxShadowCSS(x: x, y: y, radius: radius, color: color));")
         _ = wrapper.appendChild(child)
+        webAdoptFlexRoot(wrapper, child: child)
         return wrapper
     }
 }
@@ -3686,6 +3749,7 @@ extension RotationView: WebRendersChildrenUntracked, WebRenderable {
         wrapper.style = .string("display: inline-block; transform: rotate(\(angle)deg); transform-origin: center;")
         webMarkAnimatable(wrapper, role: "rotation")
         _ = wrapper.appendChild(child)
+        webAdoptFlexRoot(wrapper, child: child)
         return wrapper
     }
 }
