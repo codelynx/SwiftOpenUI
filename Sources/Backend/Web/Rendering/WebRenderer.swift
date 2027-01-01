@@ -3690,7 +3690,7 @@ extension Section: WebRendersChildrenUntracked, WebRenderable {
             _ = div.appendChild(part)
         }
 
-        append("h3", "font-size: 14px; font-weight: 600; color: #888; \(webTextColorProperty): initial;", headerView, header, at: .child(0))
+        append("h3", "font-size: 14px; font-weight: var(\(webTextWeightProperty), 600); color: #888; \(webTextColorProperty): initial;", headerView, header, at: .child(0))
         withViewPathComponent(.child(1)) {
             webRenderChildren(content) { child in
                 _ = div.appendChild(child)
@@ -4100,7 +4100,7 @@ extension DisclosureGroup: WebRendersChildrenUntracked, WebRenderable {
         let summary = document.createElement("summary")
         switch webDisclosureSummary(title: title, hasLabelView: labelView != nil) {
         case .title(let text):
-            summary.style = .string("cursor: pointer; font-weight: 600; padding: 4px 0;")
+            summary.style = .string("cursor: pointer; font-weight: var(\(webTextWeightProperty), 600); padding: 4px 0;")
             // Beside the disclosure marker, also when it is cut.
             let label = document.createElement("span")
             label.style = "display: inline-flex; vertical-align: middle; max-width: calc(100% - 1.5em);"
