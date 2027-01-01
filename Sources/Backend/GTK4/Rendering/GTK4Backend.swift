@@ -35,6 +35,10 @@ func gtkRegisterBundledIconFonts() {
 /// Recursively search a widget tree for a navigation-provided window titlebar.
 /// Not in a popover on a widget there, which shows its own.
 func findTitlebar(in widget: UnsafeMutablePointer<GtkWidget>) -> UnsafeMutablePointer<GtkWidget>? {
+    // A split view shows the bar of a stack in its detail before its own, and
+    // before that of a stack in another column.
+    if let detail = gtkDetail(ofSplitView: widget), let found = findTitlebar(in: detail) { return found }
+
     let gobject = UnsafeMutableRawPointer(widget).assumingMemoryBound(to: GObject.self)
     if let data = g_object_get_data(gobject, "gtk-swift-window-titlebar") {
         return UnsafeMutableRawPointer(data).assumingMemoryBound(to: GtkWidget.self)

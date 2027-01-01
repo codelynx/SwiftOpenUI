@@ -44,8 +44,9 @@ final class GTKContentBar {
     /// `widget` was rebuilt: show the bar of the navigation stack in it in
     /// the cover or popover it is in, else as its window's title bar.
     static func rebuilt(_ widget: Widget) {
-        var parent = gtk_widget_get_parent(widget)
+        var parent = gtk_widget_get_parent(widget), isInSplitView = false
         while let current = parent {
+            if gtkDetail(ofSplitView: current) != nil { isInSplitView = true }
             if let bar = of(current) { return bar.update() }
             // Another popover, on a view in the window.
             if gtkIsPopover(current) { return }
@@ -53,7 +54,14 @@ final class GTKContentBar {
         }
         // Not cleared if there is none: the stack can be in another part of
         // the window.
-        if let titlebar = findTitlebar(in: widget) { gtk_swift_set_root_window_titlebar(widget, titlebar) }
+        // In a split view, the bar shown can be another column's, or that of
+        // a stack around the split view: look in the whole window.
+        let root = gtk_widget_get_root(widget).map { widgetFromOpaque($0) }
+        let whole = isInSplitView ? root.flatMap { gtk_window_get_child(windowPointer($0)) } : nil
+        guard let titlebar = findTitlebar(in: whole ?? widget) else { return }
+        // Setting the bar it has would take the focus out of it.
+        if let root, gtk_widget_get_parent(titlebar) == root { return }
+        gtk_swift_set_root_window_titlebar(widget, titlebar)
     }
 
     private static func gobject(_ widget: Widget) -> UnsafeMutablePointer<GObject> {
