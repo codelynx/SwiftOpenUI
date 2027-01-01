@@ -610,6 +610,10 @@ HRESULT d2d1_PathGeometry_Open(D2DPathGeometry geometry, D2DGeometrySink *ppSink
         reinterpret_cast<ID2D1GeometrySink **>(ppSink));
 }
 
+void d2d1_GeometrySink_SetFillMode(D2DGeometrySink sink, int winding) {
+    AS_GEOMETRY_SINK(sink)->SetFillMode(winding ? D2D1_FILL_MODE_WINDING : D2D1_FILL_MODE_ALTERNATE);
+}
+
 void d2d1_GeometrySink_BeginFigure(D2DGeometrySink sink, float x, float y, int filled) {
     AS_GEOMETRY_SINK(sink)->BeginFigure(
         D2D1::Point2F(x, y),
