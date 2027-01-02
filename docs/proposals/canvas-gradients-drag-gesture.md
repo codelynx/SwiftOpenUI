@@ -1,8 +1,8 @@
 # RFC: Canvas gradients and DragGesture
 
-> **Status: accepted 2027-01-02. Done: all parts in the core, on the Web, on
-> GTK4 and on Android; parts 1 and 2 on Win32. Open: part 3 on Win32.** Written against
-> `develop` @ `2283934c`. The SwiftUI behavior below was measured on macOS 27.3.1.
+> **Status: accepted 2027-01-02. Done: all parts in the core, on the Web, GTK4,
+> Win32 and Android. Open: a drag step in Color Studio takes about 385 ms on
+> Win32.** Written against `develop` @ `2283934c`. The SwiftUI behavior below was measured on macOS 27.3.1.
 
 ## Goal
 
@@ -129,8 +129,9 @@ taken over), it ends and `onEnded` is not called. I didn't measure this one.
 Before this change, from reading the code; not run. The rules above are in the
 core's `DragPress`, without any native view, with their tests: a backend finds
 the drags under the pointer and sends it the events. Web
-(`WebDragGesture.swift`) and Android (`AndroidDragGesture.swift`, `DragRoot.kt`)
-use it; Win32 has its own copy, to be replaced.
+(`WebDragGesture.swift`), GTK4 (`GTKDragGesture.swift`), Win32
+(`Win32DragGesture.swift`) and Android (`AndroidDragGesture.swift`,
+`DragRoot.kt`) use it.
 
 | | Press at distance 0 | Redraw during the drag | Canceled by the system |
 |---|---|---|---|
@@ -161,12 +162,13 @@ predicted end. Other shapes than `Rectangle` in `contentShape`.
 
 ## Part 3: the shared Color Studio
 
-Runs on macOS and the Web, from one view file. It goes into `develop` when parts
-1 and 2 work on Linux and Windows, and the app was checked there.
+Runs on macOS, the Web, Linux, Windows and Android, from the same view files. Not
+in `develop` yet. On Windows every step of a drag rebuilds the whole window, which
+takes about 385 ms; most of it goes into placing windows again and again.
 
 What differs by platform is in `Examples/Showcase/ColorMixer/ColorStudio/StudioPlatform.swift`:
-arrow keys, the copy button, the beep, spoken values, and the dark look of
-native controls exist on macOS only so far.
+arrow keys, the beep, spoken values, and the dark look of native controls exist on
+macOS only so far. The copy button is missing only on GTK4.
 
 - One view, one color model, one drag logic for all four targets.
 - The first step is to compile the macOS view against SwiftOpenUI, which gives the

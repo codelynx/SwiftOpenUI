@@ -21,6 +21,18 @@ backend.
 
 ---
 
+## 2027-01-02 — Win32 (Windows) — Color Studio
+
+- Color Studio runs, and its copy button works (`Clipboard.backendCopy`). Drags and
+  conic gradients use the core's `DragPress` and `conicGradientPixels`; the copies
+  are gone, and the nested-drag step is in.
+- Translucent colors and gradients show the view beneath them, with layered child
+  windows (subsystem 6.2). Plain text fields have no box.
+- A Divider's axis follows the same list of wrappers as GTK4
+  (`Win32KeepsDividerAxis`, `GTKKeepsDividerAxis`): change both together.
+- **Impact:** Win32 only. A drag step in Color Studio is still slow, about 385 ms.
+- **Ping:** Windows worker.
+
 ## 2027-01-02 — GTK4 (Linux) — gradients, drags and Color Studio
 
 - `Canvas` draws linear and conic gradients, and `.gesture(DragGesture())` and
