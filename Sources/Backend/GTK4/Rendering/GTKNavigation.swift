@@ -803,7 +803,9 @@ extension NavigationLink: GTKRendersChildrenUntracked, GTKRenderable {
             let childWidget = widgetFromOpaque(gtkRenderingTitle(wraps: wraps) { gtkRenderButtonLabel(labelView) })
             let btnPtr = UnsafeMutableRawPointer(button).assumingMemoryBound(to: GtkButton.self)
             gtk_button_set_child(btnPtr, childWidget)
-            if environment.buttonStyle != .borderless {
+            if environment.buttonStyle == .plain
+                || (environment.gtkIsInListRow && environment.buttonStyle != .borderless)
+            {
                 applyCSSToWidget(button, properties: """
                     border: none;
                     outline: none;

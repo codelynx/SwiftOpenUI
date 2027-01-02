@@ -2118,13 +2118,15 @@ func createCustomLabelButton<Label: View>(label: Label, action: @escaping () -> 
 
     if !wraps, let child = childHwnd {
         let isButton: (HWND) -> Bool = {
-            win32CustomLabelButtonChildNatural($0) != nil || win32FlatButtonTitleColor($0) != nil
+            win32CustomLabelButtonNatural($0) != nil || win32FlatButtonTitleColor($0) != nil
         }
         if hostedNodeKind(of: child) == .text { win32MarkTitleTexts(in: container, isButton: isButton) }
         else { win32MarkTitleTexts(in: child, isButton: isButton) }
     }
 
-    // Size the container to fit the label + button padding
+    let isBordered = !style.win32IsBare && !(isLink && win32IsInListRow(container))
+    let padding: Win32NaturalPair = isBordered ? (px(24, for: container), px(12, for: container)) : (0, 0)
+
     var naturalW: Int32 = 24
     var naturalH: Int32 = 12
     if let child = childHwnd {
@@ -2133,7 +2135,8 @@ func createCustomLabelButton<Label: View>(label: Label, action: @escaping () -> 
         naturalW = childRect.right - childRect.left
         naturalH = childRect.bottom - childRect.top
     }
-    SetWindowPos(container, nil, 0, 0, naturalW, naturalH, UINT(SWP_NOZORDER | SWP_NOMOVE))
+    SetWindowPos(container, nil, 0, 0, naturalW + padding.width, naturalH + padding.height,
+                 UINT(SWP_NOZORDER | SWP_NOMOVE))
 
     // Center the label inside the container
     if let child = childHwnd {
@@ -2141,8 +2144,8 @@ func createCustomLabelButton<Label: View>(label: Label, action: @escaping () -> 
         GetWindowRect(child, &childRect)
         let cw = childRect.right - childRect.left
         let ch = childRect.bottom - childRect.top
-        let x = (naturalW - cw) / 2
-        let y = (naturalH - ch) / 2
+        let x = (naturalW + padding.width - cw) / 2
+        let y = (naturalH + padding.height - ch) / 2
         SetWindowPos(child, nil, x, y, cw, ch, UINT(SWP_NOZORDER))
     }
 
@@ -2156,6 +2159,8 @@ func createCustomLabelButton<Label: View>(label: Label, action: @escaping () -> 
     // Install click handler
     let btnInfo = CustomButtonInfo(action: action, child: childHwnd)
     btnInfo.childNatural = (naturalW, naturalH)
+    btnInfo.padding = padding
+    btnInfo.isBordered = isBordered
     btnInfo.borderless = borderless
     btnInfo.bare = style.win32IsBare
     btnInfo.dimmed = dimmed
@@ -2382,6 +2387,8 @@ private class CustomButtonInfo {
     var backgroundCache = InheritedBackgroundCache()
     /// The label's natural size.
     var childNatural: Win32NaturalPair = (0, 0)
+    var padding: Win32NaturalPair = (0, 0)
+    var isBordered = false
     init(action: @escaping () -> Void, child: HWND?) {
         self.action = action
         self.child = child
@@ -2396,16 +2403,18 @@ func win32CustomLabelButtonHeight(_ hwnd: HWND, width: Int32) -> Int32? {
     let info = Unmanaged<CustomButtonInfo>.fromOpaque(UnsafeMutableRawPointer(bitPattern: UInt(ref))!)
         .takeUnretainedValue()
     guard let child = info.child else { return nil }
-    return win32HeightForWidth(child, min(width, info.childNatural.width), natural: info.childNatural)
+    let childWidth = min(max(0, width - info.padding.width), info.childNatural.width)
+    return win32HeightForWidth(child, childWidth, natural: info.childNatural) + info.padding.height
 }
 
-/// A button with a view as its label: its label's natural size, which is
-/// its own. Nil if `hwnd` isn't one.
-func win32CustomLabelButtonChildNatural(_ hwnd: HWND) -> Win32NaturalPair? {
+/// A button with a view as its label: its natural size, its label's and
+/// its padding. Nil if `hwnd` isn't one.
+func win32CustomLabelButtonNatural(_ hwnd: HWND) -> Win32NaturalPair? {
     var ref: DWORD_PTR = 0
     guard GetWindowSubclass(hwnd, customButtonProc, 30, &ref), ref != 0 else { return nil }
-    return Unmanaged<CustomButtonInfo>.fromOpaque(UnsafeMutableRawPointer(bitPattern: UInt(ref))!)
-        .takeUnretainedValue().childNatural
+    let info = Unmanaged<CustomButtonInfo>.fromOpaque(UnsafeMutableRawPointer(bitPattern: UInt(ref))!)
+        .takeUnretainedValue()
+    return (info.childNatural.width + info.padding.width, info.childNatural.height + info.padding.height)
 }
 
 /// Record a new natural size of a button's label (its state changed).
@@ -2426,7 +2435,7 @@ func win32CustomLabelButtonMinWidth(_ hwnd: HWND) -> Int32? {
     let info = Unmanaged<CustomButtonInfo>.fromOpaque(UnsafeMutableRawPointer(bitPattern: UInt(ref))!)
         .takeUnretainedValue()
     guard let child = info.child else { return nil }
-    return win32MinWidth(child, natural: info.childNatural)
+    return win32MinWidth(child, natural: info.childNatural) + info.padding.width
 }
 
 /// Whether `hwnd` is a borderless button with a view as its label.
@@ -2603,7 +2612,20 @@ private let customButtonProc: SUBCLASSPROC = { (hwnd, uMsg, wParam, lParam, uIdS
         let eraseDC = HDC(bitPattern: Int(bitPattern: UInt(wParam)))
         var eraseRect = RECT()
         GetClientRect(hwnd, &eraseRect)
-        FillRect(eraseDC, &eraseRect, GetSysColorBrush(info.pressed ? COLOR_BTNSHADOW : COLOR_BTNFACE))
+        let face = GetSysColorBrush(info.pressed ? COLOR_BTNSHADOW : COLOR_BTNFACE)
+        guard info.isBordered else {
+            FillRect(eraseDC, &eraseRect, face)
+            return 1
+        }
+        _ = eraseWithInheritedBackground(hwnd: hwnd!, wParam: wParam)
+        let pen = CreatePen(PS_SOLID, 1, win32_RGB(191, 191, 199))
+        let oldPen = SelectObject(eraseDC, pen)
+        let oldBrush = SelectObject(eraseDC, face)
+        let corner = px(10, for: hwnd!)
+        RoundRect(eraseDC, 0, 0, eraseRect.right, eraseRect.bottom, corner, corner)
+        SelectObject(eraseDC, oldPen)
+        SelectObject(eraseDC, oldBrush)
+        DeleteObject(pen)
         return 1
 
     // --- Layout ---
@@ -2614,7 +2636,7 @@ private let customButtonProc: SUBCLASSPROC = { (hwnd, uMsg, wParam, lParam, uIdS
             // The label gets the width the button has, up to its own: its
             // texts wrap, or are cut short with "…" (#626).
             let containerW = containerRect.right - containerRect.left
-            let cw = min(info.childNatural.width, max(0, containerW))
+            let cw = min(info.childNatural.width, max(0, containerW - info.padding.width))
             let ch = win32HeightForWidth(child, cw, natural: info.childNatural)
             let containerH = containerRect.bottom - containerRect.top
             let x = (containerW - cw) / 2
