@@ -28,8 +28,8 @@ These are all logical points:
 Values the framework **hands back** to app code are points too:
 
 - `GeometryProxy.size`
-- `DragGestureValue` (`startLocation`, `location`, `translation`) and the
-  drag `minimumDistance`
+- `DragGestureValue` and `DragGesture.Value` (`startLocation`, `location`,
+  `translation`) and the drag `minimumDistance`
 - drop locations
 - the size passed to a `Canvas` draw handler
 

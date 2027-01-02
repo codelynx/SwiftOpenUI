@@ -1,7 +1,7 @@
 # RFC: Canvas gradients and DragGesture
 
-> **Status: accepted 2027-01-02. Done: gradients in the core and on the Web.
-> Open: gradients on GTK4 and Win32, and parts 2 and 3.** Written against
+> **Status: accepted 2027-01-02. Done: parts 1 and 2 in the core and on the
+> Web. Open: both on GTK4 and Win32, and part 3.** Written against
 > `develop` @ `2283934c`. The SwiftUI behavior below was measured on macOS 27.3.1.
 
 ## Goal
@@ -114,14 +114,20 @@ implementation to change.
 | Location | In the view's own coordinates, in logical points |
 | The view disappears during the drag | `onChanged` and `onEnded` still come |
 | The view redraws during the drag | The drag goes on, and the newest closures are called |
-| A `Button` or tapped view inside | A click goes to that view, not to the drag |
+| A `Button` or tap gesture inside | A click goes to that view, not to the drag. Moved 4 points it is still a click, at 5 it is a drag, and the button or tap isn't called |
+| A drag from such a view, distance 0 | `onChanged` comes with a translation of zero first, then with the movement |
+| A tap gesture around the drag, distance 0 | The drag takes the click |
+| A drag inside another | The inner one gets it. The outer one gets a click the inner one doesn't take (distance 10 in distance 0), at the release |
+| `.disabled` | Nothing |
 
 If the system cancels the drag (another window takes the pointer, a touch is
 taken over), it ends and `onEnded` is not called. I didn't measure this one.
 
 ### Where the backends are today
 
-From reading the code; not run.
+Before this change, from reading the code; not run. The Web row is done: see
+`WebDragGesture.swift`, whose `WebDragPress` holds the rules above without any
+DOM, and its tests.
 
 | | Press at distance 0 | Redraw during the drag | Canceled by the system |
 |---|---|---|---|

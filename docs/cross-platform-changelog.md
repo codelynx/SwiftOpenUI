@@ -21,6 +21,18 @@ backend.
 
 ---
 
+## 2027-01-02 — Core / Web (Mac) — `DragGesture`
+
+- **Shared surface (core):** new `DragGesture`, `.gesture(_:)` for it, and
+  `.contentShape(Rectangle())`, which changes nothing. `.gesture` makes a
+  `DragGestureView`, the same as `.onDrag`.
+- **Impact:** it works on every backend through `DragGestureView`, with that
+  one's limits. On Web both now follow SwiftUI: they begin with the press at
+  distance 0, go on through redraws with the newest handlers, and leave clicks
+  to buttons and taps inside. GTK4 and Win32 still need this.
+- **Ping:** Mac coordinator.
+- **Refs:** `docs/proposals/canvas-gradients-drag-gesture.md`
+
 ## 2027-01-02 — Core / Web (Mac) — gradients in `Canvas`
 
 - **Shared surface (core):**

@@ -21,6 +21,8 @@ Some modifiers wrap content, others set environment values or compose existing v
 | `.onTapGesture(count:perform:)` | Fires action after `count` taps (default 1). |
 | `.onLongPressGesture(minimumDuration:perform:)` | Fires action after a long press (default 0.5s). |
 | `.onDrag(minimumDistance:onChanged:onEnded:)` | Tracks drag gestures. Requests a movement threshold via `minimumDistance` (default 10pt). Android uses the Compose detector threshold. Provides `DragGestureValue` with `startLocation`, `location`, and `translation`. |
+| `.gesture(_:)` | Attaches a `DragGesture(minimumDistance:)` with `onChanged` and `onEnded`, written as in SwiftUI, so the code also runs on Apple platforms. At distance 0 it begins with the press (Web; GTK4 and Win32 not yet). |
+| `.contentShape(_:)` | Accepts a `Rectangle`, for code shared with SwiftUI. |
 
 ### Backend support
 

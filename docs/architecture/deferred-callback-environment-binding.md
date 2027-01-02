@@ -161,7 +161,7 @@ The Win32 audit ended up covering these delayed-callback boundaries:
 - `DisclosureGroup`
 - `onTapGesture`
 - `onLongPressGesture`
-- `onDrag` (`onChanged` and `onEnded`)
+- `onDrag` and `gesture(DragGesture())` (`onChanged` and `onEnded`)
 
 This is intentionally broader than a single smoke-test fix. Once one backend proves the bug class,
 it is usually worth auditing every similar delayed callback on that backend.

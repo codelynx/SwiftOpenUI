@@ -1,15 +1,15 @@
 # Input and Event Modifiers
 
-Summary: 55 total, 9 implemented, 2 partial, 44 missing.
+Summary: 55 total, 9 implemented, 4 partial, 42 missing.
 
 ## Input and Event Modifiers (~148)
 
-55 total, 9 implemented, 2 partial, 44 missing.
+55 total, 9 implemented, 4 partial, 42 missing.
 
 | Feature | Seen In | SwiftUI Availability | SwiftUI Status | SwiftOpenUI | Evidence | Notes |
 |---|---|---|---|---|---|---|
 | `allowsHitTesting` | Both | iOS 13 / macOS 10.15 / watchOS 6 / tvOS 13 / visionOS 1 | Current | Missing | `-` | - |
-| `contentShape` | Both | iOS 13 / macOS 10.15 / watchOS 6 / tvOS 13 / visionOS 1 | Current | Missing | `-` | - |
+| `contentShape` | Both | iOS 13 / macOS 10.15 / watchOS 6 / tvOS 13 / visionOS 1 | Current | Partial | `Sources/SwiftOpenUI/Modifiers/GestureModifier.swift` | Public surface exists, but only 1 overload(s) are present vs 2 in the curated reference families. \| Rectangle only. It changes nothing: a view's whole rectangle reacts to gestures anyway, where in SwiftUI the empty parts of a stack don't |
 | `copyable` | Both | iOS 16 / macOS 13 / visionOS 1 | Current | Missing | `-` | - |
 | `cuttable` | Both | iOS 16 / macOS 13 / visionOS 1 | Current | Missing | `-` | - |
 | `defaultFocus` | Both | iOS 16 / macOS 13 / watchOS 9 / tvOS 16 / visionOS 1 | Current | Missing | `-` | - |
@@ -23,7 +23,7 @@ Summary: 55 total, 9 implemented, 2 partial, 44 missing.
 | `focused` | Both | iOS 15 / macOS 12 / watchOS 8 / tvOS 15 / visionOS 1 | Current | Implemented | `Sources/SwiftOpenUI/Modifiers/FocusModifier.swift` | Focus changes from code and from the user (click, Tab, blur) reach the view on GTK4, Win32 and Web (#276); a rebuild keeps the focused field's state. After a rebuild, Win32 and GTK4 give the focus back to the control of the same view (each text field also gets its selection back), or to none when it's gone, as on macOS (#291); Web still matches by position. Web: DOM focus/blur |
 | `focusEffectDisabled` | Both | iOS 17 / macOS 14 / watchOS 10 / tvOS 17 / visionOS 1 | Current | Missing | `-` | - |
 | `focusSection` | Both | iOS 17 / macOS 14 / tvOS 15 / visionOS 1 | Current | Missing | `-` | - |
-| `gesture` | Both | iOS 13 / macOS 10.15 / watchOS 6 / tvOS 13 / visionOS 1 | Current | Missing | `-` | - |
+| `gesture` | Both | iOS 13 / macOS 10.15 / watchOS 6 / tvOS 13 / visionOS 1 | Current | Partial | `Sources/SwiftOpenUI/Modifiers/GestureModifier.swift` | Public surface exists, but only 1 overload(s) are present vs 3 in the curated reference families. \| Takes a DragGesture only (minimumDistance, onChanged, onEnded); no Gesture protocol, .updating or combined gestures. Web: as measured in SwiftUI: begins with the press at distance 0, goes on through redraws, leaves a click to a button or tap inside. GTK4 and Win32: as .onDrag(), so nothing happens at the press itself, and a redraw may end the drag. Android: as .onDrag() |
 | `highPriorityGesture` | Both | iOS 13 / macOS 10.15 / watchOS 6 / tvOS 13 / visionOS 1 | Current | Missing | `-` | - |
 | `hoverEffect` | Both | iOS 13.4 / tvOS 16 / visionOS 1 | Current | Missing | `-` | - |
 | `hoverEffectGroup` | Both | iOS 18 / tvOS 18 / visionOS 2 | Current | Missing | `-` | New iOS 18 |

@@ -2292,6 +2292,8 @@ extension TapGestureView: WebRendersChildrenUntracked, WebRenderable {
     public func webCreateElement() -> JSValue {
         let element = webRenderView(content)
         if webIsDisabled() { return element }
+        // A drag around it leaves it the clicks.
+        _ = element.setAttribute(webTapAttribute, "")
 
         if count <= 1 {
             // Single tap — use click event
@@ -2375,92 +2377,6 @@ extension LongPressGestureView: WebRendersChildrenUntracked, WebRenderable {
         _ = element.addEventListener("contextmenu", contextHandler)
 
         // Make element interactive
-        _ = element.style.setProperty("touch-action", "none")
-        _ = element.style.setProperty("user-select", "none")
-        _ = element.style.setProperty("-webkit-user-select", "none")
-
-        return element
-    }
-}
-
-/// A drag value in the dragged element's local space, as SwiftUI and the
-/// GTK4/Win32 backends report it. Pointer events give client (viewport)
-/// coordinates; `elementOrigin` is the element's top-left in the same space.
-/// `translation` doesn't depend on the origin.
-func webDragGestureValue(
-    startClient: (x: Double, y: Double),
-    client: (x: Double, y: Double),
-    elementOrigin: (x: Double, y: Double)
-) -> DragGestureValue {
-    DragGestureValue(
-        startLocation: (x: startClient.x - elementOrigin.x, y: startClient.y - elementOrigin.y),
-        location: (x: client.x - elementOrigin.x, y: client.y - elementOrigin.y),
-        translation: (width: client.x - startClient.x, height: client.y - startClient.y)
-    )
-}
-
-extension DragGestureView: WebRendersChildrenUntracked, WebRenderable {
-    public func webCreateElement() -> JSValue {
-        let element = webRenderView(content)
-        if webIsDisabled() { return element }
-        let minDist = minimumDistance
-
-        var startX: Double = 0
-        var startY: Double = 0
-        // The element's top-left in client coordinates, read at pointerdown
-        // and kept for the whole drag, so a rebuild mid-drag doesn't move
-        // the local space.
-        var origin: (x: Double, y: Double) = (0, 0)
-        var dragging = false
-
-        let moveHandler = webMakeClosure { event in
-            let e = event[0]
-            let clientX = e.clientX.number!
-            let clientY = e.clientY.number!
-            let dx = clientX - startX
-            let dy = clientY - startY
-
-            if !dragging {
-                let dist = (dx * dx + dy * dy).squareRoot()
-                if dist < minDist { return .undefined }
-                dragging = true
-            }
-
-            self.onChanged?(webDragGestureValue(
-                startClient: (startX, startY), client: (clientX, clientY), elementOrigin: origin))
-            return .undefined
-        }
-
-        // Declared first so the handler can remove itself.
-        var upHandler: JSClosure!
-        upHandler = webMakeClosure { event in
-            let doc = JSObject.global.document
-            _ = doc.removeEventListener("pointermove", moveHandler)
-            _ = doc.removeEventListener("pointerup", upHandler)
-            guard dragging else { return .undefined }
-            dragging = false
-            let e = event[0]
-            self.onEnded?(webDragGestureValue(
-                startClient: (startX, startY),
-                client: (e.clientX.number!, e.clientY.number!),
-                elementOrigin: origin))
-            return .undefined
-        }
-
-        let downHandler = webMakeClosure { event in
-            let e = event[0]
-            startX = e.clientX.number!
-            startY = e.clientY.number!
-            let rect = element.getBoundingClientRect()
-            origin = (rect.left.number ?? 0, rect.top.number ?? 0)
-            dragging = false
-            _ = JSObject.global.document.addEventListener("pointermove", moveHandler)
-            _ = JSObject.global.document.addEventListener("pointerup", upHandler)
-            return .undefined
-        }
-        _ = element.addEventListener("pointerdown", downHandler)
-
-        // Prevent default drag behavior
         _ = element.style.setProperty("touch-action", "none")
         _ = element.style.setProperty("user-select", "none")
         _ = element.style.setProperty("-webkit-user-select", "none")
@@ -3121,7 +3037,7 @@ extension ViewThatFits: WebRendersChildrenUntracked, WebRenderable {
 // MARK: - Disabled modifier
 
 /// Read the current isEnabled state from the environment.
-private func webIsDisabled() -> Bool {
+func webIsDisabled() -> Bool {
     !getCurrentEnvironment().isEnabled
 }
 

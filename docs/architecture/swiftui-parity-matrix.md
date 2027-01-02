@@ -92,6 +92,8 @@ Reviewed against `fbbfbe23` on 2027-01-01. See [documentation](../index.md), the
 | .onTapGesture() | Y | Y | Y | Y | Y | Y | count parameter. Android: a single tap waits for a second one only if a double tap is asked for |
 | .onLongPressGesture() | Y | Y | Y | Y | Y | Y | minimumDuration |
 | .onDrag() | Y | Y | Y | Y | Y | ~ | Android sends drag updates and the final position. Compose uses its own gesture threshold and does not consume the requested minimumDistance. |
+| .gesture() | Y | ~ | ~ | ~ | Y | ~ | Takes a `DragGesture` only (`minimumDistance`, `onChanged`, `onEnded`); no `Gesture` protocol, `.updating` or combined gestures. Web: as measured in SwiftUI: begins with the press at distance 0, goes on through redraws, leaves a click to a button or tap inside. GTK4 and Win32: as `.onDrag()`, so nothing happens at the press itself, and a redraw may end the drag. Android: as `.onDrag()` |
+| .contentShape() | Y | ~ | ~ | ~ | ~ | ~ | `Rectangle` only. It changes nothing: a view's whole rectangle reacts to gestures anyway, where in SwiftUI the empty parts of a stack don't |
 | .disabled() | Y | Y | ~ | Y | ~ | Y | Batch A on GTK/Win32/Web: inherited `isEnabled` environment; main interactive controls disabled. Web fallback: priority controls covered, but non-priority controls like Link/Menu remain enabled. Android: buttons, navigation links, pickers, fields, toggles and sliders. Taps, long presses and drags inside it stop too on Win32, Web and Android; not yet on GTK |
 | .environmentObject() | Y | Y | Y | Y | Y | Y | |
 | .environment() | Y | Y | Y | Y | Y | Y | |
@@ -239,7 +241,7 @@ Each cell counts rows marked `Y` and shows the percentage of rows in that sectio
 | Category | Rows | Core | GTK4 | Win32 | Web | Android |
 |---|---:|---:|---:|---:|---:|---:|
 | Views | 54 | 53 (98%) | 53 (98%) | 51 (94%) | 50 (93%) | 32 (59%) |
-| Modifiers | 78 | 76 (97%) | 71 (91%) | 66 (85%) | 62 (79%) | 33 (42%) |
+| Modifiers | 80 | 76 (95%) | 71 (89%) | 66 (82%) | 63 (79%) | 33 (41%) |
 | State & Data | 15 | 12 (80%) |  |  |  |  |
 | Navigation | 8 | 7 (88%) | 7 (88%) | 7 (88%) | 7 (88%) | 4 (50%) |
 | App Structure | 21 | 10 (48%) |  |  |  |  |

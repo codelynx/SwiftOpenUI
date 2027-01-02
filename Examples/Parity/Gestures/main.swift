@@ -1,11 +1,12 @@
 // Parity: Gestures
-// Owner: .onTapGesture(), .onLongPressGesture(), .onDrag()
+// Owner: .onTapGesture(), .onLongPressGesture(), .gesture(DragGesture()), .onDrag()
 // See: docs/architecture/swiftui-parity-matrix.md § Modifiers
 
 #if os(macOS)
 import SwiftUI
 import MacExampleSupport
 #else
+import Foundation
 import SwiftOpenUI
 #if canImport(BackendGTK4)
 import BackendGTK4
@@ -19,6 +20,8 @@ import BackendWeb
 #endif
 
 struct ParityGesturesView: View {
+    @State private var level: CGFloat = 80
+    @State private var levelsSet = 0
     @State private var tapCount = 0
     @State private var doubleTapCount = 0
     @State private var longPressCount = 0
@@ -77,6 +80,31 @@ struct ParityGesturesView: View {
                 Text("With 1s duration (\(longPressCount))")
                     .font(.caption)
                     .foregroundColor(Color(red: 0.5, green: 0.5, blue: 0.5))
+            }
+
+            Divider()
+
+            // MARK: - .gesture(DragGesture())
+
+            VStack(alignment: .leading, spacing: 4) {
+                Text(".gesture(DragGesture(minimumDistance: 0))")
+                    .font(.subheadline)
+                    .foregroundColor(.gray)
+
+                // Reacts to the press itself, and redraws at every step.
+                ZStack(alignment: .leading) {
+                    Color.gray.frame(width: 200, height: 24)
+                    Color.blue.frame(width: level, height: 24)
+                }
+                .contentShape(Rectangle())
+                .gesture(
+                    DragGesture(minimumDistance: 0)
+                        .onChanged { level = min(200, max(0, $0.location.x)) }
+                        .onEnded { _ in levelsSet += 1 }
+                )
+
+                Text("Level \(Int(level)), set \(levelsSet) times")
+                    .font(.caption)
             }
 
             Divider()

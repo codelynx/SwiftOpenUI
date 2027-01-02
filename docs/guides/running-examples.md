@@ -156,7 +156,7 @@ The [manifest](../../Package.swift) also defines `Win32ReviewSmoke` as a separat
 | StateData | `ParityStateData` | @State, @Binding, @ObservedObject, @StateObject, @Published |
 | Navigation | `ParityNavigation` | NavigationStack, NavigationLink, NavigationPath, destinations |
 | Environment | `ParityEnvironment` | @Environment, @EnvironmentObject, custom keys |
-| Gestures | `ParityGestures` | onTapGesture, onLongPressGesture, onDrag |
+| Gestures | `ParityGestures` | onTapGesture, onLongPressGesture, DragGesture, onDrag |
 | Animation | `ParityAnimation` | .animation(), withAnimation() |
 | Focus | `ParityFocus` | @FocusState (bool + enum), .focused() |
 | AppStructure | `ParityAppStructure` | App, Scene, WindowGroup, @ViewBuilder, window sizing APIs |
