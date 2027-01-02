@@ -16,7 +16,7 @@ Summary: 55 total, 9 implemented, 2 partial, 44 missing.
 | `defaultHoverEffect` | Both | iOS 18 / tvOS 18 / visionOS 2 | Current | Missing | `-` | New iOS 18 |
 | `defaultScrollAnchor` | Both | iOS 17 / macOS 14 / watchOS 10 / tvOS 17 / visionOS 1 | Current | Missing | `-` | - |
 | `defersSystemGestures` | Both | iOS 16 / macOS 13 / visionOS 1 | Current | Missing | `-` | - |
-| `disabled` | Both | iOS 13 / macOS 10.15 / watchOS 6 / tvOS 13 / visionOS 1 | Current | Implemented | `Sources/SwiftOpenUI/Modifiers/DisabledModifier.swift` | Batch A on GTK/Win32/Web: inherited isEnabled environment; main interactive controls disabled. Web fallback: priority controls covered, but non-priority controls like Link/Menu remain enabled. Android: buttons, links, fields, toggles and sliders. Taps, long presses and drags inside it stop too on Win32, Web and Android; not yet on GTK |
+| `disabled` | Both | iOS 13 / macOS 10.15 / watchOS 6 / tvOS 13 / visionOS 1 | Current | Implemented | `Sources/SwiftOpenUI/Modifiers/DisabledModifier.swift` | Batch A on GTK/Win32/Web: inherited isEnabled environment; main interactive controls disabled. Web fallback: priority controls covered, but non-priority controls like Link/Menu remain enabled. Android: buttons, navigation links, pickers, fields, toggles and sliders. Taps, long presses and drags inside it stop too on Win32, Web and Android; not yet on GTK |
 | `draggable` | Both | iOS 16 / macOS 13 / visionOS 1 | Current | Missing | `-` | - |
 | `dropDestination` | Both | iOS 16 / macOS 13 / visionOS 1 | Current | Implemented | `Sources/SwiftOpenUI/Modifiers/DropDestinationModifier.swift` | URL payloads only. GTK4: GtkDropTarget (GDK_TYPE_FILE_LIST); Win32: OLE IDropTarget. M3 |
 | `focusable` | Both | iOS 17 / macOS 12 / watchOS 8 / tvOS 15 / visionOS 1 | Current | Missing | `-` | - |
@@ -29,11 +29,11 @@ Summary: 55 total, 9 implemented, 2 partial, 44 missing.
 | `hoverEffectGroup` | Both | iOS 18 / tvOS 18 / visionOS 2 | Current | Missing | `-` | New iOS 18 |
 | `keyboardShortcut` | Both | iOS 14 / macOS 11 / visionOS 1 | Current | Implemented | `Sources/SwiftOpenUI/Modifiers/KeyboardShortcutModifier.swift` | KeyEquivalent + EventModifiers + window-scoped registry. GTK4: GtkEventControllerKey; Win32: ACCEL. M1 |
 | `modifierKeyAlternate` | Both | iOS 18 / macOS 15 / visionOS 2 | Current | Missing | `-` | New iOS 18 |
-| `onAppear` | Both | iOS 13 / macOS 10.15 / watchOS 6 / tvOS 13 / visionOS 1 | Current | Implemented | `Sources/SwiftOpenUI/Modifiers/LifecycleModifier.swift` | GTK: map signal; Win32: once per view identity (#173), run after the pass's tree is in place; Web: fires on every render (host-level) |
+| `onAppear` | Both | iOS 13 / macOS 10.15 / watchOS 6 / tvOS 13 / visionOS 1 | Current | Implemented | `Sources/SwiftOpenUI/Modifiers/LifecycleModifier.swift` | GTK4 uses map. Win32, Android and Web track new identities in a host pass (#173). Web schedules the action on the next frame, or runs it on each render outside a pass. |
 | `onContinueUserActivity` | Both | iOS 14 / macOS 11 / watchOS 7 / tvOS 14 / visionOS 1 | Current | Missing | `-` | - |
 | `onContinuousHover` | Both | iOS 16 / macOS 13 / tvOS 16 / visionOS 1 | Current | Missing | `-` | - |
-| `onDisappear` | Both | iOS 13 / macOS 10.15 / watchOS 6 / tvOS 13 / visionOS 1 | Current | Implemented | `Sources/SwiftOpenUI/Modifiers/LifecycleModifier.swift` | GTK: unmap; Win32: once, when its view identity goes away (#173): a conditional branch, a ForEach element, a tab switched away, a navigation pop, a lazy row scrolled out, a sheet dismissed, a closed window; WM_NCDESTROY only outside a host pass |
-| `onDrag` | Both | iOS 13.4 / macOS 10.15 / visionOS 1 | Current | Implemented | `Sources/SwiftOpenUI/Modifiers/GestureModifier.swift` | minimumDistance filtering |
+| `onDisappear` | Both | iOS 13 / macOS 10.15 / watchOS 6 / tvOS 13 / visionOS 1 | Current | Implemented | `Sources/SwiftOpenUI/Modifiers/LifecycleModifier.swift` | GTK4 uses unmap. Win32, Android and Web track identities removed from a host pass (#173). Web misses removal outside a pass, including closure-pushed pages. |
+| `onDrag` | Both | iOS 13.4 / macOS 10.15 / visionOS 1 | Current | Implemented | `Sources/SwiftOpenUI/Modifiers/GestureModifier.swift` | Android sends drag updates and the final position. Compose uses its own gesture threshold and does not consume the requested minimumDistance. |
 | `onDrop` | Both | iOS 14 / macOS 11 / visionOS 1 | Current | Missing | `-` | - |
 | `onGeometryChange` | Both | iOS 18 / macOS 15 / watchOS 11 / tvOS 18 / visionOS 2 | Current | Missing | `-` | New iOS 18, modern GeometryReader replacement |
 | `onHover` | Both | iOS 13.4 / macOS 10.15 / tvOS 16 / visionOS 1 | Current | Missing | `-` | - |

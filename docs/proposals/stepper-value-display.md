@@ -1,6 +1,8 @@
 # RFC: What should Stepper show?
 
-> **Status: decided, not implemented (revision 4, 2026-12-04).** Option C,
+> **Implementation update.** GTK4, Win32 and Web now use the label and −/+ buttons with range limits. Android and the format overload remain open. See the [matrix](../architecture/swiftui-parity-matrix.md#views).
+>
+> **Decision (revision 4, 2026-12-04).** Option C,
 > with the range-end buttons disabled. Answers are in the
 > [review comment on PR #97](https://github.com/codelynx/SwiftOpenUI/pull/97#issuecomment-7401065214)
 > and summarised under "Decision" below. Tracks #96.

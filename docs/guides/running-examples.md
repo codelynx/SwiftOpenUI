@@ -6,13 +6,15 @@ Examples are organized into two tracks:
 - **Showcase** (`Examples/Showcase/`) — polished mini-apps for demos and screenshots
 - **Parity** (`Examples/Parity/`) — matrix-backed coverage screens, one per feature section
 
-Each example is a single `main.swift` using `#if os(macOS) import SwiftUI` for real SwiftUI validation on macOS, and `import SwiftOpenUI` with platform backends elsewhere.
+Desktop and Web examples use a single `main.swift` using `#if os(macOS) import SwiftUI` for real SwiftUI validation on macOS, and `import SwiftOpenUI` with platform backends elsewhere.
 
 ## macOS — Terminal (SwiftUI)
 
 ```bash
 # Showcase
 swift run HelloWorld
+swift run Calculator
+swift run GradientDemo
 swift run Stopwatch
 swift run ColorMixer
 swift run SimplePaint
@@ -43,51 +45,25 @@ Requires Xcode command-line tools. The window appears as a native SwiftUI app wi
 
 ## macOS — Xcode (SwiftUI)
 
-The Xcode project is generated from `project.yml` using [XcodeGen](https://github.com/yonaskolb/XcodeGen). Each target references the same `Examples/*/main.swift` source — no copies.
+Open the repository's `Package.swift` in Xcode. Choose an executable scheme such as HelloWorld, set the destination to My Mac and press ⌘R. Use `swift run HelloWorld` from the repository root to check the same product in Terminal.
 
-### First-time setup
-
-```bash
-# Install XcodeGen (one time)
-brew install xcodegen
-
-# Generate the Xcode project
-cd apple/Examples
-xcodegen generate
-```
-
-### Run
-
-```bash
-open apple/Examples/Examples.xcodeproj
-```
-
-Select any scheme and press ⌘R.
-
-### Regenerating after changes
-
-If you add or rename an example, update `apple/Examples/project.yml` and re-run:
-
-```bash
-cd apple/Examples && xcodegen generate
-```
-
-The generated `Examples.xcodeproj` is not committed to git — each developer generates it locally.
+The [older XcodeGen specification](../../apple/Examples/project.yml) covers only a subset of examples and lacks the `MacExampleSupport` dependency used by their entry points. Use SwiftPM for the current examples.
 
 ## iOS / iPadOS (SwiftUI)
 
-The same Xcode project can be extended with iOS targets. Add a new target in `project.yml` with `platform: iOS` and run `xcodegen generate`.
-
-> **Status:** Not yet configured. macOS targets only for now.
+To try a shared view in your own iOS app, use its SwiftUI view definition in your app's scene. Leave the macOS launch code out of the iOS target.
 
 ## Linux (GTK4)
 
 ```bash
 # Install GTK4 (Ubuntu/Debian)
-sudo apt install libgtk-4-dev
+sudo apt install libgtk-4-dev pkg-config
+pkg-config --atleast-version=4.12 gtk4
 
 # Showcase
 swift run HelloWorld
+swift run Calculator
+swift run GradientDemo
 swift run Stopwatch
 swift run ColorMixer
 swift run SimplePaint
@@ -105,6 +81,8 @@ Launches a native GTK4 window. All examples are supported on Linux.
 
 ```bash
 swift run HelloWorld
+swift run Calculator
+swift run GradientDemo
 swift run Stopwatch
 swift run ParityViewsBasic
 # ... all targets work on Windows
@@ -118,42 +96,48 @@ Cross-compiles from macOS using the Swift Wasm SDK.
 
 ```bash
 # One-time setup (see docs/guides/web-setup.md)
-cd web && npm install && cd ..
+(cd web && npm install)
 
 # Build and serve one example
 ./web/run.sh HelloWorld   # http://localhost:3000/examples/HelloWorld.html
 
 # Or build all examples, then serve the index
 ./web/build-wasm.sh
-cd web && npx vite        # http://localhost:3000
+(cd web && npx vite)        # http://localhost:3000
 ```
 
 Opens in any modern browser.
 
 ## Android (Compose)
 
-Cross-compiles Swift to a `.so` from macOS using the root `Package.swift`. Kotlin hosts the UI via Jetpack Compose.
+Cross-compiles Swift to a `.so` from macOS using the root `Package.swift`. Kotlin hosts the UI via Jetpack Compose. Complete [Android setup](android-setup.md) and set `JAVA_HOME`, `ANDROID_HOME` and `PATH` as in the [command-line instructions](android-setup.md#build-and-run-from-the-command-line).
 
 ```bash
 # Build the Swift shared library (from repo root)
 ./android/renderer/build-so.sh
 
 # Build the APK
-cd android/renderer/app && gradle assembleDebug
+(cd android/renderer/app && ./gradlew assembleDebug)
 
 # Install and run on emulator
-adb install -r app/build/outputs/apk/debug/app-debug.apk
+adb install -r android/renderer/app/app/build/outputs/apk/debug/app-debug.apk
+adb shell am force-stop com.example.swiftopenui
 adb shell am start -n com.example.swiftopenui/.MainActivity --es example "StateDemo"
 ```
 
 See [android-setup.md](android-setup.md) for full setup instructions.
 
+Android selects a JNI session by name. For example, use `StateDemo` here and `ParityStateData` for the SwiftPM state example.
+
 ## Example List
+
+The [manifest](../../Package.swift) also defines `Win32ReviewSmoke` as a separate diagnostic executable.
 
 ### Showcase
 
 | Example | Target | What it demonstrates |
 |---------|--------|---------------------|
+| GradientDemo | `GradientDemo` | Linear and radial gradients |
 | HelloWorld | `HelloWorld` | Text with padding — minimal app |
 | Stopwatch | `Stopwatch` | Timer, ObservableObject, start/stop/lap |
 | ColorMixer | `ColorMixer` | Sliders, color swatches, harmony, dark theme |
@@ -192,10 +176,9 @@ See [android-setup.md](android-setup.md) for full setup instructions.
 | Build system | SPM / Xcode | Xcode | SPM | SPM | SPM + Wasm SDK | SPM + Gradle |
 | UI framework | SwiftUI | SwiftUI | GTK4 | Win32 | DOM | Compose |
 | `swift run` | Yes | Planned | Yes | Yes | No (build script) | No (build script) |
-| Xcode | Yes (xcodegen) | Planned | N/A | N/A | N/A | N/A |
+| Xcode | Open Package.swift | Planned | N/A | N/A | N/A | N/A |
 
 ## Build Environment Notes
 
 - **macOS `swift run`**: Uses `NSApplication.setActivationPolicy(.regular)` to ensure the window appears in the Dock and ⌘Tab. Without this, SPM executables run as background processes.
-- **Xcode project**: Generated by XcodeGen from `apple/Examples/project.yml`. Not committed to git. Each target compiles `Examples/*/main.swift` directly — same source as `swift run`.
 - **Android build**: Uses the root `Package.swift` with `--triple aarch64-unknown-linux-android28`. Run `./android/renderer/build-so.sh` to build and copy the `.so`. See [android-setup.md](android-setup.md) for SDK configuration.

@@ -1,5 +1,7 @@
 # GTK4/Win32: `Menu` + `.menuStyle` missing — forces a divergent dual implementation
 
+> The generic Menu is implemented. Consult the [matrix](../architecture/swiftui-parity-matrix.md) for remaining style differences.
+
 ## Summary
 
 `Menu { } label: { }` with `.menuStyle(.borderlessButton)` is not

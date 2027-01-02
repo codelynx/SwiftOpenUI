@@ -89,7 +89,7 @@ But it is not a solid foundation for reliable live Color swatch updates in Color
 
 Move to the descriptor-first / backend-node-first path described in:
 
-- `docs/plans/win32-minimal-path-to-swiftui-like-invalidation.md`
+- `docs/archive/plans/win32-minimal-path-to-swiftui-like-invalidation.md`
 
 Specifically:
 
