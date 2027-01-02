@@ -618,24 +618,41 @@ private func winRebuildForFocusEvent(_ anyHost: AnyViewHost?) {
         anyHost?.scheduleRebuild()
         return
     }
-    guard GetKeyState(Int32(VK_LBUTTON)) < 0 else {
+    // A drag that has the press redraws the window at every step.
+    guard GetKeyState(Int32(VK_LBUTTON)) < 0, win32CurrentDragPress?.active == nil else {
         host.scheduleRebuild()
         return
     }
+    winHoldFullRebuildsUntilMouseRelease(host)
+    host.scheduleRebuild()
+}
+
+/// Holds `host`'s full rebuilds until the left button is released, or
+/// until a drag takes the press (`winEndMouseReleaseHold`). Tests pass
+/// `watchingTheButton: false`, since their button is never down.
+func winHoldFullRebuildsUntilMouseRelease(_ host: Win32ViewHost, watchingTheButton: Bool = true) {
     if !winHostsWaitingForMouseRelease.contains(where: { $0 === host }) {
         host.beginInteractiveUpdate()
         winHostsWaitingForMouseRelease.append(host)
     }
-    host.scheduleRebuild()
-    if winMouseReleaseTimer == 0 {
+    if watchingTheButton, winMouseReleaseTimer == 0 {
         winMouseReleaseTimer = SetTimer(nil, 0, 30, winMouseReleaseTimerProc)
     }
 }
 
 private let winMouseReleaseTimerProc: TIMERPROC = { _, _, _, _ in
     guard GetKeyState(Int32(VK_LBUTTON)) >= 0 else { return }
-    KillTimer(nil, winMouseReleaseTimer)
-    winMouseReleaseTimer = 0
+    winEndMouseReleaseHold()
+}
+
+/// Runs the rebuilds held for a press. A drag that takes the press calls
+/// this: no control is pressed any more, and the window must show each
+/// step of the drag.
+func winEndMouseReleaseHold() {
+    if winMouseReleaseTimer != 0 {
+        KillTimer(nil, winMouseReleaseTimer)
+        winMouseReleaseTimer = 0
+    }
     let hosts = winHostsWaitingForMouseRelease
     winHostsWaitingForMouseRelease = []
     hosts.forEach { $0.endInteractiveUpdate() }
@@ -1958,9 +1975,9 @@ let flatButtonProc: SUBCLASSPROC = { (hwnd, uMsg, wParam, lParam, uIdSubclass, d
         return 0
 
     case UINT(WM_LBUTTONUP):
-        ReleaseCapture()
         let wasPressed = state.pressed
         state.pressed = false
+        ReleaseCapture()
         InvalidateRect(hwnd, nil, false)
         if wasPressed && IsWindowEnabled(hwnd) {
             var rect = RECT()
@@ -1970,6 +1987,15 @@ let flatButtonProc: SUBCLASSPROC = { (hwnd, uMsg, wParam, lParam, uIdSubclass, d
             if x >= 0 && x < rect.right && y >= 0 && y < rect.bottom {
                 state.action()
             }
+        }
+        return 0
+
+    case UINT(WM_CAPTURECHANGED):
+        // Another window took the press, such as a drag around the button:
+        // no click.
+        if state.pressed, HWND(bitPattern: Int(lParam)) != hwnd {
+            state.pressed = false
+            InvalidateRect(hwnd, nil, false)
         }
         return 0
 
@@ -2507,9 +2533,9 @@ private let customButtonProc: SUBCLASSPROC = { (hwnd, uMsg, wParam, lParam, uIdS
         return 0
 
     case UINT(WM_LBUTTONUP):
-        ReleaseCapture()
         let wasPressed = info.pressed
         info.pressed = false
+        ReleaseCapture()
         invalidateInheritedBackgrounds()  // children's backdrop changed
         InvalidateRect(hwnd, nil, true)
         if wasPressed && IsWindowEnabled(hwnd) {
@@ -2520,6 +2546,16 @@ private let customButtonProc: SUBCLASSPROC = { (hwnd, uMsg, wParam, lParam, uIdS
             if x >= 0 && x < rect.right && y >= 0 && y < rect.bottom {
                 info.action()
             }
+        }
+        return 0
+
+    // Another window took the press, such as a drag around the button:
+    // no click.
+    case UINT(WM_CAPTURECHANGED):
+        if info.pressed, HWND(bitPattern: Int(lParam)) != hwnd {
+            info.pressed = false
+            invalidateInheritedBackgrounds()
+            InvalidateRect(hwnd, nil, true)
         }
         return 0
 
@@ -12258,6 +12294,19 @@ private func installGestureRecursively<T: AnyObject>(
 
 private let tapGestureSubclassID: UINT_PTR = 60
 
+/// When the innermost tap gesture on `hwnd` was rendered; nil without one.
+func win32TapGestureSequence(of hwnd: HWND) -> Int? {
+    var ref: DWORD_PTR = 0
+    guard GetWindowSubclass(hwnd, tapGestureProc, tapGestureSubclassID, &ref), ref != 0 else { return nil }
+    return Unmanaged<TapGestureHandler>.fromOpaque(UnsafeMutableRawPointer(bitPattern: UInt(ref))!)
+        .takeUnretainedValue().sequence
+}
+
+/// `hwnd` is a button drawn here, which takes clicks.
+func win32TakesClicks(_ hwnd: HWND) -> Bool {
+    flatButtonState(hwnd) != nil || customButtonInfo(hwnd) != nil
+}
+
 extension TapGestureView: WinRendersChildrenUntracked, WinRenderable {
     public func winCreateWidget(in context: RenderContext) -> HWND? {
         guard let hwnd = winRenderView(content, in: context) else { return nil }
@@ -12271,6 +12320,8 @@ extension TapGestureView: WinRendersChildrenUntracked, WinRenderable {
 }
 
 private class TapGestureHandler {
+    /// When it was rendered: a drag rendered later is around it.
+    let sequence = win32NextGestureSequence()
     let requiredCount: Int
     let action: () -> Void
     var clickCount: Int = 0
@@ -12442,137 +12493,20 @@ private let longPressGestureProc: SUBCLASSPROC = { (hwnd, uMsg, wParam, lParam, 
 }
 
 // --- Drag gesture ---
-
-private let dragGestureSubclassID: UINT_PTR = 62
+// Win32DragGesture.swift: the press, its capture and SwiftUI's rules.
 
 extension DragGestureView: WinRendersChildrenUntracked, WinRenderable {
     public func winCreateWidget(in context: RenderContext) -> HWND? {
         guard let hwnd = winRenderView(content, in: context) else { return nil }
-
-        let handler = DragGestureHandler(
-            onChanged: onChanged.map(bindActionToCurrentEnvironment),
-            onEnded: onEnded.map(bindActionToCurrentEnvironment),
-            minimumDistance: minimumDistance, rootHwnd: hwnd
-        )
-        installGestureRecursively(on: hwnd, handler: handler,
-                                  proc: dragGestureProc, subclassID: dragGestureSubclassID)
+        // A disabled drag does nothing.
+        guard getCurrentEnvironment().isEnabled else { return hwnd }
+        let registration = Win32DragRegistration(
+            minimumDistance: minimumDistance,
+            handlers: Win32DragHandlers(onChanged: onChanged.map(bindActionToCurrentEnvironment),
+                                        onEnded: onEnded.map(bindActionToCurrentEnvironment)),
+            place: Win32DragPlace.current(Self.self))
+        win32InstallDrag(registration, on: hwnd)
         return hwnd
-    }
-}
-
-private class DragGestureHandler {
-    let onChanged: ((DragGestureValue) -> Void)?
-    let onEnded: ((DragGestureValue) -> Void)?
-    let minimumDistance: Double
-    let rootHwnd: HWND
-    var tracking: Bool = false  // mouse is down, but drag may not have started
-    var dragging: Bool = false  // distance threshold exceeded, drag is active
-    var startX: Double = 0
-    var startY: Double = 0
-
-    init(onChanged: ((DragGestureValue) -> Void)?, onEnded: ((DragGestureValue) -> Void)?,
-         minimumDistance: Double, rootHwnd: HWND) {
-        self.onChanged = onChanged
-        self.onEnded = onEnded
-        self.minimumDistance = minimumDistance
-        self.rootHwnd = rootHwnd
-    }
-}
-
-private let dragGestureProc: SUBCLASSPROC = { (hwnd, uMsg, wParam, lParam, uIdSubclass, dwRefData) in
-    guard dwRefData != 0 else { return DefSubclassProc(hwnd, uMsg, wParam, lParam) }
-
-    let handler = Unmanaged<DragGestureHandler>.fromOpaque(
-        UnsafeMutableRawPointer(bitPattern: UInt(dwRefData))!
-    ).takeUnretainedValue()
-
-    switch uMsg {
-    case UINT(WM_LBUTTONDOWN):
-        // Convert to root coords for consistent start position
-        var pt = POINT(x: LONG(win32_GET_X_LPARAM(lParam)), y: LONG(win32_GET_Y_LPARAM(lParam)))
-        if hwnd != handler.rootHwnd {
-            ClientToScreen(hwnd, &pt)
-            ScreenToClient(handler.rootHwnd, &pt)
-        }
-        handler.startX = Double(pt.x)
-        handler.startY = Double(pt.y)
-        handler.tracking = true
-        handler.dragging = false
-        SetCapture(handler.rootHwnd)
-        return DefSubclassProc(hwnd, uMsg, wParam, lParam)
-
-    case UINT(WM_MOUSEMOVE):
-        // Only moves with the left button down are drag steps. Taking the
-        // capture makes Windows send a move at the real cursor, which may
-        // be anywhere (and, in tests, carries no button) (#392).
-        if handler.tracking && hwnd == handler.rootHwnd && (UInt(wParam) & UInt(MK_LBUTTON)) != 0 {
-            let x = Double(win32_GET_X_LPARAM(lParam))
-            let y = Double(win32_GET_Y_LPARAM(lParam))
-            let dx = x - handler.startX
-            let dy = y - handler.startY
-            let dist = (dx * dx + dy * dy).squareRoot()
-
-            // Only start dragging once minimumDistance (points) is exceeded
-            let scale = dpiScaleFactor(for: handler.rootHwnd)
-            if !handler.dragging {
-                guard dist >= handler.minimumDistance * scale else {
-                    return DefSubclassProc(hwnd, uMsg, wParam, lParam)
-                }
-                handler.dragging = true
-            }
-
-            // Tracked in pixels; user code gets logical points.
-            let value = DragGestureValue(
-                startLocation: (x: handler.startX / scale, y: handler.startY / scale),
-                location: (x: x / scale, y: y / scale),
-                translation: (width: dx / scale, height: dy / scale)
-            )
-            handler.onChanged?(value)
-            // Invalidate so Canvas (or other D2D views) repaints with updated state
-            RedrawWindow(hwnd, nil, nil, UINT(RDW_INVALIDATE | RDW_ALLCHILDREN))
-        }
-        return DefSubclassProc(hwnd, uMsg, wParam, lParam)
-
-    case UINT(WM_LBUTTONUP):
-        if handler.tracking {
-            let wasDragging = handler.dragging
-            handler.tracking = false
-            handler.dragging = false
-            ReleaseCapture()
-            if wasDragging {
-                var pt = POINT(x: LONG(win32_GET_X_LPARAM(lParam)), y: LONG(win32_GET_Y_LPARAM(lParam)))
-                if hwnd != handler.rootHwnd {
-                    ClientToScreen(hwnd, &pt)
-                    ScreenToClient(handler.rootHwnd, &pt)
-                }
-                let x = Double(pt.x), y = Double(pt.y)
-                let scale = dpiScaleFactor(for: handler.rootHwnd)
-                let value = DragGestureValue(
-                    startLocation: (x: handler.startX / scale, y: handler.startY / scale),
-                    location: (x: x / scale, y: y / scale),
-                    translation: (width: (x - handler.startX) / scale, height: (y - handler.startY) / scale)
-                )
-                handler.onEnded?(value)
-                // Invalidate so Canvas repaints with the committed stroke
-                RedrawWindow(hwnd, nil, nil, UINT(RDW_INVALIDATE | RDW_ALLCHILDREN))
-            }
-        }
-        return DefSubclassProc(hwnd, uMsg, wParam, lParam)
-
-    case UINT(WM_CAPTURECHANGED):
-        handler.tracking = false
-        handler.dragging = false
-        return DefSubclassProc(hwnd, uMsg, wParam, lParam)
-
-    case UINT(WM_NCDESTROY):
-        Unmanaged<DragGestureHandler>.fromOpaque(
-            UnsafeMutableRawPointer(bitPattern: UInt(dwRefData))!
-        ).release()
-        RemoveWindowSubclass(hwnd, dragGestureProc, uIdSubclass)
-        return DefSubclassProc(hwnd, uMsg, wParam, lParam)
-
-    default:
-        return DefSubclassProc(hwnd, uMsg, wParam, lParam)
     }
 }
 
