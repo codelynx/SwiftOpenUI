@@ -68,18 +68,10 @@ final class WebLifecycle {
         for child in children.values { child.forgetLastBuild() }
     }
 
-    /// Run `action` with the old value if the `.onChange` view of type `V` at
-    /// the current path had another value in this host's last build (#476).
-    /// Kept by identity, so other hosts' rebuilds and views coming or going
-    /// don't mix values up.
+    /// The core's rule for an `.onChange` view in this host's pass.
     func fireOnChange<V, Value: Equatable>(_ type: V.Type, _ value: Value,
                                            _ action: (Value, Value) -> Void) {
-        guard let identity = recorder.record(type) else { return }
-        // Two views claiming one identity can't be told apart: compare neither.
-        let previous = recorder.timesRecorded(identity) == 1
-            ? restorable.value(WebOnChangePrevious<Value>.self, for: identity) : nil
-        restorable.set(WebOnChangePrevious(value: value), for: identity)
-        if let previous, previous.value != value { action(previous.value, value) }
+        restorable.fireOnChange(type, value, recorder: recorder, action)
     }
 
     /// Start a pass: the sheets it presents register again.
@@ -135,10 +127,6 @@ final class WebLifecycle {
         return actions
     }
 }
-
-/// The value an `.onChange` view had in the last build. Boxed, so a missing
-/// one isn't taken for a nil value.
-private struct WebOnChangePrevious<Value> { let value: Value }
 
 /// Lifecycle actions waiting for the next frame, oldest pass first.
 private var _webQueuedAppearance: [ViewAppearanceActions] = []

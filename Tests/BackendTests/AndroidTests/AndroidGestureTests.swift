@@ -56,11 +56,10 @@ final class AndroidGestureTests: XCTestCase {
         XCTAssertNotNil(androidRenderView(view.disabled(false)).props["taps"])
         let drag = Text("a").onDrag(onChanged: { _ in })
         let disabled = androidRenderView(drag.disabled(true))
-        XCTAssertNil(disabled.props["onDrag"])
-        XCTAssertNil(androidDragHandlers[disabled.id])
-        XCTAssertEqual(androidRenderView(drag.disabled(false)).props["onDrag"], "true")
+        XCTAssertNil(disabled.props["drags"])
+        XCTAssertNotNil(androidRenderView(drag.disabled(false)).props["drags"])
         // One over the disabled view isn't disabled itself.
-        XCTAssertEqual(androidRenderView(Text("a").disabled(true).onDrag(onChanged: { _ in })).props["onDrag"], "true")
+        XCTAssertNotNil(androidRenderView(Text("a").disabled(true).onDrag(onChanged: { _ in })).props["drags"])
     }
 
     /// Each view of a list its own.

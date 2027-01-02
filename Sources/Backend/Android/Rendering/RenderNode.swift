@@ -14,74 +14,67 @@ public class RenderNode {
     public init(type: String) {
         self.type = type
     }
-
-    /// Serialize to a JSON-compatible dictionary.
-    public func toDict() -> [String: Any] {
-        var dict: [String: Any] = ["type": type]
-        if id != 0 {
-            // Serialize as string to avoid JSON double precision loss on Kotlin/Java side
-            dict["id"] = String(id)
-        }
-        if !props.isEmpty {
-            dict["props"] = props
-        }
-        if let layout = layout {
-            dict["layout"] = layout
-        }
-        if !children.isEmpty {
-            dict["children"] = children.map { $0.toDict() }
-        }
-        return dict
-    }
 }
 
-/// Minimal JSON serializer (no Foundation JSONSerialization dependency).
+/// The tree as JSON, with the keys in order. Every step of a drag sends it, so
+/// it's written as bytes, without a dictionary in between.
 public func renderNodeToJSON(_ node: RenderNode) -> String {
     // Emit clearFocus on the root window node when programmatic focus was cleared
     if node.type == "window" && androidShouldClearFocus {
         node.props["clearFocus"] = "true"
     }
-    return dictToJSON(node.toDict())
+    var out: [UInt8] = []
+    out.reserveCapacity(32 * 1024)
+    appendJSON(node, to: &out)
+    return String(decoding: out, as: UTF8.self)
 }
 
-private func dictToJSON(_ dict: [String: Any]) -> String {
-    var parts: [String] = []
-    for (key, value) in dict.sorted(by: { $0.key < $1.key }) {
-        let jsonKey = "\"\(escapeJSON(key))\""
-        let jsonValue = valueToJSON(value)
-        parts.append("\(jsonKey):\(jsonValue)")
+private func appendJSON(_ node: RenderNode, to out: inout [UInt8]) {
+    out.append(UInt8(ascii: "{"))
+    if !node.children.isEmpty {
+        out += "\"children\":[".utf8
+        for (index, child) in node.children.enumerated() {
+            if index > 0 { out.append(UInt8(ascii: ",")) }
+            appendJSON(child, to: &out)
+        }
+        out += "],".utf8
     }
-    return "{\(parts.joined(separator: ","))}"
-}
-
-private func valueToJSON(_ value: Any) -> String {
-    switch value {
-    case let s as String:
-        return "\"\(escapeJSON(s))\""
-    case let i as Int:
-        return "\(i)"
-    case let i as Int64:
-        return "\(i)"
-    case let d as Double:
-        return "\(d)"
-    case let b as Bool:
-        return b ? "true" : "false"
-    case let dict as [String: Any]:
-        return dictToJSON(dict)
-    case let dict as [String: String]:
-        return dictToJSON(dict.mapValues { $0 as Any })
-    case let arr as [[String: Any]]:
-        return "[\(arr.map { dictToJSON($0) }.joined(separator: ","))]"
-    case let arr as [Any]:
-        return "[\(arr.map { valueToJSON($0) }.joined(separator: ","))]"
-    default:
-        return "null"
+    // As a string: a JSON number loses digits on the Kotlin side.
+    if node.id != 0 { out += "\"id\":\"\(node.id)\",".utf8 }
+    if let layout = node.layout {
+        appendJSON("layout", layout, to: &out) { $1 += "\($0)".utf8 }
     }
+    if !node.props.isEmpty {
+        appendJSON("props", node.props, to: &out) { appendJSON($0, to: &$1) }
+    }
+    out += "\"type\":".utf8
+    appendJSON(node.type, to: &out)
+    out.append(UInt8(ascii: "}"))
 }
 
-private func escapeJSON(_ s: String) -> String {
-    s.replacingOccurrences(of: "\\", with: "\\\\")
-     .replacingOccurrences(of: "\"", with: "\\\"")
-     .replacingOccurrences(of: "\n", with: "\\n")
-     .replacingOccurrences(of: "\t", with: "\\t")
+private func appendJSON<Value>(_ name: String, _ values: [String: Value], to out: inout [UInt8],
+                               _ appendValue: (Value, inout [UInt8]) -> Void) {
+    appendJSON(name, to: &out)
+    out += ":{".utf8
+    for (index, (key, value)) in values.sorted(by: { $0.key < $1.key }).enumerated() {
+        if index > 0 { out.append(UInt8(ascii: ",")) }
+        appendJSON(key, to: &out)
+        out.append(UInt8(ascii: ":"))
+        appendValue(value, &out)
+    }
+    out += "},".utf8
+}
+
+private func appendJSON(_ string: String, to out: inout [UInt8]) {
+    out.append(UInt8(ascii: "\""))
+    for byte in string.utf8 {
+        switch byte {
+        case UInt8(ascii: "\""), UInt8(ascii: "\\"): out += [UInt8(ascii: "\\"), byte]
+        case UInt8(ascii: "\n"): out += "\\n".utf8
+        case UInt8(ascii: "\t"): out += "\\t".utf8
+        case 0..<0x20: out += "\\u00\(byte < 0x10 ? "0" : "")\(String(byte, radix: 16))".utf8
+        default: out.append(byte)
+        }
+    }
+    out.append(UInt8(ascii: "\""))
 }

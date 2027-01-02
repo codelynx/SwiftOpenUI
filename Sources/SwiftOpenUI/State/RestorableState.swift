@@ -53,3 +53,23 @@ public final class RestorableStateStore {
     /// How many identities have stored state.
     public var count: Int { values.count }
 }
+
+// MARK: - onChange
+
+private struct OnChangePrevious<Value> { let value: Value }
+
+extension RestorableStateStore {
+    /// Run `action` with the old value if the `.onChange` view of type `V` at
+    /// the current path had another value in the last pass of this store's host
+    /// (#476). Kept by identity, so other hosts' rebuilds and views coming or
+    /// going don't mix values up. Nothing is compared outside a pass.
+    public func fireOnChange<V, Value: Equatable>(_ type: V.Type, _ value: Value, recorder: ViewPassRecorder,
+                                                  _ action: (Value, Value) -> Void) {
+        guard let identity = recorder.record(type) else { return }
+        // Two views claiming one identity can't be told apart: compare neither.
+        let previous = recorder.timesRecorded(identity) == 1
+            ? self.value(OnChangePrevious<Value>.self, for: identity) : nil
+        set(OnChangePrevious(value: value), for: identity)
+        if let previous, previous.value != value { action(previous.value, value) }
+    }
+}

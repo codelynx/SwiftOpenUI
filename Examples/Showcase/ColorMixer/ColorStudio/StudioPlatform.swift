@@ -1,39 +1,33 @@
 // What Color Studio does on macOS only so far. Elsewhere these leave the view as
-// it is: SwiftOpenUI has no arrow key handling, clipboard, or spoken values yet.
+// it is: SwiftOpenUI has no arrow key handling or spoken values yet.
 #if os(macOS)
 import AppKit
 import SwiftUI
 #else
 import SwiftOpenUI
+// What a Canvas draws with comes from the backend.
+#if canImport(BackendGTK4)
+import BackendGTK4
+#endif
+#if canImport(BackendWin32)
+import BackendWin32
+#endif
+#if canImport(BackendWeb)
+import BackendWeb
+#endif
+#if os(Android)
+import BackendAndroid
+#endif
 #endif
 
 enum ArrowKey { case left, right, up, down }
 
 #if os(macOS)
-/// Copies `text` and shows a check mark for a moment.
-struct CopyButton: View {
-    let text: String
-    @State private var copied: String?
+let canCopy = true
 
-    var body: some View {
-        Button {
-            NSPasteboard.general.clearContents()
-            if NSPasteboard.general.setString(text, forType: .string) { copied = text }
-        } label: {
-            Image(systemName: copied == text ? "checkmark" : "doc.on.doc")
-                .frame(width: 18, height: 22)
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel("Copy hex color")
-        .help("Copy \(text)")
-        .task(id: copied) {
-            guard copied != nil else { return }
-            do {
-                try await Task.sleep(for: .seconds(1.2))
-                copied = nil
-            } catch { return }
-        }
-    }
+func copyText(_ text: String) {
+    NSPasteboard.general.clearContents()
+    NSPasteboard.general.setString(text, forType: .string)
 }
 
 func studioBeep() { NSSound.beep() }
@@ -66,11 +60,9 @@ extension View {
     func darkAppearance() -> some View { preferredColorScheme(.dark) }
 }
 #else
-/// Without a clipboard there is no button.
-struct CopyButton: View {
-    let text: String
-    var body: some View { EmptyView() }
-}
+var canCopy: Bool { Clipboard.isAvailable }
+
+func copyText(_ text: String) { Clipboard.copy(text) }
 
 func studioBeep() {}
 
@@ -85,3 +77,25 @@ extension View {
     func darkAppearance() -> Self { self }
 }
 #endif
+
+/// Copies `text`, and shows a check mark until `text` is another one. Without
+/// a clipboard there is no button.
+struct CopyButton: View {
+    let text: String
+    @State private var copied: String?
+
+    var body: some View {
+        if canCopy {
+            Button {
+                copyText(text)
+                copied = text
+            } label: {
+                Image(systemName: copied == text ? "checkmark" : "doc.on.doc")
+                    .frame(width: 18, height: 22)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Copy hex color")
+            .help("Copy \(text)")
+        }
+    }
+}

@@ -92,6 +92,7 @@ public struct WebBackend: RenderBackend {
         JavaScriptEventLoop.installGlobalExecutor()
         #endif
         webRegisterSymbolFont()
+        webSetUpClipboard()
         webRestoreAppStorage(appName: String(reflecting: A.self))
         let instance = A()
         let scenes = webLeafScenes(instance.body)
@@ -108,6 +109,18 @@ public struct WebBackend: RenderBackend {
                 webWarn("SwiftOpenUI Web: \(type(of: scene)) isn't supported and isn't shown.")
             }
         }
+    }
+}
+
+/// Browsers offer the clipboard only on a secure page: https or localhost.
+private func webSetUpClipboard() {
+    guard let clipboard = JSObject.global.navigator.object?.clipboard.object else { return }
+    Clipboard.backendCopy = { text in
+        guard let promise = clipboard.writeText?(text).object else { return }
+        _ = promise.catch?(JSOneshotClosure { _ in
+            webWarn("SwiftOpenUI Web: the browser didn't allow copying.")
+            return .undefined
+        })
     }
 }
 

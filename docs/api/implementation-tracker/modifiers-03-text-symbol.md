@@ -28,7 +28,7 @@ Summary: 37 total, 13 implemented, 1 partial, 23 missing.
 | `minimumScaleFactor` | Both | iOS 13 / macOS 10.15 / watchOS 6 / tvOS 13 / visionOS 1 | Current | Missing | `-` | - |
 | `monospaced` | Both | iOS 15.4 / macOS 12.3 / watchOS 8.5 / tvOS 15.4 / visionOS 1 | Current | Missing | `-` | - |
 | `monospacedDigit` | Both | iOS 15 / macOS 12 / watchOS 8 / tvOS 15 / visionOS 1 | Current | Implemented | `Sources/SwiftOpenUI/Modifiers/TypographyModifiers.swift` | - |
-| `multilineTextAlignment` | Both | iOS 13 / macOS 10.15 / watchOS 6 / tvOS 13 / visionOS 1 | Current | Implemented | `Sources/SwiftOpenUI/Modifiers/TextModifiers.swift` | GTK: justify + xalign; Win32: SS_LEFT/CENTER/RIGHT; Web: text-align |
+| `multilineTextAlignment` | Both | iOS 13 / macOS 10.15 / watchOS 6 / tvOS 13 / visionOS 1 | Current | Implemented | `Sources/SwiftOpenUI/Modifiers/TextModifiers.swift` | GTK: justify + xalign; Win32: SS_LEFT/CENTER/RIGHT; Web: text-align; Android: also in text fields |
 | `replaceDisabled` | Both | iOS 16 / macOS 13 / visionOS 1 | Current | Missing | `-` | - |
 | `scrollDismissesKeyboard` | Both | iOS 16 / macOS 13 / watchOS 9 / tvOS 16 / visionOS 1 | Current | Missing | `-` | - |
 | `strikethrough` | Both | iOS 16 / macOS 13 / watchOS 9 / tvOS 16 / visionOS 1 | Current | Implemented | `Sources/SwiftOpenUI/Modifiers/TextDecorationModifiers.swift` | GTK4: Pango strikethrough; Web: CSS line-through; Win32: LOGFONTW lfStrikeOut. Android: Compose text style, the inner one of two wins |

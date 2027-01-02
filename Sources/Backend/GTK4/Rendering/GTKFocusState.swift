@@ -103,6 +103,17 @@ private var gtkHostsWaitingForPointerRelease: [GTKViewHost] = []
 /// release (a button its click).
 func gtkPointerReleased() {
     gtkPointerPressed = false
+    gtkRunHeldRebuilds()
+}
+
+/// Have `host` rebuild only once the press ends.
+func gtkHoldRebuild(of host: GTKViewHost) {
+    guard !gtkHostsWaitingForPointerRelease.contains(where: { $0 === host }) else { return }
+    host.beginInteractiveUpdate()
+    gtkHostsWaitingForPointerRelease.append(host)
+}
+
+func gtkRunHeldRebuilds() {
     guard !gtkHostsWaitingForPointerRelease.isEmpty else { return }
     g_idle_add({ _ -> gboolean in
         guard !gtkPointerPressed else { return 0 }
@@ -165,10 +176,7 @@ private func gtkRebuildForFocusEvent(_ anyHost: AnyViewHost?, full: Bool = false
         schedule(anyHost)
         return
     }
-    if !gtkHostsWaitingForPointerRelease.contains(where: { $0 === host }) {
-        host.beginInteractiveUpdate()
-        gtkHostsWaitingForPointerRelease.append(host)
-    }
+    gtkHoldRebuild(of: host)
     schedule(host)
 }
 

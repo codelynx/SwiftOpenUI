@@ -1,5 +1,9 @@
 package com.example.swiftopenui
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+
 /// JNI bridge to Swift BackendAndroid.
 class RenderBridge {
     /// Legacy: render a named example to a JSON render tree (one-shot, no state).
@@ -19,13 +23,21 @@ class RenderBridge {
 
     external fun nativeOnSliderChange(nodeId: Long, value: Double): String?
 
-    /// Handle a drag gesture event. Returns new JSON if @State changed.
-    /// phase: 0 = changed (continuous), 1 = ended
-    external fun nativeOnDragEvent(nodeId: Long, phase: Int, startX: Double, startY: Double, currentX: Double, currentY: Double): String?
+    /// The finger and a drag under it, in logical points (see DragRoot). Returns
+    /// new JSON if @State changed.
+    external fun nativeOnDrag(event: Int, nodeId: Long, x: Double, y: Double, originX: Double, originY: Double, hasClickInside: Boolean): String?
 
-    /// Notify Swift of a focus change. Does not return JSON — focus changes
-    /// update @FocusState without triggering a rebuild.
-    external fun nativeOnFocusChange(nodeId: Long, hasFocus: Boolean)
+    /// After a drag event: 1 = a drag took the press, 2 = it isn't to scroll, 0.
+    external fun nativeDragState(): Int
+
+    /// Draw a canvas at a size in logical points: the numbers for CanvasPlayer.
+    external fun nativeDrawCanvas(nodeId: Long, width: Double, height: Double): DoubleArray?
+
+    /// Notify Swift of a focus change, which updates @FocusState. Returns new JSON.
+    external fun nativeOnFocusChange(nodeId: Long, hasFocus: Boolean): String?
+
+    /// The size of a GeometryReader, in logical points. Returns new JSON if it's a new one.
+    external fun nativeOnGeometry(nodeId: Long, width: Double, height: Double): String?
 
     companion object {
         private var loaded = false
@@ -41,5 +53,14 @@ class RenderBridge {
         }
 
         val isLoaded get() = loaded
+
+        /// Set by the Activity; the application, so it outlives that.
+        var application: Context? = null
+
+        /// Called from Swift, for Clipboard.copy.
+        @JvmStatic
+        fun copy(text: String) {
+            application?.getSystemService(ClipboardManager::class.java)?.setPrimaryClip(ClipData.newPlainText(null, text))
+        }
     }
 }

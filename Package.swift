@@ -205,6 +205,29 @@ targets += [
 exampleDeps.append("BackendWeb")
 #endif
 
+// Color Studio's view, for the ColorMixer app and the Android app. A Mac builds
+// it for itself, for Wasm and for Android: each takes its own backend only.
+#if os(macOS)
+let colorStudioDeps: [Target.Dependency] = [
+    "SwiftOpenUI",
+    .target(name: "BackendWeb", condition: .when(platforms: [.wasi])),
+    .target(name: "BackendAndroid", condition: .when(platforms: [.android])),
+]
+// What the Android app shows besides the backend's own demos.
+targets.append(.target(
+    name: "AndroidExamples",
+    dependencies: ["BackendAndroid", "ColorStudio"],
+    path: "Examples/Android"
+))
+#else
+let colorStudioDeps = exampleDeps
+#endif
+targets.append(.target(
+    name: "ColorStudio",
+    dependencies: colorStudioDeps,
+    path: "Examples/Showcase/ColorMixer/ColorStudio"
+))
+
 // Wasm linker settings: increase linear memory for debug builds.
 // Default Wasm memory is too small for view trees with many modifiers.
 var exampleLinkerSettings: [LinkerSetting] = [
@@ -242,8 +265,9 @@ targets += [
     ),
     .executableTarget(
         name: "ColorMixer",
-        dependencies: exampleDeps,
+        dependencies: exampleDeps + ["ColorStudio"],
         path: "Examples/Showcase/ColorMixer",
+        exclude: ["ColorStudio"],
         linkerSettings: exampleLinkerSettings
     ),
     .executableTarget(
@@ -433,7 +457,7 @@ let package = Package(
         p.append(.library(name: "SwiftOpenUISymbols", targets: ["SwiftOpenUISymbols"]))
         #endif
         #if os(macOS)
-        p.append(.library(name: "BackendAndroid", type: .dynamic, targets: ["BackendAndroid"]))
+        p.append(.library(name: "BackendAndroid", type: .dynamic, targets: ["BackendAndroid", "AndroidExamples"]))
         #endif
         return p
     }(),

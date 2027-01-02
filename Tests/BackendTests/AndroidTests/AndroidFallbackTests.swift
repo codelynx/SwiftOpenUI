@@ -18,11 +18,10 @@ final class AndroidFallbackTests: XCTestCase {
 
     func testAModifierShowsItsContent() {
         let text = Text("a")
-        XCTAssertEqual(nodes(text.cornerRadius(4).shadow(radius: 2).blur(radius: 1).rotationEffect(.degrees(4))), "a")
-        XCTAssertEqual(nodes(text.overlay(Text("over"))), "a")
-        XCTAssertEqual(nodes(text.lineLimit(1).lineSpacing(2).multilineTextAlignment(.center)), "a")
+        XCTAssertEqual(nodes(text.cornerRadius(4).blur(radius: 1).rotationEffect(.degrees(4))), "a")
+        XCTAssertEqual(nodes(text.lineLimit(1).lineSpacing(2)), "a")
         XCTAssertEqual(nodes(text.clipped().help("h").position(x: 1, y: 2)), "a")
-        XCTAssertEqual(nodes(text.onChange(of: 1) { _ in }.onSubmit { }.tag(1).keyboardShortcut(.defaultAction)), "a")
+        XCTAssertEqual(nodes(text.tag(1).keyboardShortcut(.defaultAction)), "a")
         XCTAssertEqual(nodes(text.popover(isPresented: .constant(true)) { Text("p") }), "a")
         XCTAssertEqual(nodes(text.fullScreenCover(isPresented: .constant(true)) { Text("c") }), "a")
         XCTAssertEqual(nodes(text.confirmationDialog("t", isPresented: .constant(true), actions: [])), "a")
@@ -37,8 +36,7 @@ final class AndroidFallbackTests: XCTestCase {
 
     func testAViewIsNamed() {
         XCTAssertEqual(nodes(VStack { TabView { Tab("t") { Text("t") } }; Text("b") }), "vstack([TabView] b)")
-        XCTAssertEqual(nodes(LinearGradient(colors: [.red], startPoint: .top, endPoint: .bottom)), "[LinearGradient]")
-        XCTAssertEqual(nodes(GeometryReader { _ in Text("a") }), "[GeometryReader]")
+        XCTAssertEqual(nodes(RadialGradient(colors: [.red], center: .center, startRadius: 0, endRadius: 9)), "[RadialGradient]")
     }
 
     private struct Pair: View { let n: Int; var body: some View { Text("p\(n)"); Text("q\(n)") } }

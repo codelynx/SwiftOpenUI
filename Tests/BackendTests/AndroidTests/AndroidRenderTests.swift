@@ -624,44 +624,20 @@ final class AndroidRenderTests: XCTestCase {
         androidCurrentHost = nil
     }
 
-    // MARK: - Drag gesture
+    // MARK: - Registered views
 
-    func testDragGestureRegistersHandler() {
-        var changedValue: DragGestureValue?
-        var endedValue: DragGestureValue?
+    private struct Registered: View {
+        @State var count = 0
+        var body: some View { Button("count \(count)") { count += 1 } }
+    }
 
-        let view = Text("Drag me").onDrag(
-            minimumDistance: 5,
-            onChanged: { changedValue = $0 },
-            onEnded: { endedValue = $0 }
-        )
-        let node = androidRenderView(view)
-
-        XCTAssertEqual(node.props["onDrag"], "true")
-        XCTAssertEqual(node.props["dragMinDist"], "5.0")
-
-        // Verify handler is registered
-        let handler = androidDragHandlers[node.id]
-        XCTAssertNotNil(handler)
-        XCTAssertEqual(handler?.minimumDistance, 5.0)
-
-        // Simulate drag changed
-        handler?.onChanged?(DragGestureValue(
-            startLocation: (x: 10, y: 20),
-            location: (x: 30, y: 40),
-            translation: (width: 20, height: 20)
-        ))
-        XCTAssertNotNil(changedValue)
-        XCTAssertEqual(changedValue?.translation.width, 20)
-
-        // Simulate drag ended
-        handler?.onEnded?(DragGestureValue(
-            startLocation: (x: 10, y: 20),
-            location: (x: 50, y: 60),
-            translation: (width: 40, height: 40)
-        ))
-        XCTAssertNotNil(endedValue)
-        XCTAssertEqual(endedValue?.translation.width, 40)
+    func testARegisteredViewKeepsItsState() throws {
+        androidRegister("Registered") { Registered() }
+        let host = createSessionForExample(name: "Registered")
+        XCTAssertTrue(host.render().contains("count 0"))
+        try XCTUnwrap(androidButtonActions.values.first)()
+        XCTAssertTrue(host.needsRebuild)
+        XCTAssertTrue(host.render().contains("count 1"))
     }
 
     // MARK: - Navigation back button

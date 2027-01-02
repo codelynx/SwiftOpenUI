@@ -31,7 +31,7 @@ struct NameEditor: View {
 }
 ```
 
-Use a visible Save action even if your Apple app normally relies on Return. Android supports the text field and button, while `.onSubmit` currently lacks a renderer there. If the saved name must outlive this view, pass in a binding from the owner. Persistence across launches needs separate storage.
+Use a visible Save action even if your Apple app normally relies on Return. If the saved name must outlive this view, pass in a binding from the owner. Persistence across launches needs separate storage.
 
 ## 2. Choose the entry point
 
@@ -40,7 +40,7 @@ Use a visible Save action even if your Apple app normally relies on Return. Andr
 | Apple SwiftUI | Keep your app's existing scene and use `NameEditor()` as its content. |
 | Linux or Windows | Follow the [HelloWorld runner](../../Examples/Showcase/HelloWorld/main.swift). Import the matching backend and pass the app type to `run`. |
 | Web | Follow the same runner's Web branch, then [build the product and serve it with Vite](../guides/web-setup.md). Check resource URLs in the browser. |
-| Android | [Register NameEditor](../guides/android-setup.md#register-a-screen) using only `import SwiftOpenUI` in the renderer target, including for Mac host tests. A desktop executable target alone does not register a session. |
+| Android | [Register NameEditor](../guides/android-setup.md#register-a-screen) in the Android example target. A desktop executable target alone does not register a session. |
 
 ## 3. Verify behavior on the destination
 

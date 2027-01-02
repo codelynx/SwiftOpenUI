@@ -21,6 +21,68 @@ backend.
 
 ---
 
+## 2027-01-02 — GTK4 (Linux) — gradients, drags and Color Studio
+
+- `Canvas` draws linear and conic gradients, and `.gesture(DragGesture())` and
+  `.onDrag` follow SwiftUI's rules through full rebuilds, both with the core's
+  `conicGradientPixels` and `DragPress`.
+- Plain text fields have no box and take the font, color and alignment around
+  them; a Divider in an HStack is upright also in a frame; Escape goes to the
+  focused field's `.onExitCommand`.
+- **Impact:** GTK4 only. A tap inside or around a drag now waits for the release.
+- **Ping:** Linux agent.
+
+## 2027-01-02 — Web (Mac) — a drag around another one in an `AnyView`
+
+- After a redraw during the drag, the inner drag called the outer one's handlers:
+  both had the same `DragPlace`. Web now renders a drag's content one step further
+  down the path, `withViewPathComponent(.child(0))`. Android isn't affected.
+- **Impact:** GTK4 and Win32 have the same bug; the same step fixes it. Use it
+  wherever `DragGestureView` renders or describes its content.
+- **Ping:** Mac coordinator.
+
+## 2027-01-02 — Core, Web and Android (Mac) — `Clipboard.copy`
+
+- **Shared surface (core):** new `Clipboard.copy(_:)` and `Clipboard.isAvailable`,
+  for plain text. A backend sets `Clipboard.backendCopy` before the first view is
+  built.
+- **Impact:** Color Studio has its copy button wherever copying works. GTK4 and
+  Win32: set `backendCopy`, and the button appears; the example needs no change.
+- **Ping:** Mac coordinator.
+
+## 2027-01-02 — Examples (Mac) — Color Studio's view is a library target
+
+- **Shared surface:** the files of `Examples/Showcase/ColorMixer` except
+  `main.swift` moved to its folder `ColorStudio`, a target of the same name in
+  `Package.swift`. The Android app shows the same view (`Examples/Android`).
+- **Impact:** GTK4 and Win32 build it as part of `ColorMixer`; not compiled
+  there yet. Changes to `StudioPlatform.swift` go to its new place, and a type
+  from your backend that it uses must be public.
+- **Ping:** Mac coordinator.
+
+## 2027-01-02 — Android and core (Mac) — what Color Studio needs
+
+- Android renders `GeometryReader`, `LinearGradient`, `.overlay`, `.shadow`,
+  `.onChange`, `.onSubmit`, `.textFieldStyle(.plain)`, `.labelsHidden`,
+  `.multilineTextAlignment`, a ZStack's alignment and upright dividers, and a
+  focus change reaches the views that read it. Its JSON is written much faster.
+- **Shared surface (core):** new `RestorableStateStore.fireOnChange(_:_:recorder:_:)`,
+  the rule for `.onChange` that Web, GTK4 and Win32 each had.
+- **Impact:** Web uses it. GTK4 and Win32: please use it in place of your own
+  (`GTKOnChangePrevious`, `Win32OnChangePrevious`) when you're there next.
+- **Ping:** Mac coordinator.
+
+## 2027-01-02 — Android and core (Mac) — Canvas and drags
+
+- Android draws `Canvas`, with gradients, and its drags follow SwiftUI, with
+  `DragPress`.
+- **Shared surface (core):** new `DrawingRecorder` and `DrawingCommand`, which
+  list what a `Canvas` draws, and `PathElement.arcSweep(from:to:clockwise:)`,
+  copied from `win32ArcSweep` with its tests.
+- **Impact:** none on the others. Win32: please use `arcSweep` in place of
+  `win32ArcSweep` when you're there next.
+- **Ping:** Mac coordinator.
+
 ## 2027-01-02 — Core (Mac) — shared drag rules and conic gradient image
 
 - **Shared surface (core):** new `DragPress` with `DragHandlers` and `DragPlace`

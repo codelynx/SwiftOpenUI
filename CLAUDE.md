@@ -141,7 +141,7 @@ Start with [the documentation index](docs/index.md) and [host architecture](docs
 - [Current example targets and commands](docs/guides/running-examples.md) cover Showcase, Parity and the separate Windows smoke runner.
 - GTK4 drives TimelineView schedules. Win32, Web and Android render a static entry until a parent rebuild.
 
-- **Rules**: single `main.swift` per example, compiles and runs on all platforms (Android exception: uses flat views in JNIBridge.swift due to import conflict — see `docs/archive/snapshots/examples-plan.md`), platform limitations labeled inline with fallback text (never build errors)
+- **Rules**: single `main.swift` per example, compiles and runs on all platforms (Android has no `main.swift`: a view it shares is a library target, as `ColorStudio`, and `Examples/Android` registers it), platform limitations labeled inline with fallback text (never build errors)
 - Import boilerplate: `#if os(macOS) import SwiftUI #else import SwiftOpenUI + backend imports #endif`
 - Entry point: `#if os(macOS) App.main() #elseif canImport(BackendGTK4) GTK4Backend().run() ...`
 

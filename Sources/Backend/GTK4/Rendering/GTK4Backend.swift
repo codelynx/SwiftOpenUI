@@ -310,8 +310,10 @@ func gtkAttachPresentedWindowKeys(to window: UnsafeMutablePointer<GtkWidget>, sc
     attach(GTK_PHASE_CAPTURE) { _, keyval, _, state, userData in
         Unmanaged<GTKPresentedWindowKeys>.fromOpaque(userData!).takeUnretainedValue().captured(keyval, state) ? 1 : 0
     }
-    attach(GTK_PHASE_BUBBLE) { _, keyval, _, state, userData in
-        Unmanaged<GTKPresentedWindowKeys>.fromOpaque(userData!).takeUnretainedValue().bubbled(keyval, state) ? 1 : 0
+    attach(GTK_PHASE_BUBBLE) { controller, keyval, _, state, userData in
+        guard let window = gtk_event_controller_get_widget(controller) else { return 0 }
+        return Unmanaged<GTKPresentedWindowKeys>.fromOpaque(userData!).takeUnretainedValue()
+            .bubbled(keyval, state, in: window) ? 1 : 0
     }
 }
 
@@ -329,8 +331,9 @@ private final class GTKPresentedWindowKeys {
         return KeyboardShortcutRegistry.shared.dispatch(shortcut, windowID: scope)
     }
 
-    func bubbled(_ keyval: guint, _ state: guint) -> Bool {
+    func bubbled(_ keyval: guint, _ state: guint, in window: UnsafeMutablePointer<GtkWidget>) -> Bool {
         guard gtkIsEscape(keyval, state) else { return false }
+        if gtkRunFocusedExitCommand(in: window) { return true }
         if let scope, KeyboardShortcutRegistry.shared.dispatch(.cancelAction, windowID: scope) { return true }
         onEscape?()
         return onEscape != nil
@@ -365,6 +368,8 @@ extension EnvironmentValues {
 /// user_data carries the window pointer for dispatch scoping.
 private let gtkKeyPressedHandler: @convention(c) (OpaquePointer?, guint, guint, guint, gpointer?) -> gboolean = { _, keyval, _, state, userData in
     guard let shortcut = gtkKeyboardShortcut(keyval, state) else { return 0 }
+    if gtkIsEscape(keyval, state), let userData,
+       gtkRunFocusedExitCommand(in: userData.assumingMemoryBound(to: GtkWidget.self)) { return 1 }
     return KeyboardShortcutRegistry.shared.dispatch(shortcut, windowID: Int(bitPattern: userData)) ? 1 : 0
 }
 

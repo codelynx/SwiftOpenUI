@@ -133,6 +133,10 @@ public struct DragHandlers {
 }
 
 /// A view's place in the window, the same one when it's rendered again.
+///
+/// A backend renders a drag's content one step further down the path
+/// (`withViewPathComponent(.child(0))`). Otherwise a drag around another one
+/// has the same place if an `AnyView` between them hides their types.
 public struct DragPlace: Equatable {
     /// What its host keeps from build to build.
     public let lifecycle: AnyObject

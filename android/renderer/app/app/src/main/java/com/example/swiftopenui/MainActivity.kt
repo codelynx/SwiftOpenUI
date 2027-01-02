@@ -34,6 +34,8 @@ class MainActivity : ComponentActivity() {
         val exampleName = intent.getStringExtra("example") ?: "HelloWorld"
         Log.d(TAG, "Starting example: $exampleName")
 
+        RenderBridge.application = applicationContext
+
         // Wire callbacks: Kotlin → Swift
         ComposeRenderHost.onButtonClick = { nodeId ->
             Log.d(TAG, "Button clicked: nodeId=$nodeId")
@@ -56,9 +58,7 @@ class MainActivity : ComponentActivity() {
             bridge?.nativeOnFocusChange(nodeId, hasFocus)
         }
 
-        ComposeRenderHost.onDragEvent = { nodeId, phase, startX, startY, currentX, currentY ->
-            bridge?.nativeOnDragEvent(nodeId, phase, startX, startY, currentX, currentY)
-        }
+        ComposeRenderHost.bridge = bridge
 
         // System back button → NavigationStack pop
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
@@ -107,10 +107,12 @@ class MainActivity : ComponentActivity() {
                             currentJson = newJson
                         }
 
+                        // Nothing to scroll: then it takes no drag either.
+                        val scroll = rememberScrollState()
                         androidx.compose.foundation.layout.Box(
                             modifier = Modifier
                                 .fillMaxSize()
-                                .verticalScroll(rememberScrollState())
+                                .verticalScroll(scroll, enabled = scroll.maxValue > 0)
                         ) {
                             ComposeRenderHost.RenderFromJSON(currentJson) { newJson ->
                                 Log.d(TAG, "State changed, re-rendering (${newJson.length} chars)")

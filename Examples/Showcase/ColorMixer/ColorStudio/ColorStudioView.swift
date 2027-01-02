@@ -176,9 +176,11 @@ private struct ValueField: View {
     }
 }
 
-struct ColorStudioView: View {
-    static let windowWidth = 360.0
-    static let windowHeight = 536.0
+public struct ColorStudioView: View {
+    public static let windowWidth = 360.0
+    public static let windowHeight = 536.0
+
+    public init() {}
 
     @State private var palette = StudioPalette()
     @State private var preview: StudioColor?
@@ -194,7 +196,7 @@ struct ColorStudioView: View {
         palette.commit(value)
     }
 
-    var body: some View {
+    public var body: some View {
         VStack(spacing: 0) {
             ColorWheel(color: color, change: { preview = $0 }, commit: commit)
                 .padding(.vertical, 8)

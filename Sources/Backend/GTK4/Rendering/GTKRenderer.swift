@@ -97,9 +97,12 @@ public func gtkRenderView<V: View>(_ view: V) -> OpaquePointer {
 
     // Primitive views with known GTK rendering
     if let renderable = view as? GTKRenderable {
-        let widget = view is GTKRendersChildrenUntracked
-            ? renderable.gtkCreateWidget()
-            : gtkTrackOwnReads { renderable.gtkCreateWidget() }
+        func render() -> OpaquePointer {
+            view is GTKRendersChildrenUntracked
+                ? renderable.gtkCreateWidget()
+                : gtkTrackOwnReads { renderable.gtkCreateWidget() }
+        }
+        let widget = view is GTKKeepsDividerAxis ? render() : gtkWithDividerAxis(vertical: false, render)
         // A focusable control is keyed by its identity, for focus and
         // selection restore across rebuilds (#291).
         if view is GTKKeyedInput {
@@ -377,8 +380,10 @@ extension Divider: GTKRendersChildrenUntracked, GTKRenderable, GTKDescribable {
     }
 
     public func gtkCreateWidget() -> OpaquePointer {
-        let sep = gtk_separator_new(GTK_ORIENTATION_HORIZONTAL)!
-        gtk_widget_set_hexpand(sep, 1)
+        let isVertical = getCurrentEnvironment().gtkDividerIsVertical
+        let sep = gtk_separator_new(isVertical ? GTK_ORIENTATION_VERTICAL : GTK_ORIENTATION_HORIZONTAL)!
+        gtk_widget_set_hexpand(sep, isVertical ? 0 : 1)
+        gtk_widget_set_vexpand(sep, isVertical ? 1 : 0)
         let gobject = UnsafeMutableRawPointer(sep).assumingMemoryBound(to: GObject.self)
         g_object_set_data(gobject, gtkSwiftDividerMarker, UnsafeMutableRawPointer(bitPattern: 1))
         return opaqueFromWidget(sep)
@@ -428,7 +433,14 @@ extension TextField: GTKRenderable {
         let textFieldStyleType = getCurrentEnvironment().textFieldStyle
         switch textFieldStyleType {
         case .plain:
-            applyCSSToWidget(entry, properties: "border: none; outline: none; box-shadow: none;")
+            // Only the text: no box of its own, in the font and color around
+            // it, and as narrow as its frame. A GtkEntry is otherwise at
+            // least 150 points wide.
+            applyCSSToWidget(entry, properties: """
+                border: none; outline: none; box-shadow: none; border-radius: 0; \
+                background: none; color: inherit; padding: 0; min-width: 0; min-height: 0;
+                """)
+            gtk_editable_set_width_chars(OpaquePointer(entry), 0)
         case .automatic, .roundedBorder:
             break // default GTK entry styling
         }
@@ -1155,7 +1167,7 @@ extension HStack: GTKRendersChildrenUntracked, GTKRenderable, GTKDescribable {
 
     public func gtkCreateWidget() -> OpaquePointer {
         let effectiveSpacing = resolveStackSpacing(spacing)
-        let children = gtkRenderChildren(content).map(widgetFromOpaque)
+        let children = gtkWithDividerAxis(vertical: true) { gtkRenderChildren(content) }.map(widgetFromOpaque)
         if gtkCanUseSharedHStackLayout(children) {
             return gtkRenderSharedHStack(children, spacing: effectiveSpacing, alignment: alignment)
         }
@@ -3078,7 +3090,7 @@ extension TextFieldStyleModifier: GTKRendersChildrenUntracked, GTKRenderable {
 /// The widget a gesture on `content` goes on.
 /// A disabled control hears no events, but a gesture around it does: it gets
 /// a box of its own.
-private func gtkGestureTarget(_ content: OpaquePointer) -> UnsafeMutablePointer<GtkWidget> {
+func gtkGestureTarget(_ content: OpaquePointer) -> UnsafeMutablePointer<GtkWidget> {
     var target = widgetFromOpaque(content)
     if getCurrentEnvironment().isEnabled, gtk_widget_get_sensitive(target) == 0 {
         let control = target
@@ -3101,6 +3113,8 @@ private func gtkGestureTarget(_ content: OpaquePointer) -> UnsafeMutablePointer<
 private class TapClosureBox {
     let requiredCount: Int
     let action: () -> Void
+    /// A press that taps if it's released without becoming a drag.
+    var waits = false
     init(count: Int, action: @escaping () -> Void) {
         self.requiredCount = count
         self.action = action
@@ -3131,9 +3145,14 @@ extension TapGestureView: GTKRendersChildrenUntracked, GTKRenderable, GTKDescrib
         g_signal_connect_data(
             gpointer(gesture),
             "pressed",
-            unsafeBitCast({ (_: gpointer?, nPress: gint, _: gdouble, _: gdouble, userData: gpointer?) in
+            unsafeBitCast({ (gesture: gpointer?, nPress: gint, _: gdouble, _: gdouble, userData: gpointer?) in
                 let box = Unmanaged<TapClosureBox>.fromOpaque(userData!).takeUnretainedValue()
-                if Int(nPress) == box.requiredCount {
+                box.waits = false
+                guard Int(nPress) == box.requiredCount else { return }
+                if let widget = gtk_event_controller_get_widget(OpaquePointer(gesture!)),
+                   gtkPressMayBecomeDrag(on: widget) {
+                    box.waits = true
+                } else {
                     box.action()
                 }
             } as @convention(c) (gpointer?, gint, gdouble, gdouble, gpointer?) -> Void, to: GCallback.self),
@@ -3144,6 +3163,20 @@ extension TapGestureView: GTKRendersChildrenUntracked, GTKRenderable, GTKDescrib
             GConnectFlags(rawValue: 0)
         )
 
+        // Not sent once a drag took the press.
+        g_signal_connect_data(
+            gpointer(gesture),
+            "released",
+            unsafeBitCast({ (_: gpointer?, _: gint, _: gdouble, _: gdouble, userData: gpointer?) in
+                let box = Unmanaged<TapClosureBox>.fromOpaque(userData!).takeUnretainedValue()
+                guard box.waits else { return }
+                box.waits = false
+                if !GTKDragEvents.tookPress { box.action() }
+            } as @convention(c) (gpointer?, gint, gdouble, gdouble, gpointer?) -> Void, to: GCallback.self),
+            box, nil, GConnectFlags(rawValue: 0)
+        )
+
+        gtkNoteClickGesture(on: widget)
         gtk_swift_add_gesture(widget, gesture)
         return opaqueFromWidget(widget)
     }
@@ -3154,6 +3187,7 @@ extension LongPressGestureView: GTKRendersChildrenUntracked, GTKRenderable {
         let widget = gtkGestureTarget(gtkRenderView(content))
         guard getCurrentEnvironment().isEnabled else { return opaqueFromWidget(widget) }  // see TapGestureView
         let gesture = gtk_gesture_long_press_new()!
+        gtkNoteClickGesture(on: widget)
 
         let boundAction = bindActionToCurrentEnvironment(action)
         // GTK's own delay is 0.5 s, times a factor from 0.5 to 2.
@@ -3248,176 +3282,6 @@ private final class GTKLongPressTimer {
     private func stop() {
         if source != 0 { g_source_remove(source) }
         source = 0
-    }
-}
-
-/// Tell the view hosts when `gesture` starts and stops dragging.
-/// "end" and "cancel" both stop it, and so does the gesture's destruction, so
-/// a drag whose widget goes away mid-sequence can't stay registered.
-private func gtkTrackDrag(_ gesture: OpaquePointer, state: GTKDragState) {
-    typealias Handler = @convention(c) (gpointer?, gpointer?, gpointer?) -> Void
-    let begin: Handler = { gesture, _, _ in
-        guard let gesture, let id = gtkDragID(gesture),
-              let widget = gtk_event_controller_get_widget(OpaquePointer(gesture)) else { return }
-        GTKViewHost.beginDrag(id, widget: widget)
-    }
-    let end: Handler = { gesture, _, _ in
-        guard let gesture, let id = gtkDragID(gesture) else { return }
-        GTKViewHost.endDrag(id)
-    }
-    let gobject = UnsafeMutableRawPointer(gesture).assumingMemoryBound(to: GObject.self)
-    g_object_set_data_full(gobject, gtkSwiftDragStateKey, Unmanaged.passRetained(state).toOpaque()) { raw in
-        let state = Unmanaged<GTKDragState>.fromOpaque(raw!).takeRetainedValue()
-        GTKViewHost.endDrag(ObjectIdentifier(state))
-    }
-    for (signal, handler) in [("begin", begin), ("end", end), ("cancel", end)] {
-        g_signal_connect_data(gpointer(gesture), signal,
-                              unsafeBitCast(handler, to: GCallback.self),
-                              nil, nil, GConnectFlags(rawValue: 0))
-    }
-}
-
-private let gtkSwiftDragStateKey = "gtk-swift-drag-state"
-
-private func gtkDragID(_ gesture: gpointer) -> ObjectIdentifier? {
-    g_object_get_data(gesture.assumingMemoryBound(to: GObject.self), gtkSwiftDragStateKey)
-        .map { ObjectIdentifier(Unmanaged<GTKDragState>.fromOpaque($0).takeUnretainedValue()) }
-}
-
-/// Mutable state for tracking drag start location across GTK signal callbacks.
-private class GTKDragState {
-    var startX: Double = 0
-    var startY: Double = 0
-    var dragStarted = false
-}
-
-extension DragGestureView: GTKRendersChildrenUntracked, GTKRenderable, GTKDescribable {
-    public func gtkDescribeNode() -> GTK4DescriptorNode {
-        // Transparent wrapper: describe content so Canvas (and other
-        // describable children) participate in the narrow mutation path.
-        // This preserves the gesture widget across state-driven redraws.
-        let childDescriptor = gtkDescribeView(content)
-        return GTK4DescriptorNode(
-            kind: .composite,
-            typeName: "DragGestureView",
-            children: [childDescriptor]
-        )
-    }
-
-    public func gtkCreateWidget() -> OpaquePointer {
-        let widget = gtkGestureTarget(gtkRenderView(content))
-        guard getCurrentEnvironment().isEnabled else { return opaqueFromWidget(widget) }  // see TapGestureView
-        let gesture = gtk_gesture_drag_new()!
-
-        let dragState = GTKDragState()
-        gtkTrackDrag(gesture, state: dragState)
-
-        if let onChanged = onChanged {
-            let boundOnChanged = bindActionToCurrentEnvironment(onChanged)
-            let state = dragState
-            let minimumDistance = self.minimumDistance
-            let box = Unmanaged.passRetained(DoubleDoubleClosureBox { offsetX, offsetY in
-                if !state.dragStarted {
-                    let distance = hypot(offsetX, offsetY)
-                    guard distance >= minimumDistance else { return }
-                    state.dragStarted = true
-                }
-                let value = DragGestureValue(
-                    startLocation: (x: state.startX, y: state.startY),
-                    location: (x: state.startX + offsetX, y: state.startY + offsetY),
-                    translation: (width: offsetX, height: offsetY)
-                )
-                boundOnChanged(value)
-            }).toOpaque()
-
-            // drag-begin: record start position
-            let beginBox = Unmanaged.passRetained(DoubleDoubleClosureBox { x, y in
-                state.startX = x
-                state.startY = y
-                state.dragStarted = false
-            }).toOpaque()
-            g_signal_connect_data(
-                gpointer(gesture),
-                "drag-begin",
-                unsafeBitCast({ (_: gpointer?, x: gdouble, y: gdouble, userData: gpointer?) in
-                    Unmanaged<DoubleDoubleClosureBox>.fromOpaque(userData!).takeUnretainedValue().closure(x, y)
-                } as @convention(c) (gpointer?, gdouble, gdouble, gpointer?) -> Void, to: GCallback.self),
-                beginBox,
-                { (userData: gpointer?, _: UnsafeMutablePointer<GClosure>?) in
-                    Unmanaged<DoubleDoubleClosureBox>.fromOpaque(userData!).release()
-                },
-                GConnectFlags(rawValue: 0)
-            )
-
-            // drag-update: fire onChanged
-            g_signal_connect_data(
-                gpointer(gesture),
-                "drag-update",
-                unsafeBitCast({ (_: gpointer?, offsetX: gdouble, offsetY: gdouble, userData: gpointer?) in
-                    Unmanaged<DoubleDoubleClosureBox>.fromOpaque(userData!).takeUnretainedValue().closure(offsetX, offsetY)
-                } as @convention(c) (gpointer?, gdouble, gdouble, gpointer?) -> Void, to: GCallback.self),
-                box,
-                { (userData: gpointer?, _: UnsafeMutablePointer<GClosure>?) in
-                    Unmanaged<DoubleDoubleClosureBox>.fromOpaque(userData!).release()
-                },
-                GConnectFlags(rawValue: 0)
-            )
-        }
-
-        if let onEnded = onEnded {
-            let boundOnEnded = bindActionToCurrentEnvironment(onEnded)
-            let state = dragState
-            let minimumDistance = self.minimumDistance
-            // If no onChanged handler registered drag-begin, we need to capture start here too.
-            if self.onChanged == nil {
-                let beginBox = Unmanaged.passRetained(DoubleDoubleClosureBox { x, y in
-                    state.startX = x
-                    state.startY = y
-                    state.dragStarted = false
-                }).toOpaque()
-                g_signal_connect_data(
-                    gpointer(gesture),
-                    "drag-begin",
-                    unsafeBitCast({ (_: gpointer?, x: gdouble, y: gdouble, userData: gpointer?) in
-                        Unmanaged<DoubleDoubleClosureBox>.fromOpaque(userData!).takeUnretainedValue().closure(x, y)
-                    } as @convention(c) (gpointer?, gdouble, gdouble, gpointer?) -> Void, to: GCallback.self),
-                    beginBox,
-                    { (userData: gpointer?, _: UnsafeMutablePointer<GClosure>?) in
-                        Unmanaged<DoubleDoubleClosureBox>.fromOpaque(userData!).release()
-                    },
-                    GConnectFlags(rawValue: 0)
-                )
-            }
-
-            let endBox = Unmanaged.passRetained(DoubleDoubleClosureBox { offsetX, offsetY in
-                if !state.dragStarted {
-                    let distance = hypot(offsetX, offsetY)
-                    guard distance >= minimumDistance else { return }
-                    state.dragStarted = true
-                }
-                let value = DragGestureValue(
-                    startLocation: (x: state.startX, y: state.startY),
-                    location: (x: state.startX + offsetX, y: state.startY + offsetY),
-                    translation: (width: offsetX, height: offsetY)
-                )
-                boundOnEnded(value)
-            }).toOpaque()
-            g_signal_connect_data(
-                gpointer(gesture),
-                "drag-end",
-                unsafeBitCast({ (_: gpointer?, offsetX: gdouble, offsetY: gdouble, userData: gpointer?) in
-                    Unmanaged<DoubleDoubleClosureBox>.fromOpaque(userData!).takeUnretainedValue().closure(offsetX, offsetY)
-                } as @convention(c) (gpointer?, gdouble, gdouble, gpointer?) -> Void, to: GCallback.self),
-                endBox,
-                { (userData: gpointer?, _: UnsafeMutablePointer<GClosure>?) in
-                    Unmanaged<DoubleDoubleClosureBox>.fromOpaque(userData!).release()
-                },
-                GConnectFlags(rawValue: 0)
-            )
-        }
-
-        gtk_swift_add_gesture(widget, gesture)
-        return opaqueFromWidget(widget)
     }
 }
 
@@ -5980,6 +5844,7 @@ extension OnExitCommandView: GTKRendersChildrenUntracked, GTKRenderable {
             KeyboardShortcutRegistry.shared.unregister(id: regID)
         }).toOpaque()
         let widgetPtr = widgetFromOpaque(widget)
+        gtkSetExitCommand(boundAction, on: widgetPtr)
         g_signal_connect_data(
             gpointer(widgetPtr), "destroy",
             unsafeBitCast({ (_: gpointer?, userData: gpointer?) in
@@ -6941,6 +6806,23 @@ extension LazyHGrid: GTKRenderable {
 
 // MARK: - Picker GTK extension
 
+/// The theme's space beside a button's title, 16 points on each side, can
+/// shrink to half, so a segmented picker fits a narrower frame as SwiftUI's.
+private func gtkLetSegmentShrink(_ button: UnsafeMutablePointer<GtkWidget>) {
+    applyCSSToWidget(button, properties: "padding-left: 8px; padding-right: 8px;")
+    gtk_swift_widget_set_layout_manager(button, gtk_swift_custom_layout_new(
+        { _ in GTK_SIZE_REQUEST_CONSTANT_SIZE },
+        { button, orientation, size, minimum, natural, minBaseline, naturalBaseline in
+            guard let button, let label = gtk_widget_get_first_child(button) else { return }
+            gtk_widget_measure(label, orientation, size, minimum, natural, minBaseline, naturalBaseline)
+            if orientation == GTK_ORIENTATION_HORIZONTAL { natural?.pointee += 16 }
+        },
+        { button, width, height, baseline in
+            guard let button, let label = gtk_widget_get_first_child(button) else { return }
+            gtk_widget_allocate(label, width, height, baseline, nil)
+        })!)
+}
+
 /// Closure box for segmented picker toggle events.
 private class SegmentClosureBox {
     let index: Int
@@ -7030,6 +6912,7 @@ extension Picker: GTKRenderable {
         for option in options {
             let button = gtk_toggle_button_new_with_label(option)!
             gtkKeepFocusOnClick(button)
+            gtkLetSegmentShrink(button)
 
             if let first = firstButton {
                 gtk_swift_toggle_button_set_group(button, first)
@@ -7214,19 +7097,16 @@ private let geometryMapCallback: @convention(c) (
     // Shown again: the tick callback follows the size from here.
     guard !context.renderScheduled, context.size == nil else { return }
 
-    // Walk ancestors to find one with valid dimensions
-    var ancestor = gtk_widget_get_parent(widget)
-    while let a = ancestor {
-        let aw = Double(gtk_widget_get_width(a))
-        let ah = Double(gtk_widget_get_height(a))
-        if aw > 1, ah > 1 {
-            context.render(width: aw, height: ah)
-            return
-        }
-        ancestor = gtk_widget_get_parent(a)
+    // Its size is known after the next layout. GTK lays out again in the same
+    // frame for what is built then, before it draws. An ancestor's size isn't
+    // it: in a row of a stack, content built for the window's size would keep
+    // the row that large.
+    if let clock = gtk_widget_get_frame_clock(widget) {
+        g_signal_connect_object(gpointer(clock), "layout", unsafeBitCast(geometryLayoutCallback, to: GCallback.self),
+                                widgetPtr, GConnectFlags(rawValue: 1)) // G_CONNECT_AFTER
     }
 
-    // Defer to idle handler
+    // Without a layout by then, from an idle handler
     context.renderScheduled = true
     context.idleRetryCount = 0
     g_object_ref(gpointer(widgetPtr))
@@ -7263,6 +7143,22 @@ private let geometryMapCallback: @convention(c) (
         g_object_unref(userData)
         return 0
     }, widgetPtr)
+}
+
+/// The first layout of a GeometryReader.
+private let geometryLayoutCallback: @convention(c) (gpointer?, gpointer?) -> Void = { clock, widgetPtr in
+    guard let clock, let widgetPtr else { return }
+    let widget = widgetPtr.assumingMemoryBound(to: GtkWidget.self)
+    let data = g_object_get_data(widgetPtr.assumingMemoryBound(to: GObject.self), "gtk-swift-geometry-context")
+    let width = Double(gtk_widget_get_width(widget)), height = Double(gtk_widget_get_height(widget))
+    guard let data else { return }
+    g_signal_handlers_disconnect_matched(
+        clock, GSignalMatchType(rawValue: 1 << 3 | 1 << 4), 0, 0, nil, // G_SIGNAL_MATCH_FUNC | _DATA
+        unsafeBitCast(geometryLayoutCallback, to: gpointer.self), widgetPtr)
+    let context = Unmanaged<GeometryReaderContext>.fromOpaque(data).takeUnretainedValue()
+    // Without space along an axis, as in a ScrollView, it starts with
+    // SwiftUI's ideal size; the tick callback follows what it gets then.
+    if context.size == nil { context.render(width: width > 1 ? width : 10, height: height > 1 ? height : 10) }
 }
 
 /// Tick callback: checks if the widget's allocated size changed since the last
@@ -7843,8 +7739,6 @@ extension DrawingContext {
 
     /// Stroke a Path with the given shading and style.
     public func stroke(_ path: Path, with shading: Shading, style: StrokeStyle = StrokeStyle()) {
-        let (r, g, b, a) = shading.colorComponents
-        gtk_swift_cairo_set_source_rgba(cr, r, g, b, a)
         gtk_swift_cairo_set_line_width(cr, Double(style.lineWidth))
 
         let cairoCap: cairo_line_cap_t
@@ -7875,6 +7769,7 @@ extension DrawingContext {
         }
 
         gtkAddPath(path, to: cr)
+        guard setSource(shading, measure: cairo_stroke_extents) else { return cairo_new_path(cr) }
         gtk_swift_cairo_stroke(cr)
     }
 
@@ -7885,9 +7780,8 @@ extension DrawingContext {
 
     /// Fill a Path with the given shading.
     public func fill(_ path: Path, with shading: Shading) {
-        let (r, g, b, a) = shading.colorComponents
-        gtk_swift_cairo_set_source_rgba(cr, r, g, b, a)
         gtkAddPath(path, to: cr)
+        guard setSource(shading, measure: cairo_fill_extents) else { return cairo_new_path(cr) }
         gtk_swift_cairo_fill(cr)
     }
 }
@@ -7960,6 +7854,8 @@ extension Canvas: GTKRenderable, GTKDescribable {
                 guard let cr = cr, let userData = userData else { return }
                 let box = Unmanaged<SizedDrawClosureBox>.fromOpaque(userData).takeUnretainedValue()
                 let context = DrawingContext(cr: cr)
+                GTKConicImages.scale = widget.map { gtkSurfaceScale(of: $0) } ?? 1
+                defer { GTKConicImages.scale = 1 }
                 if let sizedHandler = box.sizedClosure {
                     sizedHandler(context, CGSize(width: CGFloat(w), height: CGFloat(h)))
                 } else {

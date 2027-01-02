@@ -23,6 +23,13 @@ This boundary carries a complete tree on a rebuild. Batched mutations and a reta
 
 Keep IDs as strings in JSON and convert directly to Kotlin `Long` and Swift `Int64` at the event boundary. A floating-point conversion can silently route a click to the wrong node. See the [precision regression](../issues/android-json-int64-precision.md).
 
+## Canvases and drags
+
+Two things don't fit in the JSON tree and have calls of their own.
+
+- A `Canvas` has its size only after Compose laid it out. [CanvasPlayer](../../android/renderer/app/app/src/main/java/com/example/swiftopenui/CanvasPlayer.kt) then plays back what Swift draws for that size: `nativeDrawCanvas` returns the core's `DrawingRecorder` list as numbers, written by `androidEncode`. Change the two together. The node carries the number of its render pass, since the same JSON would draw nothing anew.
+- A drag can outlive the views it began on. [DragRoot](../../android/renderer/app/app/src/main/java/com/example/swiftopenui/DragRoot.kt), one for a window and one for each sheet, follows the finger and sends its events; the rules are the core's `DragPress`. Compose's own drag detector isn't used.
+
 ## Adding a control
 
 - Implement the Swift renderer in [Android rendering](../../Sources/Backend/Android/Rendering). Preserve paths for stateful children and bind callbacks to the rendering environment. Use the enabled state for interactive controls.
