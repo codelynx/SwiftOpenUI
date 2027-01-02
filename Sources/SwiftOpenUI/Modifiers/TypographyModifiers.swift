@@ -6,16 +6,29 @@ public struct MonospacedDigitView<Content: View>: View {
     public var body: some View { content }
 }
 
-/// `.controlSize(_:)` — accepted for API parity; currently does not affect
-/// rendering on any SwiftOpenUI backend (parity matrix note).
-public enum ControlSize: Sendable, Equatable { case mini, small, regular, large, extraLarge }
+public enum ControlSize: Sendable, Equatable {
+    case mini, small, regular, large, extraLarge
+
+    public var isCompact: Bool { self == .mini || self == .small }
+}
+
+struct ControlSizeKey: EnvironmentKey {
+    static let defaultValue = ControlSize.regular
+}
+
+extension EnvironmentValues {
+    public var controlSize: ControlSize {
+        get { self[ControlSizeKey.self] }
+        set { self[ControlSizeKey.self] = newValue }
+    }
+}
 
 extension View {
     public func monospacedDigit() -> MonospacedDigitView<Self> {
         MonospacedDigitView(content: self)
     }
 
-    public func controlSize(_ size: ControlSize) -> Self {
-        self
+    public func controlSize(_ size: ControlSize) -> EnvironmentModifierView<Self, ControlSize> {
+        environment(\.controlSize, size)
     }
 }

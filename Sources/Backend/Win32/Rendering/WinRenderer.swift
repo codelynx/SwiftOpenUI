@@ -1697,9 +1697,11 @@ func createNativeButton(title: String, action: @escaping () -> Void,
                         context: RenderContext) -> HWND? {
     registerD2DSurfaceClassIfNeeded(hInstance: context.hInstance)
 
-    let measured = measureText(title, hwnd: context.parent)
-    let buttonWidth = measured.width + px(24, for: context.parent)
-    let buttonHeight = measured.height + px(12, for: context.parent)
+    let isCompact = getCurrentEnvironment().controlSize.isCompact
+    let compactFormat = isCompact ? win32CompactTextFormat(context.parent) : nil
+    let measured = win32MeasureControlText(title, format: compactFormat, hwnd: context.parent)
+    let buttonWidth = measured.width + px(isCompact ? 16 : 24, for: context.parent)
+    let buttonHeight = measured.height + px(isCompact ? 6 : 12, for: context.parent)
 
     let hwnd = CreateWindowExW(
         0, d2dSurfaceClassName, nil,
@@ -1712,6 +1714,7 @@ func createNativeButton(title: String, action: @escaping () -> Void,
 
     let state = FlatButtonState(hwnd: hwnd, title: title, action: action, buttonStyle: style)
     state.wrapsInListRow = wrapsInListRow
+    state.customTextFormat = compactFormat
     let ptr = Unmanaged.passRetained(state).toOpaque()
     SetWindowSubclass(hwnd, flatButtonProc, 48, DWORD_PTR(UInt(bitPattern: ptr)))
 
@@ -2125,7 +2128,10 @@ func createCustomLabelButton<Label: View>(label: Label, action: @escaping () -> 
     }
 
     let isBordered = !style.win32IsBare && !(isLink && win32IsInListRow(container))
-    let padding: Win32NaturalPair = isBordered ? (px(24, for: container), px(12, for: container)) : (0, 0)
+    let isCompact = env.controlSize.isCompact
+    let padding: Win32NaturalPair = isBordered
+        ? (px(isCompact ? 16 : 24, for: container), px(isCompact ? 6 : 12, for: container))
+        : (0, 0)
 
     var naturalW: Int32 = 24
     var naturalH: Int32 = 12
@@ -7501,6 +7507,21 @@ extension TabView: WinRendersChildrenUntracked, WinRenderable {
 
 // MARK: - D2D Segmented Control
 
+private let compactControlFontSize: Double = 12
+
+func win32CompactTextFormat(_ hwnd: HWND, bold: Bool = false) -> DWriteTextFormat? {
+    D2DRenderer.shared.textFormat(
+        fontSize: Float(compactControlFontSize * dpiScaleFactor(for: hwnd)), bold: bold)
+}
+
+func win32MeasureControlText(
+    _ text: String, format: DWriteTextFormat?, hwnd: HWND
+) -> (width: Int32, height: Int32) {
+    guard let format else { return measureText(text, hwnd: hwnd) }
+    let (width, height) = D2DRenderer.shared.measureText(text, format: format)
+    return (Int32(width.rounded(.up)) + px(4, for: hwnd), Int32(height.rounded(.up)) + px(2, for: hwnd))
+}
+
 /// State for a D2D-rendered segmented control (replaces radio buttons).
 private class SegmentedControlState: Win32D2DPrintable {
     var backgroundCache = InheritedBackgroundCache()
@@ -7513,6 +7534,7 @@ private class SegmentedControlState: Win32D2DPrintable {
     var hovered: Int = -1
     var pressed: Int = -1
     var tracking: Bool = false
+    var isCompact = false
     let onChanged: ((Int) -> Void)?
     var renderTarget: D2DRenderTarget?
     var brush: D2DBrush?
@@ -7629,9 +7651,9 @@ private class SegmentedControlState: Win32D2DPrintable {
             }
 
             // Text — centered in segment; selected uses semibold weight
-            let fmt = isSelected
-                ? D2DRenderer.shared.textFormat(for: hwnd, bold: true)
-                : D2DRenderer.shared.textFormat(for: hwnd)
+            let fmt = isCompact
+                ? win32CompactTextFormat(hwnd, bold: isSelected)
+                : D2DRenderer.shared.textFormat(for: hwnd, bold: isSelected)
             if let fmt = fmt {
                 if !enabled {
                     d2d1_SolidColorBrush_SetColor(brush, 0.6, 0.6, 0.6, 1)
@@ -7837,13 +7859,19 @@ extension Picker: WinMeasurable {
         return (comboX, triggerW, rowH)
     }
 
+    func segmentMetrics(against hwnd: HWND) -> (widths: [Int32], height: Int32) {
+        let isCompact = getCurrentEnvironment().controlSize.isCompact
+        let format = isCompact ? win32CompactTextFormat(hwnd) : nil
+        let padding = px(isCompact ? 14 : 24, for: hwnd)
+        let widths = options.map { win32MeasureControlText($0, format: format, hwnd: hwnd).width + padding }
+        return (widths, px(isCompact ? 22 : 28, for: hwnd))
+    }
+
     private func segmentedIntrinsicSize(against hwnd: HWND) -> WinSize {
-        let segmentPadding = px(24, for: hwnd)
-        let segmentHeight = px(28, for: hwnd)
+        let metrics = segmentMetrics(against: hwnd)
         let label = getCurrentEnvironment().labelsHidden ? "" : self.label
-        var width: Int32 = label.isEmpty ? 0 : measureText(label, hwnd: hwnd).width + px(8, for: hwnd)
-        for option in options { width += measureText(option, hwnd: hwnd).width + segmentPadding }
-        return WinSize(width: width, height: segmentHeight)
+        let labelWidth: Int32 = label.isEmpty ? 0 : measureText(label, hwnd: hwnd).width + px(8, for: hwnd)
+        return WinSize(width: metrics.widths.reduce(labelWidth, +), height: metrics.height)
     }
 }
 
@@ -8007,7 +8035,8 @@ extension Picker: WinRenderable {
         )!
 
         var x: Int32 = 0
-        let segmentHeight = px(28, for: context.parent)
+        let metrics = segmentMetrics(against: context.parent)
+        let segmentHeight = metrics.height
         let clampedSel = options.isEmpty ? 0 : max(0, min(selected, options.count - 1))
 
         // Optional label — hidden when `.labelsHidden()` wrapped us.
@@ -8025,13 +8054,7 @@ extension Picker: WinRenderable {
             x += labelMeasured.width + px(8, for: context.parent)
         }
 
-        // Compute segment widths from text measurement
-        let segmentPadding = px(24, for: context.parent)
-        var segmentWidths: [Int32] = []
-        for option in options {
-            let measured = measureText(option, hwnd: context.parent)
-            segmentWidths.append(measured.width + segmentPadding)
-        }
+        let segmentWidths = metrics.widths
         let totalWidth = segmentWidths.reduce(0 as Int32, +)
 
         // D2D segmented control — single HWND drawing all segments
@@ -8047,6 +8070,7 @@ extension Picker: WinRenderable {
                 hwnd: segHwnd, segments: options, segmentWidths: segmentWidths,
                 segmentHeight: segmentHeight, selected: clampedSel, onChanged: onChanged
             )
+            state.isCompact = getCurrentEnvironment().controlSize.isCompact
             let ptr = Unmanaged.passRetained(state).toOpaque()
             SetWindowSubclass(segHwnd, segmentedControlProc, 43, DWORD_PTR(UInt(bitPattern: ptr)))
             if let labelHwnd {
