@@ -27,6 +27,7 @@ Use [the matrix](architecture/swiftui-parity-matrix.md) to check current behavio
 - [Logical-Coordinate Contract and DPI Scaling](proposals/dpi-scaling.md)
 - [A GridRow Outside a Grid Acts Like a Group](proposals/gridrow-outside-grid.md)
 - [Canvas gradients and DragGesture](proposals/canvas-gradients-drag-gesture.md)
+- [Arrow keys, clipboard and spoken values](proposals/keyboard-clipboard-spoken-values.md)
 - [GTK4 flexible HStack equal-division layout](proposals/gtk4-flexible-hstack-layout.md)
 - [GTK4 Layout Combination Tests](proposals/layout-combination-tests.md)
 - [Sections in lazy stacks, and pinned headers and footers (#287)](proposals/lazy-sections-pinned-views.md)
