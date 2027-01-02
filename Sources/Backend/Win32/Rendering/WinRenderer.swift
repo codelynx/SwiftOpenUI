@@ -13145,6 +13145,9 @@ private class ShapeDrawState: Win32D2DPrintable {
     var brush: D2DBrush?
     /// What is behind the shape: around it, it shows that, not a box.
     var backgroundCache = InheritedBackgroundCache()
+    /// The rectangles it covers at its last size: a layout places a window
+    /// many times, and its drawing never changes.
+    var coverage: (width: Int32, height: Int32, rects: [RECT])?
 
     init(_ draw: @escaping (D2DRenderTarget, D2DBrush, Float, Float) -> Void) {
         self.draw = draw
@@ -13183,6 +13186,9 @@ func win32ShapeCoverageRegion(_ hwnd: HWND, width w: Int32, height h: Int32) -> 
     guard w > 0, h > 0, let ptr = GetPropW(hwnd, shapeStatePropName),
           let factory = D2DRenderer.shared.d2dFactory else { return nil }
     let state = Unmanaged<ShapeDrawState>.fromOpaque(ptr).takeUnretainedValue()
+    if let known = state.coverage, known.width == w, known.height == h {
+        return win32Region(of: known.rects, width: w, height: h)
+    }
     var info = BITMAPINFO()
     info.bmiHeader.biSize = DWORD(MemoryLayout<BITMAPINFOHEADER>.size)
     info.bmiHeader.biWidth = w
@@ -13209,20 +13215,37 @@ func win32ShapeCoverageRegion(_ hwnd: HWND, width w: Int32, height h: Int32) -> 
     guard d2d1_RenderTarget_EndDraw(target) >= 0 else { return nil }
     GdiFlush()
     let pixels = raw.assumingMemoryBound(to: UInt32.self)
-    let region = CreateRectRgn(0, 0, 0, 0)!
+    var rects: [RECT] = []
     for y in 0..<Int(h) {
         var x = 0
         while x < Int(w) {
             guard pixels[y * Int(w) + x] >> 24 != 0 else { x += 1; continue }
             let start = x
             while x < Int(w), pixels[y * Int(w) + x] >> 24 != 0 { x += 1 }
-            if let run = CreateRectRgn(Int32(start), Int32(y), Int32(x), Int32(y + 1)) {
-                CombineRgn(region, region, run, Int32(RGN_OR))
-                DeleteObject(run)
-            }
+            rects.append(RECT(left: Int32(start), top: Int32(y), right: Int32(x), bottom: Int32(y + 1)))
         }
     }
-    return region
+    state.coverage = (w, h, rects)
+    return win32Region(of: rects, width: w, height: h)
+}
+
+/// One region of all `rects` (inside w × h), made in one call instead of
+/// one CombineRgn for each.
+func win32Region(of rects: [RECT], width w: Int32, height h: Int32) -> HRGN? {
+    if rects.isEmpty { return CreateRectRgn(0, 0, 0, 0) }
+    let headerSize = MemoryLayout<RGNDATAHEADER>.size
+    let bytes = headerSize + rects.count * MemoryLayout<RECT>.size
+    let buffer = UnsafeMutableRawPointer.allocate(byteCount: bytes, alignment: MemoryLayout<RECT>.alignment)
+    defer { buffer.deallocate() }
+    var header = RGNDATAHEADER()
+    header.dwSize = DWORD(headerSize)
+    header.iType = DWORD(RDH_RECTANGLES)
+    header.nCount = DWORD(rects.count)
+    header.nRgnSize = DWORD(rects.count * MemoryLayout<RECT>.size)
+    header.rcBound = RECT(left: 0, top: 0, right: w, bottom: h)
+    buffer.storeBytes(of: header, as: RGNDATAHEADER.self)
+    rects.withUnsafeBytes { (buffer + headerSize).copyMemory(from: $0.baseAddress!, byteCount: $0.count) }
+    return ExtCreateRegion(nil, DWORD(bytes), buffer.assumingMemoryBound(to: RGNDATA.self))
 }
 
 private let shapePaintProc: SUBCLASSPROC = { (hwnd, uMsg, wParam, lParam, uIdSubclass, dwRefData) in

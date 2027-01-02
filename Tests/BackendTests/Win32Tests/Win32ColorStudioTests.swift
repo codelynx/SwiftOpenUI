@@ -276,6 +276,43 @@ final class Win32ColorStudioTests: XCTestCase {
         XCTAssertLessThan(inFrame.0, inFrame.1, "in a padding, still down the row: \(inFrame)")
     }
 
+    // MARK: Regions
+
+    /// An outline's region is made in one call from its rows: it covers
+    /// exactly those rectangles.
+    func testARegionOfRectangles() throws {
+        let rects = [RECT(left: 2, top: 0, right: 8, bottom: 1), RECT(left: 0, top: 1, right: 3, bottom: 2),
+                     RECT(left: 7, top: 1, right: 10, bottom: 2)]
+        let region = try XCTUnwrap(win32Region(of: rects, width: 10, height: 2))
+        defer { DeleteObject(region) }
+        XCTAssertTrue(PtInRegion(region, 2, 0))
+        XCTAssertTrue(PtInRegion(region, 7, 0))
+        XCTAssertFalse(PtInRegion(region, 1, 0))
+        XCTAssertTrue(PtInRegion(region, 0, 1))
+        XCTAssertFalse(PtInRegion(region, 5, 1), "the hole")
+        XCTAssertTrue(PtInRegion(region, 9, 1))
+        let empty = try XCTUnwrap(win32Region(of: [], width: 10, height: 2))
+        defer { DeleteObject(empty) }
+        var box = RECT()
+        XCTAssertEqual(GetRgnBox(empty, &box), Int32(NULLREGION))
+    }
+
+    /// An outline placed again at the same size gets the same region.
+    func testAnOutlinePlacedAgainKeepsItsRegion() throws {
+        try show(Color.blue.frame(width: 60, height: 40)
+            .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.white, lineWidth: 2)))
+        let before = (pixel(1, 1), pixel(30, 1), pixel(30, 20))
+        // Lay out again: the outline window is placed again at its size.
+        var r = RECT()
+        GetClientRect(root, &r)
+        SetWindowPos(root, nil, 0, 0, r.right + 1, r.bottom, UINT(SWP_NOMOVE | SWP_NOZORDER))
+        SetWindowPos(root, nil, 0, 0, r.right, r.bottom, UINT(SWP_NOMOVE | SWP_NOZORDER))
+        pump()
+        XCTAssertEqual(before.0.2, pixel(1, 1).2, accuracy: 8, "corner")
+        XCTAssertEqual(before.1.0, pixel(30, 1).0, accuracy: 8, "outline")
+        XCTAssertEqual(before.2.2, pixel(30, 20).2, accuracy: 8, "inside")
+    }
+
     // MARK: Brushes
 
     /// A backdrop that keeps changing color: the brushes for it don't pile
