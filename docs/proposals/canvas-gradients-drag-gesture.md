@@ -168,7 +168,7 @@ takes about 385 ms; most of it goes into placing windows again and again.
 
 What differs by platform is in `Examples/Showcase/ColorMixer/ColorStudio/StudioPlatform.swift`:
 arrow keys, the beep, spoken values, and the dark look of native controls exist on
-macOS only so far. The copy button is missing only on GTK4.
+macOS only so far. The copy button works everywhere.
 
 - One view, one color model, one drag logic for all four targets.
 - The first step is to compile the macOS view against SwiftOpenUI, which gives the

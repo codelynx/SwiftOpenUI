@@ -41,6 +41,7 @@ backend.
 - Plain text fields have no box and take the font, color and alignment around
   them; a Divider in an HStack is upright also in a frame; Escape goes to the
   focused field's `.onExitCommand`.
+- Color Studio's copy button works (`Clipboard.backendCopy`).
 - **Impact:** GTK4 only. A tap inside or around a drag now waits for the release.
 - **Ping:** Linux agent.
 

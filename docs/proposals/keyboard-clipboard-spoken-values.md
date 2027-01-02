@@ -11,7 +11,7 @@ Color Studio is one view on all platforms, but some of it works only on macOS.
 | On macOS | Elsewhere today |
 |---|---|
 | Arrow keys change the hue and the brightness | Nothing: a custom view can't take the keyboard |
-| A button copies the hex code | The same on the Web, Win32 and Android; no button on GTK4 yet |
+| A button copies the hex code | The same everywhere |
 | A screen reader says "hue, 206°" and can change it | It gets the name at most, on GTK4 and Win32; no value, and no way to change it |
 | The front swatch lets clicks through to the one behind it | It catches them where the two overlap |
 | Wrong input beeps | Silence |
