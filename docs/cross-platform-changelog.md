@@ -21,6 +21,14 @@ backend.
 
 ---
 
+## 2027-01-02 — Core / GTK4, Win32 — `Slider(onEditingChanged:)`
+
+- **Shared surface (core, `Views/Slider.swift`):** `Slider` takes
+  `onEditingChanged`, as in SwiftUI.
+- **Impact:** GTK4 (pointer and keys) and Win32 (pointer) call it around a
+  change. Web and Android don't call it yet.
+- **Ping:** Mac (core, GTK4); Windows (Win32).
+
 ## 2027-01-02 — Core / GTK4 (Mac), Win32 (Windows) — `openWindow(id:)` opens a `WindowGroup`
 
 - **Shared surface (core):**

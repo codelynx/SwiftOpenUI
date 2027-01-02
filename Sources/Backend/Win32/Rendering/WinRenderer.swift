@@ -4768,6 +4768,7 @@ private class D2DSliderState: Win32D2DPrintable {
     let step: Double
     var currentValue: Double
     var dragging: Bool = false
+    var onEditingChanged: ((Bool) -> Void)?
     /// The hosts whose full rebuild is held back while this slider is
     /// dragged: every host from the slider up to the root (#80). A parent
     /// host's full rebuild would destroy the slider just as its own would.
@@ -4798,6 +4799,11 @@ private class D2DSliderState: Win32D2DPrintable {
         let hosts = interactionHosts
         interactionHosts = []
         hosts.forEach { $0.endInteractiveUpdate() }
+    }
+
+    func finishDrag() {
+        onEditingChanged?(false)
+        endInteraction()
     }
 
     func ensureTarget(width: UInt32, height: UInt32) {
@@ -4937,6 +4943,7 @@ private let d2dSliderProc: SUBCLASSPROC = { (hwnd, uMsg, wParam, lParam, uIdSubc
         if !state.dragging {
             state.interactionHosts = winContainingViewHosts(from: hwnd!)
             state.interactionHosts.forEach { $0.beginInteractiveUpdate() }
+            state.onEditingChanged?(true)
         }
         state.currentValue = newValue
         state.binding.wrappedValue = newValue
@@ -4963,13 +4970,20 @@ private let d2dSliderProc: SUBCLASSPROC = { (hwnd, uMsg, wParam, lParam, uIdSubc
         if state.dragging {
             state.dragging = false
             ReleaseCapture()
-            state.endInteraction()
+            state.finishDrag()
+        }
+        return 0
+
+    case UINT(WM_CAPTURECHANGED):
+        if state.dragging {
+            state.dragging = false
+            state.finishDrag()
         }
         return 0
 
     case UINT(WM_NCDESTROY):
         if state.dragging {
-            state.endInteraction()
+            state.finishDrag()
         }
         Unmanaged<D2DSliderState>.fromOpaque(
             UnsafeMutableRawPointer(bitPattern: UInt(dwRefData))!
@@ -5002,6 +5016,7 @@ extension Slider: WinRenderable {
         markExpandWidth(hwnd)
 
         let state = D2DSliderState(hwnd: hwnd, binding: value, range: range, step: step)
+        state.onEditingChanged = onEditingChanged
         let ptr = Unmanaged.passRetained(state).toOpaque()
         SetWindowSubclass(hwnd, d2dSliderProc, 47, DWORD_PTR(UInt(bitPattern: ptr)))
 
@@ -5019,7 +5034,8 @@ extension Slider: WinDescribable {
                     value: value.wrappedValue,
                     range: range,
                     step: step,
-                    binding: value
+                    binding: value,
+                    onEditingChanged: onEditingChanged
                 )
             )
         )
@@ -5030,12 +5046,14 @@ extension Slider: WinDescribable {
 /// `value` unless the user is dragging it (the drag already shows its own
 /// value, and is what wrote it). Returns false if `hwnd` isn't a slider,
 /// so the host falls back to a full rebuild.
-func winRefreshSlider(_ hwnd: HWND, value: Double, binding: Binding<Double>?) -> Bool {
+func winRefreshSlider(_ hwnd: HWND, value: Double, binding: Binding<Double>?,
+                      onEditingChanged: ((Bool) -> Void)? = nil) -> Bool {
     var ref: DWORD_PTR = 0
     guard GetWindowSubclass(hwnd, d2dSliderProc, 47, &ref), ref != 0 else { return false }
     let state = Unmanaged<D2DSliderState>
         .fromOpaque(UnsafeMutableRawPointer(bitPattern: UInt(ref))!).takeUnretainedValue()
     if let binding { state.binding = binding }
+    state.onEditingChanged = onEditingChanged
     if !state.dragging, state.currentValue != value {
         state.currentValue = value
         InvalidateRect(hwnd, nil, false)

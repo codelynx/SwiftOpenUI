@@ -4640,6 +4640,36 @@ private class SliderState {
     var pendingValue: Double = 0
     var timerSource: guint = 0
     var dragging = false
+    var onEditingChanged: ((Bool) -> Void)?
+    private var isEditing = false
+
+    func beginEditing() {
+        guard !isEditing else { return }
+        isEditing = true
+        onEditingChanged?(true)
+    }
+
+    func endEditing() {
+        guard isEditing else { return }
+        isEditing = false
+        g_idle_add_full(
+            G_PRIORITY_DEFAULT_IDLE,
+            { userData -> gboolean in
+                let state = Unmanaged<SliderState>.fromOpaque(userData!).takeUnretainedValue()
+                if state.timerSource != 0 {
+                    g_source_remove(state.timerSource)
+                    state.timerSource = 0
+                    state.closure(state.pendingValue)
+                }
+                state.onEditingChanged?(false)
+                return 0
+            },
+            Unmanaged.passRetained(self).toOpaque(),
+            { userData in
+                Unmanaged<SliderState>.fromOpaque(userData!).release()
+            }
+        )
+    }
 
     init(closure: @escaping (Double) -> Void) {
         self.closure = closure
@@ -4674,7 +4704,8 @@ extension Slider: GTKRenderable, GTKDescribable {
         GTK4DescriptorNode(
             kind: .slider, typeName: "Slider",
             props: .slider(GTK4SliderDescriptor(
-                value: value.wrappedValue, range: range, step: step)))
+                value: value.wrappedValue, range: range, step: step,
+                onEditingChanged: onEditingChanged)))
     }
 
     public func gtkCreateWidget() -> OpaquePointer {
@@ -4721,9 +4752,62 @@ extension Slider: GTKRenderable, GTKDescribable {
         // interactiveUpdateDepth stuck > 0, blocking all future rebuilds.
         // The debounced commit (150ms) already prevents constant rebuilds.
 
+        if let onEditingChanged {
+            state.onEditingChanged = onEditingChanged
+            gtkTrackEditing(of: scale, state: state)
+        }
+
         gtkApplyEnabledState(to: scale)
         return opaqueFromWidget(scale)
     }
+}
+
+private let gtkSliderStateKey = "gtk-swift-slider-state"
+
+func gtkSetSliderEditingHandler(slotID: Int, _ handler: ((Bool) -> Void)?) -> Bool {
+    guard let widget = gtkWidgetFromSlotID(slotID), gtk_swift_is_widget(widget) != 0 else { return false }
+    let gobject = UnsafeMutableRawPointer(widget).assumingMemoryBound(to: GObject.self)
+    if let raw = g_object_get_data(gobject, gtkSliderStateKey) {
+        Unmanaged<SliderState>.fromOpaque(raw).takeUnretainedValue().onEditingChanged = handler
+    }
+    return true
+}
+
+private func gtkTrackEditing(of scale: UnsafeMutablePointer<GtkWidget>, state: SliderState) {
+    g_object_set_data(
+        UnsafeMutableRawPointer(scale).assumingMemoryBound(to: GObject.self), gtkSliderStateKey,
+        Unmanaged.passUnretained(state).toOpaque())
+    let events = gtk_event_controller_legacy_new()!
+    gtk_event_controller_set_propagation_phase(events, GTK_PHASE_CAPTURE)
+    g_signal_connect_data(
+        gpointer(events), "event",
+        unsafeBitCast({ (_: gpointer?, event: OpaquePointer?, userData: gpointer?) -> gboolean in
+            let state = Unmanaged<SliderState>.fromOpaque(userData!).takeUnretainedValue()
+            switch gdk_event_get_event_type(event) {
+            case GDK_BUTTON_PRESS, GDK_TOUCH_BEGIN:
+                state.beginEditing()
+            case GDK_KEY_PRESS:
+                if gtkMovesSlider(gdk_key_event_get_keyval(event)) { state.beginEditing() }
+            case GDK_BUTTON_RELEASE, GDK_KEY_RELEASE, GDK_TOUCH_END, GDK_TOUCH_CANCEL,
+                 GDK_GRAB_BROKEN:
+                state.endEditing()
+            default:
+                break
+            }
+            return 0
+        } as @convention(c) (gpointer?, OpaquePointer?, gpointer?) -> gboolean, to: GCallback.self),
+        Unmanaged.passRetained(state).toOpaque(),
+        { (userData: gpointer?, _: UnsafeMutablePointer<GClosure>?) in
+            Unmanaged<SliderState>.fromOpaque(userData!).release()
+        },
+        GConnectFlags(rawValue: 0)
+    )
+    gtk_widget_add_controller(scale, events)
+}
+
+private func gtkMovesSlider(_ key: guint) -> Bool {
+    let name = gdk_keyval_name(key).map { String(cString: $0) } ?? ""
+    return ["Left", "Right", "Up", "Down", "Page_Up", "Page_Down", "Home", "End"].contains(name)
 }
 
 // MARK: - ScrollView GTK extension
