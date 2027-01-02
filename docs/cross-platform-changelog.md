@@ -21,6 +21,24 @@ backend.
 
 ---
 
+## 2027-01-02 — Core / Web (Mac) — the shared Color Studio
+
+- **Shared surface (core):** `Color(white:opacity:)` and `.background(_:in:)` with
+  a `Color`. The `ColorMixer` example is now the macOS Color Studio, one view for
+  all platforms.
+- **Impact (GTK4, Win32):** no backend change needed to compile. The example needs
+  gradients and drags there first. Please check the app's other parts as well: a
+  shape or `Canvas` as a background or an overlay, an empty `.background { if … }`,
+  a `Divider` in a frame inside an `HStack`, a plain button whose label stretches,
+  and clicks through an outline drawn over a field.
+- **Web:** shapes are drawn in their real size and fill the space offered (the
+  corners and circles were stretched), and take clicks only where painted. Also
+  fixed: the five cases above, `.labelsHidden()` on a `Picker`, a plain `TextField`
+  (font, color, no box), and its text alignment. New: `.onExitCommand`. Dividers
+  are softer on dark.
+- **Ping:** Mac coordinator.
+- **Refs:** `docs/proposals/canvas-gradients-drag-gesture.md`
+
 ## 2027-01-02 — Core / Web (Mac) — `DragGesture`
 
 - **Shared surface (core):** new `DragGesture`, `.gesture(_:)` for it, and

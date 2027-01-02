@@ -126,7 +126,7 @@ Summary: 89 total, 55 implemented, 0 partial, 34 missing.
 |---|---|---|---|---|---|---|
 | `AngularGradient` | Both | iOS, macOS 10.15, watchOS 6, tvOS 13, visionOS 1 | Current | Missing | `-` | - |
 | `Canvas` | Both | iOS, macOS 12, watchOS 8, tvOS 15, visionOS 1 | Current | Implemented | `Sources/SwiftOpenUI/Views/Canvas.swift` | GTK: Cairo; Win32: D2D subset; Web: Canvas 2D API. Canvas { context, size in } takes the space offered on Web (#149); fill/stroke consume the path on every backend (Web: #150). .linearGradient and .conicGradient shading on Web, as in SwiftUI; GTK and Win32 draw the first stop's color so far. No repeating, mirrored or radial ones |
-| `Color` | Both | iOS, macOS 10.15, watchOS 6, tvOS 13, visionOS 1 | Current | Implemented | `Sources/SwiftOpenUI/Views/Color.swift` | RGBA, hex, HSB constructors |
+| `Color` | Both | iOS, macOS 10.15, watchOS 6, tvOS 13, visionOS 1 | Current | Implemented | `Sources/SwiftOpenUI/Views/Color.swift` | RGBA, hex, HSB, white constructors |
 | `ContainerRelativeShape` | Curated only | iOS, macOS 11, watchOS 7, tvOS 14, visionOS 1 | Current | Missing | `-` | - |
 | `EllipticalGradient` | Both | iOS, macOS 12, watchOS 8, tvOS 15, visionOS 1 | Current | Missing | `-` | - |
 | `LinearGradient` | Both | iOS, macOS 10.15, watchOS 6, tvOS 13, visionOS 1 | Current | Implemented | `Sources/SwiftOpenUI/Views/Gradients.swift` | GTK4: CSS linear-gradient; Web: CSS, takes the space offered (#153); Win32: D2D linear gradient brush, startPoint to endPoint of the bounds |

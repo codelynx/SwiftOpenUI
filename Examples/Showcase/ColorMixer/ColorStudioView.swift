@@ -1,6 +1,9 @@
 #if os(macOS)
-import AppKit
 import SwiftUI
+#else
+import Foundation
+import SwiftOpenUI
+#endif
 
 private extension StudioColor {
     var paint: Color {
@@ -58,20 +61,16 @@ private struct ColorWheel: View {
         .gesture(DragGesture(minimumDistance: 0)
             .onChanged { change(pick($0)) }
             .onEnded { if let result = pick($0) { commit(result) } })
-        .focusable()
-        .focusEffectDisabled()
-        .onKeyPress(keys: [.leftArrow, .rightArrow, .upArrow, .downArrow]) { key in
-            switch key.key {
-            case .leftArrow: commit(color.shifted(-1.0 / 360))
-            case .rightArrow: commit(color.shifted(1.0 / 360))
-            case .upArrow: commit(Channel.brightness.setting(color.brightness + 0.01, in: color))
-            case .downArrow: commit(Channel.brightness.setting(color.brightness - 0.01, in: color))
-            default: return .ignored
+        .onArrowKeys { key in
+            switch key {
+            case .left: commit(color.shifted(-1.0 / 360))
+            case .right: commit(color.shifted(1.0 / 360))
+            case .up: commit(Channel.brightness.setting(color.brightness + 0.01, in: color))
+            case .down: commit(Channel.brightness.setting(color.brightness - 0.01, in: color))
             }
-            return .handled
         }
         .accessibilityLabel("Color wheel")
-        .accessibilityValue(color.hex)
+        .spokenValue(color.hex)
     }
 
     // Keep the original control captured even if a drag crosses into the other one.
@@ -140,11 +139,10 @@ private struct ChannelTrack: View {
                 .onEnded { commit(channel.setting(($0.location.x - 5) / width, in: color)) })
         }
         .frame(height: 24)
-        .accessibilityElement()
-        .accessibilityLabel(String(describing: channel))
-        .accessibilityValue("\(Int((channel.fraction(color) * channel.scale).rounded()))\(channel.suffix)")
-        .accessibilityAdjustableAction { direction in
-            let step = direction == .increment ? 1.0 : -1.0
+        .adjustable(
+            label: String(describing: channel),
+            value: "\(Int((channel.fraction(color) * channel.scale).rounded()))\(channel.suffix)"
+        ) { step in
             commit(channel.setting(channel.fraction(color) + step / channel.scale, in: color))
         }
     }
@@ -167,22 +165,24 @@ private struct ValueField: View {
                 if submit(draft) {
                     self.draft = nil
                     focused = false
-                } else { NSSound.beep() }
+                } else { studioBeep() }
             }
             .onExitCommand { draft = nil; focused = false }
             .onChange(of: value) { _, _ in draft = nil }
             .onChange(of: focused) { _, active in
                 if !active { draft = nil }
             }
-            .accessibilityHint("Press Return to apply, Escape to cancel")
+            .spokenHint("Press Return to apply, Escape to cancel")
     }
 }
 
 struct ColorStudioView: View {
+    static let windowWidth = 360.0
+    static let windowHeight = 536.0
+
     @State private var palette = StudioPalette()
     @State private var preview: StudioColor?
     @State private var rgb = false
-    @State private var copied: String?
 
     private var color: StudioColor { preview ?? palette.current }
     private var channels: [Channel] {
@@ -212,16 +212,11 @@ struct ColorStudioView: View {
             }.padding(.vertical, 13)
         }
         .padding(.horizontal, 16)
-        .frame(width: 360)
+        .font(.system(size: 13))
+        .frame(width: Self.windowWidth, height: Self.windowHeight)
         .background(Color(white: 0.105))
-        .preferredColorScheme(.dark)
-        .task(id: copied) {
-            guard copied != nil else { return }
-            do {
-                try await Task.sleep(for: .seconds(1.2))
-                copied = nil
-            } catch { return }
-        }
+        .foregroundColor(Color(white: 0.87))
+        .darkAppearance()
     }
 
     private func chip(_ sample: StudioColor) -> some View {
@@ -242,7 +237,7 @@ struct ColorStudioView: View {
                 .accessibilityLabel("Restore previous color \(palette.previous.hex)")
                 chip(color).frame(width: 34, height: 34)
                     .offset(x: 14, y: 12)
-                    .allowsHitTesting(false)
+                    .lettingClicksThrough()
             }.frame(width: 48, height: 46, alignment: .topLeading)
 
             HStack(spacing: 4) {
@@ -251,27 +246,17 @@ struct ColorStudioView: View {
                     commit(result)
                     return true
                 }.help("Enter RRGGBB or RRGGBBAA and press Return")
-                Button {
-                    let board = NSPasteboard.general
-                    board.clearContents()
-                    if board.setString(color.hex, forType: .string) { copied = color.hex }
-                } label: {
-                    Image(systemName: copied == color.hex ? "checkmark" : "doc.on.doc")
-                        .frame(width: 18, height: 22)
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Copy hex color")
-                .help("Copy \(color.hex)")
+                CopyButton(text: color.hex)
             }
             .padding(.horizontal, 8)
             .frame(height: 30)
-            .background(.white.opacity(0.055), in: RoundedRectangle(cornerRadius: 5))
+            .background(Color.white.opacity(0.055), in: RoundedRectangle(cornerRadius: 5))
             .overlay(RoundedRectangle(cornerRadius: 5).stroke(.white.opacity(0.18)))
 
             Picker("Color model", selection: $rgb) {
                 Text("HSB").tag(false)
                 Text("RGB").tag(true)
-            }.labelsHidden().pickerStyle(.segmented).frame(width: 112)
+            }.pickerStyle(.segmented).labelsHidden().frame(width: 112)
         }
     }
 
@@ -288,7 +273,7 @@ struct ColorStudioView: View {
             }
             .multilineTextAlignment(.center)
             .frame(width: 48, height: 22)
-            .background(.white.opacity(0.045), in: RoundedRectangle(cornerRadius: 4))
+            .background(Color.white.opacity(0.045), in: RoundedRectangle(cornerRadius: 4))
             .overlay(RoundedRectangle(cornerRadius: 4).stroke(.white.opacity(0.16)))
         }
     }
@@ -308,4 +293,3 @@ struct ColorStudioView: View {
         }
     }
 }
-#endif

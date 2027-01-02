@@ -55,6 +55,11 @@ func webSVGPathData(_ path: Path) -> String {
     return data
 }
 
+/// The outline of `shape` in a view of this size.
+func webSVGPathData(_ shape: some Shape, width: Double, height: Double) -> String {
+    webSVGPathData(shape.path(in: CGRect(x: 0, y: 0, width: width, height: height)))
+}
+
 /// The signed sweep of an arc as SwiftUI draws it (measured, #692): a turn or
 /// more in the direction asked is a full circle. Otherwise what is left after
 /// whole turns counts, and nothing left is a full circle too.
@@ -72,17 +77,21 @@ func webArcSweep(from start: CGFloat, to end: CGFloat, clockwise: Bool) -> CGFlo
 /// changes. Nothing else clips it: a path larger than the view shows what
 /// reaches past it, as in SwiftUI.
 func webClip(_ element: JSValue, to shape: some Shape) {
-    func clip(_ width: Double, _ height: Double) {
-        let path = shape.path(in: CGRect(x: 0, y: 0, width: width, height: height))
-        _ = element.style.setProperty("clip-path", "path(\"\(webSVGPathData(path))\")")
+    webObserveSize(of: element) { width, height in
+        _ = element.style.setProperty("clip-path", "path(\"\(webSVGPathData(shape, width: width, height: height))\")")
     }
+}
+
+/// Call `changed` with the element's size when it's first laid out, and
+/// whenever that changes, before the browser draws it.
+func webObserveSize(of element: JSValue, _ changed: @escaping (Double, Double) -> Void) {
     var lastSize = (-1.0, -1.0)
     let callback = webMakeClosure { entries in
         // Detached, it has no size, but a page of a NavigationStack comes back.
         guard element.isConnected.boolean == true,
               let size = webObservedContentSize(entries), size != lastSize else { return .undefined }
         lastSize = size
-        clip(size.width, size.height)
+        changed(size.width, size.height)
         return .undefined
     }
     _ = JSObject.global.ResizeObserver.function!.new(callback).observe!(element)

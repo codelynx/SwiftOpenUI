@@ -44,6 +44,11 @@ public struct Material: Sendable, Equatable {
 }
 
 extension View {
+    /// A background of one color in a shape.
+    public func background<S: Shape>(_ color: Color, in shape: S) -> BackgroundView<Self, FilledShape<S>> {
+        background(shape.fill(color))
+    }
+
     /// `.background(.regularMaterial, in: shape)` — approximated as a flat
     /// shape fill behind the content.
     public func background<S: Shape>(_ material: Material, in shape: S) -> BackgroundView<Self, FilledShape<S>> {

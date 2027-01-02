@@ -35,6 +35,23 @@ final class WebShapeTests: XCTestCase {
         XCTAssertFalse(path.isEmpty)
     }
 
+    // MARK: - Outline in the view's size
+
+    /// A circle stays round in a wide view, in its middle.
+    func testCircleIsInscribed() {
+        let data = webSVGPathData(Circle(), width: 100, height: 40)
+        XCTAssertTrue(data.contains("M70.0 20.0"), data)
+        XCTAssertTrue(data.contains("30.0 20.0"), data)
+    }
+
+    /// The corner radius is in points, whatever the view's size.
+    func testCornerRadiusDoesNotScale() {
+        for width in [40.0, 400.0] {
+            let data = webSVGPathData(RoundedRectangle(cornerRadius: 5), width: width, height: 30)
+            XCTAssertTrue(data.contains("\(width - 5) 0.0"), data)
+        }
+    }
+
     // MARK: - FilledShape
 
     func testFillReturnsFilledShape() {

@@ -61,6 +61,17 @@ final class LayoutTests: XCTestCase {
         XCTAssertNotEqual(Color.red, Color.blue)
     }
 
+    func testColorWhite() {
+        XCTAssertEqual(Color(white: 0.25), Color(red: 0.25, green: 0.25, blue: 0.25))
+        XCTAssertEqual(Color(white: 1, opacity: 0.5).alpha, 0.5)
+    }
+
+    func testBackgroundColorInShape() {
+        let view = Text("A").background(Color.red, in: RoundedRectangle(cornerRadius: 4))
+        XCTAssertEqual(view.background.color, .red)
+        XCTAssertEqual(view.background.shape.cornerRadius, 4)
+    }
+
     func testColorHexOutput() {
         let color = Color(red: 1.0, green: 0.0, blue: 0.0)
         XCTAssertEqual(color.hex, "#FF0000")

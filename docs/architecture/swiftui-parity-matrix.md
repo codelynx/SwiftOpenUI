@@ -22,7 +22,7 @@ Reviewed against `fbbfbe23` on 2027-01-01. See [documentation](../index.md), the
 | Toggle | Y | Y | Y | Y | Y | Y | GtkCheckButton / Win32 checkbox / Web checkbox |
 | Slider | Y | Y | Y | Y | Y | Y | Debounced on GTK4; container subclass on Win32; Web range input |
 | Image | Y | Y | Y | Y | Y | Y | GTK Material Symbols + file; Win32: WIC; Web: img tag; Android: a file or one of the app's assets. `Image(systemName:)` / `Image(material:)` draw Material Symbols glyphs on GTK4/Win32/Web/Android (Web #164). `Image(resource:)` on Wasm resolves under `Resources/` (#166) |
-| Color | Y | Y | Y | Y | Y | Y | RGBA, hex, HSB constructors |
+| Color | Y | Y | Y | Y | Y | Y | RGBA, hex, HSB, white constructors |
 | Spacer | Y | Y | Y | Y | Y | Y | |
 | Divider | Y | Y | Y | Y | Y | Y | |
 | VStack | Y | Y | Y | Y | Y | Y | A stack's content splits into separate children only when it's list content (`stackElements(of:)`); a real stack, even as the only child, stays one child (#311: core/Win32 #325, Web #401, GTK4 #402, Android #432). Default spacing is chosen per pair of neighbors, as in SwiftUI: text-like neighbors in a VStack touch (0), every other pair and every HStack pair is 8 (`defaultStackSpacing`; macOS fixtures #409; core/Win32 #410, GTK4 #411, Web #413, Android #433) |
@@ -81,7 +81,7 @@ Reviewed against `fbbfbe23` on 2027-01-01. See [documentation](../index.md), the
 | .foregroundColor() | Y | Y | Y | Y | Y | Y | |
 | .foregroundStyle() | Y | Y | Y | Y | Y | Y | Color only (no gradients) |
 | .tint() | Y | ~ | ~ | ~ | - | - | `Color?` only, kept in the environment. Colors the bar of a `ProgressView`; other controls ignore it. Win32: a tinted bar is drawn without its visual style, and a translucent tint is blended with the track's color. Web and Android don't read it yet |
-| .background() | Y | Y | Y | Y | Y | Y | Color and arbitrary view overloads |
+| .background() | Y | Y | Y | Y | Y | Y | Color, arbitrary view, and `in:` shape overloads |
 | .font() | Y | Y | Y | Y | Y | Y | Preset + custom |
 | .border() | Y | Y | Y | Y | Y | Y | |
 | .opacity() | Y | Y | Y | Y | Y | Y | Win32: content drawn with Direct2D fades on its surface; other content, native controls included, fades as a layered child window (needs the executable linked at subsystem 6.2, see docs/porting/platform-notes.md; otherwise shown unfaded) |
@@ -138,7 +138,7 @@ Reviewed against `fbbfbe23` on 2027-01-01. See [documentation](../index.md), the
 | .id() | Y | Y | Y | Y | Y | ~ | Explicit identity and a scroll target within the surrounding reader (#599). Android uses identity for state but cannot scroll to the ID. |
 | .tag() | Y | Y | Y | Y | Y | - | Thread-local tag propagation for selection controls |
 | .onSubmit() | Y | Y | Y | Y | Y | - | Environment-based SubmitAction. GTK4: activate signal; Win32: VK_RETURN subclass; Web: keydown Enter. TextField + SecureField wired, TextEditor excluded |
-| .onExitCommand() | Y | Y | Y | Y | ~ | ~ | GTK4/Win32: Escape via the window KeyboardShortcutRegistry (Win32: dispatched at the message pump, whichever control has focus; innermost wins); Web/Android: body pass-through (deferred) |
+| .onExitCommand() | Y | Y | Y | Y | Y | ~ | GTK4/Win32: Escape via the window KeyboardShortcutRegistry (Win32: dispatched at the message pump, whichever control has focus; innermost wins); Web: Escape while something inside the view has focus; Android: body pass-through (deferred) |
 | .accessibilityLabel() | Y | Y | Y | Y | ~ | ~ | GTK4: GTK_ACCESSIBLE_PROPERTY_LABEL (a value change forces a rebuild via the `.widgetProperty` descriptor); Win32: accessible name by Dynamic Annotation (`PROPID_ACC_NAME`, read by MSAA and native UI Automation), a changed label rebuilds the host; Web/Android: body pass-through (deferred) |
 | .accessibilityIdentifier() | Y | Y | Y | Y | ~ | ~ | Win32: UI Automation AutomationId by Dynamic Annotation (a changed identifier rebuilds the host); GTK4: the widget's accessible ID, set as its GtkBuildable ID (AT-SPI `AccessibleId` on GTK 4.22+; GTK Inspector only before that; a changed identifier rebuilds the host); Web, Android: pass-through, no automation-id wiring yet |
 | .bold() | Y | Y | Y | Y | Y | Y | GTK4/Web: CSS font-weight bold; Win32: LOGFONTW FW_BOLD. Android: Compose text style, the inner one of two wins |
@@ -241,7 +241,7 @@ Each cell counts rows marked `Y` and shows the percentage of rows in that sectio
 | Category | Rows | Core | GTK4 | Win32 | Web | Android |
 |---|---:|---:|---:|---:|---:|---:|
 | Views | 54 | 53 (98%) | 53 (98%) | 51 (94%) | 50 (93%) | 32 (59%) |
-| Modifiers | 80 | 76 (95%) | 71 (89%) | 66 (82%) | 63 (79%) | 33 (41%) |
+| Modifiers | 80 | 76 (95%) | 71 (89%) | 66 (82%) | 64 (80%) | 33 (41%) |
 | State & Data | 15 | 12 (80%) |  |  |  |  |
 | Navigation | 8 | 7 (88%) | 7 (88%) | 7 (88%) | 7 (88%) | 4 (50%) |
 | App Structure | 21 | 10 (48%) |  |  |  |  |

@@ -1,7 +1,7 @@
 # RFC: Canvas gradients and DragGesture
 
 > **Status: accepted 2027-01-02. Done: parts 1 and 2 in the core and on the
-> Web. Open: both on GTK4 and Win32, and part 3.** Written against
+> Web, and part 3 there. Open: all of it on GTK4 and Win32.** Written against
 > `develop` @ `2283934c`. The SwiftUI behavior below was measured on macOS 27.3.1.
 
 ## Goal
@@ -159,7 +159,12 @@ current drag, which ignores `minimumDistance`.
 
 ## Part 3: the shared Color Studio
 
-Starts when parts 1 and 2 work on Linux, Windows and the Web.
+Runs on macOS and the Web, from one view file. It goes into `develop` when parts
+1 and 2 work on Linux and Windows, and the app was checked there.
+
+What differs by platform is in `Examples/Showcase/ColorMixer/StudioPlatform.swift`:
+arrow keys, the copy button, the beep, spoken values, and the dark look of
+native controls exist on macOS only so far.
 
 - One view, one color model, one drag logic for all four targets.
 - The first step is to compile the macOS view against SwiftOpenUI, which gives the

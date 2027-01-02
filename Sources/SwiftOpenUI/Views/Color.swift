@@ -24,6 +24,11 @@ public struct Color: Equatable, View, PrimitiveView {
         self.alpha = Self.clamp01(opacity)
     }
 
+    /// Create a gray: 0.0 is black, 1.0 is white.
+    public init(white: Double, opacity: Double = 1.0) {
+        self.init(red: white, green: white, blue: white, opacity: opacity)
+    }
+
     /// Create a color from a hex string (e.g., "#FF0000" or "#FF000080").
     public init(hex: String) {
         let hex = hex.hasPrefix("#") ? String(hex.dropFirst()) : hex

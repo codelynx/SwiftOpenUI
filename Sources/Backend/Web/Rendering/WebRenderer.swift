@@ -304,7 +304,7 @@ extension SwiftOpenUI.Divider: WebRendersChildrenUntracked, WebRenderable, WebDe
     public func webCreateElement() -> JSValue {
         let hr = document.createElement("hr")
         // Only the 1pt line: the stack's spacing separates it from its neighbors.
-        hr.style = "border: none; border-top: 1px solid #ccc; margin: 0; width: 100%;"
+        hr.style = "border: none; border-top: 1px solid rgba(128, 128, 128, 0.4); margin: 0; width: 100%;"
         _ = hr.setAttribute("data-divider", "")
         // A Divider spans its stack's cross axis: the width of a VStack.
         webSetFlexAxes(hr, .horizontal)
@@ -312,11 +312,31 @@ extension SwiftOpenUI.Divider: WebRendersChildrenUntracked, WebRenderable, WebDe
     }
 }
 
-/// In an HStack, a Divider is a vertical line as tall as the stack.
+/// In an HStack, a Divider is a vertical line as tall as the stack, also one
+/// inside a frame or a padding.
 func webMakeDividerVertical(_ element: JSValue) {
-    guard element.hasAttribute("data-divider").boolean == true else { return }
-    element.style = "border: none; border-left: 1px solid #ccc; margin: 0; width: 0; align-self: stretch; flex-shrink: 0;"
-    webSetFlexAxes(element, .vertical)
+    if element.hasAttribute("data-divider").boolean == true {
+        element.style = "border: none; border-left: 1px solid rgba(128, 128, 128, 0.4); margin: 0; width: 0; align-self: stretch; flex-shrink: 0;"
+        webSetFlexAxes(element, .vertical)
+        return
+    }
+    let role = element.getAttribute("data-spacing-role").string
+    guard role == nil || role == WebSpacingRole.content.rawValue, element.children.length.number == 1,
+          element.querySelector("[data-divider]").object != nil else { return }
+    let child = element.children[0]
+    webMakeDividerVertical(child)
+    guard webFlexAxes(fromAttribute: child.getAttribute(webFlexAttribute).string) == .vertical
+        || child.getAttribute(webFlexAttribute).string == nil else { return }
+    _ = child.style.removeProperty("align-self")
+    // The line no longer makes the element as wide as it can be, but as tall,
+    // unless the element has a size of its own.
+    var axes = webFlexAxes(fromAttribute: element.getAttribute(webFlexAttribute).string)
+    let wide = element.style.maxWidth.string?.isEmpty == false
+    let tall = element.style.height.string?.isEmpty == false && element.style.height.string != "auto"
+    if !wide { axes.remove(.horizontal) }
+    webAdoptFlexRoot(element, child: child)
+    if !tall { axes.formUnion(webFlexAxes(fromAttribute: child.getAttribute(webFlexAttribute).string)) }
+    webSetFlexAxes(element, axes)
 }
 
 /// Flag to suppress input handler during programmatic value updates.
@@ -333,13 +353,14 @@ extension SwiftOpenUI.TextField: WebRenderable {
         let fieldCSS: String
         switch env.textFieldStyle {
         case .plain:
-            fieldCSS = "padding: 6px 8px; font-size: 16px; width: 100%; box-sizing: border-box; border: none; outline: none; opacity: \(disabled ? 0.4 : 1.0);"
+            // Only the text, in the font and color around it.
+            fieldCSS = "padding: 0; font: inherit; color: inherit; background: transparent; width: 100%; box-sizing: border-box; border: none; outline: none; opacity: \(disabled ? 0.4 : 1.0);"
         case .roundedBorder:
             fieldCSS = "padding: 6px 8px; font-size: 16px; width: 100%; box-sizing: border-box; border: 1px solid #ccc; border-radius: 4px; opacity: \(disabled ? 0.4 : 1.0);"
         case .automatic:
             fieldCSS = "padding: 6px 8px; font-size: 16px; width: 100%; box-sizing: border-box; opacity: \(disabled ? 0.4 : 1.0);"
         }
-        input.style = .string(fieldCSS)
+        input.style = .string(fieldCSS + " text-align: inherit;")
         if disabled { input.disabled = .boolean(true) }
         webInstallIMECompositionGuard(on: input)
 
@@ -819,64 +840,50 @@ extension MultilineTextAlignmentView: WebRendersChildrenUntracked, WebRenderable
 
 private let svgNS = "http://www.w3.org/2000/svg"
 
-/// Create an SVG container that fills available space.
-private func webCreateSVGContainer() -> JSValue {
+/// `shape` as an SVG path in the element's own size, redrawn when that
+/// changes. Like a Color, a shape takes all the space it's offered. A click
+/// counts only where it's painted, so an outline doesn't cover what is in it.
+private func webCreateShapeSVG<S: Shape>(_ shape: S, fill: String, stroke: (color: String, style: StrokeStyle)? = nil) -> JSValue {
+    let box = document.createElement("div")
+    box.style = "position: relative; width: 100%; height: 100%; pointer-events: none;"
+    webSetFlexAxes(box, [.horizontal, .vertical])
+
     let svg = JSObject.global.document.createElementNS(svgNS, "svg")
     _ = svg.setAttribute("width", "100%")
     _ = svg.setAttribute("height", "100%")
-    svg.style = .string("display: block;")
-    return svg
-}
-
-/// Create an SVG shape element for a given shape, using viewBox for sizing.
-private func webCreateShapeSVG<S: Shape>(_ shape: S, fill: String, stroke: String? = nil, strokeWidth: Double? = nil) -> JSValue {
-    let svg = JSObject.global.document.createElementNS(svgNS, "svg")
-    _ = svg.setAttribute("width", "100%")
-    _ = svg.setAttribute("height", "100%")
-    _ = svg.setAttribute("viewBox", "0 0 100 100")
-    _ = svg.setAttribute("preserveAspectRatio", "none")
-    svg.style = .string("display: block;")
-
-    let el: JSValue
-    if shape is Circle {
-        el = JSObject.global.document.createElementNS(svgNS, "circle")
-        _ = el.setAttribute("cx", "50")
-        _ = el.setAttribute("cy", "50")
-        _ = el.setAttribute("r", "50")
-    } else if shape is Ellipse {
-        el = JSObject.global.document.createElementNS(svgNS, "ellipse")
-        _ = el.setAttribute("cx", "50")
-        _ = el.setAttribute("cy", "50")
-        _ = el.setAttribute("rx", "50")
-        _ = el.setAttribute("ry", "50")
-    } else if let rr = shape as? RoundedRectangle {
-        el = JSObject.global.document.createElementNS(svgNS, "rect")
-        _ = el.setAttribute("width", "100")
-        _ = el.setAttribute("height", "100")
-        // Scale corner radius relative to viewBox (0-100 range)
-        let rx = min(rr.cornerRadius, 50)
-        _ = el.setAttribute("rx", "\(rx)")
-    } else if shape is Capsule {
-        el = JSObject.global.document.createElementNS(svgNS, "rect")
-        _ = el.setAttribute("width", "100")
-        _ = el.setAttribute("height", "100")
-        _ = el.setAttribute("rx", "50")
-    } else {
-        // Rectangle or fallback
-        el = JSObject.global.document.createElementNS(svgNS, "rect")
-        _ = el.setAttribute("width", "100")
-        _ = el.setAttribute("height", "100")
+    // Out of the layout, as an SVG has a size of its own. Half of a stroke
+    // lies outside the shape.
+    svg.style = "display: block; position: absolute; left: 0; top: 0; overflow: visible;"
+    let path = JSObject.global.document.createElementNS(svgNS, "path")
+    _ = path.setAttribute("fill", fill)
+    _ = path.setAttribute("pointer-events", "visiblePainted")
+    if let (color, style) = stroke {
+        _ = path.setAttribute("stroke", color)
+        _ = path.setAttribute("stroke-width", "\(style.lineWidth)")
+        let cap: String, join: String
+        switch style.lineCap {
+        case .butt: cap = "butt"
+        case .round: cap = "round"
+        case .square: cap = "square"
+        }
+        switch style.lineJoin {
+        case .miter: join = "miter"
+        case .round: join = "round"
+        case .bevel: join = "bevel"
+        }
+        _ = path.setAttribute("stroke-linecap", cap)
+        _ = path.setAttribute("stroke-linejoin", join)
+        if !style.dash.isEmpty {
+            _ = path.setAttribute("stroke-dasharray", style.dash.map { "\($0)" }.joined(separator: " "))
+            _ = path.setAttribute("stroke-dashoffset", "\(style.dashPhase)")
+        }
     }
-
-    _ = el.setAttribute("fill", fill)
-    if let stroke, let strokeWidth {
-        _ = el.setAttribute("stroke", stroke)
-        _ = el.setAttribute("stroke-width", "\(strokeWidth)")
-        _ = el.setAttribute("fill", "none")
+    _ = svg.appendChild(path)
+    _ = box.appendChild(svg)
+    webObserveSize(of: box) { width, height in
+        _ = path.setAttribute("d", webSVGPathData(shape, width: width, height: height))
     }
-
-    _ = svg.appendChild(el)
-    return svg
+    return box
 }
 
 extension Circle: WebRenderable {
@@ -919,7 +926,7 @@ extension FilledShape: WebRenderable {
 extension StrokedShape: WebRenderable {
     public func webCreateElement() -> JSValue {
         let css = color.cssColor
-        return webCreateShapeSVG(shape, fill: "none", stroke: css, strokeWidth: style.lineWidth)
+        return webCreateShapeSVG(shape, fill: "none", stroke: (css, style))
     }
 }
 
@@ -969,6 +976,24 @@ extension ClippedView: WebRendersChildrenUntracked, WebRenderable {
         _ = wrapper.appendChild(child)
         webAdoptFlexRoot(wrapper, child: child)
         return wrapper
+    }
+}
+
+// MARK: - onExitCommand Web extension
+
+/// Escape while something inside the view has focus; the innermost one wins.
+extension OnExitCommandView: WebRendersChildrenUntracked, WebRenderable {
+    public func webCreateElement() -> JSValue {
+        let element = webRenderView(content)
+        let handler = webMakeClosure { args in
+            // An input method's Escape only ends the composition.
+            guard args[0].key.string == "Escape", args[0].isComposing.boolean != true else { return .undefined }
+            _ = args[0].stopPropagation()
+            action()
+            return .undefined
+        }
+        _ = element.addEventListener("keydown", handler)
+        return element
     }
 }
 
@@ -2468,11 +2493,14 @@ private func webStyledButton<Label: View>(_ label: Label, title: String?, isLink
     if disabled { button.disabled = .boolean(true) }
     // A label is one line, whatever the limit around the button, as in
     // SwiftUI. Without a limit one that isn't just a title still wraps.
-    _ = button.appendChild(webRendering(with: {
+    let child = webRendering(with: {
         if !webTitleWraps(style) && !(isLink && $0.webInListRow) {
             $0.webLineLimit = title == nil && $0.webLineLimit != nil ? 1 : nil
         }
-    }) { webRenderView(label) })
+    }) { webRenderView(label) }
+    _ = button.appendChild(child)
+    // A button is as large as its label, so it expands with it.
+    webAdoptFlexRoot(button, child: child)
     let handler = webMakeClosure { _ in
         action()
         return .undefined
@@ -2844,6 +2872,11 @@ extension ZStack: WebRendersChildrenUntracked, WebRenderable, WebDescribable {
         webRenderChildren(content) { child in
             // All children stack in the same grid cell
             child.style.object?.gridArea = "1 / 1"
+            // A later child is in front of an earlier one. Without this, CSS
+            // draws a positioned one (a Canvas, a shape) above the others.
+            if child.style.position.string?.isEmpty ?? true {
+                _ = child.style.setProperty("position", "relative")
+            }
             // An expanding child (a Color) fills the stack.
             let axes = webFlexAxes(fromAttribute: child.getAttribute(webFlexAttribute).string)
             if axes.contains(.horizontal) {
@@ -3199,18 +3232,18 @@ extension BackgroundView: WebRendersChildrenUntracked, WebRenderable, WebDescrib
         // A background takes its content's size and never changes it (an
         // expanding gradient stretches to the content, not beyond): the
         // stack expands only as its content does.
-        var contentAxes: Axis = []
+        // The content is the last child: the background may be nothing (an
+        // `if`) or several views.
         let count = Int(stack.children.length.number ?? 0)
-        for index in stride(from: 1, to: count, by: 1) {
-            contentAxes.formUnion(webFlexAxes(fromAttribute: stack.children[index].getAttribute(webFlexAttribute).string))
+        func axes(_ index: Int) -> Axis {
+            webFlexAxes(fromAttribute: stack.children[index].getAttribute(webFlexAttribute).string)
         }
-        webSetFlexAxes(stack, contentAxes)
+        webSetFlexAxes(stack, count > 0 ? axes(count - 1) : [])
         // Nor does it make smaller content bigger (a GeometryReader behind a
         // thin line): stretched over the stack, it adds no size of its own.
-        if count == 2, webFlexAxes(fromAttribute: stack.children[0].getAttribute(webFlexAttribute).string)
-            == [.horizontal, .vertical] {
-            _ = stack.children[0].style.setProperty("contain", "size")
-            _ = stack.children[0].style.setProperty("contain-intrinsic-size", "0px")
+        for index in 0..<max(count - 1, 0) where axes(index) == [.horizontal, .vertical] {
+            _ = stack.children[index].style.setProperty("contain", "size")
+            _ = stack.children[index].style.setProperty("contain-intrinsic-size", "0px")
         }
         webSetSpacingRole(stack, .content)
         return stack
@@ -4157,7 +4190,7 @@ extension Picker: WebRenderable {
         let container = document.createElement("div")
         container.style = .string("display: flex; align-items: center; gap: 8px; opacity: \(disabled ? 0.4 : 1.0);")
 
-        if !label.isEmpty {
+        if !label.isEmpty, !getCurrentEnvironment().labelsHidden {
             let labelEl = document.createElement("label")
             labelEl.textContent = .string(label)
             _ = container.appendChild(webLimitedText(labelEl))
@@ -4314,6 +4347,11 @@ extension OverlayView: WebRendersChildrenUntracked, WebRenderable {
         let overlayWrapper = document.createElement("div")
         overlayWrapper.style = .string(webOverlayCSS(
             alignment, fills: webFlexAxes(fromAttribute: overlayEl.getAttribute(webFlexAttribute).string)))
+        // Only the overlay itself takes clicks, not the space around it.
+        _ = overlayWrapper.style.setProperty("pointer-events", "none")
+        if overlayEl.style.pointerEvents.string?.isEmpty ?? true {
+            _ = overlayEl.style.setProperty("pointer-events", "auto")
+        }
         _ = overlayWrapper.appendChild(overlayEl)
         webAdoptFlexRoot(overlayWrapper, child: overlayEl)
         _ = wrapper.appendChild(overlayWrapper)
