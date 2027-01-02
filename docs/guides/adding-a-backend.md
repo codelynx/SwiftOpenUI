@@ -134,7 +134,7 @@ exampleDeps.append("BackendYour")
 #endif
 ```
 
-For cross-compilable backends (like Web), declare unconditionally.
+Manifest conditions evaluate the build host. The [manifest](../../Package.swift) declares Web and Android on macOS hosts and gates GTK4 and Win32 on their native hosts. Check the destination separately in your Swift sources. Give each child a stable path and test [state restoration](../architecture/state-management.md) after insertion, reorder and removal.
 
 ## Step 6: Update Examples
 

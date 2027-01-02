@@ -4,16 +4,7 @@
 
 SwiftOpenUI uses a pluggable backend architecture. The core framework defines views, state, and layout — backends render them to native platform elements.
 
-```
-SwiftOpenUI (core)
-├── View protocol, @State, @Binding, @ObservedObject, ...
-├── ViewBuilder, App, Scene, WindowGroup
-└── RenderBackend protocol
-        ├── GTK4Backend    → GtkWidget (Linux)
-        ├── Win32Backend   → HWND (Windows)
-        ├── WebBackend     → DOM elements (Browser/Wasm)
-        └── real SwiftUI   → macOS (no backend needed)
-```
+GTK4, Win32 and Web use `RenderBackend` to start an app and render widgets, windows or DOM elements. Android hosts a Swift session through JNI and sends a serialized view tree to Compose. The macOS examples run directly on Apple SwiftUI.
 
 ## RenderBackend Protocol
 
@@ -23,7 +14,7 @@ public protocol RenderBackend {
 }
 ```
 
-Each backend implements `run()` to:
+Desktop SwiftOpenUI runners call `run()` to perform these steps. Web hands control back to the browser. Android starts through [JNI](android-backend-design.md) and calling `AndroidBackend.run()` directly traps.
 1. Create the platform's application/event loop
 2. Instantiate the `App`
 3. Walk the scene tree, rendering `WindowGroup` content to native widgets
@@ -33,22 +24,22 @@ Each backend implements `run()` to:
 
 Each backend has three key parts:
 
-| Component | Role | GTK4 | Win32 | Web |
-|-----------|------|------|-------|-----|
-| **Backend** | App lifecycle, window creation | `GTK4Backend` | `Win32Backend` | `WebBackend` |
-| **Renderer** | View → native element mapping | `GTKRenderer` | `WinRenderer` | `WebRenderer` |
-| **ViewHost** | Reactive rebuilds on state change | `GTKViewHost` | `Win32ViewHost` | `WebViewHost` |
+| Component | Role | GTK4 | Win32 | Web | Android |
+|-----------|------|------|-------|-----| --- |
+| **Backend** | App lifecycle, window creation | `GTK4Backend` | `Win32Backend` | `WebBackend` | Activity + JNI |
+| **Renderer** | View → native element mapping | `GTKRenderer` | `WinRenderer` | `WebRenderer` | AndroidRenderer + ComposeRenderHost |
+| **ViewHost** | Reactive rebuilds on state change | `GTKViewHost` | `Win32ViewHost` | `WebViewHost` | AndroidViewHost |
 
 ## Rendering Dispatch
 
-Each renderer follows the same pattern:
+The native and Web renderers follow this general pattern. Android instead builds serializable nodes in a session and uses [explicit fallback renderers](android-backend-design.md#fallbacks).
 
 1. **Primitive views** (Text, Button, etc.) — direct native element creation via a `Renderable` protocol extension
 2. **Stateful composite views** — wrapped in a `ViewHost` for reactive rebuilds
 3. **Stateless composite views** — recurse through `.body`
 
 ```swift
-// Pseudocode — same pattern in all backends
+// Pseudocode for a directly rendered view
 func renderView<V: View>(_ view: V) -> NativeElement {
     if let renderable = view as? PlatformRenderable {
         return renderable.createNativeElement()
@@ -62,13 +53,14 @@ func renderView<V: View>(_ view: V) -> NativeElement {
 
 ## ViewHost Rebuild Strategy
 
-Each ViewHost coalesces state changes into a single rebuild per frame:
+Scheduling depends on the host. A narrow update can avoid a full rebuild.
 
 | Platform | Coalescing mechanism |
 |----------|---------------------|
 | GTK4 | `g_idle_add` (next main loop iteration) |
 | Win32 | `PostMessage` + custom message ID |
 | Web | `requestAnimationFrame` |
+| Android | The JNI event callback checks for pending work and can return a new JSON tree. |
 
 ## Window Scene Lifecycle
 
@@ -79,8 +71,8 @@ The `Window` scene type provides single-instance windows opened via `OpenWindowA
 | Platform | Window Management |
 |----------|-------------------|
 | GTK4 | `GTK4WindowRegistry` — tracks live `GtkWindow*` pointers per scene ID. `open(id:)` refocuses existing windows or creates via factory. `destroy` signal clears pointers to prevent use-after-free. All Window scenes register factories at render time. |
-| Win32 | `Win32WindowRegistry` — tracks `HWND` per scene ID. `open(id:)` calls `SetForegroundWindow` on existing handle or invokes factory. `WM_DESTROY` clears handle. Separate `windowSceneWndProc` with message forwarding (WM_HSCROLL, WM_VSCROLL, WM_NOTIFY). `hasMainWindow` flag for app termination when no windows remain. |
-| Web | Not yet implemented. |
+| Win32 | `Win32WindowRegistry` — tracks `HWND` per scene ID. `open(id:)` calls `SetForegroundWindow` on existing handle or invokes factory. `WM_DESTROY` clears handle. Separate `windowSceneWndProc` with message forwarding (WM_HSCROLL, WM_VSCROLL, WM_NOTIFY). A [tray scene](../guides/desktop-integration.md) can keep the process alive after the main window closes. |
+| Web and Android | No native secondary window registry. |
 
 ## App Bundle Resource Discovery
 
@@ -98,10 +90,7 @@ The `create-bundle` SPM plugin (`swift package create-bundle <product>`) automat
 Icons / `Image(systemName:)` are resolved backend-specifically:
 
 - macOS uses SF Symbols natively via SwiftUI.
-- Non-macOS backends bundle a Material Symbols font in a dedicated SwiftPM target (`SwiftOpenUISymbols`), gated per-platform in `Package.swift`. Each backend registers the font process-locally at startup (FontConfig on Linux, `AddFontResourceExW` + `FR_PRIVATE` on Win32, `document.fonts.add` on Web, `Typeface.createFromAsset` on Android).
-- macOS builds never pull the symbols target — zero icon-font weight in macOS app bundles.
-
-See `icon-symbols.md` for the full design: bundling, license compliance, process-local loading, and the phased `Image(systemName:)` compatibility roadmap.
+- GTK4, Win32, Web and Android share [Material Symbols resources](icon-symbols.md). SwiftPM declares the resource target unconditionally. Each backend handles registration or asset loading in its own environment.
 
 ## macOS
 

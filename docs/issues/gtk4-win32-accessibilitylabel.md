@@ -1,5 +1,7 @@
 # GTK4/Win32: `.accessibilityLabel` not modeled
 
+> GTK4 and Win32 expose accessible names. See the [platform notes](../porting/platform-notes.md) for the separate limits on automation identifiers.
+
 ## Summary
 
 `.accessibilityLabel(_:)` is not modeled on GTK4/Win32, so shared code

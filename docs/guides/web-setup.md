@@ -16,8 +16,7 @@ This documents how to build, run, and develop SwiftOpenUI examples for the brows
 
 ```bash
 # 1. Setup toolchain + Wasm SDK (one-time, macOS only)
-# For Linux, install the open-source Swift toolchain and Wasm SDK manually
-# (see docs/guides/getting-started.md for platform-specific setup)
+# The root manifest enables BackendWeb on macOS hosts only.
 ./configure
 
 # 2. Build all Wasm examples
@@ -25,15 +24,14 @@ source ~/.swiftly/env.sh
 ./web/build-wasm.sh
 
 # 3. Install Node dependencies
-cd web && npm install
+(cd web && npm install)
 
 # 4. Start dev server
-npx vite
+(cd web && npx vite)
 # Open http://localhost:3000
 ```
 
-To build and serve just one example, use `./web/run.sh <Example>` (after
-step 3); it prints the page's URL. `./web/build-wasm.sh` also takes product
+To build and serve just one example, use `./web/run.sh <Example>` (from the repository root after step 3). It prints the page's URL. `./web/build-wasm.sh` also takes product
 names to build only those, and exits non-zero listing any example that
 failed.
 
@@ -94,8 +92,8 @@ web/
 └── examples/           ← Generated (not checked in)
     ├── HelloWorld/     ← PackageToJS output (JS + .wasm)
     ├── HelloWorld.html ← HTML page that loads the example
-    ├── TextStyles/
-    ├── TextStyles.html
+    ├── ColorMixer/
+    ├── ColorMixer.html
     └── ...
 ```
 
@@ -119,8 +117,8 @@ Output: `.build/plugins/PackageToJS/outputs/Package/`
 
 ### Adding a new example
 
-1. Add the example to `Examples/<name>/main.swift` with the standard `#if` boilerplate
-2. Add an executable target in `Package.swift`
+1. Add the example to `Examples/<track>/<name>/main.swift` with the standard `#if` boilerplate
+2. Add an executable target using `exampleDeps` and `exampleLinkerSettings` in `Package.swift`
 3. Add the product name to `PRODUCTS` array in `web/build-wasm.sh`
 4. Add a link in `web/index.html`
 5. Add an entry in `web/screenshot.mjs`
@@ -131,9 +129,8 @@ Output: `.build/plugins/PackageToJS/outputs/Package/`
 ### Vite Dev Server
 
 ```bash
-cd web
-npm install    # first time only
-npx vite       # starts at http://localhost:3000
+(cd web && npm install)    # first time only
+(cd web && npx vite)       # starts at http://localhost:3000
 ```
 
 The index page at `localhost:3000` links to all examples. Click one to open it.
@@ -147,8 +144,7 @@ After changing Swift source code:
 ```bash
 ./web/build-wasm.sh        # rebuild all
 # or rebuild one:
-swiftly run swift package --swift-sdk swift-6.4.4-RELEASE_wasm js --product HelloWorld +6.4.4
-cp -r .build/plugins/PackageToJS/outputs/Package web/examples/HelloWorld
+./web/build-wasm.sh HelloWorld
 ```
 
 Then refresh the browser. (No hot reload for Wasm — you must rebuild and refresh.)
@@ -216,12 +212,7 @@ The WebRenderer maps SwiftOpenUI views to HTML elements via CSS:
 
 ### Reactive State (WebViewHost)
 
-When `@State` changes, `WebViewHost` schedules a rebuild via `requestAnimationFrame`. On rebuild:
-1. Container's `innerHTML` is cleared
-2. New DOM elements are created from the updated view tree
-3. Appended to the container in one pass
-
-This is a full re-render, not a diff — acceptable for the current scope.
+[WebViewHost](../../Sources/Backend/Web/Rendering/WebViewHost.swift) schedules updates with `requestAnimationFrame`. If the retained descriptor tree permits a text or color change in place, the existing elements can stay mounted. Other changes take the rebuild path. Check focus, selection and [animation pairing](../architecture/web-animation-two-phase-rebuild.md) after structural edits.
 
 ## Screenshots
 
@@ -229,10 +220,10 @@ Automated via Puppeteer (headless Chrome):
 
 ```bash
 # Start Vite in one terminal
-cd web && npx vite
+(cd web && npx vite)
 
 # Run screenshots in another terminal
-cd web && node screenshot.mjs
+(cd web && node screenshot.mjs)
 ```
 
 Saves to `screenshots/web/`. Uses 2x device scale factor and `fullPage: true`.
@@ -244,7 +235,8 @@ Requires Google Chrome installed at `/Applications/Google Chrome.app`.
 - **No hot reload** — Wasm must be rebuilt and the browser refreshed after Swift changes
 - **Debug builds are large** — ~59MB per example (includes full Swift runtime). Release builds with `wasm-opt` would be much smaller.
 - **Spacer doesn't expand** — CSS `flex:1` doesn't work the same as native flex layout without a constrained parent height
-- **Full re-render on state change** — no DOM diffing yet; entire view tree is rebuilt. Fine for small examples, would need optimization for larger apps.
 - **`UserDefaults` lasts for the page only** — use `@AppStorage` (without `store:`), which is also kept in the browser's `localStorage`. Storing an array in `UserDefaults` crashes the page (swift-corelibs-foundation, Swift 6.4.4).
+- **Structural updates** can replace DOM nodes. Avoid retaining element references across rebuilds.
+- **Timers** — `Foundation.Timer` does not fire on WebAssembly because there is no CFRunLoop. Use `JSObject.global.setInterval` through JavaScriptKit and cancel it with `clearInterval` when finished. See [Stopwatch](../../Examples/Showcase/Stopwatch/main.swift).
 - **Import maps for standalone serving** — when serving the pages as static files without Vite (e.g. from any static host), each HTML page needs an import map for `@bjorn3/browser_wasi_shim`. The `build-wasm.sh` script generates these automatically.
-- **macOS-only toolchain** — Wasm cross-compilation requires the open-source Swift toolchain, which `./configure` installs on macOS. Linux hosts can also cross-compile but are not covered by the setup script.
+- **macOS-only toolchain** — Wasm cross-compilation requires the open-source Swift toolchain, which `./configure` installs on macOS. The root manifest currently declares BackendWeb only on a macOS host.

@@ -104,4 +104,4 @@ During rebuild, the active animation is restored into TLS so subtree renderers (
 - **Structure changes**: An inserted, removed or reordered effect changes the key sequence. Animation is skipped (conservative, correct).
 - **Structural changes**: If the wrapper sequence changes between old and new (conditional branches, view insertion/removal), animation is skipped.
 - **No per-property control**: Uses `transition: all` — all CSS properties animate together.
-- **No appearance/disappearance**: Requires view identity tracking, not yet available.
+- **No appearance/disappearance**: The host tracks [view identity](state-management.md), but this animation path pairs existing wrappers across frames. It cannot interpolate an unmatched insertion or removal.

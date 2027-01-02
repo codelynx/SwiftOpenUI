@@ -1,5 +1,7 @@
 # Window Sizing API
 
+> See the [GTK4 content-size investigation](../issues/gtk-window-resizability-content-size-gap.md) before relying on initial size measurement.
+
 ## Goal
 
 Provide a sample-code-controlled window sizing API for showcase apps such as Calculator.

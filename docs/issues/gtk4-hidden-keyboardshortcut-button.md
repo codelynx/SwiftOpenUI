@@ -1,5 +1,7 @@
 # GTK4/Win32: No pattern for a global `.keyboardShortcut` without a visible control
 
+> The [corrected resolution](#resolution-corrected--a-framework-fix-was-required) supersedes the first diagnosis. The GTK key controller needed capture-phase handling.
+
 ## Summary
 
 On macOS, Synca registers a ⌘F "Find" shortcut by placing a hidden,

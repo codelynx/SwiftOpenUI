@@ -1,5 +1,7 @@
 # Android Build Setup
 
+Run shell commands from the repository root. For the working Compose app, complete setup steps 1–5 and skip to [Running the full renderer](#running-the-full-renderer-on-android). The Hello World library is an optional toolchain exercise with its own package.
+
 This documents how to cross-compile Swift for Android and run it on a device/emulator. Verified on macOS with ARM64 Android emulator (Pixel 8/9, API 36).
 
 ## Requirements
@@ -73,12 +75,11 @@ The `android/hello/` directory contains a minimal proof-of-concept: Swift functi
 ### Build the Swift shared library
 
 ```bash
-cd android/hello/swift-lib
-swiftly run swift build --swift-sdk swift-6.4.4-RELEASE_android \
-  --triple aarch64-unknown-linux-android28 -c release +6.4.4
+(cd android/hello/swift-lib && swiftly run swift build --swift-sdk swift-6.4.4-RELEASE_android --triple aarch64-unknown-linux-android28 -c release +6.4.4)
+BIN_PATH=$(cd android/hello/swift-lib && swiftly run swift build --swift-sdk swift-6.4.4-RELEASE_android --triple aarch64-unknown-linux-android28 -c release --show-bin-path +6.4.4 | tail -1)
 ```
 
-Output: `android/hello/swift-lib/.build/out/Products/Release-android-aarch64/libSwiftHello.so`
+Keep this shell open for the copy step.
 
 ### Copy .so files to the Android project
 
@@ -90,7 +91,8 @@ NDK_LIBS=~/Library/Android/sdk/ndk/29.0.14206865/toolchains/llvm/prebuilt/darwin
 JNILIBS=android/hello/app/app/src/main/jniLibs/arm64-v8a
 
 # Swift library
-cp android/hello/swift-lib/.build/out/Products/Release-android-aarch64/libSwiftHello.so "$JNILIBS/"
+mkdir -p "$JNILIBS"
+cp "$BIN_PATH/libSwiftHello.so" "$JNILIBS/"
 
 # Swift runtime (all .so files)
 cp "$SWIFT_LIBS"/*.so "$JNILIBS/"
@@ -153,7 +155,7 @@ There's no Swift wrapper for JNI — you must navigate the JNI function table ma
 
 ## What "Compiles for Android" Means
 
-The SwiftOpenUI core library has zero platform-specific imports. It uses:
+The SwiftOpenUI core has no dependency on Android UI widgets. Its platform support includes
 - `Foundation` (available on Android via the Swift Android SDK)
 - `pthread` for thread-local storage on Linux/Android (via `#if canImport(Glibc)`)
 
@@ -171,8 +173,7 @@ The `android/renderer/` directory contains the full SwiftOpenUI renderer: Swift 
 ### Build the Swift shared library
 
 ```bash
-cd android/renderer
-./build-so.sh
+./android/renderer/build-so.sh
 ```
 
 This builds a **release** `libBackendAndroid.so` (`-c release`) and copies it along with all Swift runtime `.so` files to the Kotlin project's `jniLibs/arm64-v8a/`.
@@ -225,13 +226,15 @@ Android Studio's bundled JDK:
 
 ```bash
 export JAVA_HOME="/Applications/Android Studio.app/Contents/jbr/Contents/Home"
-cd android/renderer/app
-./gradlew assembleDebug
-adb install -r app/build/outputs/apk/debug/app-debug.apk
+export ANDROID_HOME="$HOME/Library/Android/sdk"
+export PATH="$ANDROID_HOME/platform-tools:$PATH"
+(cd android/renderer/app && ./gradlew assembleDebug)
+adb install -r android/renderer/app/app/build/outputs/apk/debug/app-debug.apk
+adb shell am force-stop com.example.swiftopenui
 adb shell am start -n com.example.swiftopenui/.MainActivity --es example "StateDemo"
 ```
 
-Run `./build-so.sh` first, so the APK includes the current Swift library.
+Run `./android/renderer/build-so.sh` first, so the APK includes the current Swift library.
 
 ### Capturing Screenshots
 
@@ -240,3 +243,30 @@ Run `./build-so.sh` first, so the APK includes the current Swift library.
 ```
 
 The script auto-detects the emulator with the app installed, force-stops between captures, and scales to 50% on high-density displays. See `screenshots/README.md` for details.
+
+## Register a screen
+
+Start from the repository root. Copy the `NameEditor` struct from [Port a SwiftUI screen](../porting/from-swiftui.md#1-share-the-screen) into `Sources/Backend/Android/Rendering/NameEditor.swift`. Use **only** `import SwiftOpenUI` above the struct. Host tests on a Mac can import SwiftUI, but the renderer needs SwiftOpenUI types there too.
+
+In [JNIBridge.swift](../../Sources/Backend/Android/Rendering/JNIBridge.swift), insert this case immediately before `case "StateDemo":` inside `createSessionForExample(name:)`.
+
+```swift
+case "NameEditor":
+    let view = NameEditor()
+    let host = AndroidViewHost { [view] in
+        let window = RenderNode(type: "window")
+        window.props["title"] = "Profile"
+        window.children = [androidRenderView(view)]
+        return renderNodeToJSON(window)
+    }
+    installState(view, host: host)
+    return host
+```
+
+Keep the same view for each render so the host can observe its state. Rebuild the [shared library](#running-the-full-renderer-on-android), then follow the [command-line steps](#build-and-run-from-the-command-line) through `am force-stop`. Replace the final launch command with this one.
+
+```sh
+adb shell am start -n com.example.swiftopenui/.MainActivity --es example "NameEditor"
+```
+
+Enter a name, tap Save and change the draft. The saved label should retain the first name. If the default screen appears, check the spelling of the extra and reinstall the APK after rebuilding both layers.

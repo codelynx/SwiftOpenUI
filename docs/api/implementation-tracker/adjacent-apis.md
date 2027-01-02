@@ -11,7 +11,7 @@ Items mentioned in the curated reference that do not fit cleanly into the direct
 | `ActionSheet` | Curated only | iOS, tvOS 13 | Deprecated | Missing | `-` | Yes (iOS 15) — use .confirmationDialog |
 | `DocumentGroup` | Curated only | iOS, macOS 11, visionOS 1 | Current | Missing | `-` | - |
 | `ImmersiveSpace` | Curated only | visionOS | Current | Missing | `-` | - |
-| `NavigationPath` | Curated only | iOS, macOS 13, watchOS 9, tvOS 16, visionOS 1 | Current | Implemented | `Sources/SwiftOpenUI/Navigation/NavigationPath.swift` | Bidirectional on GTK4/Win32/Web; a recreated stack pushes the values already in its path (Win32: #157); value links append to a bound path. Android is one-way rebuild |
+| `NavigationPath` | Curated only | iOS, macOS 13, watchOS 9, tvOS 16, visionOS 1 | Current | Implemented | `Sources/SwiftOpenUI/Navigation/NavigationPath.swift` | A bound path drives stack content. GTK4, Win32 and Web recreate pushed pages from path values. Android handles push, pop and back with a host and uses path values as fallback titles. |
 | `Path` | Curated only | iOS, macOS 10.15, watchOS 6, tvOS 13, visionOS 1 | Current | Implemented | `Sources/SwiftOpenUI/Views/Path.swift` | - |
 | `Settings` | Curated only | macOS | Current | Missing | `-` | macOS only in SwiftUI |
 | `Volume` | Curated only | visionOS | Current | Missing | `-` | - |
@@ -24,4 +24,4 @@ Items mentioned in the curated reference that do not fit cleanly into the direct
 
 | Feature | Seen In | SwiftUI Availability | SwiftUI Status | SwiftOpenUI | Evidence | Notes |
 |---|---|---|---|---|---|---|
-| `withAnimation` | Curated only | iOS 13 / macOS 10.15 / watchOS 6 / tvOS 13 / visionOS 1 | Current | Partial | `Sources/SwiftOpenUI/Modifiers/AnimationModifier.swift` | Top-level function \| Public surface exists, but only 1 overload(s) are present vs 2 in the curated reference families. \| GTK4/Win32/Web: working; Android: partial |
+| `withAnimation` | Curated only | iOS 13 / macOS 10.15 / watchOS 6 / tvOS 13 / visionOS 1 | Current | Partial | `Sources/SwiftOpenUI/Modifiers/AnimationModifier.swift` | Top-level function \| Public surface exists, but only 1 overload(s) are present vs 2 in the curated reference families. \| GTK4 interpolates opacity, offset, scale and rotation. Win32 and Web support selected transitions. Android applies the state change without animation. |

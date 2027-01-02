@@ -6,7 +6,9 @@
 
 Cursor position, text selection, and focus survive full rebuilds on all platforms.
 
-## Current Status
+## Verification at #249
+
+This table records how input was tested then. Later GTK4 and Win32 implementations restore by [view identity](../proposals/focus-restore-by-identity.md).
 
 | Platform | Focus | Cursor | Selection | Tests | Status |
 |----------|-------|--------|-----------|-------|--------|

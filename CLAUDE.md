@@ -8,8 +8,9 @@ Cross-platform SwiftUI framework — write SwiftUI, run anywhere.
 - `Sources/Backend/GTK4/` — Linux backend (GTK4): CGTK system module, CGTKBridge interop, Rendering
 - `Sources/Backend/Win32/` — Windows backend (Win32): CWin32, CWin32Bridge, Rendering + LayoutEngine
 - `Sources/Backend/Web/` — Web/Wasm backend (experimental): DOM rendering via JavaScriptKit
-- `Examples/Showcase/` — Polished demo apps (HelloWorld, Stopwatch, ColorMixer, Calculator, SimplePaint, LayoutStress)
-- `Examples/Parity/` — Matrix-backed coverage examples (11 parity targets)
+- `Sources/Backend/Android/` — Swift render tree and JNI sessions for the Kotlin Compose host
+- `Examples/Showcase/` — Showcase apps
+- `Examples/Parity/` — Matrix-backed coverage examples (see docs/guides/running-examples.md)
 - `Tests/SwiftOpenUITests/` — Core tests (platform-independent)
 - `Tests/BackendTests/` — Platform-specific backend tests
 - `docs/` — Architecture, API reference, porting guides, mission
@@ -99,7 +100,7 @@ swift package create-bundle HelloWorld --allow-writing-to-package-directory
 
 ## Key Design Decisions
 
-- **Core is platform-independent**: `Sources/SwiftOpenUI/` has zero platform imports. All GTK/Win32/Web code lives in `Sources/Backend/`.
+- **Core is platform-independent**: `Sources/SwiftOpenUI/` has no dependency on native UI toolkits. GTK/Win32/Web/Android rendering code lives in `Sources/Backend/`.
 - **Protocol-based rendering**: Backends extend core views with `GTKRenderable` / `WebRenderable` / etc. The renderer checks `if let renderable = view as? Renderable` before falling back to body recursion.
 - **On macOS, examples use real SwiftUI**: `#if os(macOS) import SwiftUI` — validates API compatibility.
 - **Manifest conditionals check HOST, not target**: `#if os()` and `#if arch()` in Package.swift evaluate the build machine. Example deps always include SwiftOpenUI. Web backend + JavaScriptKit are gated to `#if os(macOS)` (Wasm cross-compilation always happens from macOS). JavaScriptKit 0.64 needs Swift tools 6.3, so a macOS build needs an Xcode whose Swift is 6.3 or later (Xcode 26.6+); native Linux/Windows builds, CI and Wasm use 6.4.4 (`.swift-version`). GTK4 and Win32 backends are gated to their native OS.
@@ -113,43 +114,12 @@ swift package create-bundle HelloWorld --allow-writing-to-package-directory
     - a stateful child's `@State` / `@StateObject` (`ChildStateSlot`).
   - A new container must give each child its own path, or same-type siblings share state.
 - **Environment TLS**: pthread on Linux/macOS, TlsAlloc on Windows, simple global on Wasm (single-threaded).
-- **Scene rendering is recursive**: `renderScene` walks `Scene.body` until it hits a terminal `WindowGroup` or `Window`.
+- **Scene rendering is recursive**: `renderScene` walks `Scene.body` until it reaches a terminal scene such as `WindowGroup`, `Window` or `MenuBarExtra`.
 - **App bundle dev mode**: When running via `swift run`, `AppBundle.main` walks up from the executable looking for `Package.swift` + `Resources/`. Place resources in `Resources/` at the package root for development-time resource lookup without a `.app` bundle.
 
-## Architecture Layers
+## Architecture and support
 
-```
-┌─────────────────────────────────────────────────────┐
-│  Examples (import SwiftUI on macOS, SwiftOpenUI else)│
-├─────────────────────────────────────────────────────┤
-│  SwiftOpenUI Core                                   │
-│  View, State, Layout, Modifiers, Environment        │
-├──────────────┬───────────────┬──────────────────────┤
-│  BackendGTK4 │  BackendWin32 │  BackendWeb          │
-│  GTKRenderer │  WinRenderer  │  WebRenderer         │
-│  GTKViewHost │  Win32ViewHost│  WebViewHost         │
-├──────────────┼───────────────┼──────────────────────┤
-│  CGTK        │  CWin32       │  JavaScriptKit       │
-│  CGTKBridge  │  CWin32Bridge │  (DOM API)           │
-└──────────────┴───────────────┴──────────────────────┘
-```
-
-## Current Views & Modifiers
-
-### Views (Sources/SwiftOpenUI/Views/)
-Text, Button, TextField, SecureField, TextEditor, Toggle, Slider, Stepper, Picker, DatePicker, ProgressView, Label, Link, ScrollView, List, Image, VStack, HStack, ZStack, Spacer, Divider, Color, Group, ForEach, AnyView, EmptyView, TabView, Grid, GridRow, Form, Section, DisclosureGroup, OutlineGroup, LazyVStack, LazyHStack, LazyVGrid, LazyHGrid, Menu, Canvas, GeometryReader, ViewThatFits, TimelineView (GTK4 follows the schedule; other backends render it once), NavigationSplitView, ConfirmationDialog, Path (with StrokeStyle, Shading), Circle, Rectangle, RoundedRectangle, Capsule, Ellipse (Shape protocol with .fill()/.stroke()), ScrollViewReader, LinearGradient, RadialGradient
-
-### Scenes (Sources/SwiftOpenUI/App/)
-WindowGroup, Window (GTK/Win32: functional with OpenWindowAction; Web: core type only), MenuBarExtra (GTK/Win32: system tray icon; Web/Android skip it), Commands (CommandGroup, CommandMenuItem — GTK/Win32: native menu bar with observation-driven enable/disable; Web: not yet)
-
-### Navigation (Sources/SwiftOpenUI/Navigation/)
-NavigationStack, NavigationLink, NavigationSplitView, NavigationPath, .navigationTitle(), .navigationDestination(for:), NavigateAction (environment)
-
-### Modifiers (Sources/SwiftOpenUI/Modifiers/)
-.padding(), .frame(), .foregroundColor(), .foregroundStyle(), .background(), .font(), .border(), .opacity(), .offset(), .scaleEffect(), .animation(), .imageScale(), .onTapGesture(), .onLongPressGesture(), .onDrag(), .disabled(), .environmentObject(), .environment(), withAnimation(), .cornerRadius(), .shadow(), .rotationEffect(), .overlay(), .sheet(), .alert(), .confirmationDialog(), .onAppear(), .onDisappear(), .searchable(), .toolbar(), .gridCellColumns(), .pickerStyle(), .navigationSplitViewColumnWidth(), .ignoresSafeArea(), .safeAreaInset(), .lineLimit(), .truncationMode(), .lineSpacing(), .multilineTextAlignment(), .clipShape(), .clipped(), .hidden(), .blur(), .buttonStyle(), .toggleStyle(), .textFieldStyle(), .onChange(), .contextMenu(), .position(), .layoutPriority(), .fixedSize(), .popover(), .id(), .bold(), .italic(), .fontWeight(), .underline(), .strikethrough(), .textCase(), .aspectRatio(), .scaledToFit(), .scaledToFill(), .fullScreenCover(), .tag(), .onSubmit(), .keyboardShortcut(), .focusedValue(), custom ViewModifier
-
-### State (Sources/SwiftOpenUI/State/)
-@State, @Binding, @ObservedObject, @StateObject, @EnvironmentObject, @Published, @FocusState, @FocusedValue (active-window scoped; true focus-chain semantics deferred)
+Start with [the documentation index](docs/index.md) and [host architecture](docs/architecture/overview.md). Use the [API tracker](docs/api/implementation-tracker/README.md) for declaration coverage and the [matrix](docs/architecture/swiftui-parity-matrix.md) for backend behavior. See [maintaining the docs](docs/contributing.md) for regeneration steps.
 
 ## Adding a New View
 
@@ -167,10 +137,10 @@ NavigationStack, NavigationLink, NavigationSplitView, NavigationPath, .navigatio
 
 ## Examples
 
-- Showcase: HelloWorld, Stopwatch, ColorMixer, Calculator, SimplePaint, LayoutStress (in `Examples/Showcase/`)
-- Parity: ParityViewsBasic, ParityViewsLayout, ParityViewsContainers, ParityModifiers, ParityStateData, ParityNavigation, ParityEnvironment, ParityGestures, ParityAnimation, ParityFocus, ParityAppStructure (in `Examples/Parity/`)
-- Plan: `docs/guides/examples-plan.md` — two-track Showcase + Parity design
-- **Rules**: single `main.swift` per example, compiles and runs on all platforms (Android exception: uses flat views in JNIBridge.swift due to import conflict — see `docs/guides/examples-plan.md`), platform limitations labeled inline with fallback text (never build errors)
+- [Current example targets and commands](docs/guides/running-examples.md) cover Showcase, Parity and the separate Windows smoke runner.
+- GTK4 drives TimelineView schedules. Win32, Web and Android render a static entry until a parent rebuild.
+
+- **Rules**: single `main.swift` per example, compiles and runs on all platforms (Android exception: uses flat views in JNIBridge.swift due to import conflict — see `docs/archive/snapshots/examples-plan.md`), platform limitations labeled inline with fallback text (never build errors)
 - Import boilerplate: `#if os(macOS) import SwiftUI #else import SwiftOpenUI + backend imports #endif`
 - Entry point: `#if os(macOS) App.main() #elseif canImport(BackendGTK4) GTK4Backend().run() ...`
 
@@ -180,7 +150,7 @@ NavigationStack, NavigationLink, NavigationSplitView, NavigationPath, .navigatio
 |-----|---------|
 | `docs/guides/getting-started.md` | Setup, build, run on all platforms |
 | `docs/guides/adding-a-backend.md` | How to implement a new backend |
-| `docs/guides/examples-plan.md` | Examples reorganization plan |
+| `docs/archive/snapshots/examples-plan.md` | Examples reorganization plan |
 | `docs/guides/agent-task-board.md` | Prompts that start each platform's agent; rules in `AGENTS.md`, "Task Board" |
 | `docs/guides/web-setup.md` | Web/Wasm build, Vite, screenshots, DOM mapping |
 | `docs/guides/android-setup.md` | Android cross-compilation setup |
@@ -188,10 +158,10 @@ NavigationStack, NavigationLink, NavigationSplitView, NavigationPath, .navigatio
 | `docs/architecture/logical-coordinates.md` | Every dimension is a logical point; how each backend scales (Win32 `px()` chokepoint) |
 | `docs/architecture/gtk4-animation-pipeline.md` | GTK4 animation: effects animated per frame by view identity, transform composition, descriptors |
 | `docs/architecture/web-animation-two-phase-rebuild.md` | Web animation: two-phase DOM rebuild, marker-based pairing, token lifecycle |
-| `docs/architecture/android-backend-design.md` | Android backend design (batched JNI diffs) |
+| `docs/architecture/android-backend-design.md` | Android backend design (JSON over JNI to Compose) |
 | `docs/porting/platform-notes.md` | Platform quirks: macOS, Linux, Windows, Web, Android |
 | `docs/issues/observable-namespace-conflict.md` | ObservableObject/Published clash on macOS |
-| `docs/plans/simplepaint-example.md` | SimplePaint example design and scope |
+| `docs/archive/plans/simplepaint-example.md` | SimplePaint example design and scope |
 | `docs/proposals/unified-canvas-api.md` | Unified Canvas API proposal (Path, Shading, StrokeStyle) |
 | `docs/architecture/app-bundle-format.md` | Cross-platform .app bundle format spec |
 | `docs/guides/app-bundle-packaging.md` | App bundle packaging guide + SPM plugin usage |

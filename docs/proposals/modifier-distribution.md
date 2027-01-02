@@ -1,5 +1,7 @@
 # Proposal: Modifiers on Multi-View Content Apply to Each Child
 
+> The initial failure below motivated the list-content implementation. See [multi-view bodies](multi-view-bodies.md) for the later rules and outstanding exceptions.
+
 > **Status: Accepted (coordinator), for issue #5.** Core: `fix/core-modifier-distribution`.
 > Backend sections are filled in by each platform's PR.
 

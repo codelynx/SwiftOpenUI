@@ -1,5 +1,7 @@
 # GTK4/Win32: Missing cosmetic view-modifier signatures force `#if os(macOS)` in acceptance apps
 
+> The report records the original gaps. Consult [current modifier behavior](../architecture/swiftui-parity-matrix.md#modifiers) before applying its workarounds.
+
 ## Summary
 
 Several purely-cosmetic SwiftUI view modifiers are not declared on the

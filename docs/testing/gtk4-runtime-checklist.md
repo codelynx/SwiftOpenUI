@@ -1,5 +1,7 @@
 # GTK4 runtime verification checklist (Synca acceptance)
 
+> These checks require the external Synca and diffa repositories. For an in-repository check start with [ParityAccessibility](../../Examples/Parity/Accessibility/main.swift).
+
 Deferred interactive checks for the SwiftOpenUI features validated through
 Synca (issues #1–#6). None of these are drivable headlessly — they need an
 **interactive GTK4 session** (a real display + mouse/keyboard, and Orca for

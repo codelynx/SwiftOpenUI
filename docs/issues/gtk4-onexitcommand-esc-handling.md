@@ -1,5 +1,7 @@
 # GTK4/Win32: `.onExitCommand` (ESC key) not available
 
+> GTK4 and Win32 now route Escape through window shortcuts. See [desktop integration](../guides/desktop-integration.md) for dialog behavior.
+
 ## Summary
 
 `.onExitCommand { }` — the SwiftUI hook for the Escape key — is not

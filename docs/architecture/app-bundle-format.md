@@ -311,8 +311,8 @@ Handled natively via `@rpath` and `@executable_path` in Mach-O binaries, plus th
 | Linux discovery (`/proc/self/exe`) | Done | `Sources/SwiftOpenUI/App/AppBundle.swift` |
 | Windows discovery (`GetModuleFileNameW`) | Done | `Sources/SwiftOpenUI/App/AppBundle.swift` |
 | Resource lookup | Done | `Sources/SwiftOpenUI/App/AppBundle.swift` |
-| Unit tests | Done (13) | `Tests/SwiftOpenUITests/AppBundleTests.swift` |
-| Packaging tool | Not started | — |
+| Unit tests | See test cases | `Tests/SwiftOpenUITests/AppBundleTests.swift` |
+| Single-architecture packaging | [create-bundle](../guides/app-bundle-packaging.md) | [Plugin](../../Plugins/CreateBundle/CreateBundlePlugin.swift) |
 | Linux static ELF launcher | Not started | — |
 | Windows launcher shim | Not started | — |
 | Desktop integration | Not started | — |
