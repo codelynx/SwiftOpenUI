@@ -2507,11 +2507,7 @@ private let mouseTransparentSubclassID: UINT_PTR = 31
 private func makeMouseTransparent(_ hwnd: HWND) {
     SetWindowSubclass(hwnd, mouseTransparentProc, mouseTransparentSubclassID, 0)
 
-    var child = GetWindow(hwnd, UINT(GW_CHILD))
-    while let c = child {
-        makeMouseTransparent(c)
-        child = GetWindow(c, UINT(GW_HWNDNEXT))
-    }
+    for child in win32ViewChildren(of: hwnd) { makeMouseTransparent(child) }
 }
 
 private class CustomButtonInfo {
@@ -12526,10 +12522,8 @@ private func installGestureRecursively<T: AnyObject>(
     let ptr = Unmanaged.passRetained(handler).toOpaque()
     SetWindowSubclass(hwnd, proc, subclassID, DWORD_PTR(UInt(bitPattern: ptr)))
 
-    var child = GetWindow(hwnd, UINT(GW_CHILD))
-    while let c = child {
-        installGestureRecursively(on: c, handler: handler, proc: proc, subclassID: subclassID)
-        child = GetWindow(c, UINT(GW_HWNDNEXT))
+    for child in win32ViewChildren(of: hwnd) {
+        installGestureRecursively(on: child, handler: handler, proc: proc, subclassID: subclassID)
     }
 }
 
@@ -12564,11 +12558,7 @@ func win32InheritPointerSubclasses(into subtree: HWND, from parent: HWND) {
             }
             SetWindowSubclass(hwnd, kind.proc, kind.id, kind.ref)
         }
-        var child = GetWindow(hwnd, UINT(GW_CHILD))
-        while let c = child {
-            install(c)
-            child = GetWindow(c, UINT(GW_HWNDNEXT))
-        }
+        for child in win32ViewChildren(of: hwnd) { install(child) }
     }
     install(subtree)
 }

@@ -467,6 +467,29 @@ private let liftedWndProc: WNDPROC = { (hwnd, uMsg, wParam, lParam) in
     }
 }
 
+/// The windows of the views inside `hwnd`: its children and, at a lifted
+/// layer's placeholder, the lifted window, which lives under the lift
+/// root. Gestures installed over a view reach what it lifted.
+func win32ViewChildren(of hwnd: HWND) -> [HWND] {
+    var result: [HWND] = []
+    var child = GetWindow(hwnd, UINT(GW_CHILD))
+    while let c = child {
+        result.append(c)
+        child = GetWindow(c, UINT(GW_HWNDNEXT))
+    }
+    if let layer = liftedLayers[hwnd], IsWindow(layer.lifted), GetParent(layer.lifted) != hwnd {
+        result.append(layer.lifted)
+    }
+    return result
+}
+
+/// The window of the view around `hwnd`: from a lifted window, its
+/// placeholder, where its view is laid out.
+func win32ViewParent(of hwnd: HWND) -> HWND? {
+    if let layer = layersByLifted[hwnd], IsWindow(layer.placeholder) { return layer.placeholder }
+    return GetParent(hwnd)
+}
+
 /// Whether `hwnd` is a lifted window or a halo: drawn above the views in
 /// its root.
 func win32IsLiftedOverlay(_ hwnd: HWND) -> Bool {

@@ -70,11 +70,7 @@ func win32InstallDrag(_ registration: Win32DragRegistration, on hwnd: HWND) {
     win32DragRegistrations[hwnd, default: []].append(registration)
     func install(_ window: HWND) {
         SetWindowSubclass(window, win32DragProc, dragSubclassID, 0)
-        var child = GetWindow(window, UINT(GW_CHILD))
-        while let c = child {
-            install(c)
-            child = GetWindow(c, UINT(GW_HWNDNEXT))
-        }
+        for child in win32ViewChildren(of: window) { install(child) }
     }
     install(hwnd)
 }
@@ -132,7 +128,9 @@ private func win32BeginPress(on target: HWND, at point: (x: Double, y: Double)) 
             found.append((registration, current, clickInside || tapInside))
         }
         if current == window { break }
-        node = GetParent(current)
+        // A lifted window (a handle moved by an offset) is inside the view
+        // its placeholder is in.
+        node = win32ViewParent(of: current)
     }
     guard let first = found.first else { return }
     let press = DragPress(start: point, scale: dpiScaleFactor(for: first.view))

@@ -180,6 +180,40 @@ final class Win32ColorStudioTests: XCTestCase {
         XCTAssertLessThanOrEqual(settled, 16)
     }
 
+    /// A press on a track's handle, which is lifted into a window of its
+    /// own by its shadow and offset, is a press on the track: it drags.
+    func testAPressOnALiftedHandleDragsTheTrack() throws {
+        let seen = ReaderBuilds()
+        try show(ZStack(alignment: .leading) {
+            Color.gray.frame(width: 200, height: 10)
+            Circle().fill(Color.white).frame(width: 12, height: 12)
+                .shadow(color: Color.black.opacity(0.45), radius: 1.5, y: 1)
+                .offset(x: 100)
+        }
+        .frame(height: 24)
+        .contentShape(Rectangle())
+        .gesture(DragGesture(minimumDistance: 0).onChanged { seen.count = Int($0.location.x) }))
+        // What Windows sends a click at the handle's middle to.
+        var screen = POINT(x: 106, y: 12)
+        ClientToScreen(window, &screen)
+        let hit = try XCTUnwrap(WindowFromPoint(screen))
+        var client = screen
+        ScreenToClient(hit, &client)
+        let lp = LPARAM(UInt16(bitPattern: Int16(client.x))) | (LPARAM(UInt16(bitPattern: Int16(client.y))) << 16)
+        SendMessageW(hit, UINT(WM_LBUTTONDOWN), WPARAM(MK_LBUTTON), lp)
+        pump()
+        XCTAssertEqual(seen.count, 106, "the press is on the track, at the handle")
+        let captured = GetCapture() ?? hit
+        var to = POINT(x: 150, y: 12)
+        ClientToScreen(window, &to)
+        ScreenToClient(captured, &to)
+        let lp2 = LPARAM(UInt16(bitPattern: Int16(to.x))) | (LPARAM(UInt16(bitPattern: Int16(to.y))) << 16)
+        SendMessageW(captured, UINT(WM_MOUSEMOVE), WPARAM(MK_LBUTTON), lp2)
+        SendMessageW(GetCapture() ?? captured, UINT(WM_LBUTTONUP), 0, lp2)
+        pump()
+        XCTAssertEqual(seen.count, 150, "and it follows the pointer")
+    }
+
     // MARK: Text fields
 
     /// A number field: plain, on a faint box over the dark window, in the
