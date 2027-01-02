@@ -254,6 +254,28 @@ final class Win32ColorStudioTests: XCTestCase {
             .frame(width: 40, height: 40))
     }
 
+    /// In a row, inside anything but a plain wrapper (a ZStack, a lazy
+    /// stack, a button's label), a Divider is a line across again.
+    func testADividerInsideAZStackLazyStackOrButtonInARowIsAcross() throws {
+        func dividerSize(_ inner: some View) throws -> (Int32, Int32) {
+            try show(HStack { Color.red.frame(width: 20, height: 40); inner.frame(width: 100, height: 40) })
+            let divider = try XCTUnwrap(studioDescendants(root).first { isDividerHwnd($0) })
+            var r = RECT()
+            GetWindowRect(divider, &r)
+            let size = (r.right - r.left, r.bottom - r.top)
+            DestroyWindow(root)
+            return size
+        }
+        let inZStack = try dividerSize(ZStack { Divider() })
+        XCTAssertGreaterThan(inZStack.0, inZStack.1, "in a ZStack: \(inZStack)")
+        let inLazy = try dividerSize(LazyVStack { Divider() })
+        XCTAssertGreaterThan(inLazy.0, inLazy.1, "in a LazyVStack: \(inLazy)")
+        let inButton = try dividerSize(Button(action: {}) { Divider() }.buttonStyle(.plain))
+        XCTAssertGreaterThan(inButton.0, inButton.1, "in a button's label: \(inButton)")
+        let inFrame = try dividerSize(Divider().padding(2))
+        XCTAssertLessThan(inFrame.0, inFrame.1, "in a padding, still down the row: \(inFrame)")
+    }
+
     // MARK: Text fields
 
     /// A number field: plain, on a faint box over the dark window, in the

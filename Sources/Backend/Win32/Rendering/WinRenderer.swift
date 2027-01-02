@@ -43,9 +43,11 @@ public func winRenderView<V: View>(_ view: V, in context: RenderContext) -> HWND
         return winRenderDistributedList(elements, in: context)
     }
     if let renderable = view as? WinRenderable {
-        // Rows down a grid, list, form or scroll view: a Divider in them is
-        // a line across, whatever stack is around.
-        if view is Win32RowsDown, getCurrentEnvironment().win32InHStack {
+        // Only plain wrappers keep the axis of the stack around: anything
+        // else (another stack, a ZStack, a list, a button) takes it back,
+        // and an HStack sets it again for its own children. As on GTK
+        // (GTKDividerAxis.swift), so the platforms agree.
+        if !(view is Win32KeepsDividerAxis), getCurrentEnvironment().win32InHStack {
             return win32InStack(horizontal: false) { winRenderView(view, in: context) }
         }
         // A marked primitive tracks its own reads piece by piece, so child
@@ -794,13 +796,24 @@ extension EnvironmentValues {
     }
 }
 
-/// A container whose children run down in rows.
-protocol Win32RowsDown {}
-extension Grid: Win32RowsDown {}
-extension List: Win32RowsDown {}
-extension Form: Win32RowsDown {}
-extension Section: Win32RowsDown {}
-extension ScrollView: Win32RowsDown {}
+/// A view around a single one, which has the axis of the stack around
+/// both. The same list as GTK's GTKKeepsDividerAxis.
+protocol Win32KeepsDividerAxis {}
+extension Divider: Win32KeepsDividerAxis {}
+extension AnyView: Win32KeepsDividerAxis {}
+extension _ConditionalView: Win32KeepsDividerAxis {}
+extension Optional: Win32KeepsDividerAxis where Wrapped: View {}
+extension BackgroundView: Win32KeepsDividerAxis {}
+extension FrameView: Win32KeepsDividerAxis {}
+extension PaddedView: Win32KeepsDividerAxis {}
+extension ForegroundColorView: Win32KeepsDividerAxis {}
+extension OpacityView: Win32KeepsDividerAxis {}
+extension OffsetView: Win32KeepsDividerAxis {}
+extension IdView: Win32KeepsDividerAxis {}
+extension LayoutPriorityView: Win32KeepsDividerAxis {}
+extension EnvironmentModifierView: Win32KeepsDividerAxis {}
+extension AccessibilityLabelView: Win32KeepsDividerAxis {}
+extension AccessibilityIdentifierView: Win32KeepsDividerAxis {}
 
 /// Run `body`, rendering a stack's children, as in a stack of that axis.
 func win32InStack<T>(horizontal: Bool, _ body: () -> T) -> T {
