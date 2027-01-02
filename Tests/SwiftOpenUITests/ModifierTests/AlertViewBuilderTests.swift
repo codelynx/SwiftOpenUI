@@ -207,6 +207,50 @@ final class AlertViewBuilderTests: XCTestCase {
         XCTAssertEqual(builds, 4)
     }
 
+    func testButtonsAndFieldsInCustomViewsAreFound() {
+        var deleted = false
+        var name = "Lesson 1"
+        struct DeleteButton: View {
+            let delete: () -> Void
+            var body: some View { Button("Delete", role: .destructive, action: delete) }
+        }
+        struct NameField: View {
+            let text: Binding<String>
+            var body: some View { TextField("Name", text: text) }
+        }
+        struct Buttons: View {
+            let delete: () -> Void
+            var body: some View {
+                DeleteButton(delete: delete)
+                Button("Cancel", role: .cancel) {}
+            }
+        }
+        let text = Binding(get: { name }, set: { name = $0 })
+
+        let alert = Text("x").alert("Delete?", isPresented: binding()) {
+            NameField(text: text)
+            Buttons { deleted = true }.disabled(false)
+        }
+
+        XCTAssertEqual(alert.buttons.map(\.label), ["Delete", "Cancel"])
+        XCTAssertEqual(alert.buttons.map(\.role), [.destructive, .cancel])
+        XCTAssertEqual(alert.textFields.map(\.title), ["Name"])
+        alert.buttons[0].action()
+        XCTAssertTrue(deleted)
+        alert.textFields[0].text.wrappedValue = "Lesson 2"
+        XCTAssertEqual(name, "Lesson 2")
+    }
+
+    func testButtonTitleInACustomLabelView() {
+        struct Title: View { var body: some View { Text("Remove") } }
+
+        let alert = Text("x").alert("A", isPresented: binding()) {
+            Button(action: {}) { Title() }
+        }
+
+        XCTAssertEqual(alert.buttons.map(\.label), ["Remove"])
+    }
+
     func testArrayFormStillWorks() {
         let alert = Text("x").alert("Old", isPresented: binding(), actions: [AlertButton("Fine")])
 

@@ -50,6 +50,22 @@ final class GTK4AlertViewBuilderTests: XCTestCase {
         XCTAssertEqual(buttons(in: dialog).map(\.label), ["OK"])
     }
 
+    func testButtonsInACustomViewAreShown() throws {
+        struct DeleteButton: View {
+            var body: some View { Button("Delete", role: .destructive) {} }
+        }
+        let state = PresentationState()
+        let view = Text("anchor").alert("Delete?", isPresented: state.binding) {
+            DeleteButton()
+            Button("Cancel", role: .cancel) {}
+        } message: { Text("presented") }
+        let (window, root) = try presented(view)
+        defer { closeDialogs(root); close(window) }
+
+        let dialog = try XCTUnwrap(openDialogs(in: root).first, "alert not presented")
+        XCTAssertEqual(Set(buttons(in: dialog).map(\.label)), ["Delete", "Cancel"])
+    }
+
     func testAlertTextFieldsShowAndWriteTheirBindings() throws {
         let state = PresentationState()
         var title = "Lesson 1"
