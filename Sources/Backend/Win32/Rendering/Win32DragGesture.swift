@@ -13,138 +13,14 @@ import SwiftOpenUI
 // press its newest handlers.
 
 // MARK: - One press
+//
+// The rules are the core's `DragPress`, in screen pixels: its `scale` is the
+// window's DPI scale, and each drag's `view` is its HWND.
 
-/// A press of the left button, from down to up, and the drags it may become.
-/// The same rules as the Web's `WebDragPress`: the innermost drag goes
-/// first, one around it gets only what that leaves, and a button or a tap
-/// inside keeps its click until the pointer has moved 5 points.
-///
-/// Points are screen pixels; `scale` makes them logical points.
-final class Win32DragPress {
-    final class Drag {
-        let minimumDistance: Double
-        /// Something between the pointer and this view takes a click.
-        let hasClickInside: Bool
-        /// The view's top left on the screen, in pixels, as the press began.
-        let origin: (x: Double, y: Double)
-        let place: Win32DragPlace?
-        /// The newest render's.
-        var handlers: Win32DragHandlers
-        /// The view's window now, to repaint; it may be gone.
-        var view: HWND?
-
-        init(minimumDistance: Double, hasClickInside: Bool = false, origin: (x: Double, y: Double),
-             place: Win32DragPlace? = nil, handlers: Win32DragHandlers, view: HWND? = nil) {
-            self.minimumDistance = minimumDistance
-            self.hasClickInside = hasClickInside
-            self.origin = origin
-            self.place = place
-            self.handlers = handlers
-            self.view = view
-        }
-
-        /// How far the pointer must move, in points, for this drag to begin.
-        var threshold: Double { hasClickInside ? max(minimumDistance, 5) : minimumDistance }
-    }
-
-    let start: (x: Double, y: Double)
-    let scale: Double
-    /// The innermost first.
-    private(set) var drags: [Drag] = []
-    private(set) var active: Drag?
-
-    private var last: (x: Double, y: Double)
-
-    init(start: (x: Double, y: Double), scale: Double) {
-        self.start = start
-        self.scale = scale
-        last = start
-    }
-
-    /// Add the next drag outward from the pointer.
-    func add(_ drag: Drag) {
-        guard active == nil else { return }
-        drags.append(drag)
-        if drags.count == 1, drag.threshold <= 0 {
-            active = drag
-            drag.handlers.onChanged?(value(drag, at: start))
-        }
-    }
-
-    func move(to point: (x: Double, y: Double)) {
-        // Windows sends a move at the same point when the windows under the
-        // pointer change, as at each full rebuild: the value didn't change,
-        // and calling onChanged again would rebuild without end, so the
-        // window would never paint.
-        guard point != last else { return }
-        last = point
-        if active == nil, let drag = drags.first, distance(to: point) >= drag.threshold {
-            active = drag
-            // It would have begun with the press.
-            if drag.minimumDistance <= 0 { drag.handlers.onChanged?(value(drag, at: start)) }
-        }
-        if let active { active.handlers.onChanged?(value(active, at: point)) }
-    }
-
-    /// Returns whether a drag took the press: then it's no click.
-    func release(at point: (x: Double, y: Double)) -> Bool {
-        if let active {
-            active.handlers.onEnded?(value(active, at: point))
-            return true
-        }
-        for (index, drag) in drags.enumerated() {
-            if distance(to: point) >= drag.threshold {
-                // The innermost one moved far enough only with the release:
-                // SwiftUI calls no onChanged then.
-                if index > 0 || drag.hasClickInside { drag.handlers.onChanged?(value(drag, at: point)) }
-                drag.handlers.onEnded?(value(drag, at: point))
-                return true
-            }
-            if drag.hasClickInside { return false }
-        }
-        return false
-    }
-
-    /// The view at `place` was rendered again: call its new handlers.
-    func update(_ place: Win32DragPlace, with handlers: Win32DragHandlers, view: HWND) {
-        for drag in drags where drag.place == place {
-            drag.handlers = handlers
-            drag.view = view
-        }
-    }
-
-    private func distance(to point: (x: Double, y: Double)) -> Double {
-        hypot(point.x - start.x, point.y - start.y) / scale
-    }
-
-    private func value(_ drag: Drag, at point: (x: Double, y: Double)) -> DragGestureValue {
-        DragGestureValue(
-            startLocation: (x: (start.x - drag.origin.x) / scale, y: (start.y - drag.origin.y) / scale),
-            location: (x: (point.x - drag.origin.x) / scale, y: (point.y - drag.origin.y) / scale),
-            translation: (width: (point.x - start.x) / scale, height: (point.y - start.y) / scale))
-    }
-}
-
-struct Win32DragHandlers {
-    var onChanged: ((DragGestureValue) -> Void)?
-    var onEnded: ((DragGestureValue) -> Void)?
-}
-
-/// A view's place in the window: its host's lifecycle and its identity
-/// there.
-struct Win32DragPlace: Equatable {
-    let lifecycle: Win32Lifecycle
-    let identity: ViewIdentity
-
-    /// That of the view of `type` being rendered; nil outside a pass.
-    static func current(_ type: Any.Type) -> Win32DragPlace? {
-        win32CurrentPassLifecycle().map {
-            Win32DragPlace(lifecycle: $0, identity: ViewIdentity(path: currentViewPath, type: type))
-        }
-    }
-
-    static func == (a: Win32DragPlace, b: Win32DragPlace) -> Bool {
-        a.lifecycle === b.lifecycle && a.identity == b.identity
+/// The place of the view of `type` being rendered; nil outside a pass.
+func win32CurrentDragPlace(_ type: Any.Type) -> DragPlace? {
+    win32CurrentPassLifecycle().map {
+        DragPlace(lifecycle: $0, identity: ViewIdentity(path: currentViewPath, type: type))
     }
 }
 
@@ -153,13 +29,13 @@ struct Win32DragPlace: Equatable {
 /// A `DragGestureView` rendered on a window.
 final class Win32DragRegistration {
     let minimumDistance: Double
-    let handlers: Win32DragHandlers
-    let place: Win32DragPlace?
+    let handlers: DragHandlers
+    let place: DragPlace?
     /// When it was rendered, to tell a tap gesture inside it (rendered
     /// before) from one around it.
     let sequence: Int
 
-    init(minimumDistance: Double, handlers: Win32DragHandlers, place: Win32DragPlace?) {
+    init(minimumDistance: Double, handlers: DragHandlers, place: DragPlace?) {
         self.minimumDistance = minimumDistance
         self.handlers = handlers
         self.place = place
@@ -173,12 +49,12 @@ private var win32DragRegistrations: [HWND: [Win32DragRegistration]] = [:]
 
 /// The press in progress, and its top-level window, which holds the
 /// capture once nothing inside takes the click.
-private var win32DragPressState: (press: Win32DragPress, window: HWND, target: HWND)?
+private var win32DragPressState: (press: DragPress, window: HWND, target: HWND)?
 /// The capture moves to the top-level window on purpose: not a cancel.
 private var win32TakingDragCapture = false
 
 /// For tests: the press in progress.
-var win32CurrentDragPress: Win32DragPress? { win32DragPressState?.press }
+var win32CurrentDragPress: DragPress? { win32DragPressState?.press }
 
 private let dragSubclassID: UINT_PTR = 62
 private let dragCaptureSubclassID: UINT_PTR = 63
@@ -257,7 +133,7 @@ private func win32BeginPress(on target: HWND, at point: (x: Double, y: Double)) 
         node = GetParent(current)
     }
     guard let first = found.first else { return }
-    let press = Win32DragPress(start: point, scale: dpiScaleFactor(for: first.view))
+    let press = DragPress(start: point, scale: dpiScaleFactor(for: first.view))
     win32DragPressState = (press, window, target)
     for entry in found {
         var rect = RECT()
@@ -284,8 +160,8 @@ private func win32TakeDragCapture(_ window: HWND) {
     win32TakingDragCapture = false
 }
 
-private func win32RepaintDrag(_ press: Win32DragPress) {
-    if let view = press.active?.view, IsWindow(view) {
+private func win32RepaintDrag(_ press: DragPress) {
+    if let view = press.active?.view as? HWND, IsWindow(view) {
         RedrawWindow(view, nil, nil, UINT(RDW_INVALIDATE | RDW_ALLCHILDREN))
     }
 }
@@ -303,7 +179,7 @@ private func win32ReleasePress(at point: (x: Double, y: Double)) -> (took: Bool,
     guard let (press, _, target) = win32DragPressState else { return nil }
     win32EndPress()
     let took = press.release(at: point)
-    if let view = press.active?.view ?? press.drags.first?.view, IsWindow(view) {
+    if let view = (press.active?.view ?? press.drags.first?.view) as? HWND, IsWindow(view) {
         RedrawWindow(view, nil, nil, UINT(RDW_INVALIDATE | RDW_ALLCHILDREN))
     }
     return (took, target)

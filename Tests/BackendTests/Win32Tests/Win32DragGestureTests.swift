@@ -309,21 +309,6 @@ final class Win32DragGestureTests: XCTestCase {
         XCTAssertEqual(events.log.suffix(2), ["changed 50,0 at 70,30", "ended 50,0 at 70,30"])
     }
 
-    /// At 200%, values are still in points.
-    func testValuesAreInPointsAtAnyScale() {
-        var values: [DragGestureValue] = []
-        let press = Win32DragPress(start: (120, 80), scale: 2)
-        press.add(.init(minimumDistance: 10, origin: (100, 60),
-                        handlers: .init(onChanged: { values.append($0) }, onEnded: nil)))
-        press.move(to: (138, 80))
-        XCTAssertTrue(values.isEmpty, "9 points")
-        press.move(to: (140, 80))
-        XCTAssertEqual(values.count, 1)
-        XCTAssertEqual(values[0].startLocation.x, 10)
-        XCTAssertEqual(values[0].location.x, 20)
-        XCTAssertEqual(values[0].translation.width, 10)
-    }
-
     private func center(of hwnd: HWND) -> (Int32, Int32) {
         var rect = RECT()
         GetWindowRect(hwnd, &rect)

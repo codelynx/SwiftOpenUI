@@ -12502,9 +12502,9 @@ extension DragGestureView: WinRendersChildrenUntracked, WinRenderable {
         guard getCurrentEnvironment().isEnabled else { return hwnd }
         let registration = Win32DragRegistration(
             minimumDistance: minimumDistance,
-            handlers: Win32DragHandlers(onChanged: onChanged.map(bindActionToCurrentEnvironment),
-                                        onEnded: onEnded.map(bindActionToCurrentEnvironment)),
-            place: Win32DragPlace.current(Self.self))
+            handlers: DragHandlers(onChanged: onChanged.map(bindActionToCurrentEnvironment),
+                                   onEnded: onEnded.map(bindActionToCurrentEnvironment)),
+            place: win32CurrentDragPlace(Self.self))
         win32InstallDrag(registration, on: hwnd)
         return hwnd
     }

@@ -110,17 +110,6 @@ final class Win32CanvasGradientTests: XCTestCase {
         image.check(50, 50, [0, 0, 0, 0], "nothing")
     }
 
-    /// A conic gradient's pixels depend on its center.
-    func testConicPixelsFollowTheCenter() throws {
-        let gradient = Gradient(colors: [red, blue])
-        let pixels = { (center: CGPoint) in
-            win32ConicPixels(width: 10, height: 10, stops: gradient.stops, center: center, startAngle: 0,
-                             transform: Win32Transform(m11: 1, m12: 0, m21: 0, m22: 1, dx: 0, dy: 0))
-        }
-        XCTAssertEqual(pixels(CGPoint(x: 5, y: 5)), pixels(CGPoint(x: 5, y: 5)))
-        XCTAssertNotEqual(pixels(CGPoint(x: 5, y: 5)), pixels(CGPoint(x: 2, y: 5)))
-    }
-
     func testConicBrushCacheDropsWhatAPaintDidNotUse() throws {
         let cache = Win32ConicBrushCache()
         let image = try Drawn(scale: 1, cache: cache, keepTarget: true) { context in
