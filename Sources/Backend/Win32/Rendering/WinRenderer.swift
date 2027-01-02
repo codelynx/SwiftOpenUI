@@ -3154,6 +3154,8 @@ extension ZStack: WinRendersChildrenUntracked, WinRenderable {
         )
         let infoPtr = Unmanaged.passRetained(info).toOpaque()
         SetWindowSubclass(container, zStackLayoutProc, 1, DWORD_PTR(UInt(bitPattern: infoPtr)))
+        // The view drawn on top gets the pointer.
+        win32MarkOverlappingChildren(container)
 
         // Use shared layout only when no children need expansion
         let hasExpandingChild = childHwnds.contains { shouldExpandWidth($0) || shouldExpandHeight($0) }
@@ -4012,6 +4014,8 @@ extension BackgroundView: WinRendersChildrenUntracked, WinRenderable {
                                        alignment: alignment)
         let infoPtr = Unmanaged.passRetained(info).toOpaque()
         SetWindowSubclass(container, backgroundShapeProc, 13, DWORD_PTR(UInt(bitPattern: infoPtr)))
+        // The content, drawn over the background, gets the pointer.
+        win32MarkOverlappingChildren(container)
 
         return container
     }
@@ -7415,6 +7419,8 @@ extension OverlayView: WinRendersChildrenUntracked, WinRenderable {
             let overlayInfo = OverlayInfo(content: contentHwnd, overlay: overlayHwnd,
                                           isShapeFill: isShapeFill)
             let infoPtr = Unmanaged.passRetained(overlayInfo).toOpaque()
+            // The overlay, drawn over the content, gets the pointer.
+            win32MarkOverlappingChildren(container)
             if !SetWindowSubclass(container, overlayProc, 12,
                                   DWORD_PTR(UInt(bitPattern: infoPtr))) {
                 // Subclass failed — release to avoid leak
@@ -12634,12 +12640,43 @@ private func installGestureRecursively<T: AnyObject>(
 /// gesture was rendered: a press on them still starts a tap, a long press
 /// or a drag, and a custom button's label still lets clicks through.
 /// Windows that have one of their own keep it: it's an inner gesture.
+/// Whether `hwnd` has a tap, a long press or a drag, its own or its
+/// ancestor's.
+func win32HasPointerGesture(_ hwnd: HWND) -> Bool {
+    var ref: DWORD_PTR = 0
+    return GetWindowSubclass(hwnd, tapGestureProc, tapGestureSubclassID, &ref)
+        || GetWindowSubclass(hwnd, longPressGestureProc, longPressSubclassID, &ref)
+        || GetWindowSubclass(hwnd, win32DragSubclass.proc, win32DragSubclass.id, &ref)
+}
+
+/// `.allowsHitTesting(false)`: the pointer goes through.
+func win32IsMouseTransparent(_ hwnd: HWND) -> Bool {
+    var ref: DWORD_PTR = 0
+    return GetWindowSubclass(hwnd, mouseTransparentProc, mouseTransparentSubclassID, &ref)
+}
+
+/// `Color.clear`: nothing to hit.
+func win32IsClearColor(_ hwnd: HWND) -> Bool {
+    var ref: DWORD_PTR = 0
+    return GetWindowSubclass(hwnd, colorClearProc, 51, &ref)
+}
+
+/// Whether `hwnd` paints a `.background` color of its own, not clear.
+func win32PaintsBackground(_ hwnd: HWND) -> Bool {
+    var ref: DWORD_PTR = 0
+    guard GetWindowSubclass(hwnd, backgroundProc, 11, &ref), ref != 0,
+          let raw = UnsafeMutableRawPointer(bitPattern: UInt(ref)) else { return false }
+    let info = Unmanaged<BackgroundInfo>.fromOpaque(raw).takeUnretainedValue()
+    return info.translucent != nil || info.brush(for: hwnd) != nil
+}
+
 func win32InheritPointerSubclasses(into subtree: HWND, from parent: HWND) {
     let kinds: [(proc: SUBCLASSPROC, id: UINT_PTR, retained: Bool)] = [
         (mouseTransparentProc, mouseTransparentSubclassID, false),
         (longPressGestureProc, longPressSubclassID, true),
         (tapGestureProc, tapGestureSubclassID, true),
         (win32DragSubclass.proc, win32DragSubclass.id, false),
+        (win32GivesWaySubclass.proc, win32GivesWaySubclass.id, false),
     ]
     var inherited: [(proc: SUBCLASSPROC, id: UINT_PTR, ref: DWORD_PTR, retained: Bool)] = []
     for kind in kinds {
@@ -13489,6 +13526,7 @@ private func createBareShape(_ makePath: @escaping (CGRect) -> Path, context: Re
     if let hwnd {
         box.hwnd = hwnd
         SetPropW(hwnd, bareShapePropName, HANDLE(bitPattern: 1))
+        win32MarkHitsByShape(hwnd)
     }
     return hwnd
 }
@@ -13559,10 +13597,12 @@ extension FilledShape: WinRenderable {
         let b = Float(color.blue), a = Float(color.alpha)
         let shape = self.shape
         let scale = dpiScaleFactor(for: context.parent)
-        return createShapeSurface(draw: { rt, brush, w, h in
+        let hwnd = createShapeSurface(draw: { rt, brush, w, h in
             let path = win32ShapePathInPixels(shape, width: w, height: h, scale: scale)
             d2dFillPath(path, rt: rt, brush: brush, r: r, g: g, b: b, a: a)
         }, context: context)
+        win32MarkHitsByShape(hwnd)
+        return hwnd
     }
 }
 
@@ -13579,11 +13619,14 @@ extension StrokedShape: WinRenderable {
         strokeStyle.dash = strokeStyle.dash.map { $0 * scale }
         strokeStyle.dashPhase *= scale
         let pathScale = Double(scale)
-        return createShapeSurface(draw: { rt, brush, w, h in
+        let hwnd = createShapeSurface(draw: { rt, brush, w, h in
             let path = win32ShapePathInPixels(shape, width: w, height: h, scale: pathScale)
             d2dStrokePath(path, rt: rt, brush: brush, r: r, g: g, b: b, a: a,
                           style: strokeStyle)
         }, context: context)
+        // Not inside the outline.
+        win32MarkHitsByShape(hwnd)
+        return hwnd
     }
 }
 
