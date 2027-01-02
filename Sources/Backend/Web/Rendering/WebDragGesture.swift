@@ -118,7 +118,7 @@ private func webInnerControl(_ element: JSValue) -> WebInnerControl? {
 
 extension DragGestureView: WebRendersChildrenUntracked, WebRenderable {
     public func webCreateElement() -> JSValue {
-        let element = webRenderView(content)
+        let element = withViewPathComponent(.child(0)) { webRenderView(content) }  // see DragPlace
         if webIsDisabled() { return element }
 
         let handlers = DragHandlers(onChanged: onChanged.map(webBindingHost),

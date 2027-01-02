@@ -29,6 +29,16 @@ final class AndroidDragTests: XCTestCase {
         }
     }
 
+    /// Nothing but the nesting tells these two apart.
+    func testTwoDragsOfOneType() {
+        let inner = AnyView(view("in", around: AnyView(Text("a"))))
+        let ids = drags(androidRenderView(view("out", around: inner)))
+        XCTAssertEqual(Set(ids).count, 2)
+        press(ids)
+        AndroidDrag.release(at: (31, 30))
+        XCTAssertEqual(log, ["in 20.0,20.0", "in end 1.0"])
+    }
+
     func testDragOnItsContentsNode() {
         let node = androidRenderView(view("a"))
         XCTAssertEqual(node.type, "text")

@@ -21,6 +21,15 @@ backend.
 
 ---
 
+## 2027-01-02 — Web (Mac) — a drag around another one in an `AnyView`
+
+- After a redraw during the drag, the inner drag called the outer one's handlers:
+  both had the same `DragPlace`. Web now renders a drag's content one step further
+  down the path, `withViewPathComponent(.child(0))`. Android isn't affected.
+- **Impact:** GTK4 and Win32 have the same bug; the same step fixes it. Use it
+  wherever `DragGestureView` renders or describes its content.
+- **Ping:** Mac coordinator.
+
 ## 2027-01-02 — Core, Web and Android (Mac) — `Clipboard.copy`
 
 - **Shared surface (core):** new `Clipboard.copy(_:)` and `Clipboard.isAvailable`,
