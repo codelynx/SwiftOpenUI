@@ -67,6 +67,7 @@ enum GTKTextSetting: Equatable {
     func apply(to widget: UnsafeMutablePointer<GtkWidget>) {
         if case .symbolSize(let size) = self { return gtkSizeSymbols(in: widget, fontSize: size) }
         for label in findAllGtkLabels(in: widget) { apply(toLabel: label) }
+        if case .alignment(let alignment) = self { gtkAlignFields(in: widget, alignment) }
     }
 
     private func apply(toLabel label: UnsafeMutablePointer<GtkWidget>) {
@@ -116,6 +117,25 @@ enum GTKTextSetting: Equatable {
         case .selectable(let isSelectable):
             if GTKTextSettings.selection.decide(on: label) { gtk_swift_label_set_selectable(label, isSelectable ? 1 : 0) }
         }
+    }
+}
+
+/// A text field's text follows `.multilineTextAlignment` too.
+private func gtkAlignFields(in widget: UnsafeMutablePointer<GtkWidget>, _ alignment: TextAlignment) {
+    guard !gtkIsPopover(widget) else { return }
+    if ["GtkEntry", "GtkPasswordEntry"].contains(String(cString: g_type_name(gtk_swift_get_widget_type(widget)))) {
+        guard GTKTextSettings.alignment.decide(on: widget) else { return }
+        let x: Float = switch alignment {
+        case .leading: 0
+        case .center: 0.5
+        case .trailing: 1
+        }
+        return gtk_editable_set_alignment(OpaquePointer(widget), x)
+    }
+    var child = gtk_widget_get_first_child(widget)
+    while let c = child {
+        gtkAlignFields(in: c, alignment)
+        child = gtk_widget_get_next_sibling(c)
     }
 }
 

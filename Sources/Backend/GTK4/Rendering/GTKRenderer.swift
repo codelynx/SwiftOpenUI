@@ -97,9 +97,12 @@ public func gtkRenderView<V: View>(_ view: V) -> OpaquePointer {
 
     // Primitive views with known GTK rendering
     if let renderable = view as? GTKRenderable {
-        let widget = view is GTKRendersChildrenUntracked
-            ? renderable.gtkCreateWidget()
-            : gtkTrackOwnReads { renderable.gtkCreateWidget() }
+        func render() -> OpaquePointer {
+            view is GTKRendersChildrenUntracked
+                ? renderable.gtkCreateWidget()
+                : gtkTrackOwnReads { renderable.gtkCreateWidget() }
+        }
+        let widget = view is GTKKeepsDividerAxis ? render() : gtkWithDividerAxis(vertical: false, render)
         // A focusable control is keyed by its identity, for focus and
         // selection restore across rebuilds (#291).
         if view is GTKKeyedInput {
@@ -377,8 +380,10 @@ extension Divider: GTKRendersChildrenUntracked, GTKRenderable, GTKDescribable {
     }
 
     public func gtkCreateWidget() -> OpaquePointer {
-        let sep = gtk_separator_new(GTK_ORIENTATION_HORIZONTAL)!
-        gtk_widget_set_hexpand(sep, 1)
+        let isVertical = getCurrentEnvironment().gtkDividerIsVertical
+        let sep = gtk_separator_new(isVertical ? GTK_ORIENTATION_VERTICAL : GTK_ORIENTATION_HORIZONTAL)!
+        gtk_widget_set_hexpand(sep, isVertical ? 0 : 1)
+        gtk_widget_set_vexpand(sep, isVertical ? 1 : 0)
         let gobject = UnsafeMutableRawPointer(sep).assumingMemoryBound(to: GObject.self)
         g_object_set_data(gobject, gtkSwiftDividerMarker, UnsafeMutableRawPointer(bitPattern: 1))
         return opaqueFromWidget(sep)
@@ -428,7 +433,14 @@ extension TextField: GTKRenderable {
         let textFieldStyleType = getCurrentEnvironment().textFieldStyle
         switch textFieldStyleType {
         case .plain:
-            applyCSSToWidget(entry, properties: "border: none; outline: none; box-shadow: none;")
+            // Only the text: no box of its own, in the font and color around
+            // it, and as narrow as its frame. A GtkEntry is otherwise at
+            // least 150 points wide.
+            applyCSSToWidget(entry, properties: """
+                border: none; outline: none; box-shadow: none; border-radius: 0; \
+                background: none; color: inherit; padding: 0; min-width: 0; min-height: 0;
+                """)
+            gtk_editable_set_width_chars(OpaquePointer(entry), 0)
         case .automatic, .roundedBorder:
             break // default GTK entry styling
         }
@@ -1155,7 +1167,7 @@ extension HStack: GTKRendersChildrenUntracked, GTKRenderable, GTKDescribable {
 
     public func gtkCreateWidget() -> OpaquePointer {
         let effectiveSpacing = resolveStackSpacing(spacing)
-        let children = gtkRenderChildren(content).map(widgetFromOpaque)
+        let children = gtkWithDividerAxis(vertical: true) { gtkRenderChildren(content) }.map(widgetFromOpaque)
         if gtkCanUseSharedHStackLayout(children) {
             return gtkRenderSharedHStack(children, spacing: effectiveSpacing, alignment: alignment)
         }
@@ -5832,6 +5844,7 @@ extension OnExitCommandView: GTKRendersChildrenUntracked, GTKRenderable {
             KeyboardShortcutRegistry.shared.unregister(id: regID)
         }).toOpaque()
         let widgetPtr = widgetFromOpaque(widget)
+        gtkSetExitCommand(boundAction, on: widgetPtr)
         g_signal_connect_data(
             gpointer(widgetPtr), "destroy",
             unsafeBitCast({ (_: gpointer?, userData: gpointer?) in
@@ -6793,6 +6806,23 @@ extension LazyHGrid: GTKRenderable {
 
 // MARK: - Picker GTK extension
 
+/// The theme's space beside a button's title, 16 points on each side, can
+/// shrink to half, so a segmented picker fits a narrower frame as SwiftUI's.
+private func gtkLetSegmentShrink(_ button: UnsafeMutablePointer<GtkWidget>) {
+    applyCSSToWidget(button, properties: "padding-left: 8px; padding-right: 8px;")
+    gtk_swift_widget_set_layout_manager(button, gtk_swift_custom_layout_new(
+        { _ in GTK_SIZE_REQUEST_CONSTANT_SIZE },
+        { button, orientation, size, minimum, natural, minBaseline, naturalBaseline in
+            guard let button, let label = gtk_widget_get_first_child(button) else { return }
+            gtk_widget_measure(label, orientation, size, minimum, natural, minBaseline, naturalBaseline)
+            if orientation == GTK_ORIENTATION_HORIZONTAL { natural?.pointee += 16 }
+        },
+        { button, width, height, baseline in
+            guard let button, let label = gtk_widget_get_first_child(button) else { return }
+            gtk_widget_allocate(label, width, height, baseline, nil)
+        })!)
+}
+
 /// Closure box for segmented picker toggle events.
 private class SegmentClosureBox {
     let index: Int
@@ -6882,6 +6912,7 @@ extension Picker: GTKRenderable {
         for option in options {
             let button = gtk_toggle_button_new_with_label(option)!
             gtkKeepFocusOnClick(button)
+            gtkLetSegmentShrink(button)
 
             if let first = firstButton {
                 gtk_swift_toggle_button_set_group(button, first)
@@ -7066,19 +7097,16 @@ private let geometryMapCallback: @convention(c) (
     // Shown again: the tick callback follows the size from here.
     guard !context.renderScheduled, context.size == nil else { return }
 
-    // Walk ancestors to find one with valid dimensions
-    var ancestor = gtk_widget_get_parent(widget)
-    while let a = ancestor {
-        let aw = Double(gtk_widget_get_width(a))
-        let ah = Double(gtk_widget_get_height(a))
-        if aw > 1, ah > 1 {
-            context.render(width: aw, height: ah)
-            return
-        }
-        ancestor = gtk_widget_get_parent(a)
+    // Its size is known after the next layout. GTK lays out again in the same
+    // frame for what is built then, before it draws. An ancestor's size isn't
+    // it: in a row of a stack, content built for the window's size would keep
+    // the row that large.
+    if let clock = gtk_widget_get_frame_clock(widget) {
+        g_signal_connect_object(gpointer(clock), "layout", unsafeBitCast(geometryLayoutCallback, to: GCallback.self),
+                                widgetPtr, GConnectFlags(rawValue: 1)) // G_CONNECT_AFTER
     }
 
-    // Defer to idle handler
+    // Without a layout by then, from an idle handler
     context.renderScheduled = true
     context.idleRetryCount = 0
     g_object_ref(gpointer(widgetPtr))
@@ -7115,6 +7143,22 @@ private let geometryMapCallback: @convention(c) (
         g_object_unref(userData)
         return 0
     }, widgetPtr)
+}
+
+/// The first layout of a GeometryReader.
+private let geometryLayoutCallback: @convention(c) (gpointer?, gpointer?) -> Void = { clock, widgetPtr in
+    guard let clock, let widgetPtr else { return }
+    let widget = widgetPtr.assumingMemoryBound(to: GtkWidget.self)
+    let data = g_object_get_data(widgetPtr.assumingMemoryBound(to: GObject.self), "gtk-swift-geometry-context")
+    let width = Double(gtk_widget_get_width(widget)), height = Double(gtk_widget_get_height(widget))
+    guard let data else { return }
+    g_signal_handlers_disconnect_matched(
+        clock, GSignalMatchType(rawValue: 1 << 3 | 1 << 4), 0, 0, nil, // G_SIGNAL_MATCH_FUNC | _DATA
+        unsafeBitCast(geometryLayoutCallback, to: gpointer.self), widgetPtr)
+    let context = Unmanaged<GeometryReaderContext>.fromOpaque(data).takeUnretainedValue()
+    // Without space along an axis, as in a ScrollView, it starts with
+    // SwiftUI's ideal size; the tick callback follows what it gets then.
+    if context.size == nil { context.render(width: width > 1 ? width : 10, height: height > 1 ? height : 10) }
 }
 
 /// Tick callback: checks if the widget's allocated size changed since the last
