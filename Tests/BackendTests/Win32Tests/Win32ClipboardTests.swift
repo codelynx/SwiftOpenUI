@@ -8,6 +8,9 @@ final class Win32ClipboardTests: XCTestCase {
     func testCopiesUnicodeText() {
         XCTAssertTrue(win32CopyToClipboard("色 #50A0DC"))
         XCTAssertEqual(win32ClipboardText(), "色 #50A0DC")
+        // Owned by a window of the app, not opened without one.
+        XCTAssertNotNil(win32ClipboardOwner())
+        XCTAssertEqual(GetClipboardOwner(), win32ClipboardOwner())
     }
 
     /// Another program holding the clipboard: a few short tries, then it

@@ -3,11 +3,28 @@ import WinSDK
 
 // MARK: - Clipboard (Clipboard.copy)
 
-/// Put `text` on the clipboard as Unicode text. When another program
-/// holds the clipboard, tries a few times briefly, then gives up quietly.
-/// Returns whether the text is there.
+/// The app's window that owns what it puts on the clipboard: a hidden
+/// message-only window, made on first use (on the UI thread, where copies
+/// are made). Opened without a window, the clipboard can't be set after
+/// EmptyClipboard (Microsoft's documentation of SetClipboardData).
+private var clipboardOwner: HWND?
+
+func win32ClipboardOwner() -> HWND? {
+    if let clipboardOwner, IsWindow(clipboardOwner) { return clipboardOwner }
+    clipboardOwner = "STATIC".withCString(encodedAs: UTF16.self) { className in
+        CreateWindowExW(0, className, nil, 0, 0, 0, 0, 0,
+                        HWND(bitPattern: -3),  // HWND_MESSAGE
+                        nil, GetModuleHandleW(nil), nil)
+    }
+    return clipboardOwner
+}
+
+/// Put `text` on the clipboard as Unicode text, owned by `owner` (by
+/// default the app's clipboard window). When another program holds the
+/// clipboard, tries a few times briefly, then gives up quietly. Returns
+/// whether the text is there.
 @discardableResult
-func win32CopyToClipboard(_ text: String, owner: HWND? = nil) -> Bool {
+func win32CopyToClipboard(_ text: String, owner: HWND? = win32ClipboardOwner()) -> Bool {
     var opened = false
     for attempt in 0..<5 {
         if OpenClipboard(owner) { opened = true; break }
