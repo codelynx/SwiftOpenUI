@@ -26,6 +26,6 @@ final class GTK4ProgressViewWidthTests: XCTestCase {
         var minimum: gint = 0
         gtk_widget_measure(widget, GTK_ORIENTATION_HORIZONTAL, -1, &minimum, nil, nil, nil)
 
-        XCTAssertLessThan(minimum, 150)
+        XCTAssertLessThanOrEqual(minimum, 60)
     }
 }
