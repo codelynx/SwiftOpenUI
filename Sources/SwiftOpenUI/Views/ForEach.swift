@@ -49,3 +49,18 @@ extension ForEach where Data == Int, ID == Int {
         self.content = content
     }
 }
+
+extension ForEach where Data: Identifiable, ID == Data.ID {
+    public init<C: RandomAccessCollection>(_ data: C, @ViewBuilder content: @escaping (Data) -> Content)
+    where C.Element == Data {
+        self.init(Array(data), content: content)
+    }
+}
+
+extension ForEach {
+    public init<C: RandomAccessCollection>(
+        _ data: C, id: KeyPath<Data, ID>, @ViewBuilder content: @escaping (Data) -> Content
+    ) where C.Element == Data {
+        self.init(Array(data), id: id, content: content)
+    }
+}

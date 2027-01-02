@@ -1214,6 +1214,35 @@ func win32SetAccessibleLabel(_ hwnd: HWND, _ label: String) {
     SetWindowSubclass(hwnd, accessibilityNameProc, accessibilityNameSubclassID, 0)
 }
 
+extension AccessibilityHiddenView: WinRendersChildrenUntracked, WinRenderable, WinDescribable {
+    public func winCreateWidget(in context: RenderContext) -> HWND? {
+        guard let hwnd = winRenderView(content, in: context) else { return nil }
+        if isHidden {
+            win32HideFromAccessibility(hwnd)
+        }
+        return hwnd
+    }
+
+    public func winDescribeNode() -> Win32DescriptorNode {
+        Win32DescriptorNode(
+            kind: .composite,
+            typeName: "AccessibilityHiddenView",
+            props: .accessibilityHidden(isHidden),
+            children: [winDescribeView(content)]
+        )
+    }
+}
+
+private func win32HideFromAccessibility(_ hwnd: HWND) {
+    _ = win32_SetAccessibleInvisible(hwnd)
+    SetWindowSubclass(hwnd, accessibilityNameProc, accessibilityNameSubclassID, 0)
+    var child = GetWindow(hwnd, UINT(GW_CHILD))
+    while let current = child {
+        win32HideFromAccessibility(current)
+        child = GetWindow(current, UINT(GW_HWNDNEXT))
+    }
+}
+
 // MARK: - accessibilityIdentifier Win32 extension
 
 extension AccessibilityIdentifierView: WinRendersChildrenUntracked, WinRenderable, WinDescribable {

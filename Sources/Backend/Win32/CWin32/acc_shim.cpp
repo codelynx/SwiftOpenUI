@@ -22,6 +22,9 @@ static const CLSID kCLSID_AccPropServices =
 static const MSAAPROPID kPROPID_ACC_NAME =
     {0x608d3df8, 0x8128, 0x4aa7, {0xa4, 0x28, 0xf5, 0x5e, 0x49, 0x26, 0x72, 0x91}};
 
+static const MSAAPROPID kPROPID_ACC_STATE =
+    {0xa8d4d5b0, 0x0a21, 0x42d0, {0xa5, 0xc0, 0x51, 0x4e, 0x98, 0x4f, 0x45, 0x7b}};
+
 // UI Automation's AutomationId property (UIAutomationCoreApi.h).
 static const MSAAPROPID kAutomationId_Property_GUID =
     {0xc82c0500, 0xb60e, 0x4310, {0xa2, 0x67, 0x30, 0x3c, 0x53, 0x1f, 0x8e, 0xe5}};
@@ -45,6 +48,35 @@ extern "C" int win32_SetAccessibleName(HWND hwnd, const wchar_t *name) {
     return SUCCEEDED(hr) ? 1 : 0;
 }
 
+extern "C" int win32_SetAccessibleInvisible(HWND hwnd) {
+    IAccPropServices *services = accPropServices();
+    if (!services || !hwnd) return 0;
+    VARIANT state;
+    VariantInit(&state);
+    state.vt = VT_I4;
+    state.lVal = STATE_SYSTEM_INVISIBLE;
+    HRESULT hr = services->SetHwndProp(hwnd, (DWORD)OBJID_CLIENT, CHILDID_SELF,
+                                       kPROPID_ACC_STATE, state);
+    return SUCCEEDED(hr) ? 1 : 0;
+}
+
+extern "C" int win32_IsAccessibleInvisible(HWND hwnd) {
+    IAccessible *acc = NULL;
+    if (!hwnd || FAILED(AccessibleObjectFromWindow(hwnd, (DWORD)OBJID_CLIENT, __uuidof(IAccessible),
+                                                   reinterpret_cast<void **>(&acc))) || !acc) {
+        return 0;
+    }
+    VARIANT self;
+    VariantInit(&self);
+    self.vt = VT_I4;
+    self.lVal = CHILDID_SELF;
+    VARIANT state;
+    VariantInit(&state);
+    HRESULT hr = acc->get_accState(self, &state);
+    acc->Release();
+    return SUCCEEDED(hr) && state.vt == VT_I4 && (state.lVal & STATE_SYSTEM_INVISIBLE) ? 1 : 0;
+}
+
 extern "C" int win32_SetAutomationId(HWND hwnd, const wchar_t *identifier) {
     IAccPropServices *services = accPropServices();
     if (!services || !hwnd || !identifier) return 0;
@@ -56,8 +88,8 @@ extern "C" int win32_SetAutomationId(HWND hwnd, const wchar_t *identifier) {
 extern "C" void win32_ClearAccessibilityProps(HWND hwnd) {
     IAccPropServices *services = accPropServices();
     if (!services || !hwnd) return;
-    MSAAPROPID props[2] = {kPROPID_ACC_NAME, kAutomationId_Property_GUID};
-    services->ClearHwndProps(hwnd, (DWORD)OBJID_CLIENT, CHILDID_SELF, props, 2);
+    MSAAPROPID props[3] = {kPROPID_ACC_NAME, kAutomationId_Property_GUID, kPROPID_ACC_STATE};
+    services->ClearHwndProps(hwnd, (DWORD)OBJID_CLIENT, CHILDID_SELF, props, 3);
 }
 
 extern "C" int win32_GetAutomationId(HWND hwnd, wchar_t *buffer, int capacity) {

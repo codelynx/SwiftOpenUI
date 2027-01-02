@@ -21,6 +21,18 @@ backend.
 
 ---
 
+## 2027-01-02 — Core / GTK4, Win32 — more SwiftUI forms
+
+- **Shared surface (core):**
+  - `ForEach` takes any `RandomAccessCollection`, such as `KeyValuePairs`.
+  - `.onChange(of:)` also takes a closure without parameters.
+  - `.background(color, in: shape)`.
+  - New `.accessibilityHidden(_:)` (`AccessibilityHiddenView`).
+  - `import SwiftOpenUI` re-exports Foundation, as `import SwiftUI` does.
+- **Impact:** GTK4 and Win32 hide such a view from screen readers; Web and
+  Android show it unchanged and don't read the value yet.
+- **Ping:** Mac (core).
+
 ## 2027-01-02 — Core / GTK4 (Mac), Win32 (Windows) — `openWindow(id:)` opens a `WindowGroup`
 
 - **Shared surface (core):**

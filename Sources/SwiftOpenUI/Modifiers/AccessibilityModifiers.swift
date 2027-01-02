@@ -52,3 +52,16 @@ extension View {
         AccessibilityLabelView(content: self, label: label)
     }
 }
+
+public struct AccessibilityHiddenView<Content: View>: View {
+    public let content: Content
+    public let isHidden: Bool
+
+    public var body: some View { content }
+}
+
+extension View {
+    public func accessibilityHidden(_ hidden: Bool) -> AccessibilityHiddenView<Self> {
+        AccessibilityHiddenView(content: self, isHidden: hidden)
+    }
+}

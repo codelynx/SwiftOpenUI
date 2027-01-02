@@ -5927,6 +5927,24 @@ extension AccessibilityLabelView: GTKRendersChildrenUntracked, GTKRenderable, GT
     }
 }
 
+extension AccessibilityHiddenView: GTKRendersChildrenUntracked, GTKRenderable, GTKDescribable {
+    public func gtkDescribeNode() -> GTK4DescriptorNode {
+        GTK4DescriptorNode(
+            kind: .widgetProperty, typeName: "AccessibilityHiddenView",
+            props: .widgetProperty(GTK4WidgetPropertyDescriptor(
+                value: .accessibilityHidden(isHidden))),
+            children: [gtkDescribeView(content)])
+    }
+
+    public func gtkCreateWidget() -> OpaquePointer {
+        let widget = widgetFromOpaque(gtkRenderView(content))
+        if isHidden {
+            gtk_swift_accessible_hide(widget)
+        }
+        return opaqueFromWidget(widget)
+    }
+}
+
 // MARK: - accessibilityIdentifier GTK extension
 
 extension AccessibilityIdentifierView: GTKRendersChildrenUntracked, GTKRenderable, GTKDescribable {
