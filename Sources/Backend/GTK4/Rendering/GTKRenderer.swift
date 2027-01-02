@@ -8170,6 +8170,14 @@ extension Ellipse: GTKRenderable {
     public func gtkCreateWidget() -> OpaquePointer { gtkRenderBareShape(self) }
 }
 
+extension Path: GTKRenderable {
+    public func gtkCreateWidget() -> OpaquePointer { gtkRenderBareShape(self) }
+}
+
+extension TrimmedShape: GTKRenderable {
+    public func gtkCreateWidget() -> OpaquePointer { gtkRenderBareShape(self) }
+}
+
 extension FilledShape: GTKRenderable {
     public func gtkCreateWidget() -> OpaquePointer {
         let box = ShapeDrawBox(
@@ -8181,6 +8189,7 @@ extension FilledShape: GTKRenderable {
 
 extension StrokedShape: GTKRenderable {
     public func gtkCreateWidget() -> OpaquePointer {
+        let color = usesForegroundColor ? gtkGetCurrentForegroundColor() : self.color
         let mode = ShapeDrawBox.Mode.stroke(
             r: color.red, g: color.green, b: color.blue, a: color.alpha, style: style)
         let box: ShapeDrawBox

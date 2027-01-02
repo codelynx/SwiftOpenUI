@@ -918,7 +918,7 @@ extension FilledShape: WebRenderable {
 
 extension StrokedShape: WebRenderable {
     public func webCreateElement() -> JSValue {
-        let css = color.cssColor
+        let css = usesForegroundColor ? "currentColor" : color.cssColor
         return webCreateShapeSVG(shape, fill: "none", stroke: css, strokeWidth: style.lineWidth)
     }
 }

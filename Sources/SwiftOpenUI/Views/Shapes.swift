@@ -124,12 +124,15 @@ public struct StrokedShape<S: Shape>: View, PrimitiveView {
     /// stays inside the frame. False for `stroke`: the line is centered on
     /// the shape's outline, so half of it lies outside the frame.
     public let isBorder: Bool
+    public let usesForegroundColor: Bool
 
-    public init(shape: S, color: Color, style: StrokeStyle, isBorder: Bool = false) {
+    public init(shape: S, color: Color, style: StrokeStyle, isBorder: Bool = false,
+                usesForegroundColor: Bool = false) {
         self.shape = shape
         self.color = color
         self.style = style
         self.isBorder = isBorder
+        self.usesForegroundColor = usesForegroundColor
     }
 
     public var body: Never { fatalError() }
