@@ -50,6 +50,11 @@ extension View {
         background(shape.fill(material.approximatedColor))
     }
 
+    @_disfavoredOverload
+    public func background<S: Shape>(_ color: Color, in shape: S) -> BackgroundView<Self, FilledShape<S>> {
+        background(shape.fill(color))
+    }
+
     /// `.background(.quaternary, in: shape)` — approximated as a flat
     /// shape fill behind the content.
     public func background<S: Shape>(_ style: HierarchicalShapeStyle, in shape: S) -> BackgroundView<Self, FilledShape<S>> {

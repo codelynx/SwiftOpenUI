@@ -105,6 +105,35 @@ gtk_swift_accessible_set_label(GtkWidget *widget, const char *label) {
     }
 }
 
+static inline gboolean
+gtk_swift_accessible_mark_hidden(gpointer widget) {
+    gtk_accessible_update_state(GTK_ACCESSIBLE(widget),
+                                GTK_ACCESSIBLE_STATE_HIDDEN, TRUE,
+                                -1);
+    return G_SOURCE_REMOVE;
+}
+
+static inline void
+gtk_swift_accessible_hide_later(GtkWidget *widget, gpointer data) {
+    g_idle_add_full(G_PRIORITY_HIGH_IDLE, gtk_swift_accessible_mark_hidden,
+                    g_object_ref(widget), g_object_unref);
+}
+
+static inline void
+gtk_swift_accessible_hide(GtkWidget *widget) {
+    gtk_swift_accessible_mark_hidden(widget);
+    g_signal_connect(widget, "map", G_CALLBACK(gtk_swift_accessible_hide_later), NULL);
+}
+
+static inline gboolean
+gtk_swift_accessible_is_hidden(GtkWidget *widget) {
+    char *mismatch = gtk_test_accessible_check_state(GTK_ACCESSIBLE(widget),
+                                                     GTK_ACCESSIBLE_STATE_HIDDEN, TRUE);
+    gboolean hidden = mismatch == NULL;
+    g_free(mismatch);
+    return hidden;
+}
+
 /// Set the widget's accessible identifier, the ID UI-test tools find it by
 /// (`.accessibilityIdentifier`). GTK has no public setter: the identifier
 /// is the GtkBuildable ID, which only GtkBuilder assigns.

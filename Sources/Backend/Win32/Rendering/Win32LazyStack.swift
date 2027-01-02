@@ -765,6 +765,7 @@ final class Win32LazyStackState: Win32ViewportObserver {
             // built while .disabled renders are disabled again after it;
             // that is harmless.)
             if !context.isEnabled { win32DisableLateRow(rowHwnd) }
+            win32HideLateRow(rowHwnd, in: hwnd)
             let size = windowSize(of: rowHwnd)
             width = cross(size)
             naturalMain = main(size)

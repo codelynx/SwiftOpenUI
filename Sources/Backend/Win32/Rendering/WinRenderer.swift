@@ -1214,6 +1214,68 @@ func win32SetAccessibleLabel(_ hwnd: HWND, _ label: String) {
     SetWindowSubclass(hwnd, accessibilityNameProc, accessibilityNameSubclassID, 0)
 }
 
+extension AccessibilityHiddenView: WinRendersChildrenUntracked, WinRenderable, WinDescribable {
+    public func winCreateWidget(in context: RenderContext) -> HWND? {
+        guard let hwnd = winRenderView(content, in: context) else { return nil }
+        if isHidden {
+            SetPropW(hwnd, accessibilityHiddenPropName, HANDLE(bitPattern: 1))
+            win32HideFromAccessibility(hwnd)
+        } else {
+            win32ShowToAccessibility(hwnd)
+        }
+        return hwnd
+    }
+
+    public func winDescribeNode() -> Win32DescriptorNode {
+        Win32DescriptorNode(
+            kind: .composite,
+            typeName: "AccessibilityHiddenView",
+            props: .accessibilityHidden(isHidden),
+            children: [winDescribeView(content)]
+        )
+    }
+}
+
+private let accessibilityHiddenPropName: UnsafePointer<WCHAR> = {
+    let name = Array("SwiftOpenUI.accessibilityHidden".utf16) + [0]
+    let pointer = UnsafeMutablePointer<WCHAR>.allocate(capacity: name.count)
+    pointer.initialize(from: name, count: name.count)
+    return UnsafePointer(pointer)
+}()
+
+func win32HideLateRow(_ row: HWND, in stack: HWND) {
+    var current: HWND? = stack
+    while let ancestor = current {
+        if GetPropW(ancestor, accessibilityHiddenPropName) != nil {
+            win32HideFromAccessibility(row)
+            return
+        }
+        current = GetParent(ancestor)
+    }
+}
+
+private func win32ShowToAccessibility(_ hwnd: HWND) {
+    RemovePropW(hwnd, accessibilityHiddenPropName)
+    win32_ClearAccessibleState(hwnd)
+    var child = GetWindow(hwnd, UINT(GW_CHILD))
+    while let current = child {
+        if GetPropW(current, accessibilityHiddenPropName) == nil {
+            win32ShowToAccessibility(current)
+        }
+        child = GetWindow(current, UINT(GW_HWNDNEXT))
+    }
+}
+
+private func win32HideFromAccessibility(_ hwnd: HWND) {
+    _ = win32_SetAccessibleInvisible(hwnd)
+    SetWindowSubclass(hwnd, accessibilityNameProc, accessibilityNameSubclassID, 0)
+    var child = GetWindow(hwnd, UINT(GW_CHILD))
+    while let current = child {
+        win32HideFromAccessibility(current)
+        child = GetWindow(current, UINT(GW_HWNDNEXT))
+    }
+}
+
 // MARK: - accessibilityIdentifier Win32 extension
 
 extension AccessibilityIdentifierView: WinRendersChildrenUntracked, WinRenderable, WinDescribable {
@@ -1254,6 +1316,7 @@ func win32AccessibleName(_ hwnd: HWND) -> String? {
 private let accessibilityNameProc: SUBCLASSPROC = { hwnd, uMsg, wParam, lParam, uIdSubclass, _ in
     if uMsg == UINT(WM_NCDESTROY), let hwnd {
         win32_ClearAccessibilityProps(hwnd)
+        RemovePropW(hwnd, accessibilityHiddenPropName)
         RemoveWindowSubclass(hwnd, accessibilityNameProc, uIdSubclass)
     }
     return DefSubclassProc(hwnd, uMsg, wParam, lParam)

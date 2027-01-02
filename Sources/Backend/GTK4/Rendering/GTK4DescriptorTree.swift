@@ -52,6 +52,7 @@ public enum GTK4WidgetPropertyValue: Equatable {
     case textSelectable(Bool)
     case accessibilityLabel(String)
     case accessibilityIdentifier(String)
+    case accessibilityHidden(Bool)
     /// `.buttonStyle()`: the style is applied when a button is created, so a
     /// change rebuilds; an unchanged one keeps the buttons inside (#58).
     case buttonStyle(ButtonStyleType)

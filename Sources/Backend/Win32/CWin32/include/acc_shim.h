@@ -31,6 +31,12 @@ int win32_SetAccessibleName(HWND hwnd, const wchar_t *name);
 /// (AutomationId_Property_GUID). Returns 1 on success.
 int win32_SetAutomationId(HWND hwnd, const wchar_t *identifier);
 
+int win32_SetAccessibleInvisible(HWND hwnd);
+
+int win32_IsAccessibleInvisible(HWND hwnd);
+
+void win32_ClearAccessibleState(HWND hwnd);
+
 /// Remove the name and AutomationId set above (call before the window
 /// goes, as Microsoft recommends).
 void win32_ClearAccessibilityProps(HWND hwnd);
