@@ -206,6 +206,20 @@ final class AppStorageTests: XCTestCase {
         XCTAssertNil(otherStore.object(forKey: "count"))
     }
 
+    func testABackendIsToldOfEachWrite() {
+        var writes: [(key: String, value: Any?, store: UserDefaults)] = []
+        appStorageDidWrite = { writes.append(($0, $1, $2)) }
+        defer { appStorageDidWrite = nil }
+
+        AppStorage(wrappedValue: SortOrder.name, "order", store: store).wrappedValue = .date
+        AppStorage<Int?>("count", store: store).wrappedValue = nil
+
+        XCTAssertEqual(writes.map(\.key), ["order", "count"])
+        XCTAssertEqual(writes[0].value as? String, SortOrder.date.rawValue)
+        XCTAssertNil(writes[1].value)
+        XCTAssertTrue(writes.allSatisfy { $0.store === store })
+    }
+
     func testGenerationIsTheKeysWriteCount() throws {
         let a = AppStorage(wrappedValue: 0, "count", store: store)
         let b = AppStorage(wrappedValue: 0, "count", store: store)

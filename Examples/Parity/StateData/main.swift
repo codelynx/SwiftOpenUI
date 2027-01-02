@@ -1,5 +1,5 @@
 // Parity: State & Data
-// Owner: @State, @Binding, @ObservedObject, @StateObject, @Published, ObservableObject
+// Owner: @State, @Binding, @ObservedObject, @StateObject, @Published, ObservableObject, @AppStorage
 // See: docs/architecture/swiftui-parity-matrix.md § State & Data
 
 #if os(macOS)
@@ -71,6 +71,7 @@ struct ParityStateDataView: View {
     @State private var text = "Hello"
     @State private var flag = true
     @State private var bindingValue = 0
+    @AppStorage("savedCount") private var savedCount = 0
 
     #if os(macOS)
     @StateObject private var store = ItemStore()
@@ -145,6 +146,20 @@ struct ParityStateDataView: View {
                     .font(.caption)
                     .foregroundColor(Color(red: 0.5, green: 0.5, blue: 0.5))
                 ObservedObjectDemo(store: store)
+            }
+
+            Divider()
+
+            // MARK: - @AppStorage
+
+            VStack(alignment: .leading, spacing: 4) {
+                Text("@AppStorage")
+                    .font(.subheadline)
+                    .foregroundColor(.gray)
+                HStack {
+                    Text("Saved count: \(savedCount)")
+                    Button("Add to saved") { savedCount += 1 }
+                }
             }
 
             Spacer()

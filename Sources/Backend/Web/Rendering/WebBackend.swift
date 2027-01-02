@@ -92,6 +92,7 @@ public struct WebBackend: RenderBackend {
         JavaScriptEventLoop.installGlobalExecutor()
         #endif
         webRegisterSymbolFont()
+        webRestoreAppStorage(appName: String(reflecting: A.self))
         let instance = A()
         let scenes = webLeafScenes(instance.body)
         let actions = webStartupActions(scenes.map(webStartupKind))
@@ -179,7 +180,7 @@ func webStartupActions(_ kinds: [WebStartupKind]) -> [WebStartupAction] {
     }
 }
 
-private func webWarn(_ message: String) {
+func webWarn(_ message: String) {
     _ = JSObject.global.console.object?.warn?(message)
 }
 
