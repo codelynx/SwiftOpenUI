@@ -4295,11 +4295,16 @@ extension Stepper: GTKRenderable {
 
 // MARK: - Label GTK extension
 
-extension Label: GTKRenderable {
+extension Label: GTKRendersChildrenUntracked, GTKRenderable {
     public func gtkCreateWidget() -> OpaquePointer {
+        if let customContent { return gtkRenderView(customContent) }
+
         let box = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6)!
 
-        if let iconName = systemImage {
+        if let iconName = systemImage, SFSymbolCompatibility.materialName(for: iconName) != nil {
+            let symbol = widgetFromOpaque(gtkRenderView(Image(systemName: iconName)))
+            gtk_box_append(boxPointer(box), symbol)
+        } else if let iconName = systemImage {
             let img = gtk_image_new_from_icon_name(iconName)!
             gtk_box_append(boxPointer(box), img)
         } else if let path = imagePath {

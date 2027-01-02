@@ -833,11 +833,11 @@ final class Win32NarrowPathChecksTests: XCTestCase {
         p.n.wrappedValue = 1
         pump()
         let after = customButtons(in: root).first!
-        let shown = descendants(of: after).first { className(of: $0) == "Static" }.map(windowText) ?? "<none>"
+        let shown = staticLabel("L1", in: after).map(windowText) ?? "<none>"
         click(after)
         report("A | Button { Label(\"L\\(n)\", systemImage:) } | shown=\"\(shown)\" rebuilt=\(after != before) v=\(String(describing: p.tapped))")
         XCTAssertNotEqual(after, before)
-        XCTAssertTrue(shown.hasSuffix("L1"), "shown: \(shown)")
+        XCTAssertEqual(shown, "L1")
         XCTAssertEqual(p.tapped, 1)
     }
 
