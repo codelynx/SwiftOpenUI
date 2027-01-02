@@ -21,6 +21,17 @@ backend.
 
 ---
 
+## 2027-01-02 — Shared symbol map — earbud, tool and phone symbols
+
+- **Shared surface:** `SFSymbolCompatibility.map` and
+  `MaterialSymbolsCodepoints.table` add `earbuds`, `earbud.left`,
+  `earbud.right`, `earbuds.case`, `bolt`, `drop`, `hammer`, `hand.tap`,
+  `phone`, `slider.horizontal.3`, `slider.vertical.3`, `waveform`,
+  `wrench.and.screwdriver` and their `.fill` forms in use.
+- **Impact:** GTK4, Win32, Web and Android draw these instead of the
+  placeholder. No other names change.
+- **Ping:** Mac (core).
+
 ## 2027-01-02 — Core / GTK4 (Mac), Win32 (Windows) — `openWindow(id:)` opens a `WindowGroup`
 
 - **Shared surface (core):**
