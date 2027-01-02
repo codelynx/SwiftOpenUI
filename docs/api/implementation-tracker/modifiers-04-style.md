@@ -26,5 +26,5 @@ Summary: 20 total, 6 implemented, 0 partial, 14 missing.
 | `tableStyle` | Both | iOS 16 / macOS 12 / visionOS 1 | Current | Missing | `-` | - |
 | `tabViewStyle` | Both | iOS 14 / macOS 11 / watchOS 7 / tvOS 14 / visionOS 1 | Current | Missing | `-` | - |
 | `textEditorStyle` | Both | iOS 17 / macOS 14 / visionOS 1 | Current | Missing | `-` | New iOS 17 |
-| `textFieldStyle` | Both | iOS 13 / macOS 10.15 / watchOS 6 / tvOS 13 / visionOS 1 | Current | Implemented | `Sources/SwiftOpenUI/Modifiers/ControlStyleModifiers.swift` | Environment-based: automatic, plain, roundedBorder |
+| `textFieldStyle` | Both | iOS 13 / macOS 10.15 / watchOS 6 / tvOS 13 / visionOS 1 | Current | Implemented | `Sources/SwiftOpenUI/Modifiers/ControlStyleModifiers.swift` | Environment-based: automatic, plain, roundedBorder. Android: .plain; the others look alike |
 | `toggleStyle` | Both | iOS 13 / macOS 10.15 / watchOS 6 / tvOS 13 / visionOS 1 | Current | Implemented | `Sources/SwiftOpenUI/Modifiers/ControlStyleModifiers.swift` | Environment-based: automatic, checkbox, switch. GTK: GtkSwitch |

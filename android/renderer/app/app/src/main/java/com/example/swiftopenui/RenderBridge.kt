@@ -29,9 +29,11 @@ class RenderBridge {
     /// Draw a canvas at a size in logical points: the numbers for CanvasPlayer.
     external fun nativeDrawCanvas(nodeId: Long, width: Double, height: Double): DoubleArray?
 
-    /// Notify Swift of a focus change. Does not return JSON — focus changes
-    /// update @FocusState without triggering a rebuild.
-    external fun nativeOnFocusChange(nodeId: Long, hasFocus: Boolean)
+    /// Notify Swift of a focus change, which updates @FocusState. Returns new JSON.
+    external fun nativeOnFocusChange(nodeId: Long, hasFocus: Boolean): String?
+
+    /// The size of a GeometryReader, in logical points. Returns new JSON if it's a new one.
+    external fun nativeOnGeometry(nodeId: Long, width: Double, height: Double): String?
 
     companion object {
         private var loaded = false

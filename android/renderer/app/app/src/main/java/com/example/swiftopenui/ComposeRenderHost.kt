@@ -14,7 +14,9 @@ import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.material3.*
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -35,9 +37,11 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.graphics.takeOrElse
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -50,8 +54,11 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.layout.layout
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.layout.Layout
@@ -71,6 +78,9 @@ private val LocalInListRow = compositionLocalOf { false }
  *  window or a ScrollView, which scroll. */
 private val LocalHasHeight = compositionLocalOf { false }
 
+/** The stack a view is in is a row: a Divider is upright. */
+private val LocalInRow = compositionLocalOf { false }
+
 /// Compose-based renderer: JSON render tree → @Composable tree.
 /// Replaces the imperative RenderHost for Compose-based rendering.
 @OptIn(ExperimentalMaterial3Api::class)
@@ -89,7 +99,7 @@ object ComposeRenderHost {
     var onSliderChange: ((Long, Double) -> String?)? = null
 
     /// Callback invoked when focus changes. Set by MainActivity.
-    var onFocusChange: ((Long, Boolean) -> Unit)? = null
+    var onFocusChange: ((Long, Boolean) -> String?)? = null
 
     /// For drags and canvases, which need more than a callback. Set by MainActivity.
     var bridge: RenderBridge? = null
@@ -119,10 +129,15 @@ object ComposeRenderHost {
         val focusRequester = remember { FocusRequester() }
         var focusModifier = Modifier as Modifier
         if (focusedProp.isNotEmpty() && nodeId != 0L) {
+            // It's also called at first, without a change.
+            var wasFocused by remember { mutableStateOf(false) }
             focusModifier = Modifier
                 .focusRequester(focusRequester)
                 .onFocusChanged { state ->
-                    onFocusChange?.invoke(nodeId, state.isFocused)
+                    if (state.isFocused != wasFocused) {
+                        wasFocused = state.isFocused
+                        onFocusChange?.invoke(nodeId, state.isFocused)?.let(onNewJson)
+                    }
                 }
         }
 
@@ -156,7 +171,10 @@ object ComposeRenderHost {
 
         // A color or shape is as tall as its frame's minimum where nothing gives a height.
         Box(layoutModifier.then(dragModifier).then(tapModifier), propagateMinConstraints = type in colorTypes) {
-            CompositionLocalProvider(LocalSwiftRowChild provides false) {
+            CompositionLocalProvider(
+                LocalSwiftRowChild provides false,
+                LocalInRow provides (LocalInRow.current && type !in containerTypes)
+            ) {
             when (type) {
                 "window" -> {
                     RenderContainer(children, onNewJson)
@@ -174,7 +192,10 @@ object ComposeRenderHost {
                 "slider" -> RenderSlider(nodeId, props, onNewJson)
                 "vstack" -> RenderVStack(node, props, children, onNewJson)
                 "hstack" -> RenderHStack(node, props, children, onNewJson)
-                "zstack" -> RenderZStack(node, children, onNewJson)
+                "zstack" -> RenderZStack(node, props, children, onNewJson)
+                "overlay" -> RenderOverlay(props, children, onNewJson)
+                "shadow" -> RenderShadow(props, children, onNewJson)
+                "geometry" -> RenderGeometry(nodeId, children, onNewJson)
                 "grid" -> RenderGrid(props, children, onNewJson)
                 // A GridRow outside a Grid is a Group, as in SwiftUI (#256).
                 "gridrow" -> RenderContainer(children, onNewJson)
@@ -191,7 +212,7 @@ object ComposeRenderHost {
                 "image" -> RenderImage(props)
                 "label" -> RenderLabel(children, onNewJson)
                 "picker" -> RenderPicker(props, children, onNewJson)
-                "divider" -> HorizontalDivider(color = Color(0xFFCCCCCC), thickness = 1.dp)
+                "divider" -> RenderDivider()
                 "color" -> RenderColor(props)
                 "canvas" -> RenderCanvas(node, nodeId)
                 "empty" -> {}
@@ -292,6 +313,8 @@ object ComposeRenderHost {
                     titles.forEachIndexed { index, title ->
                         SegmentedButton(
                             selected = index == selected,
+                            // The fill shows it; a check mark takes the title's room.
+                            icon = {},
                             enabled = enabled,
                             onClick = { pick(index) },
                             shape = SegmentedButtonDefaults.itemShape(index, titles.size)
@@ -576,6 +599,22 @@ object ComposeRenderHost {
         }
     }
 
+    /** The child that alone gives a view its size: what a `.background(view)`
+     *  or an `.overlay` is on. Null for another view. */
+    private fun sizingChild(node: JSONObject): JSONObject? = when {
+        isBackground(node) -> node.getJSONArray("children").getJSONObject(1)
+        node.optString("type", "") == "overlay" -> node.optJSONArray("children")?.optJSONObject(0)
+        else -> null
+    }
+
+    /** "leading", but also "topLeading"; centered without one. */
+    private fun alignment(props: JSONObject): Alignment {
+        val name = props.optString("alignment", "")
+        val horizontal = if (name.contains("leading", ignoreCase = true)) -1f else if (name.contains("trailing", ignoreCase = true)) 1f else 0f
+        val vertical = if (name.contains("top")) -1f else if (name.contains("bottom")) 1f else 0f
+        return BiasAlignment(horizontal, vertical)
+    }
+
     /** Whether a zstack is a `.background(view)`: the background, then the content. */
     private fun isBackground(node: JSONObject): Boolean =
         node.optString("type", "") == "zstack" && node.optJSONObject("props")?.has("spacingContent") == true
@@ -595,8 +634,8 @@ object ComposeRenderHost {
             maxWidth.toFloatOrNull()?.let { return maxOf(it, minWidth(node)) }
         }
         val children = node.optJSONArray("children") ?: return null
-        // A view's background takes the view's size.
-        if (isBackground(node)) return widthLimit(children.getJSONObject(1))
+        // A view's background or overlay takes the view's size.
+        sizingChild(node)?.let { return widthLimit(it) }
         return (0 until children.length()).map { children.getJSONObject(it) }
             // A column's Spacer is as wide as nothing; a sheet isn't in here.
             .filter { !isModalType(it.optString("type", "")) && !(type == "vstack" && it.optString("type", "") == "spacer") }
@@ -617,8 +656,7 @@ object ComposeRenderHost {
             if (props?.has("maxHeight") == true) return props.optString("maxHeight") == "infinity"
         }
         val children = node.optJSONArray("children") ?: return false
-        // A view's background takes the view's size.
-        if (isBackground(node)) return fillsHeight(children.getJSONObject(1))
+        sizingChild(node)?.let { return fillsHeight(it) }
         return (0 until children.length()).map { children.getJSONObject(it) }.any {
             when (it.optString("type", "")) {
                 "sheet", "alert" -> false
@@ -653,6 +691,7 @@ object ComposeRenderHost {
             }
         }
 
+        val style = fieldTextStyle(props)
         BasicTextField(
             value = tfValue,
             enabled = isEnabled(props),
@@ -664,15 +703,15 @@ object ComposeRenderHost {
                 }
             },
             singleLine = true,
-            modifier = focusModifier
-                .fillMaxWidth()
-                .border(1.dp, Color.Gray)
-                .padding(8.dp),
-            textStyle = fieldTextStyle(props),
+            modifier = focusModifier.then(fieldModifier(props)),
+            textStyle = style,
+            cursorBrush = SolidColor(style.color.takeOrElse { Color.Black }),
+            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+            keyboardActions = submitActions(nodeId, props, onNewJson),
             decorationBox = { innerTextField ->
                 Box {
                     if (tfValue.text.isEmpty()) {
-                        Text(placeholder, color = Color.Gray, fontSize = 16.sp)
+                        Text(placeholder, style = style.copy(color = Color.Gray), modifier = Modifier.fillMaxWidth())
                     }
                     innerTextField()
                 }
@@ -699,6 +738,7 @@ object ComposeRenderHost {
             }
         }
 
+        val style = fieldTextStyle(props)
         BasicTextField(
             value = tfValue,
             enabled = isEnabled(props),
@@ -711,16 +751,15 @@ object ComposeRenderHost {
             },
             singleLine = true,
             visualTransformation = PasswordVisualTransformation(),
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
-            modifier = focusModifier
-                .fillMaxWidth()
-                .border(1.dp, Color.Gray)
-                .padding(8.dp),
-            textStyle = fieldTextStyle(props),
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, imeAction = ImeAction.Done),
+            modifier = focusModifier.then(fieldModifier(props)),
+            textStyle = style,
+            cursorBrush = SolidColor(style.color.takeOrElse { Color.Black }),
+            keyboardActions = submitActions(nodeId, props, onNewJson),
             decorationBox = { innerTextField ->
                 Box {
                     if (tfValue.text.isEmpty()) {
-                        Text(placeholder, color = Color.Gray, fontSize = 16.sp)
+                        Text(placeholder, style = style.copy(color = Color.Gray), modifier = Modifier.fillMaxWidth())
                     }
                     innerTextField()
                 }
@@ -854,7 +893,7 @@ object ComposeRenderHost {
         val oneLineTypes = if (LocalInListRow.current) setOf("button") else setOf("button", "navigationLink")
         Layout(
             content = {
-                CompositionLocalProvider(LocalSwiftRowChild provides precision) {
+                CompositionLocalProvider(LocalSwiftRowChild provides precision, LocalInRow provides true) {
                     for (child in children) RenderNode(child, onNewJson)
                 }
             },
@@ -873,10 +912,11 @@ object ComposeRenderHost {
             val limits = children.map { child ->
                 widthLimit(child)?.let { if (!constraints.hasBoundedWidth) 0 else if (it.isInfinite()) maxOf(0, available) else minOf(it.dp.roundToPx(), maxOf(0, available)) }
             }
+            val isDivider = children.map { it.optString("type", "") == "divider" }
             val ownWidths = measurables.mapIndexed { i, measurable -> limits[i] ?: measurable.maxIntrinsicWidth(maxHeight) }
             val swiftWidths = measurables.indices.map { i ->
                 val swiftSize = children[i].optJSONObject("layout")
-                if (precision && swiftSize != null) {
+                if (precision && swiftSize != null && !isDivider[i]) {
                     maxOf(swiftSize.optDouble("width", 0.0).dp.roundToPx(), ownWidths[i])
                 } else {
                     ownWidths[i]
@@ -899,10 +939,13 @@ object ComposeRenderHost {
                 )
             }
             val widths = distributeRowWidths(specs, available)
-            val placeables = measurables.mapIndexed { i, measurable ->
+            // A Divider is as high as the others, so it waits for them.
+            val others = measurables.mapIndexed { i, measurable ->
                 val swiftSize = children[i].optJSONObject("layout")
                 val width = widths[i]
-                if (precision && swiftSize != null) {
+                if (isDivider[i]) {
+                    null
+                } else if (precision && swiftSize != null) {
                     val height = swiftSize.optDouble("height", 0.0).dp.roundToPx()
                     if (fits) {
                         measurable.measure(Constraints.fixed(width, height))
@@ -918,6 +961,10 @@ object ComposeRenderHost {
                 } else {
                     measurable.measure(Constraints(0, width, 0, maxHeight))
                 }
+            }
+            val dividerHeight = others.maxOfOrNull { it?.height ?: 0 } ?: 0
+            val placeables = others.mapIndexed { i, placeable ->
+                placeable ?: measurables[i].measure(Constraints.fixed(1.dp.roundToPx(), dividerHeight))
             }
             val contentWidth = placeables.sumOf { it.width } + gaps
             val rowWidth = contentWidth.coerceIn(constraints.minWidth, constraints.maxWidth)
@@ -1010,7 +1057,7 @@ object ComposeRenderHost {
     }
 
     @Composable
-    private fun RenderZStack(node: JSONObject, children: JSONArray, onNewJson: (String) -> Unit) {
+    private fun RenderZStack(node: JSONObject, props: JSONObject, children: JSONArray, onNewJson: (String) -> Unit) {
         if (isBackground(node)) {
             Box {
                 Box(Modifier.matchParentSize(), contentAlignment = Alignment.Center) { RenderNode(children.getJSONObject(0), onNewJson) }
@@ -1031,7 +1078,7 @@ object ComposeRenderHost {
                         RenderNode(child, onNewJson)
                     }
                 } else {
-                    Box(modifier = Modifier.align(Alignment.Center)) {
+                    Box(modifier = Modifier.align(alignment(props))) {
                         RenderNode(child, onNewJson)
                     }
                 }
@@ -1045,6 +1092,52 @@ object ComposeRenderHost {
         Box(modifier = Modifier
             .fillMaxSize()
             .background(color))
+    }
+
+    /** Across its stack; its gray shows on light and dark. */
+    @Composable
+    private fun RenderDivider() {
+        val line = if (LocalInRow.current) Modifier.fillMaxHeight().width(1.dp) else Modifier.fillMaxWidth().height(1.dp)
+        Box(line.background(Color(0x66808080)))
+    }
+
+    /** `.overlay`: on top of the first child, and as large. */
+    @Composable
+    private fun RenderOverlay(props: JSONObject, children: JSONArray, onNewJson: (String) -> Unit) {
+        Box(propagateMinConstraints = children.getJSONObject(0).optString("type", "") in colorTypes) {
+            RenderNode(children.getJSONObject(0), onNewJson)
+            Box(Modifier.matchParentSize(), contentAlignment = alignment(props)) {
+                CompositionLocalProvider(LocalHasHeight provides true) { RenderNode(children.getJSONObject(1), onNewJson) }
+            }
+        }
+    }
+
+    @Composable
+    private fun RenderShadow(props: JSONObject, children: JSONArray, onNewJson: (String) -> Unit) {
+        fun length(name: String) = props.optDouble(name, 0.0).dp
+        Box(Modifier.contentShadow(propsToColor(props), length("radius"), length("x"), length("y"))) {
+            RenderNode(children.getJSONObject(0), onNewJson)
+        }
+    }
+
+    /** `GeometryReader`: takes the space offered and tells Swift its size;
+     *  then Swift sends the content. */
+    @Composable
+    private fun RenderGeometry(nodeId: Long, children: JSONArray, onNewJson: (String) -> Unit) {
+        val density = LocalDensity.current.density
+        var size by remember { mutableStateOf<IntSize?>(null) }
+        // Again if Swift lost it, and for another reader in the same place.
+        LaunchedEffect(size, nodeId, children.length() == 0) {
+            size?.let { bridge?.nativeOnGeometry(nodeId, (it.width / density).toDouble(), (it.height / density).toDouble())?.let(onNewJson) }
+        }
+        // As high as in SwiftUI where nothing gives a height.
+        Box(Modifier.fillMaxSize().defaultMinSize(minHeight = 10.dp).onSizeChanged { size = it }) {
+            Box(Modifier.matchParentSize()) {
+                CompositionLocalProvider(LocalHasHeight provides true) {
+                    if (children.length() > 0) RenderNode(children.getJSONObject(0), onNewJson)
+                }
+            }
+        }
     }
 
     /** `Canvas`: Swift draws once the size is known, and again for each new tree. */
@@ -1128,12 +1221,8 @@ object ComposeRenderHost {
             if (props.has("maxHeight") && hasHeight) modifier = modifier.fillMaxHeight()
         }
 
-        val alignment = props.optString("alignment", "")
-        // "leading", but also "topLeading".
-        val horizontal = if (alignment.contains("leading", ignoreCase = true)) -1f else if (alignment.contains("trailing", ignoreCase = true)) 1f else 0f
-        val vertical = if (alignment.contains("top")) -1f else if (alignment.contains("bottom")) 1f else 0f
         val fillsMinimum = children.optJSONObject(0)?.optString("type", "") in colorTypes
-        Box(modifier, contentAlignment = BiasAlignment(horizontal, vertical), propagateMinConstraints = fillsMinimum) {
+        Box(modifier, contentAlignment = alignment(props), propagateMinConstraints = fillsMinimum) {
             if (children.length() > 0) {
                 CompositionLocalProvider(LocalHasHeight provides hasHeight) { RenderNode(children.getJSONObject(0), onNewJson) }
             }
@@ -1183,7 +1272,13 @@ object ComposeRenderHost {
             weight = if (props.has("weight")) FontWeight(props.optInt("weight", 400)) else outer.weight,
             italic = outer.italic || props.has("italic"),
             underline = if (props.has("underline")) props.optString("underline") == "true" else outer.underline,
-            strikethrough = if (props.has("strikethrough")) props.optString("strikethrough") == "true" else outer.strikethrough
+            strikethrough = if (props.has("strikethrough")) props.optString("strikethrough") == "true" else outer.strikethrough,
+            align = when (props.optString("align", "")) {
+                "leading" -> TextAlign.Start
+                "center" -> TextAlign.Center
+                "trailing" -> TextAlign.End
+                else -> outer.align
+            }
         )
         CompositionLocalProvider(LocalTextEmphasis provides emphasis) {
             if (children.length() > 0) RenderNode(children.getJSONObject(0), onNewJson)
@@ -1253,8 +1348,22 @@ object ComposeRenderHost {
 
     /** The text of a field, gray when it's disabled. */
     @Composable
-    private fun fieldTextStyle(props: JSONObject): TextStyle =
-        LocalTextEmphasis.current.applied(TextStyle(fontSize = 16.sp, color = if (isEnabled(props)) Color.Unspecified else Color.Gray))
+    private fun fieldTextStyle(props: JSONObject): TextStyle {
+        // A plain field looks like the text around it.
+        val own = if (props.optString("style") == "plain") {
+            LocalTextStyle.current.let { it.copy(fontSize = it.fontSize.takeIf { size -> size.isSp } ?: 16.sp, color = LocalContentColor.current) }
+        } else TextStyle(fontSize = 16.sp)
+        return LocalTextEmphasis.current.applied(if (isEnabled(props)) own else own.copy(color = Color.Gray))
+    }
+
+    /** The border and padding of a text field; a plain one has none. */
+    private fun fieldModifier(props: JSONObject): Modifier =
+        if (props.optString("style") == "plain") Modifier.fillMaxWidth()
+        else Modifier.fillMaxWidth().border(1.dp, Color.Gray).padding(8.dp)
+
+    /** Return runs the field's `.onSubmit`. */
+    private fun submitActions(nodeId: Long, props: JSONObject, onNewJson: (String) -> Unit): KeyboardActions =
+        if (props.optString("submits") == "true") KeyboardActions { onButtonClick?.invoke(nodeId)?.let(onNewJson) } else KeyboardActions.Default
 
     @Composable
     private fun RenderBorder(props: JSONObject, children: JSONArray, onNewJson: (String) -> Unit) {
@@ -1392,12 +1501,15 @@ object ComposeRenderHost {
     /** Children that take a row's free space rather than having a width of
      *  their own: a row with one keeps Compose's Row (#248). */
     private val expandingRowChildTypes = setOf(
-        "spacer", "color", "filledShape", "strokedShape",
+        "spacer", "color", "canvas", "geometry", "filledShape", "strokedShape",
         "textfield", "securefield", "texteditor", "toggle", "slider",
         "progressview", "scrollview", "list"
     )
 
-    private val colorTypes = setOf("color", "canvas", "filledShape", "strokedShape")
+    /** What lays out its content in its own way, not as the row around it. */
+    private val containerTypes = setOf("vstack", "zstack", "grid", "scrollview", "list", "sheet")
+
+    private val colorTypes = setOf("color", "canvas", "geometry", "filledShape", "strokedShape")
 
     private fun isModalType(type: String): Boolean {
         return type == "sheet" || type == "alert"
@@ -1460,7 +1572,8 @@ private data class TextEmphasis(
     val weight: FontWeight? = null,
     val italic: Boolean = false,
     val underline: Boolean = false,
-    val strikethrough: Boolean = false
+    val strikethrough: Boolean = false,
+    val align: TextAlign? = null
 ) {
     fun applied(style: TextStyle): TextStyle {
         val lines = listOfNotNull(
@@ -1470,7 +1583,8 @@ private data class TextEmphasis(
         return style.merge(TextStyle(
             fontWeight = weight,
             fontStyle = FontStyle.Italic.takeIf { italic },
-            textDecoration = TextDecoration.combine(lines).takeIf { lines.isNotEmpty() }
+            textDecoration = TextDecoration.combine(lines).takeIf { lines.isNotEmpty() },
+            textAlign = align ?: TextAlign.Unspecified
         ))
     }
 }

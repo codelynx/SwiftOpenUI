@@ -75,6 +75,7 @@ public func androidBeginRenderPass() {
     androidSliderBindings.removeAll()
     androidDragGestures.removeAll()
     androidCanvasDrawings.removeAll()
+    androidGeometrySetters.removeAll()
     androidRenderPass += 1
     androidFocusHandlers.removeAll()
     _idPathStack = [0]

@@ -46,6 +46,6 @@ Summary: 34 total, 11 implemented, 0 partial, 23 missing.
 | `navigationBarItems` | Both | - | Deprecated | Missing | `-` | iOS 14 |
 | `navigationBarTitle` | Both | - | Deprecated | Missing | `-` | iOS 14 |
 | `navigationViewStyle` | Both | - | Deprecated | Missing | `-` | iOS 16 |
-| `onChange` | Both | iOS 17 / macOS 14 / watchOS 10 / tvOS 17 / visionOS 1 | Current | Implemented | `Sources/SwiftOpenUI/Modifiers/OnChangeModifier.swift` | Replaces deprecated onChange(of:perform:) \| GTK4, Win32 and Web track previous values by identity during host passes. Android lacks a renderer. |
+| `onChange` | Both | iOS 17 / macOS 14 / watchOS 10 / tvOS 17 / visionOS 1 | Current | Implemented | `Sources/SwiftOpenUI/Modifiers/OnChangeModifier.swift` | Replaces deprecated onChange(of:perform:) \| GTK4, Win32 and Web track previous values by identity during host passes. Android too. |
 | `overlay` | Both | iOS 15 / macOS 12 / watchOS 8 / tvOS 15 / visionOS 1 | Current | Implemented | `Sources/SwiftOpenUI/Modifiers/OverlayModifier.swift` | Modern API \| GTK: GtkOverlay; Win32: container; Web: absolute positioning |
 | `statusBar` | Both | - | Deprecated | Missing | `-` | iOS 16 |

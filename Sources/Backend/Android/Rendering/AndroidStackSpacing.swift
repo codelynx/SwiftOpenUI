@@ -30,7 +30,7 @@ func androidSpacingRole(_ node: RenderNode) -> AndroidSpacingRole {
     if node.props[androidSpacingContentProp] != nil { return .content }
     switch node.type {
     case "text": return .text
-    case "frame", "backgroundColor", "border", "foregroundColor", "font", "textStyle", "hidden": return .content
+    case "frame", "backgroundColor", "border", "foregroundColor", "font", "textStyle", "hidden", "overlay", "shadow": return .content
     case "vstack": return .vStack
     case "hstack": return .hStack
     case "spacer": return .spacer
@@ -54,7 +54,9 @@ func androidVerticalSpacingEdge(_ node: RenderNode, top: Bool, depth: Int = 0) -
     case .content:
         // A `.background(view)` holds the background beside the content;
         // the content decides.
-        return node.children.contains {
+        // An overlay comes after its content, and doesn't count.
+        let children = node.type == "overlay" ? node.children.prefix(1) : node.children[...]
+        return children.contains {
             androidVerticalSpacingEdge($0, top: top, depth: depth + 1) == .text
         } ? .text : .other
     case .vStack:

@@ -38,7 +38,7 @@ private struct AndroidLayoutMeasureContext: LayoutMeasureContext {
             expandsH = true
         case "divider":
             size = ViewSize(width: proposal.width ?? 1.0, height: 1.0)
-        case "color", "canvas":
+        case "color", "canvas", "geometry":
             expandsW = true
             expandsH = true
         case "filledShape", "strokedShape":
@@ -318,11 +318,7 @@ func androidRemoveLayout(_ node: RenderNode) {
 extension SwiftOpenUI.TextField: AndroidRenderable {
     public func androidCreateNode() -> RenderNode {
         let node = RenderNode(type: "textfield")
-        androidSetEnabled(node)
-        node.props["placeholder"] = title
-        node.props["text"] = text.wrappedValue
-        let nodeId = androidCurrentNodeId()
-        androidTextBindings[nodeId] = text
+        androidSetField(node, placeholder: title, text: text)
         return node
     }
 }
@@ -330,11 +326,7 @@ extension SwiftOpenUI.TextField: AndroidRenderable {
 extension SecureField: AndroidRenderable {
     public func androidCreateNode() -> RenderNode {
         let node = RenderNode(type: "securefield")
-        androidSetEnabled(node)
-        node.props["placeholder"] = placeholder
-        node.props["text"] = text.wrappedValue
-        let nodeId = androidCurrentNodeId()
-        androidTextBindings[nodeId] = text
+        androidSetField(node, placeholder: placeholder, text: text)
         return node
     }
 }
@@ -354,7 +346,7 @@ extension Toggle: AndroidRenderable {
     public func androidCreateNode() -> RenderNode {
         let node = RenderNode(type: "toggle")
         androidSetEnabled(node)
-        node.props["label"] = label
+        node.props["label"] = getCurrentEnvironment().labelsHidden ? "" : label
         node.props["isOn"] = isOn.wrappedValue ? "true" : "false"
         let nodeId = androidCurrentNodeId()
         androidToggleBindings[nodeId] = isOn
@@ -509,6 +501,7 @@ private func applyPrecisionHStackLayout(node: RenderNode, spacing: Double, align
 extension ZStack: AndroidRenderable {
     public func androidCreateNode() -> RenderNode {
         let node = RenderNode(type: "zstack")
+        if alignment != .center { node.props["alignment"] = "\(alignment)" }
         node.children = androidRenderChildren(content)
         return node
     }
@@ -702,7 +695,8 @@ extension BackgroundView: AndroidRenderable {
         let node = RenderNode(type: "zstack")
         // Spaced by its content's edge, not as a ZStack (#414).
         node.props[androidSpacingContentProp] = "1"
-        node.children = [androidRenderView(background), androidRenderView(content)]
+        node.children = [withViewPathComponent(.child(0)) { androidRenderView(background) },
+                         withViewPathComponent(.child(1)) { androidRenderView(content) }]
         return node
     }
 }
@@ -759,8 +753,7 @@ extension FocusedView: AndroidRenderable {
         // sees and sends back via nativeOnFocusChange.
         let storage = focusState.storage
         androidFocusHandlers[node.id] = { hasFocus in
-            // Use setValue (not setProgrammatic) — platform-originated,
-            // should NOT trigger rebuild to avoid losing focus
+            // Not setProgrammatic: the focus has moved already.
             storage.setValue(hasFocus)
         }
 

@@ -75,7 +75,7 @@ extension Picker: AndroidRenderable {
     public func androidCreateNode() -> RenderNode {
         let node = RenderNode(type: "picker")
         androidSetEnabled(node)
-        node.props["label"] = label
+        node.props["label"] = getCurrentEnvironment().labelsHidden ? "" : label
         node.props["selected"] = "\(selected)"
         node.props["style"] = style == .automatic ? "menu" : "segmented"
         node.children = options.enumerated().map { index, title in

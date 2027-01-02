@@ -79,3 +79,8 @@ extension DisabledView: AndroidRenderable {
 func androidSetEnabled(_ node: RenderNode) {
     if !getCurrentEnvironment().isEnabled { node.props["enabled"] = "false" }
 }
+
+/// Of a text with several lines, and of what is typed in a field.
+extension MultilineTextAlignmentView: AndroidRenderable {
+    public func androidCreateNode() -> RenderNode { androidTextStyleNode(content, "align", "\(alignment)") }
+}

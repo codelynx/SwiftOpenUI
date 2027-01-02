@@ -202,7 +202,9 @@ Use a stable ID for editable rows. Check both the serialized node and the Compos
 
 - Symbols are drawn with the Material Symbols fonts, which `build.gradle.kts` packs as assets from `Sources/SwiftOpenUISymbols/Resources`; an app with a project of its own needs the same line
 - `Image(filePath:)` looks for a file, then for an asset of that name; `Image(decoded:)` shows a placeholder
-- A modifier without a renderer (`.overlay()`, `.cornerRadius()`, `.shadow()`, …) shows its content without the effect, and a view without one (`TabView`, `Menu`, `GeometryReader`, …) shows its name, as `[TabView]`; both ended the app before (#534). So `.fullScreenCover()` and `.popover()` never open
+- A modifier without a renderer (`.cornerRadius()`, `.blur()`, `.lineLimit()`, …) shows its content without the effect, and a view without one (`TabView`, `Menu`, `RadialGradient`, …) shows its name, as `[TabView]`; both ended the app before (#534). So `.fullScreenCover()` and `.popover()` never open
+- `GeometryReader` has no content until Compose has measured it, a frame or two after it appears
+- `.shadow()` needs Android 12 (API 31); there is none before
 - Debug APK is ~77MB due to unstripped Swift runtime `.so` files
 - Theme: `Theme.Material.Light.NoActionBar` for clean rendering
 - Intent extra `--es example "name"` selects which example to render

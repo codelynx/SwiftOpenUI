@@ -46,6 +46,22 @@ public func jniCreateSession(
     return jniNewString(env: env, string: json)
 }
 
+/// Run what an event from Kotlin does. If that changed a state, render again
+/// and return the new JSON, or else null: then Kotlin does nothing. Rendering
+/// waits until `event` is done, which keeps the call stack flat.
+private func jniHandleEvent(_ env: UnsafeMutableRawPointer?, _ event: () -> Void) -> UnsafeMutableRawPointer? {
+    guard let env, let host = currentSession?.host else { return nil }
+    host.pendingJSON = nil
+    host.needsRebuild = false
+    event()
+    if host.needsRebuild {
+        host.needsRebuild = false
+        host.rebuild()
+    }
+    defer { host.pendingJSON = nil }
+    return host.pendingJSON.flatMap { jniNewString(env: env, string: $0) }
+}
+
 /// Handle a button click event. Invokes the button's action closure,
 /// which may mutate @State and trigger a rebuild.
 /// Returns new JSON if the tree was rebuilt, or null if no state changed.
@@ -57,34 +73,7 @@ public func jniOnButtonClick(
     thisObj: UnsafeMutableRawPointer?,
     nodeId: Int64
 ) -> UnsafeMutableRawPointer? {
-    guard let env = env, let session = currentSession else { return nil }
-
-    // Clear pending state
-    session.host.pendingJSON = nil
-    session.host.needsRebuild = false
-
-    // Look up and invoke the button's action closure.
-    // The action may mutate @State, which sets needsRebuild = true.
-    // The rebuild is deferred to here (not inside setValue) to avoid
-    // stack overflow from deep JNI call chains.
-    if let action = androidButtonActions[nodeId] {
-        action()
-    }
-
-    // If state changed, rebuild now (outside the action's call stack)
-    if session.host.needsRebuild {
-        session.host.needsRebuild = false
-        session.host.rebuild()
-    }
-
-    // Return new JSON if rebuild produced one
-    if let json = session.host.pendingJSON {
-        session.host.pendingJSON = nil
-        return jniNewString(env: env, string: json)
-    }
-
-    // No state change — return null (Kotlin does nothing)
-    return nil
+    jniHandleEvent(env) { androidButtonActions[nodeId]?() }
 }
 
 /// Handle a text input change. Updates the TextField's @Binding<String>,
@@ -102,32 +91,9 @@ public func jniOnTextInput(
     nodeId: Int64,
     jText: UnsafeMutableRawPointer?
 ) -> UnsafeMutableRawPointer? {
-    guard let env = env, let jText = jText, let session = currentSession else { return nil }
-
-    let newText = jniGetString(env: env, jstring: jText)
-
-    // Clear pending state
-    session.host.pendingJSON = nil
-    session.host.needsRebuild = false
-
-    // Update the binding — this triggers @State mutation → needsRebuild = true
-    if let binding = androidTextBindings[nodeId] {
-        binding.wrappedValue = newText
-    }
-
-    // Deferred rebuild (same pattern as nativeOnButtonClick)
-    if session.host.needsRebuild {
-        session.host.needsRebuild = false
-        session.host.rebuild()
-    }
-
-    // If @State changed, return the new tree
-    if let json = session.host.pendingJSON {
-        session.host.pendingJSON = nil
-        return jniNewString(env: env, string: json)
-    }
-
-    return nil
+    guard let env = env, let jText = jText else { return nil }
+    let text = jniGetString(env: env, jstring: jText)
+    return jniHandleEvent(env) { androidTextBindings[nodeId]?.wrappedValue = text }
 }
 
 /// Handle a toggle change event. Updates the Toggle's @Binding<Bool>.
@@ -141,26 +107,7 @@ public func jniOnToggleChange(
     nodeId: Int64,
     isOn: UInt8
 ) -> UnsafeMutableRawPointer? {
-    guard let env = env, let session = currentSession else { return nil }
-
-    session.host.pendingJSON = nil
-    session.host.needsRebuild = false
-
-    if let binding = androidToggleBindings[nodeId] {
-        binding.wrappedValue = (isOn != 0)
-    }
-
-    if session.host.needsRebuild {
-        session.host.needsRebuild = false
-        session.host.rebuild()
-    }
-
-    if let json = session.host.pendingJSON {
-        session.host.pendingJSON = nil
-        return jniNewString(env: env, string: json)
-    }
-
-    return nil
+    jniHandleEvent(env) { androidToggleBindings[nodeId]?.wrappedValue = isOn != 0 }
 }
 
 /// Handle a slider change event. Updates the Slider's @Binding<Double>.
@@ -174,26 +121,7 @@ public func jniOnSliderChange(
     nodeId: Int64,
     value: Double
 ) -> UnsafeMutableRawPointer? {
-    guard let env = env, let session = currentSession else { return nil }
-
-    session.host.pendingJSON = nil
-    session.host.needsRebuild = false
-
-    if let binding = androidSliderBindings[nodeId] {
-        binding.wrappedValue = value
-    }
-
-    if session.host.needsRebuild {
-        session.host.needsRebuild = false
-        session.host.rebuild()
-    }
-
-    if let json = session.host.pendingJSON {
-        session.host.pendingJSON = nil
-        return jniNewString(env: env, string: json)
-    }
-
-    return nil
+    jniHandleEvent(env) { androidSliderBindings[nodeId]?.wrappedValue = value }
 }
 
 /// The finger on the screen and a drag under it: see `AndroidDrag`.
@@ -212,31 +140,16 @@ public func jniOnDrag(
     originX: Double, originY: Double,
     hasClickInside: UInt8
 ) -> UnsafeMutableRawPointer? {
-    guard let env = env, let session = currentSession else { return nil }
-
-    session.host.pendingJSON = nil
-    session.host.needsRebuild = false
-
-    switch event {
-    case 0, 1:
-        AndroidDrag.add(nodeId, isFirst: event == 0, at: (x, y), origin: (originX, originY),
-                        hasClickInside: hasClickInside != 0)
-    case 2: AndroidDrag.move(to: (x, y))
-    case 3: AndroidDrag.release(at: (x, y))
-    default: AndroidDrag.cancel()
+    jniHandleEvent(env) {
+        switch event {
+        case 0, 1:
+            AndroidDrag.add(nodeId, isFirst: event == 0, at: (x, y), origin: (originX, originY),
+                            hasClickInside: hasClickInside != 0)
+        case 2: AndroidDrag.move(to: (x, y))
+        case 3: AndroidDrag.release(at: (x, y))
+        default: AndroidDrag.cancel()
+        }
     }
-
-    if session.host.needsRebuild {
-        session.host.needsRebuild = false
-        session.host.rebuild()
-    }
-
-    if let json = session.host.pendingJSON {
-        session.host.pendingJSON = nil
-        return jniNewString(env: env, string: json)
-    }
-
-    return nil
 }
 
 /// What the last drag event means for the views around: 1 = a drag took the
@@ -259,10 +172,25 @@ public func jniDrawCanvas(
     return jniNewDoubleArray(env: env, draw(width, height))
 }
 
-/// Handle a focus change event from Kotlin.
-/// Updates @FocusState via the registered handler.
-/// Focus changes use setValue (not setProgrammatic), so they do NOT
-/// trigger rebuilds — this avoids destroying the focused widget.
+/// Compose measured a GeometryReader. Returns new JSON if it's a new size.
+///
+/// Called from Kotlin: `RenderBridge.nativeOnGeometry(nodeId, width, height)`, in logical points
+@_cdecl("Java_com_example_swiftopenui_RenderBridge_nativeOnGeometry")
+public func jniOnGeometry(
+    env: UnsafeMutableRawPointer?,
+    thisObj: UnsafeMutableRawPointer?,
+    nodeId: Int64,
+    width: Double, height: Double
+) -> UnsafeMutableRawPointer? {
+    jniHandleEvent(env) {
+        let isNew = androidGeometrySetters[nodeId]?(GeometrySize(width: width, height: height)) ?? false
+        if isNew { currentSession?.host.scheduleRebuild() }
+    }
+}
+
+/// Handle a focus change event from Kotlin: updates @FocusState via the
+/// registered handler, and renders again for the views that read it. Compose
+/// keeps its fields through that.
 ///
 /// Called from Kotlin: `RenderBridge.nativeOnFocusChange(nodeId, hasFocus)`
 @_cdecl("Java_com_example_swiftopenui_RenderBridge_nativeOnFocusChange")
@@ -271,9 +199,11 @@ public func jniOnFocusChange(
     thisObj: UnsafeMutableRawPointer?,
     nodeId: Int64,
     hasFocus: UInt8 // JNI jboolean is UInt8
-) {
-    if let handler = androidFocusHandlers[nodeId] {
+) -> UnsafeMutableRawPointer? {
+    jniHandleEvent(env) {
+        guard let handler = androidFocusHandlers[nodeId] else { return }
         handler(hasFocus != 0)
+        currentSession?.host.scheduleRebuild()
     }
 }
 

@@ -21,6 +21,18 @@ backend.
 
 ---
 
+## 2027-01-02 — Android and core (Mac) — what Color Studio needs
+
+- Android renders `GeometryReader`, `LinearGradient`, `.overlay`, `.shadow`,
+  `.onChange`, `.onSubmit`, `.textFieldStyle(.plain)`, `.labelsHidden`,
+  `.multilineTextAlignment`, a ZStack's alignment and upright dividers, and a
+  focus change reaches the views that read it. Its JSON is written much faster.
+- **Shared surface (core):** new `RestorableStateStore.fireOnChange(_:_:recorder:_:)`,
+  the rule for `.onChange` that Web, GTK4 and Win32 each had.
+- **Impact:** Web uses it. GTK4 and Win32: please use it in place of your own
+  (`GTKOnChangePrevious`, `Win32OnChangePrevious`) when you're there next.
+- **Ping:** Mac coordinator.
+
 ## 2027-01-02 — Android and core (Mac) — Canvas and drags
 
 - Android draws `Canvas`, with gradients, and its drags follow SwiftUI, with
