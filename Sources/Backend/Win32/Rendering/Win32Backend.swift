@@ -486,7 +486,9 @@ private let mainWindowProc: WNDPROC = { (hwnd, uMsg, wParam, lParam) in
             _ = rootWindowPropName.withUnsafeBufferPointer { RemovePropW(hwnd!, $0.baseAddress!) }
         }
         Win32WindowRegistry.shared.hasMainWindow = false
-        if !Win32WindowRegistry.shared.hasStatusItem {
+        // Quit with the last window, as a Window scene's window does: other
+        // windows, or a tray icon, keep the app running.
+        if Win32WindowRegistry.shared.hasNoLiveWindows {
             PostQuitMessage(0)
         }
         return 0
