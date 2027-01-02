@@ -11,7 +11,8 @@ import CWin32
 // `win32LayeredChildrenSupported` and fall back without them.
 // See docs/proposals/win32-native-control-effects.md.
 
-private var layeredChildrenProbe: Bool?
+/// The probe's answer; tests set it to try both cases.
+var layeredChildrenProbe: Bool?
 
 /// Whether this process can create layered child windows. Probed once,
 /// by creating a hidden window with a layered child. UI thread only.

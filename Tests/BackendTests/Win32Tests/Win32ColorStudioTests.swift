@@ -219,6 +219,28 @@ final class Win32ColorStudioTests: XCTestCase {
     /// A translucent color over a checkerboard, as a swatch at 50%: the
     /// checkerboard shows through, light and dark squares differ.
     func testATranslucentColorShowsTheCheckerboardBeneath() throws {
+        try showRedOverChecks()
+        let light = pixel(2, 2), dark = pixel(7, 2)
+        XCTAssertEqual(light.0, 255, accuracy: 4, "red over white: \(light)")
+        XCTAssertEqual(light.1, 128, accuracy: 6, "half of white: \(light)")
+        XCTAssertEqual(dark.1, 77, accuracy: 6, "half of the gray: \(dark)")
+    }
+
+    /// In an app without layered child windows (linked without the
+    /// Windows 8 subsystem), it stays translucent, blended over the
+    /// backdrop as before: never the color at full strength.
+    func testWithoutLayeredChildrenATranslucentColorStaysTranslucent() throws {
+        let saved = layeredChildrenProbe
+        layeredChildrenProbe = false
+        defer { layeredChildrenProbe = saved }
+        try showRedOverChecks()
+        let c = pixel(2, 2)
+        // Red at 50% over the dark window: (140, 13, 13), not (255, 0, 0).
+        XCTAssertEqual(c.0, 140, accuracy: 6, "\(c)")
+        XCTAssertEqual(c.1, 13, accuracy: 6, "\(c)")
+    }
+
+    private func showRedOverChecks() throws {
         try show(Color.red.opacity(0.5)
             .background(Canvas { context, size in
                 for y in stride(from: 0, to: Int(size.height), by: 5) {
@@ -230,10 +252,6 @@ final class Win32ColorStudioTests: XCTestCase {
                 }
             })
             .frame(width: 40, height: 40))
-        let light = pixel(2, 2), dark = pixel(7, 2)
-        XCTAssertEqual(light.0, 255, accuracy: 4, "red over white: \(light)")
-        XCTAssertEqual(light.1, 128, accuracy: 6, "half of white: \(light)")
-        XCTAssertEqual(dark.1, 77, accuracy: 6, "half of the gray: \(dark)")
     }
 
     // MARK: Text fields

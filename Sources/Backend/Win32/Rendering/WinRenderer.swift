@@ -931,11 +931,27 @@ extension Color: WinRendersChildrenUntracked, WinRenderable {
     }
 }
 
+/// Make `hwnd` a layered child window drawn with `alpha`. Returns whether
+/// it is one now: layered children must be supported, and both calls work.
+func win32MakeTranslucent(_ hwnd: HWND, alpha: Float) -> Bool {
+    guard win32LayeredChildrenSupported else { return false }
+    let ex = win32_GetWindowLongPtrW(hwnd, GWL_EXSTYLE)
+    win32_SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex | LONG_PTR(WS_EX_LAYERED))
+    guard win32_GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & LONG_PTR(WS_EX_LAYERED) != 0,
+          SetLayeredWindowAttributes(hwnd, 0, BYTE((alpha * 255).rounded()), DWORD(LWA_ALPHA)) else {
+        win32_SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex)
+        return false
+    }
+    return true
+}
+
 final class Win32TranslucentColor {
     let alpha: Float
     /// The color at full strength, for GDI.
     let solid: COLORREF
     var layered = false
+    /// Tried once, when it first painted over a view.
+    var tried = false
     init(alpha: Float, red: Float, green: Float, blue: Float) {
         self.alpha = alpha
         solid = win32_RGB(UInt8((red * 255).rounded()), UInt8((green * 255).rounded()), UInt8((blue * 255).rounded()))
@@ -950,11 +966,12 @@ private let translucentColorProc: SUBCLASSPROC = { (hwnd, uMsg, wParam, lParam, 
     switch uMsg {
     case UINT(WM_PAINT):
         let see = see.takeUnretainedValue()
-        if !see.layered, win32HasViewBeneath(hwnd) {
-            see.layered = true
-            let ex = win32_GetWindowLongPtrW(hwnd, GWL_EXSTYLE)
-            win32_SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex | LONG_PTR(WS_EX_LAYERED))
-            SetLayeredWindowAttributes(hwnd, 0, BYTE((see.alpha * 255).rounded()), DWORD(LWA_ALPHA))
+        // Layered child windows need the Windows 8 subsystem in the
+        // executable; without them, or if a call fails, it keeps drawing
+        // blended over the backdrop.
+        if !see.tried, win32HasViewBeneath(hwnd) {
+            see.tried = true
+            see.layered = win32MakeTranslucent(hwnd, alpha: see.alpha)
         }
         // Layered, it's one flat fill: GDI, not a Direct2D window target.
         if see.layered {
