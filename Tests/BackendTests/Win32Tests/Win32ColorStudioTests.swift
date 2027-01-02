@@ -104,6 +104,39 @@ final class Win32ColorStudioTests: XCTestCase {
         assertColor(327 - 24, 12, (255, 0, 0), "the number field's place, inside the row")
     }
 
+    // MARK: Text fields
+
+    /// A number field: plain, on a faint box over the dark window, in the
+    /// color set around it, centered.
+    func testAPlainFieldDrawsOnWhatIsBehindInTheColorAround() throws {
+        try show(TextField("hue", text: .constant("888")).textFieldStyle(.plain)
+            .multilineTextAlignment(.center)
+            .frame(width: 48, height: 22)
+            .background(Color.white.opacity(0.045), in: RoundedRectangle(cornerRadius: 4)))
+        // 26 + (255 - 26) x 0.045
+        assertColor(2, 11, (36, 36, 36), "the faint box, blended over the window")
+        let edit = try XCTUnwrap(studioDescendants(root).first { studioClassName($0) == "Edit" })
+        var rect = RECT()
+        GetWindowRect(edit, &rect)
+        var lit: [Int32] = []
+        var darkest = 255
+        // Three lines through the glyphs (GetPixel is slow).
+        for y in [(rect.bottom - rect.top) / 2 - 2, (rect.bottom - rect.top) / 2, (rect.bottom - rect.top) / 2 + 2] {
+            for x in 0..<(rect.right - rect.left) {
+                var p = POINT(x: rect.left + x, y: rect.top + y)
+                ScreenToClient(window, &p)
+                let c = pixel(p.x, p.y)
+                darkest = min(darkest, c.0)
+                if c.0 > 150 { lit.append(p.x) }
+            }
+        }
+        XCTAssertGreaterThan(darkest, 20, "no white box, nothing black")
+        XCTAssertFalse(lit.isEmpty, "the text in the light color around")
+        if let low = lit.min(), let high = lit.max() {
+            XCTAssertEqual(Double(low + high) / 2, 24, accuracy: 4, "centered: \(low)...\(high)")
+        }
+    }
+
     // MARK: What is behind a Direct2D view
 
     /// The hue ring's Canvas: around what it draws, the background.

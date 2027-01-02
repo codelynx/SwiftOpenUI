@@ -394,16 +394,27 @@ extension TextField: WinRenderable {
 
         let tfStyle = getCurrentEnvironment().textFieldStyle
         let borderStyle: Int32 = (tfStyle == .plain) ? 0 : WS_BORDER
+        // `.multilineTextAlignment` around it: a single-line Edit takes its
+        // alignment when it's created.
+        let alignment: Int32
+        switch getCurrentEnvironment().win32TextLayoutAround.alignment {
+        case .center?: alignment = ES_CENTER
+        case .trailing?: alignment = ES_RIGHT
+        default: alignment = ES_LEFT
+        }
 
         let hwnd = win32CreateEdit(
-            text: currentText, style: DWORD(ES_AUTOHSCROLL | borderStyle | WS_TABSTOP),
+            text: currentText, style: DWORD(ES_AUTOHSCROLL | borderStyle | alignment | WS_TABSTOP),
             width: max(measured.width + px(16, for: context.parent), px(150, for: context.parent)),
             height: measured.height + px(8, for: context.parent), in: context)
 
         guard let hwnd = hwnd else { return nil }
         // Focus and selection find it again by identity (#291).
         win32KeyInput(hwnd, Self.self)
-        assignOwnedFont(createHFont(for: .body, hwnd: hwnd), to: hwnd)
+        // The font set around it, as a text's.
+        assignOwnedFont(win32CreateFontAround(hwnd: hwnd), to: hwnd)
+        // A plain field has no box: what is behind it and the color around.
+        if tfStyle == .plain { win32MakePlainEdit(hwnd) }
         // SwiftUI text fields take the available width.
         markExpandWidth(hwnd)
 
@@ -447,6 +458,71 @@ extension TextField: WinRenderable {
 
         return hwnd
     }
+}
+
+private let plainEditPropName: UnsafePointer<WCHAR> = {
+    "SwiftUIPlainEdit".withCString(encodedAs: UTF16.self) { ptr in
+        let len = wcslen(ptr) + 1
+        let buf = UnsafeMutablePointer<WCHAR>.allocate(capacity: len)
+        buf.initialize(from: ptr, count: len)
+        return UnsafePointer(buf)
+    }
+}()
+
+/// A plain text field draws on what is behind it, in the color set around
+/// it: its parent answers its WM_CTLCOLOREDIT as it answers a Static's.
+func win32MakePlainEdit(_ edit: HWND) {
+    SetPropW(edit, plainEditPropName, HANDLE(bitPattern: 1))
+    SetWindowSubclass(edit, plainEditProc, 66, 0)
+}
+
+/// The Edit may be moved into a frame's container after it's created: it
+/// puts the hook on the parent it has when it paints.
+private let plainEditProc: SUBCLASSPROC = { (hwnd, uMsg, wParam, lParam, uIdSubclass, _) in
+    switch uMsg {
+    case UINT(WM_PAINT), UINT(WM_ERASEBKGND):
+        if let hwnd, let parent = GetParent(hwnd) { SetWindowSubclass(parent, plainEditParentProc, 65, 0) }
+    case UINT(WM_NCDESTROY):
+        RemovePropW(hwnd, plainEditPropName)
+        RemoveWindowSubclass(hwnd, plainEditProc, uIdSubclass)
+    default:
+        break
+    }
+    return DefSubclassProc(hwnd, uMsg, wParam, lParam)
+}
+
+/// Solid brushes for plain fields over a see-through parent, by color.
+private var plainEditBrushes: [COLORREF: HBRUSH] = [:]
+
+private let plainEditParentProc: SUBCLASSPROC = { (hwnd, uMsg, wParam, lParam, uIdSubclass, _) in
+    switch uMsg {
+    case UINT(WM_CTLCOLOREDIT):
+        guard let edit = HWND(bitPattern: Int(lParam)), GetPropW(edit, plainEditPropName) != nil,
+              let hdc = HDC(bitPattern: Int(bitPattern: UInt(wParam))) else { break }
+        // The chain sets the text color (.foregroundColor) and gives the
+        // brush behind; an Edit needs a solid one, and opaque text.
+        let answer = DefSubclassProc(hwnd, UINT(WM_CTLCOLORSTATIC), wParam, lParam)
+        var color = GetSysColor(COLOR_WINDOW)
+        var brush = HBRUSH(bitPattern: Int(answer))
+        var logBrush = LOGBRUSH()
+        if let brush, GetObjectW(brush, Int32(MemoryLayout<LOGBRUSH>.size), &logBrush) > 0,
+           logBrush.lbStyle == UINT(BS_SOLID) {
+            color = logBrush.lbColor
+        } else {
+            let c = inheritedBackgroundColor(for: edit)
+            color = win32_RGB(UInt8(c.r * 255), UInt8(c.g * 255), UInt8(c.b * 255))
+            if plainEditBrushes[color] == nil { plainEditBrushes[color] = CreateSolidBrush(color) }
+            brush = plainEditBrushes[color]
+        }
+        SetBkMode(hdc, OPAQUE)
+        SetBkColor(hdc, color)
+        return LRESULT(Int(bitPattern: brush))
+    case UINT(WM_NCDESTROY):
+        RemoveWindowSubclass(hwnd, plainEditParentProc, uIdSubclass)
+    default:
+        break
+    }
+    return DefSubclassProc(hwnd, uMsg, wParam, lParam)
 }
 
 /// Releases the TextFieldState (and thus the SubclassHandler) on WM_NCDESTROY.
@@ -3851,15 +3927,15 @@ private func solidFillBackground<C: View>(content: C, color: Color,
         return container
     }
 
-    // GDI brushes are opaque — pre-multiply alpha against white.
+    // GDI brushes are opaque: a translucent color is blended over what is
+    // behind the container, when it's asked (the chain above is complete
+    // then, and may change).
     let a = color.alpha
-    let r = UInt8((color.red * a + 1.0 * (1.0 - a)) * 255)
-    let g = UInt8((color.green * a + 1.0 * (1.0 - a)) * 255)
-    let b = UInt8((color.blue * a + 1.0 * (1.0 - a)) * 255)
-    let colorRef = win32_RGB(r, g, b)
+    let colorRef = win32_RGB(UInt8(color.red * 255), UInt8(color.green * 255), UInt8(color.blue * 255))
 
     let bgInfo = BackgroundInfo(child: child, colorRef: colorRef,
-                                brush: CreateSolidBrush(colorRef))
+                                brush: a < 1 ? nil : CreateSolidBrush(colorRef),
+                                translucent: a < 1 ? color : nil)
     let infoPtr = Unmanaged.passRetained(bgInfo).toOpaque()
     SetWindowSubclass(container, backgroundProc, 11, DWORD_PTR(UInt(bitPattern: infoPtr)))
 
@@ -3871,16 +3947,37 @@ private func solidFillBackground<C: View>(content: C, color: Color,
 class BackgroundInfo {
     let child: HWND
     let colorRef: COLORREF
-    let brush: HBRUSH?
+    private let solid: HBRUSH?
+    /// A color with some alpha, blended over what is behind.
+    let translucent: Color?
+    private var blended: (brush: HBRUSH, color: COLORREF)?
+    private var behind = InheritedBackgroundCache()
 
-    init(child: HWND, colorRef: COLORREF, brush: HBRUSH?) {
+    init(child: HWND, colorRef: COLORREF, brush: HBRUSH?, translucent: Color? = nil) {
         self.child = child
         self.colorRef = colorRef
-        self.brush = brush
+        self.solid = brush
+        self.translucent = translucent
+    }
+
+    /// The brush to paint with: nil for Color.clear, which shows what is
+    /// behind.
+    func brush(for hwnd: HWND) -> HBRUSH? {
+        guard let color = translucent else { return solid }
+        let under = behind.color(for: hwnd)
+        let a = Float(color.alpha)
+        func mix(_ c: Double, _ u: Float) -> UInt8 { UInt8(((Float(c) * a + u * (1 - a)) * 255).rounded()) }
+        let ref = win32_RGB(mix(color.red, under.r), mix(color.green, under.g), mix(color.blue, under.b))
+        if let blended, blended.color == ref { return blended.brush }
+        if let old = blended?.brush { DeleteObject(old) }
+        let brush = CreateSolidBrush(ref)!
+        blended = (brush, ref)
+        return brush
     }
 
     deinit {
-        if let b = brush { DeleteObject(b) }
+        if let b = solid { DeleteObject(b) }
+        if let b = blended?.brush { DeleteObject(b) }
     }
 }
 
@@ -3900,7 +3997,7 @@ let backgroundProc: SUBCLASSPROC = { (hwnd, uMsg, wParam, lParam, uIdSubclass, d
         return 0
 
     case UINT(WM_ERASEBKGND):
-        if let brush = info.brush {
+        if let brush = info.brush(for: hwnd!) {
             let hdc = HDC(bitPattern: Int(bitPattern: UInt(wParam)))
             var rect = RECT()
             GetClientRect(hwnd, &rect)
@@ -3913,7 +4010,7 @@ let backgroundProc: SUBCLASSPROC = { (hwnd, uMsg, wParam, lParam, uIdSubclass, d
     case UINT(WM_CTLCOLORSTATIC), UINT(WM_CTLCOLORBTN):
         let hdc = HDC(bitPattern: Int(bitPattern: UInt(wParam)))
         SetBkMode(hdc, TRANSPARENT)
-        if let brush = info.brush {
+        if let brush = info.brush(for: hwnd!) {
             // Still let ancestors see the message so an outer
             // .foregroundColor() sets the text color; keep our own brush.
             if let parent = GetParent(hwnd!) {
