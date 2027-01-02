@@ -5,6 +5,19 @@ import AppKit
 import SwiftUI
 #else
 import SwiftOpenUI
+// What a Canvas draws with comes from the backend.
+#if canImport(BackendGTK4)
+import BackendGTK4
+#endif
+#if canImport(BackendWin32)
+import BackendWin32
+#endif
+#if canImport(BackendWeb)
+import BackendWeb
+#endif
+#if os(Android)
+import BackendAndroid
+#endif
 #endif
 
 enum ArrowKey { case left, right, up, down }

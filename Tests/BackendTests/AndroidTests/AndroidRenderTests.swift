@@ -624,6 +624,22 @@ final class AndroidRenderTests: XCTestCase {
         androidCurrentHost = nil
     }
 
+    // MARK: - Registered views
+
+    private struct Registered: View {
+        @State var count = 0
+        var body: some View { Button("count \(count)") { count += 1 } }
+    }
+
+    func testARegisteredViewKeepsItsState() throws {
+        androidRegister("Registered") { Registered() }
+        let host = createSessionForExample(name: "Registered")
+        XCTAssertTrue(host.render().contains("count 0"))
+        try XCTUnwrap(androidButtonActions.values.first)()
+        XCTAssertTrue(host.needsRebuild)
+        XCTAssertTrue(host.render().contains("count 1"))
+    }
+
     // MARK: - Navigation back button
 
     func testNavigationStackBackNodeIdWiredOnPush() {

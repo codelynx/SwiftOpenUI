@@ -1,3 +1,8 @@
+// The view is a library, so that the Android app shows the same one. The Xcode
+// project in apple/ compiles all of it as one module.
+#if canImport(ColorStudio)
+import ColorStudio
+#endif
 #if os(macOS)
 import SwiftUI
 import MacExampleSupport

@@ -165,7 +165,7 @@ predicted end. Other shapes than `Rectangle` in `contentShape`.
 Runs on macOS and the Web, from one view file. It goes into `develop` when parts
 1 and 2 work on Linux and Windows, and the app was checked there.
 
-What differs by platform is in `Examples/Showcase/ColorMixer/StudioPlatform.swift`:
+What differs by platform is in `Examples/Showcase/ColorMixer/ColorStudio/StudioPlatform.swift`:
 arrow keys, the copy button, the beep, spoken values, and the dark look of
 native controls exist on macOS only so far.
 

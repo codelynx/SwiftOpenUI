@@ -6,7 +6,7 @@
 ## Problem
 
 Color Studio is one view on all platforms, but some of it works only on macOS.
-`Examples/Showcase/ColorMixer/StudioPlatform.swift` leaves it out elsewhere:
+`Examples/Showcase/ColorMixer/ColorStudio/StudioPlatform.swift` leaves it out elsewhere:
 
 | On macOS | Elsewhere today |
 |---|---|

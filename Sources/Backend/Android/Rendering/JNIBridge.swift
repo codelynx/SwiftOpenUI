@@ -244,7 +244,8 @@ public func jniRenderApp(
 
 // MARK: - Session creation for interactive examples
 
-private func createSessionForExample(name: String) -> AndroidViewHost {
+func createSessionForExample(name: String) -> AndroidViewHost {
+    if let create = registeredSessions[name] { return create() }
     switch name {
     case "StateDemo":
         return createStateDemoSession()
@@ -260,6 +261,14 @@ private func createSessionForExample(name: String) -> AndroidViewHost {
             renderStaticExample(name: name)
         }
     }
+}
+
+private var registeredSessions: [String: () -> AndroidViewHost] = [:]
+
+/// Offer a view to the Kotlin app, which starts it by this name. Call it when
+/// the library is loaded: see Examples/Android/AndroidExamples.swift.
+public func androidRegister<V: View>(_ name: String, _ view: @escaping () -> V) {
+    registeredSessions[name] = { createSession(view()) }
 }
 
 /// A session that shows `view` and keeps its state.

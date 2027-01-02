@@ -205,7 +205,7 @@ The app launches with the HelloWorld example by default. To switch examples, lau
 adb shell am start -n com.example.swiftopenui/.MainActivity --es example "TextStyles"
 ```
 
-Available examples (`JNIBridge.swift`):
+Available examples (`JNIBridge.swift`, and `Examples/Android` for the shared ones):
 
 | Example | Has state that taps change |
 |---------|----------------------------|
@@ -217,6 +217,7 @@ Available examples (`JNIBridge.swift`):
 | `NavigationDemo` | Yes: pushes pages |
 | `TextFieldDemo` | Yes: counter and text input, which survives rebuilds |
 | `CanvasDemo` | Yes: a hue ring to turn and a sheet to draw on |
+| `ColorStudio` | Yes: the shared Color Studio, from `Examples/Showcase/ColorMixer/ColorStudio` |
 
 To check that taps reach `@State`, use `StateDemo`, not `Buttons`.
 
@@ -247,24 +248,25 @@ The script auto-detects the emulator with the app installed, force-stops between
 
 ## Register a screen
 
-Start from the repository root. Copy the `NameEditor` struct from [Port a SwiftUI screen](../porting/from-swiftui.md#1-share-the-screen) into `Sources/Backend/Android/Rendering/NameEditor.swift`. Use **only** `import SwiftOpenUI` above the struct. Host tests on a Mac can import SwiftUI, but the renderer needs SwiftOpenUI types there too.
-
-In [JNIBridge.swift](../../Sources/Backend/Android/Rendering/JNIBridge.swift), insert this case immediately before `case "StateDemo":` inside `createSessionForExample(name:)`.
+Start from the repository root. Copy the `NameEditor` struct from [Port a SwiftUI screen](../porting/from-swiftui.md#1-share-the-screen) into `Examples/Android/NameEditor.swift`, in this frame. On a Mac the file is empty, since there the package builds its tests and not the app.
 
 ```swift
-case "NameEditor":
-    let view = NameEditor()
-    let host = AndroidViewHost { [view] in
-        let window = RenderNode(type: "window")
-        window.props["title"] = "Profile"
-        window.children = [androidRenderView(view)]
-        return renderNodeToJSON(window)
-    }
-    installState(view, host: host)
-    return host
+#if os(Android)
+import SwiftOpenUI
+
+// NameEditor goes here.
+#endif
 ```
 
-Keep the same view for each render so the host can observe its state. Rebuild the [shared library](#running-the-full-renderer-on-android), then follow the [command-line steps](#build-and-run-from-the-command-line) through `am force-stop`. Replace the final launch command with this one.
+In [AndroidExamples.swift](../../Examples/Android/AndroidExamples.swift), register it under a name.
+
+```swift
+androidRegister("NameEditor") { NameEditor() }
+```
+
+To use one screen on several platforms, put it in a library target, as `ColorStudio` in [Package.swift](../../Package.swift).
+
+Rebuild the [shared library](#running-the-full-renderer-on-android), then follow the [command-line steps](#build-and-run-from-the-command-line) through `am force-stop`. Replace the final launch command with this one.
 
 ```sh
 adb shell am start -n com.example.swiftopenui/.MainActivity --es example "NameEditor"

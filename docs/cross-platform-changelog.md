@@ -21,6 +21,16 @@ backend.
 
 ---
 
+## 2027-01-02 — Examples (Mac) — Color Studio's view is a library target
+
+- **Shared surface:** the files of `Examples/Showcase/ColorMixer` except
+  `main.swift` moved to its folder `ColorStudio`, a target of the same name in
+  `Package.swift`. The Android app shows the same view (`Examples/Android`).
+- **Impact:** GTK4 and Win32 build it as part of `ColorMixer`; not compiled
+  there yet. Changes to `StudioPlatform.swift` go to its new place, and a type
+  from your backend that it uses must be public.
+- **Ping:** Mac coordinator.
+
 ## 2027-01-02 — Android and core (Mac) — what Color Studio needs
 
 - Android renders `GeometryReader`, `LinearGradient`, `.overlay`, `.shadow`,
