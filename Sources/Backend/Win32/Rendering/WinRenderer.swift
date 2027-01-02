@@ -12631,6 +12631,13 @@ class D2DCanvasContext {
     // State stack for save/restore (full graphics state including transform)
     var stateStack: [CanvasGraphicsState] = []
 
+    /// The target's size in pixels, for a conic gradient's bitmap.
+    var pixelWidth = 0
+    var pixelHeight = 0
+    /// Where a canvas keeps its conic gradients between paints; without
+    /// it, each is made for one drawing.
+    var conicCache: Win32ConicBrushCache?
+
     init(renderTarget: D2DRenderTarget, brush: D2DBrush) {
         self.renderTarget = renderTarget
         self.brush = brush
@@ -12699,6 +12706,7 @@ private class CanvasDrawState: Win32D2DPrintable {
     let sizedDrawHandler: ((DrawingContext, CGSize) -> Void)?
     var renderTarget: D2DRenderTarget?
     var brush: D2DBrush?
+    let conicBrushes = Win32ConicBrushCache()
 
     init(_ handler: @escaping (DrawingContext, Int, Int) -> Void,
          sized: ((DrawingContext, CGSize) -> Void)? = nil) {
@@ -12716,6 +12724,8 @@ private class CanvasDrawState: Win32D2DPrintable {
     }
 
     func cleanup() {
+        // Its brushes belong to the target.
+        conicBrushes.removeAll()
         if let b = brush { D2DRenderer.shared.releaseBrush(b); brush = nil }
         if let rt = renderTarget { D2DRenderer.shared.releaseRenderTarget(rt); renderTarget = nil }
     }
@@ -12768,6 +12778,11 @@ private let canvasPaintProc: SUBCLASSPROC = { (hwnd, uMsg, wParam, lParam, uIdSu
                     Float(win32_GetBValue(bgColor)) / 255.0, 1.0)
 
                 let d2dCtx = D2DCanvasContext(renderTarget: rt, brush: brush)
+                d2dCtx.pixelWidth = Int(w)
+                d2dCtx.pixelHeight = Int(h)
+                // A print target is gone after the print: keep nothing of it.
+                let printing = win32PrintingTargets.contains(UnsafeRawPointer(rt))
+                if !printing { d2dCtx.conicCache = state.conicBrushes }
                 // Canvas coordinates are logical points: start from a
                 // uniform DPI scale. scale()/restore() compose onto and
                 // return to this base, since they track the full matrix.
@@ -12784,6 +12799,7 @@ private let canvasPaintProc: SUBCLASSPROC = { (hwnd, uMsg, wParam, lParam, uIdSu
                 }
                 d2d1_RenderTarget_SetTransform(rt, 1, 0, 0, 1, 0, 0)
                 Unmanaged<D2DCanvasContext>.fromOpaque(ctxPtr).release()
+                if !printing { state.conicBrushes.endPaint(target: rt) }
 
                 _ = d2d1_RenderTarget_EndDraw(rt)
             }
@@ -13442,9 +13458,6 @@ extension DrawingContext {
     /// Stroke a Path with the given shading and style.
     public func stroke(_ path: Path, with shading: Shading, style: StrokeStyle = StrokeStyle()) {
         let c = ctx
-        let (r, g, b, a) = shading.colorComponents
-        d2d1_SolidColorBrush_SetColor(c.brush, Float(r), Float(g), Float(b), Float(a))
-
         guard let factory = D2DRenderer.shared.d2dFactory else { return }
         guard let geometry = buildPathGeometry(path, factory: factory, filled: false) else { return }
         defer { d2d1_PathGeometry_Release(geometry) }
@@ -13471,13 +13484,16 @@ extension DrawingContext {
                 }
             }
         }
-        if createStyle() >= 0, let ss = strokeStyle {
-            d2d1_RenderTarget_DrawGeometryStyled(c.renderTarget, geometry, c.brush,
-                                                  Float(style.lineWidth), ss)
-            d2d1_StrokeStyle_Release(ss)
-        } else {
-            d2d1_RenderTarget_DrawGeometry(c.renderTarget, geometry, c.brush,
-                                            Float(style.lineWidth))
+        let styled = createStyle() >= 0 ? strokeStyle : nil
+        defer { if let styled { d2d1_StrokeStyle_Release(styled) } }
+        c.withBrush(for: shading) { brush in
+            if let styled {
+                d2d1_RenderTarget_DrawGeometryStyled(c.renderTarget, geometry, brush,
+                                                      Float(style.lineWidth), styled)
+            } else {
+                d2d1_RenderTarget_DrawGeometry(c.renderTarget, geometry, brush,
+                                                Float(style.lineWidth))
+            }
         }
     }
 
@@ -13489,14 +13505,11 @@ extension DrawingContext {
     /// Fill a Path with the given shading.
     public func fill(_ path: Path, with shading: Shading) {
         let c = ctx
-        let (r, g, b, a) = shading.colorComponents
-        d2d1_SolidColorBrush_SetColor(c.brush, Float(r), Float(g), Float(b), Float(a))
-
         guard let factory = D2DRenderer.shared.d2dFactory else { return }
         guard let geometry = buildPathGeometry(path, factory: factory, filled: true) else { return }
         defer { d2d1_PathGeometry_Release(geometry) }
 
-        d2d1_RenderTarget_FillGeometry(c.renderTarget, geometry, c.brush)
+        c.withBrush(for: shading) { d2d1_RenderTarget_FillGeometry(c.renderTarget, geometry, $0) }
     }
 
     /// Build an ID2D1PathGeometry from a Path.
