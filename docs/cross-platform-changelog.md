@@ -21,7 +21,7 @@ backend.
 
 ---
 
-## 2027-01-01 — Core / GTK4 (Mac) — only the first scene opens at launch
+## 2027-01-01 — Core / GTK4 (Mac), Win32 (Windows) — only the first scene opens at launch
 
 - **Shared surface (core, new `App/SceneLaunch.swift`):**
   - `appScenes(in:)` lists an app's scenes with their paths, and says which
@@ -29,11 +29,11 @@ backend.
     `Window` with the new `.defaultLaunchBehavior(.presented)`.
   - Where SwiftUI would open nothing, the first `WindowGroup` opens:
     `openWindow(id:)` can't open one.
-- **Impact:** on GTK4, a second `Window` or `WindowGroup` no longer opens at
-  launch. Open a `Window` with `openWindow(id:)`, as `ParityCommands` does
-  now, or give it `.presented`. Win32 still opens every window that isn't
-  `.suppressed`, until it uses `appScenes(in:)`. Web and Android don't change.
-- **Ping:** Windows (Win32).
+- **Impact:** on GTK4 and Win32, a second `Window` or `WindowGroup` no longer
+  opens at launch. Open a `Window` with `openWindow(id:)`, as `ParityCommands`
+  does now, or give it `.presented`. On Win32, an app that opens no window
+  and has no tray icon now quits, as on GTK4. Web and Android don't change.
+- **Ping:** Mac (core, GTK4); Windows (Win32).
 
 ## 2026-12-31 — GTK4 (contributor) — text fields in alerts
 
