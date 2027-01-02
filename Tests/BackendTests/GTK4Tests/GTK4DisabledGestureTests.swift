@@ -124,7 +124,7 @@ final class GTK4DisabledGestureTests: XCTestCase {
             for i in 0..<g_list_model_get_n_items(list) {
                 let item = g_list_model_get_item(list, i)!
                 g_object_unref(item)
-                for (type, signals) in [(gtk_gesture_click_get_type(), ["pressed"]),
+                for (type, signals) in [(gtk_gesture_click_get_type(), ["pressed", "released"]),
                                         (gtk_gesture_long_press_get_type(), ["pressed"]),
                                         (gtk_gesture_drag_get_type(), ["drag-begin", "drag-update", "drag-end"])]
                 where g_type_check_instance_is_a(item.assumingMemoryBound(to: GTypeInstance.self), type) != 0 {

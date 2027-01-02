@@ -3078,7 +3078,7 @@ extension TextFieldStyleModifier: GTKRendersChildrenUntracked, GTKRenderable {
 /// The widget a gesture on `content` goes on.
 /// A disabled control hears no events, but a gesture around it does: it gets
 /// a box of its own.
-private func gtkGestureTarget(_ content: OpaquePointer) -> UnsafeMutablePointer<GtkWidget> {
+func gtkGestureTarget(_ content: OpaquePointer) -> UnsafeMutablePointer<GtkWidget> {
     var target = widgetFromOpaque(content)
     if getCurrentEnvironment().isEnabled, gtk_widget_get_sensitive(target) == 0 {
         let control = target
@@ -3101,6 +3101,8 @@ private func gtkGestureTarget(_ content: OpaquePointer) -> UnsafeMutablePointer<
 private class TapClosureBox {
     let requiredCount: Int
     let action: () -> Void
+    /// A press that taps if it's released without becoming a drag.
+    var waits = false
     init(count: Int, action: @escaping () -> Void) {
         self.requiredCount = count
         self.action = action
@@ -3131,9 +3133,14 @@ extension TapGestureView: GTKRendersChildrenUntracked, GTKRenderable, GTKDescrib
         g_signal_connect_data(
             gpointer(gesture),
             "pressed",
-            unsafeBitCast({ (_: gpointer?, nPress: gint, _: gdouble, _: gdouble, userData: gpointer?) in
+            unsafeBitCast({ (gesture: gpointer?, nPress: gint, _: gdouble, _: gdouble, userData: gpointer?) in
                 let box = Unmanaged<TapClosureBox>.fromOpaque(userData!).takeUnretainedValue()
-                if Int(nPress) == box.requiredCount {
+                box.waits = false
+                guard Int(nPress) == box.requiredCount else { return }
+                if let widget = gtk_event_controller_get_widget(OpaquePointer(gesture!)),
+                   gtkPressMayBecomeDrag(on: widget) {
+                    box.waits = true
+                } else {
                     box.action()
                 }
             } as @convention(c) (gpointer?, gint, gdouble, gdouble, gpointer?) -> Void, to: GCallback.self),
@@ -3144,6 +3151,20 @@ extension TapGestureView: GTKRendersChildrenUntracked, GTKRenderable, GTKDescrib
             GConnectFlags(rawValue: 0)
         )
 
+        // Not sent once a drag took the press.
+        g_signal_connect_data(
+            gpointer(gesture),
+            "released",
+            unsafeBitCast({ (_: gpointer?, _: gint, _: gdouble, _: gdouble, userData: gpointer?) in
+                let box = Unmanaged<TapClosureBox>.fromOpaque(userData!).takeUnretainedValue()
+                guard box.waits else { return }
+                box.waits = false
+                if !GTKDragEvents.tookPress { box.action() }
+            } as @convention(c) (gpointer?, gint, gdouble, gdouble, gpointer?) -> Void, to: GCallback.self),
+            box, nil, GConnectFlags(rawValue: 0)
+        )
+
+        gtkNoteClickGesture(on: widget)
         gtk_swift_add_gesture(widget, gesture)
         return opaqueFromWidget(widget)
     }
@@ -3154,6 +3175,7 @@ extension LongPressGestureView: GTKRendersChildrenUntracked, GTKRenderable {
         let widget = gtkGestureTarget(gtkRenderView(content))
         guard getCurrentEnvironment().isEnabled else { return opaqueFromWidget(widget) }  // see TapGestureView
         let gesture = gtk_gesture_long_press_new()!
+        gtkNoteClickGesture(on: widget)
 
         let boundAction = bindActionToCurrentEnvironment(action)
         // GTK's own delay is 0.5 s, times a factor from 0.5 to 2.
@@ -3248,176 +3270,6 @@ private final class GTKLongPressTimer {
     private func stop() {
         if source != 0 { g_source_remove(source) }
         source = 0
-    }
-}
-
-/// Tell the view hosts when `gesture` starts and stops dragging.
-/// "end" and "cancel" both stop it, and so does the gesture's destruction, so
-/// a drag whose widget goes away mid-sequence can't stay registered.
-private func gtkTrackDrag(_ gesture: OpaquePointer, state: GTKDragState) {
-    typealias Handler = @convention(c) (gpointer?, gpointer?, gpointer?) -> Void
-    let begin: Handler = { gesture, _, _ in
-        guard let gesture, let id = gtkDragID(gesture),
-              let widget = gtk_event_controller_get_widget(OpaquePointer(gesture)) else { return }
-        GTKViewHost.beginDrag(id, widget: widget)
-    }
-    let end: Handler = { gesture, _, _ in
-        guard let gesture, let id = gtkDragID(gesture) else { return }
-        GTKViewHost.endDrag(id)
-    }
-    let gobject = UnsafeMutableRawPointer(gesture).assumingMemoryBound(to: GObject.self)
-    g_object_set_data_full(gobject, gtkSwiftDragStateKey, Unmanaged.passRetained(state).toOpaque()) { raw in
-        let state = Unmanaged<GTKDragState>.fromOpaque(raw!).takeRetainedValue()
-        GTKViewHost.endDrag(ObjectIdentifier(state))
-    }
-    for (signal, handler) in [("begin", begin), ("end", end), ("cancel", end)] {
-        g_signal_connect_data(gpointer(gesture), signal,
-                              unsafeBitCast(handler, to: GCallback.self),
-                              nil, nil, GConnectFlags(rawValue: 0))
-    }
-}
-
-private let gtkSwiftDragStateKey = "gtk-swift-drag-state"
-
-private func gtkDragID(_ gesture: gpointer) -> ObjectIdentifier? {
-    g_object_get_data(gesture.assumingMemoryBound(to: GObject.self), gtkSwiftDragStateKey)
-        .map { ObjectIdentifier(Unmanaged<GTKDragState>.fromOpaque($0).takeUnretainedValue()) }
-}
-
-/// Mutable state for tracking drag start location across GTK signal callbacks.
-private class GTKDragState {
-    var startX: Double = 0
-    var startY: Double = 0
-    var dragStarted = false
-}
-
-extension DragGestureView: GTKRendersChildrenUntracked, GTKRenderable, GTKDescribable {
-    public func gtkDescribeNode() -> GTK4DescriptorNode {
-        // Transparent wrapper: describe content so Canvas (and other
-        // describable children) participate in the narrow mutation path.
-        // This preserves the gesture widget across state-driven redraws.
-        let childDescriptor = gtkDescribeView(content)
-        return GTK4DescriptorNode(
-            kind: .composite,
-            typeName: "DragGestureView",
-            children: [childDescriptor]
-        )
-    }
-
-    public func gtkCreateWidget() -> OpaquePointer {
-        let widget = gtkGestureTarget(gtkRenderView(content))
-        guard getCurrentEnvironment().isEnabled else { return opaqueFromWidget(widget) }  // see TapGestureView
-        let gesture = gtk_gesture_drag_new()!
-
-        let dragState = GTKDragState()
-        gtkTrackDrag(gesture, state: dragState)
-
-        if let onChanged = onChanged {
-            let boundOnChanged = bindActionToCurrentEnvironment(onChanged)
-            let state = dragState
-            let minimumDistance = self.minimumDistance
-            let box = Unmanaged.passRetained(DoubleDoubleClosureBox { offsetX, offsetY in
-                if !state.dragStarted {
-                    let distance = hypot(offsetX, offsetY)
-                    guard distance >= minimumDistance else { return }
-                    state.dragStarted = true
-                }
-                let value = DragGestureValue(
-                    startLocation: (x: state.startX, y: state.startY),
-                    location: (x: state.startX + offsetX, y: state.startY + offsetY),
-                    translation: (width: offsetX, height: offsetY)
-                )
-                boundOnChanged(value)
-            }).toOpaque()
-
-            // drag-begin: record start position
-            let beginBox = Unmanaged.passRetained(DoubleDoubleClosureBox { x, y in
-                state.startX = x
-                state.startY = y
-                state.dragStarted = false
-            }).toOpaque()
-            g_signal_connect_data(
-                gpointer(gesture),
-                "drag-begin",
-                unsafeBitCast({ (_: gpointer?, x: gdouble, y: gdouble, userData: gpointer?) in
-                    Unmanaged<DoubleDoubleClosureBox>.fromOpaque(userData!).takeUnretainedValue().closure(x, y)
-                } as @convention(c) (gpointer?, gdouble, gdouble, gpointer?) -> Void, to: GCallback.self),
-                beginBox,
-                { (userData: gpointer?, _: UnsafeMutablePointer<GClosure>?) in
-                    Unmanaged<DoubleDoubleClosureBox>.fromOpaque(userData!).release()
-                },
-                GConnectFlags(rawValue: 0)
-            )
-
-            // drag-update: fire onChanged
-            g_signal_connect_data(
-                gpointer(gesture),
-                "drag-update",
-                unsafeBitCast({ (_: gpointer?, offsetX: gdouble, offsetY: gdouble, userData: gpointer?) in
-                    Unmanaged<DoubleDoubleClosureBox>.fromOpaque(userData!).takeUnretainedValue().closure(offsetX, offsetY)
-                } as @convention(c) (gpointer?, gdouble, gdouble, gpointer?) -> Void, to: GCallback.self),
-                box,
-                { (userData: gpointer?, _: UnsafeMutablePointer<GClosure>?) in
-                    Unmanaged<DoubleDoubleClosureBox>.fromOpaque(userData!).release()
-                },
-                GConnectFlags(rawValue: 0)
-            )
-        }
-
-        if let onEnded = onEnded {
-            let boundOnEnded = bindActionToCurrentEnvironment(onEnded)
-            let state = dragState
-            let minimumDistance = self.minimumDistance
-            // If no onChanged handler registered drag-begin, we need to capture start here too.
-            if self.onChanged == nil {
-                let beginBox = Unmanaged.passRetained(DoubleDoubleClosureBox { x, y in
-                    state.startX = x
-                    state.startY = y
-                    state.dragStarted = false
-                }).toOpaque()
-                g_signal_connect_data(
-                    gpointer(gesture),
-                    "drag-begin",
-                    unsafeBitCast({ (_: gpointer?, x: gdouble, y: gdouble, userData: gpointer?) in
-                        Unmanaged<DoubleDoubleClosureBox>.fromOpaque(userData!).takeUnretainedValue().closure(x, y)
-                    } as @convention(c) (gpointer?, gdouble, gdouble, gpointer?) -> Void, to: GCallback.self),
-                    beginBox,
-                    { (userData: gpointer?, _: UnsafeMutablePointer<GClosure>?) in
-                        Unmanaged<DoubleDoubleClosureBox>.fromOpaque(userData!).release()
-                    },
-                    GConnectFlags(rawValue: 0)
-                )
-            }
-
-            let endBox = Unmanaged.passRetained(DoubleDoubleClosureBox { offsetX, offsetY in
-                if !state.dragStarted {
-                    let distance = hypot(offsetX, offsetY)
-                    guard distance >= minimumDistance else { return }
-                    state.dragStarted = true
-                }
-                let value = DragGestureValue(
-                    startLocation: (x: state.startX, y: state.startY),
-                    location: (x: state.startX + offsetX, y: state.startY + offsetY),
-                    translation: (width: offsetX, height: offsetY)
-                )
-                boundOnEnded(value)
-            }).toOpaque()
-            g_signal_connect_data(
-                gpointer(gesture),
-                "drag-end",
-                unsafeBitCast({ (_: gpointer?, offsetX: gdouble, offsetY: gdouble, userData: gpointer?) in
-                    Unmanaged<DoubleDoubleClosureBox>.fromOpaque(userData!).takeUnretainedValue().closure(offsetX, offsetY)
-                } as @convention(c) (gpointer?, gdouble, gdouble, gpointer?) -> Void, to: GCallback.self),
-                endBox,
-                { (userData: gpointer?, _: UnsafeMutablePointer<GClosure>?) in
-                    Unmanaged<DoubleDoubleClosureBox>.fromOpaque(userData!).release()
-                },
-                GConnectFlags(rawValue: 0)
-            )
-        }
-
-        gtk_swift_add_gesture(widget, gesture)
-        return opaqueFromWidget(widget)
     }
 }
 
