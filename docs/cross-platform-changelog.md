@@ -21,6 +21,21 @@ backend.
 
 ---
 
+## 2027-01-02 — Core (contributor) — alert buttons and fields inside custom views
+
+- **Shared surface (core, `Modifiers/AlertViewBuilderModifiers.swift`):** the
+  walker that reads view-builder `.alert` and `.confirmationDialog` actions now
+  looks into the `body` of a custom view it doesn't know. A `Button`,
+  `TextField` or `SecureField` inside `struct DeleteButton: View` is found, as in
+  SwiftUI. Before, it was left out without a warning. Button labels that are
+  custom views give their first `Text` as the title.
+- **Impact:** every backend that shows `AlertModifierView.buttons` or
+  `.textFields`. No backend code changes. An alert whose
+  actions hold a custom view now shows more buttons than before.
+- **Ping:** core contributor.
+- **Refs:** follow-up from #567 and #568; `AlertViewBuilderTests`,
+  `GTK4AlertViewBuilderTests.testButtonsInACustomViewAreShown`.
+
 ## 2027-01-02 — Core / GTK4 (Mac), Win32 (Windows) — `openWindow(id:)` opens a `WindowGroup`
 
 - **Shared surface (core):**

@@ -220,6 +220,9 @@ private func collectTextFields(_ view: any View, into fields: inout [AlertTextFi
     } else if let wrapped = wrappedContent(of: view) {
         // Modifiers (.textInputAutocapitalization, …) wrap the field.
         collectTextFields(wrapped, into: &fields)
+    } else if let body = customBody(of: view) {
+        // A custom view: its fields are in its body, as in SwiftUI.
+        collectTextFields(body, into: &fields)
     }
 }
 
@@ -250,6 +253,10 @@ private func collectAlertButtons(_ view: any View, into buttons: inout [AlertBut
     } else if let wrapped = wrappedContent(of: view) {
         // Modifiers (.keyboardShortcut, .disabled, …) wrap the button.
         collectAlertButtons(wrapped, into: &buttons)
+    } else if let body = customBody(of: view) {
+        // A custom view (`struct DeleteButton: View`): its buttons are in its
+        // body, as in SwiftUI.
+        collectAlertButtons(body, into: &buttons)
     }
 }
 
@@ -266,7 +273,18 @@ private func collectTexts(_ view: any View, into texts: inout [String]) {
         collectTexts(any.wrapped, into: &texts)
     } else if let wrapped = wrappedContent(of: view) {
         collectTexts(wrapped, into: &texts)
+    } else if let body = customBody(of: view) {
+        collectTexts(body, into: &texts)
     }
+}
+
+/// A custom view's body. Nil for a primitive view (its `Body` is `Never`),
+/// whose body can't be read.
+private func customBody(of view: any View) -> (any View)? {
+    func body<V: View>(_ view: V) -> (any View)? {
+        V.Body.self == Never.self ? nil : view.body
+    }
+    return body(view)
 }
 
 /// A modifier view's wrapped `content`, found by reflection.
