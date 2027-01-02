@@ -1,10 +1,10 @@
 # Accessibility Modifiers
 
-Summary: 25 total, 1 implemented, 1 partial, 23 missing.
+Summary: 25 total, 2 implemented, 1 partial, 22 missing.
 
 ## Accessibility Modifiers (~67)
 
-25 total, 1 implemented, 1 partial, 23 missing.
+25 total, 2 implemented, 1 partial, 22 missing.
 
 | Feature | Seen In | SwiftUI Availability | SwiftUI Status | SwiftOpenUI | Evidence | Notes |
 |---|---|---|---|---|---|---|
@@ -16,7 +16,7 @@ Summary: 25 total, 1 implemented, 1 partial, 23 missing.
 | `accessibilityCustomContent` | Both | iOS 15 / macOS 12 / watchOS 8 / tvOS 15 / visionOS 1 | Current | Missing | `-` | - |
 | `accessibilityElement` | Both | iOS 14 / macOS 11 / watchOS 7 / tvOS 14 / visionOS 1 | Current | Missing | `-` | - |
 | `accessibilityFocused` | Both | iOS 15 / macOS 12 / watchOS 8 / tvOS 15 / visionOS 1 | Current | Missing | `-` | - |
-| `accessibilityHidden` | Both | iOS 14 / macOS 11 / watchOS 7 / tvOS 14 / visionOS 1 | Current | Missing | `-` | - |
+| `accessibilityHidden` | Both | iOS 14 / macOS 11 / watchOS 7 / tvOS 14 / visionOS 1 | Current | Implemented | `Sources/SwiftOpenUI/Modifiers/AccessibilityModifiers.swift` | - |
 | `accessibilityHint` | Both | iOS 14 / macOS 11 / watchOS 7 / tvOS 14 / visionOS 1 | Current | Missing | `-` | - |
 | `accessibilityIdentifier` | Both | iOS 14 / macOS 11 / watchOS 7 / tvOS 14 / visionOS 1 | Current | Implemented | `Sources/SwiftOpenUI/Modifiers/AccessibilityModifiers.swift` | Win32: UI Automation AutomationId by Dynamic Annotation (a changed identifier rebuilds the host); GTK4: the widget's accessible ID, set as its GtkBuildable ID (AT-SPI AccessibleId on GTK 4.22+; GTK Inspector only before that; a changed identifier rebuilds the host); Web, Android: pass-through, no automation-id wiring yet |
 | `accessibilityInputLabels` | Both | iOS 14 / macOS 11 / watchOS 7 / tvOS 14 / visionOS 1 | Current | Missing | `-` | - |
