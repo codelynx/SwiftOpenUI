@@ -78,9 +78,10 @@ final class Win32ColorStudioTests: XCTestCase {
     }
 
     private func assertColor(_ x: Int32, _ y: Int32, _ expected: (Int, Int, Int), _ what: String,
-                             file: StaticString = #filePath, line: UInt = #line) {
+                             tolerance: Int = 3, file: StaticString = #filePath, line: UInt = #line) {
         let c = pixel(x, y)
-        XCTAssertTrue(abs(c.0 - expected.0) <= 3 && abs(c.1 - expected.1) <= 3 && abs(c.2 - expected.2) <= 3,
+        let t = tolerance
+        XCTAssertTrue(abs(c.0 - expected.0) <= t && abs(c.1 - expected.1) <= t && abs(c.2 - expected.2) <= t,
                       "\(what) at \(x),\(y): \(c), not \(expected)", file: file, line: line)
     }
 
@@ -128,6 +129,41 @@ final class Win32ColorStudioTests: XCTestCase {
         GetWindowRect(divider, &r)
         XCTAssertLessThan(r.right - r.left, 4, "across")
         XCTAssertEqual(r.bottom - r.top, 21, accuracy: 1, "down, as tall as its frame")
+    }
+
+    // MARK: Track handles
+
+    /// A round white handle with a shadow, moved along its track: round on
+    /// the dark window, where the offset puts it.
+    func testAShadowedHandleIsRoundWhereItsOffsetPutsIt() throws {
+        try show(ZStack(alignment: .leading) {
+            Color.clear.frame(width: 200, height: 24)
+            Circle().fill(Color.white).frame(width: 12, height: 12)
+                .shadow(color: Color.black.opacity(0.35), radius: 1.5, x: 0, y: 0.5)
+                .offset(x: 100)
+        })
+        assertColor(106, 12, (255, 255, 255), "the handle's middle")
+        assertColor(101, 7, dark, "outside the circle, at its box's corner", tolerance: 30)
+        assertColor(6, 12, dark, "not at the start")
+    }
+
+    /// The handle's offset comes from the reader's size: it follows the
+    /// size the reader gets, not the one it was first built with.
+    func testAHandleFollowsTheSizeItsReaderGets() throws {
+        try show(HStack(spacing: 0) {
+            GeometryReader { proxy in
+                ZStack(alignment: .leading) {
+                    Color.clear
+                    Circle().fill(Color.white).frame(width: 12, height: 12)
+                        .shadow(color: Color.black.opacity(0.35), radius: 1.5, x: 0, y: 0.5)
+                        .offset(x: proxy.size.width - 12)
+                }
+            }
+            .frame(height: 24)
+            Color.red.frame(width: 100, height: 24)
+        }.frame(width: 300))
+        assertColor(194, 12, (255, 255, 255), "the handle, at the reader's end")
+        assertColor(230, 12, (255, 0, 0), "the red beside it, not the handle")
     }
 
     // MARK: Text fields

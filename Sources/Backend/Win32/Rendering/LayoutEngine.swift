@@ -664,6 +664,19 @@ func eraseWithInheritedBackground(hwnd: HWND, wParam: WPARAM) -> LRESULT {
     if let parent = GetParent(hwnd) {
         let brushResult = SendMessageW(parent, UINT(WM_CTLCOLORSTATIC), wParam, LPARAM(Int(bitPattern: hwnd)))
         if let brush = HBRUSH(bitPattern: Int(brushResult)) {
+            // Hollow (in a ZStack): a view beneath shows through, so paint
+            // nothing. With nothing beneath, nothing would paint there:
+            // paint what is behind.
+            var logBrush = LOGBRUSH()
+            if GetObjectW(brush, Int32(MemoryLayout<LOGBRUSH>.size), &logBrush) > 0,
+               logBrush.lbStyle == UINT(BS_NULL), !win32HasViewBeneath(hwnd) {
+                let c = inheritedBackgroundColor(for: hwnd)
+                let solid = CreateSolidBrush(win32_RGB(UInt8((c.r * 255).rounded()), UInt8((c.g * 255).rounded()),
+                                                       UInt8((c.b * 255).rounded())))
+                FillRect(hdc, &rect, solid)
+                DeleteObject(solid)
+                return 1
+            }
             FillRect(hdc, &rect, brush)
             return 1
         }
@@ -671,6 +684,36 @@ func eraseWithInheritedBackground(hwnd: HWND, wParam: WPARAM) -> LRESULT {
 
     FillRect(hdc, &rect, GetSysColorBrush(COLOR_WINDOW))
     return 1
+}
+
+/// Whether a visible view overlaps `hwnd` as a sibling of it or of one of
+/// its ancestors, up to its top-level window: one that may show through
+/// where `hwnd` doesn't paint. Windows with an empty region (a lifted
+/// layer's placeholder) draw nothing and don't count, nor do lifted
+/// layers and their halos, which are above.
+func win32HasViewBeneath(_ hwnd: HWND) -> Bool {
+    var rect = RECT()
+    GetWindowRect(hwnd, &rect)
+    var node = hwnd
+    while win32_GetWindowLongPtrW(node, GWL_STYLE) & LONG_PTR(WS_CHILD) != 0, let parent = GetParent(node) {
+        var sibling = GetWindow(parent, UINT(GW_CHILD))
+        while let other = sibling {
+            defer { sibling = GetWindow(other, UINT(GW_HWNDNEXT)) }
+            // Lifted layers are raised above everything in their root.
+            guard other != node, IsWindowVisible(other), !win32IsLiftedOverlay(other) else { continue }
+            var r = RECT(), overlap = RECT()
+            GetWindowRect(other, &r)
+            guard IntersectRect(&overlap, &rect, &r) else { continue }
+            if let region = CreateRectRgn(0, 0, 0, 0) {
+                let kind = GetWindowRgn(other, region)
+                DeleteObject(region)
+                if kind == NULLREGION { continue }
+            }
+            return true
+        }
+        node = parent
+    }
+    return false
 }
 
 /// The background color inherited from `hwnd`'s parent chain (as 0...1 RGB),

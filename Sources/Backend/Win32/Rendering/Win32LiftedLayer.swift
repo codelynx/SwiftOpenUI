@@ -131,6 +131,9 @@ func win32CreateLiftedLayer(in context: RenderContext, geometry: Win32LiftGeomet
         0, liftPlaceholderClassName, nil, DWORD(WS_CHILD | WS_VISIBLE),
         0, 0, 0, 0, context.parent, nil, context.hInstance, nil
     ) else { return nil }
+    // It only holds the content's place: an empty region, so it doesn't
+    // paint over, or clip, what is beneath it (the track a handle sits on).
+    SetWindowRgn(placeholder, CreateRectRgn(0, 0, 0, 0), false)
     // Hidden until the first sync places it.
     guard let lifted = CreateWindowExW(
         0, liftedClassName, nil, DWORD(WS_CHILD | WS_CLIPCHILDREN),
@@ -441,20 +444,49 @@ private let liftedWndProc: WNDPROC = { (hwnd, uMsg, wParam, lParam) in
         var rect = RECT()
         GetClientRect(hwnd, &rect)
         if let parent = slotParent(), let hwnd, let layer = win32LiftedLayer(lifted: hwnd),
-           let brush = HBRUSH(bitPattern: Int(SendMessageW(parent, UINT(WM_CTLCOLORSTATIC), wParam,
-                                                           LPARAM(Int(bitPattern: layer.placeholder))))) {
+           let brush = HBRUSH(bitPattern: Int(win32SolidSlotAnswer(
+               SendMessageW(parent, UINT(WM_CTLCOLORSTATIC), wParam, LPARAM(Int(bitPattern: layer.placeholder))),
+               layer))) {
             FillRect(hdc, &rect, brush)
         } else {
             FillRect(hdc, &rect, GetSysColorBrush(COLOR_WINDOW))
         }
         return 1
-    case UINT(WM_CTLCOLORSTATIC), UINT(WM_CTLCOLORBTN), UINT(WM_COMMAND), UINT(WM_NOTIFY),
-         UINT(WM_HSCROLL), UINT(WM_VSCROLL):
+    case UINT(WM_CTLCOLORSTATIC), UINT(WM_CTLCOLORBTN):
+        // A hollow answer means "what is further up": up from the slot, not
+        // from this window, whose parent is the lift root.
+        if let parent = slotParent(), let hwnd, let layer = win32LiftedLayer(lifted: hwnd) {
+            return win32SolidSlotAnswer(SendMessageW(parent, uMsg, wParam, lParam), layer)
+        }
+        return DefWindowProcW(hwnd, uMsg, wParam, lParam)
+    case UINT(WM_COMMAND), UINT(WM_NOTIFY), UINT(WM_HSCROLL), UINT(WM_VSCROLL):
         if let parent = slotParent() { return SendMessageW(parent, uMsg, wParam, lParam) }
         return DefWindowProcW(hwnd, uMsg, wParam, lParam)
     default:
         return DefWindowProcW(hwnd, uMsg, wParam, lParam)
     }
+}
+
+/// Whether `hwnd` is a lifted window or a halo: drawn above the views in
+/// its root.
+func win32IsLiftedOverlay(_ hwnd: HWND) -> Bool {
+    layersByLifted[hwnd] != nil || layersByHalo[hwnd] != nil
+}
+
+/// Solid brushes for what is behind lifted slots, by color.
+private var slotBrushes: [COLORREF: HBRUSH] = [:]
+
+/// `answer` from the slot's parent, or, when it's hollow, a solid brush of
+/// the color behind the layer's placeholder.
+private func win32SolidSlotAnswer(_ answer: LRESULT, _ layer: Win32LiftedLayer) -> LRESULT {
+    var logBrush = LOGBRUSH()
+    guard answer != 0, let brush = HBRUSH(bitPattern: Int(answer)),
+          GetObjectW(brush, Int32(MemoryLayout<LOGBRUSH>.size), &logBrush) > 0,
+          logBrush.lbStyle == UINT(BS_NULL) else { return answer }
+    let c = inheritedBackgroundColor(for: layer.placeholder)
+    let ref = win32_RGB(UInt8((c.r * 255).rounded()), UInt8((c.g * 255).rounded()), UInt8((c.b * 255).rounded()))
+    if slotBrushes[ref] == nil { slotBrushes[ref] = CreateSolidBrush(ref) }
+    return LRESULT(Int(bitPattern: slotBrushes[ref]))
 }
 
 // MARK: - Halos
