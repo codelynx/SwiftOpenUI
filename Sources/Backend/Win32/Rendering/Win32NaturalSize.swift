@@ -133,6 +133,7 @@ private enum Win32NaturalSizer {
 
     /// Record `child`'s new natural size; returns the container's new one.
     func record(child: HWND, natural: WinSize, in container: HWND) -> WinSize {
+        win32ForgetMeasurements()
         switch self {
         case .stack(let info):
             if let i = info.children.firstIndex(of: child) {

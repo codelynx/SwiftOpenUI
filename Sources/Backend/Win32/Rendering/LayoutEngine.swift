@@ -802,6 +802,7 @@ func registerStackClassIfNeeded(hInstance: HINSTANCE) {
 let stackLayoutProc: SUBCLASSPROC = { (hwnd, uMsg, wParam, lParam, uIdSubclass, dwRefData) in
     switch uMsg {
     case UINT(WM_SIZE):
+        if win32DefersLayout(hwnd) { return 0 }
         if dwRefData != 0 {
             let info = Unmanaged<StackLayoutInfo>.fromOpaque(
                 UnsafeMutableRawPointer(bitPattern: UInt(dwRefData))!
@@ -860,6 +861,7 @@ let stackLayoutProc: SUBCLASSPROC = { (hwnd, uMsg, wParam, lParam, uIdSubclass, 
 let zStackLayoutProc: SUBCLASSPROC = { (hwnd, uMsg, wParam, lParam, uIdSubclass, dwRefData) in
     switch uMsg {
     case UINT(WM_SIZE):
+        if win32DefersLayout(hwnd) { return 0 }
         if dwRefData != 0 {
             let info = Unmanaged<ZStackLayoutInfo>.fromOpaque(
                 UnsafeMutableRawPointer(bitPattern: UInt(dwRefData))!

@@ -198,6 +198,7 @@ private func className(of hwnd: HWND) -> String {
 /// the move's own hook raises it back, can show a frame without it.
 func win32SyncLiftedLayer(_ layer: Win32LiftedLayer, raise: Bool = true) {
     guard IsWindow(layer.placeholder), IsWindow(layer.lifted) else { return }
+    if win32DefersLiftSync(under: layer.placeholder) { return }
     let root = win32LiftRoot(for: layer.placeholder)
     if GetParent(layer.lifted) != root {
         SetParent(layer.lifted, root)
@@ -328,9 +329,31 @@ private func clipSiblingsBelow(_ lifted: HWND) {
 /// Syncs every layer whose placeholder is `hwnd` or below it.
 func win32SyncLiftedLayers(under hwnd: HWND) {
     guard !liftedLayers.isEmpty else { return }
+    if win32DefersLiftSync(under: hwnd) { return }
     for layer in Array(liftedLayers.values)
     where layer.placeholder == hwnd || IsChild(hwnd, layer.placeholder) {
         win32SyncLiftedLayer(layer)
+    }
+}
+
+/// Syncs, outer layers first, every layer whose placeholder is one of
+/// `movers` or below one: the windows that moved while layout was held.
+func win32SyncLiftedLayers(underAnyOf movers: Set<HWND>) {
+    guard !liftedLayers.isEmpty, !movers.isEmpty else { return }
+    var due: [(layer: Win32LiftedLayer, depth: Int)] = []
+    for layer in liftedLayers.values {
+        var depth = 0
+        var moved = false
+        var node: HWND? = layer.placeholder
+        while let n = node {
+            if movers.contains(n) { moved = true }
+            depth += 1
+            node = GetParent(n)
+        }
+        if moved { due.append((layer, depth)) }
+    }
+    for entry in due.sorted(by: { $0.depth < $1.depth }) {
+        win32SyncLiftedLayer(entry.layer)
     }
 }
 

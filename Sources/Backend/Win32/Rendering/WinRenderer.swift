@@ -3408,6 +3408,7 @@ func performPaddingLayout(container: HWND, info: PaddingLayoutInfo) {
 let paddingLayoutProc: SUBCLASSPROC = { (hwnd, uMsg, wParam, lParam, uIdSubclass, dwRefData) in
     switch uMsg {
     case UINT(WM_SIZE):
+        if win32DefersLayout(hwnd) { return 0 }
         if dwRefData != 0 {
             let info = Unmanaged<PaddingLayoutInfo>.fromOpaque(
                 UnsafeMutableRawPointer(bitPattern: UInt(dwRefData))!
@@ -3633,6 +3634,7 @@ func layoutFrameChild(in container: HWND, info: FrameLayoutInfo) {
 let frameLayoutProc: SUBCLASSPROC = { (hwnd, uMsg, wParam, lParam, uIdSubclass, dwRefData) in
     switch uMsg {
     case UINT(WM_SIZE):
+        if win32DefersLayout(hwnd) { return 0 }
         if dwRefData != 0 {
             let info = Unmanaged<FrameLayoutInfo>.fromOpaque(
                 UnsafeMutableRawPointer(bitPattern: UInt(dwRefData))!
@@ -3879,6 +3881,7 @@ let foregroundColorProc: SUBCLASSPROC = { (hwnd, uMsg, wParam, lParam, uIdSubcla
 
     switch uMsg {
     case UINT(WM_SIZE):
+        if win32DefersLayout(hwnd) { return 0 }
         var rect = RECT()
         GetClientRect(hwnd, &rect)
         SetWindowPos(info.child, nil, 0, 0,
@@ -4120,6 +4123,7 @@ let backgroundProc: SUBCLASSPROC = { (hwnd, uMsg, wParam, lParam, uIdSubclass, d
 
     switch uMsg {
     case UINT(WM_SIZE):
+        if win32DefersLayout(hwnd) { return 0 }
         var rect = RECT()
         GetClientRect(hwnd, &rect)
         SetWindowPos(info.child, nil, 0, 0,
@@ -4235,6 +4239,7 @@ let backgroundShapeProc: SUBCLASSPROC = { (hwnd, uMsg, wParam, lParam, uIdSubcla
 
     switch uMsg {
     case UINT(WM_SIZE):
+        if win32DefersLayout(hwnd) { return 0 }
         var rect = RECT()
         GetClientRect(hwnd, &rect)
         let w = rect.right - rect.left
@@ -7377,7 +7382,13 @@ extension OverlayView: WinRendersChildrenUntracked, WinRenderable {
                 // are opaque — without the region cut-out the overlay
                 // D2D surface covers the content entirely.
                 SetWindowPos(overlayHwnd, nil, 0, 0, w, h, UINT(SWP_NOZORDER))
-                applyHollowBorderRegion(overlayHwnd, w: w, h: h)
+                // While a rebuild holds layout, the region waits for the
+                // size the overlay ends up at (overlayProc's WM_SIZE).
+                if win32LayoutIsHeld {
+                    win32LayOutLater(container)
+                } else {
+                    applyHollowBorderRegion(overlayHwnd, w: w, h: h)
+                }
             } else {
                 // Alignment-based positioning for overlays with real
                 // natural size (badges, labels, hidden hooks, etc.)
@@ -7464,6 +7475,7 @@ let overlayProc: SUBCLASSPROC = { (hwnd, uMsg, wParam, lParam, uIdSubclass, dwRe
 
     switch uMsg {
     case UINT(WM_SIZE):
+        if win32DefersLayout(hwnd) { return 0 }
         var rect = RECT()
         GetClientRect(hwnd, &rect)
         let w = rect.right - rect.left

@@ -828,7 +828,9 @@ public class Win32ViewHost: AnyViewHost, DependencyTrackingHost {
         resetOnChangeTracking()
         // ID registry not cleared — global, overwrite + liveness handles stale entries
         beginDependencyTracking()
-        let newChild = buildBodyWithTracking(childContext)
+        // Containers lay out once, from the top, when the tree is built.
+        let newChild = win32HoldingLayout { buildBodyWithTracking(childContext) }
+        defer { win32LayOutHeldContainers() }
         if let tracking = endDependencyTracking() {
             lastReadSet = tracking.readSet
             lastInputSnapshot = tracking.snapshots
@@ -847,7 +849,7 @@ public class Win32ViewHost: AnyViewHost, DependencyTrackingHost {
             let previousNatural = childNaturalSize
             let natural = windowSize(of: newChild)
             childNaturalSize = natural
-            layoutChild()
+            win32MeasuringOnce { layoutChild() }
             captureRetainedDescriptorState()
             // A container's flags are read by its parent as it lays out, but
             // a window keeps its root content's: tell the window when they
@@ -1048,6 +1050,7 @@ func findContainingViewHost(from hwnd: HWND?) -> Win32ViewHost? {
 private let containerWndProc: WNDPROC = { (hwnd, uMsg, wParam, lParam) in
     switch uMsg {
     case UINT(WM_SIZE):
+        if win32DefersLayout(hwnd) { return 0 }
         if let host = findContainingViewHost(from: hwnd) {
             host.layoutChild()
         }

@@ -176,6 +176,10 @@ private func isFixedSize(_ hwnd: HWND) -> Bool {
 /// size, as its parent recorded it. Views that can't wrap return their
 /// natural height.
 func win32HeightForWidth(_ hwnd: HWND, _ width: Int32, natural: Win32NaturalPair) -> Int32 {
+    win32MeasuredOnce(hwnd, width, natural) { measureHeightForWidth(hwnd, width, natural: natural) }
+}
+
+private func measureHeightForWidth(_ hwnd: HWND, _ width: Int32, natural: Win32NaturalPair) -> Int32 {
     // Not only a text narrower than its line wraps: a container at its
     // natural width can still hold one (a `.frame(width:)` narrower than
     // its text), so containers always ask their children.
