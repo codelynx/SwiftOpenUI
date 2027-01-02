@@ -39,6 +39,9 @@ final class GTKLifecycle {
     /// In a lazy row: what its views showed in the last rebuild that removed
     /// them without building the row again, for when it is built (#677).
     var effectsLeft: [GTKEffectStates.Spot: GTKEffectStates.State] = [:]
+    /// The drag gestures rendered in this host's last pass, for giving them
+    /// new handlers in an update in place.
+    var renderedDrags: [(identity: ViewIdentity, registration: GTKDragRegistration)] = []
     /// Lifecycles of the stateful children rendered in this host's passes.
     var children: [ViewIdentity: GTKLifecycle] = [:]
     /// For a view split into its container's content (`gtkBody(of:)`): the
@@ -675,6 +678,7 @@ func gtkBuildLazyRow(_ row: GTKLifecycle, _ build: () -> OpaquePointer) -> Opaqu
     // A row built after its appearance ended appears in this build (#198).
     row.appearanceEnded = false
     row.recorder.beginPass()
+    row.renderedDrags = []
     gtkLazyRowStack.append((row, GTKViewHost.getCurrentRebuilding()))
     let widget = build()
     gtkLazyRowStack.removeLast()
@@ -1151,6 +1155,7 @@ public class GTKViewHost: AnyViewHost, DependencyTrackingHost {
     /// nothing.
     func buildBodyWithTracking() -> OpaquePointer {
         lifecycle.recorder.beginPass()
+        lifecycle.renderedDrags = []
         let result = buildBodyObserved()
         lifecycle.deliver(lifecycle.commit(lifecycle.recorder.endPass()))
         return result
@@ -1210,21 +1215,36 @@ public class GTKViewHost: AnyViewHost, DependencyTrackingHost {
 
     // MARK: - Drags in flight
 
-    /// Widgets whose drag gesture is between begin and end, by gesture state.
+    /// The widget of each drag between press and release. `outlivesWidget`:
+    /// the drag goes on when a rebuild replaces the widget (GTKDragGesture).
     /// Main thread only, like the rest of the rebuild path.
-    private static var activeDrags: [ObjectIdentifier: UnsafeMutablePointer<GtkWidget>] = [:]
+    private static var activeDrags: [ObjectIdentifier: (widget: UnsafeMutablePointer<GtkWidget>,
+                                                        outlivesWidget: Bool)] = [:]
     /// Hosts updated by the narrow path during a drag; fully rebuilt after it.
     private static var hostsToReconcile: [ObjectIdentifier: GTKViewHost] = [:]
+    /// The drag whose widget a rebuild removed, until it is rendered again.
+    private static var dragsWithoutWidget: Set<ObjectIdentifier> = []
 
-    static func beginDrag(_ id: ObjectIdentifier, widget: UnsafeMutablePointer<GtkWidget>) {
-        activeDrags[id] = widget
+    /// Also when the view dragged was rendered anew, as `widget`.
+    static func beginDrag(_ id: ObjectIdentifier, widget: UnsafeMutablePointer<GtkWidget>,
+                          outlivesWidget: Bool = false) {
+        dragsWithoutWidget.remove(id)
+        activeDrags[id] = (widget, outlivesWidget)
+    }
+
+    /// `widget` goes, but the drag on it doesn't end.
+    static func dragWidgetGone(_ widget: UnsafeMutablePointer<GtkWidget>) {
+        for (id, drag) in activeDrags where drag.widget == widget {
+            activeDrags[id] = nil
+            dragsWithoutWidget.insert(id)
+        }
     }
 
     /// Safe to call more than once for the same drag (end, cancel, teardown).
     /// A recorded host that still has a drag inside takes the narrow path
     /// again and is recorded again; every other one gets its full rebuild now.
     static func endDrag(_ id: ObjectIdentifier) {
-        guard activeDrags.removeValue(forKey: id) != nil else { return }
+        guard activeDrags.removeValue(forKey: id) != nil || dragsWithoutWidget.remove(id) != nil else { return }
         let hosts = hostsToReconcile
         hostsToReconcile = [:]
         for host in hosts.values {
@@ -1237,9 +1257,10 @@ public class GTKViewHost: AnyViewHost, DependencyTrackingHost {
         }
     }
 
-    private func hasDragInFlight() -> Bool {
+    private func hasDragInFlight(endedByRebuild: Bool = false) -> Bool {
         GTKViewHost.activeDrags.values.contains {
-            $0 == container || gtk_widget_is_ancestor($0, container) != 0
+            ($0.widget == container || gtk_widget_is_ancestor($0.widget, container) != 0)
+                && !(endedByRebuild && $0.outlivesWidget)
         }
     }
 
@@ -1330,16 +1351,15 @@ public class GTKViewHost: AnyViewHost, DependencyTrackingHost {
         // label, action closures), so an accepted narrow pass could leave the
         // widget stale and the one-shot observation without some dependencies.
         // The exception is a drag in flight inside this host: a full rebuild
-        // would destroy the dragged widget and cancel the gesture. Then the
+        // would build every widget anew at each step. Then the
         // describe pass runs under observation tracking, and a full rebuild
         // when the drag ends picks up whatever the narrow passes missed.
         // A nested view that owns @State is described from a fresh copy, so
         // the pass applies only if it changes nothing inside one (#263): an
-        // unrelated stateful sibling describes the same every time and
-        // doesn't cancel the drag. A menu's items and actions, and a button's
+        // unrelated stateful sibling describes the same every time. A menu's items and actions, and a button's
         // label with a host of its own, can also wait for the drag to end
         // (`isEnoughOnlyDuringDrag`). These still take the full rebuild during
-        // a drag, and cancel it:
+        // a drag, which goes on through it (GTKDragGesture):
         // - a change inside a view with its own @State (a value its parent
         //   passes in, a canvas there, which redraws on every pass), including
         //   the dragged control's own view when its parent re-describes it;
@@ -1348,7 +1368,7 @@ public class GTKViewHost: AnyViewHost, DependencyTrackingHost {
         //   a modifier other than text, color, padding or slider value).
         let duringDrag = fromObservation && hasDragInFlight()
         // A new look waits for the drag to end too.
-        if !forceFull, !fromObservation || duringDrag, !hasNewLook || hasDragInFlight(),
+        if !forceFull, !fromObservation || duringDrag, !hasNewLook || hasDragInFlight(endedByRebuild: true),
            let describeBody = describeBody,
            let oldRetained = lastRetainedDescriptor,
            let retainedExecutor,
@@ -1356,9 +1376,11 @@ public class GTKViewHost: AnyViewHost, DependencyTrackingHost {
 
             let previousEnv = getCurrentEnvironment()
             installRebuildEnvironment()
-            let described = duringDrag
-                ? GTKObservationScope.with(owner: self) { gtkDescribeCapturingCanvasPayloads(describeBody) }
-                : gtkDescribeCapturingCanvasPayloads(describeBody)
+            let (described, describedDrags) = GTKDescribedDrags.capture {
+                duringDrag
+                    ? GTKObservationScope.with(owner: self) { gtkDescribeCapturingCanvasPayloads(describeBody) }
+                    : gtkDescribeCapturingCanvasPayloads(describeBody)
+            }
             setCurrentEnvironment(previousEnv)
 
             let newIdentified = gtkIdentifyDescriptorTree(described.descriptor)
@@ -1375,7 +1397,8 @@ public class GTKViewHost: AnyViewHost, DependencyTrackingHost {
                     from: currentChild, descriptorRoot: newIdentified, executorRoot: retainedExecutor)
 
             if gtkCanApplyTextColorHostMutation(plan: plan, duringDrag: duringDrag),
-               !duringDrag || gtkPlanLeavesStatefulViewsAlone(plan) {
+               !duringDrag || gtkPlanLeavesStatefulViewsAlone(plan),
+               let drags = describedDrags.matched(in: lifecycle) {
                 let action = gtkExecuteDescriptorPlan(
                     old: oldExecutor,
                     plan: plan,
@@ -1391,6 +1414,7 @@ public class GTKViewHost: AnyViewHost, DependencyTrackingHost {
                         lastRetainedDescriptor = gtkRetainDescriptorTree(newIdentified)
                         self.retainedExecutor = action.resultingNode
                         slotsRebuildCount = GTKViewHost.widgetRebuildCount
+                        for (drag, handlers) in drags { drag.update(handlers) }
                         updateHostsInside()
                         if duringDrag || hasNewLook {
                             GTKViewHost.hostsToReconcile[ObjectIdentifier(self)] = self
@@ -1414,9 +1438,9 @@ public class GTKViewHost: AnyViewHost, DependencyTrackingHost {
             return
         }
 
-        // New content only: it can wait for a drag inside to end, which a
-        // full rebuild would cancel.
-        if hasNewContent, !fromObservation, !forceFull, hasDragInFlight() {
+        // New content only: it can wait for a drag inside to end, if a full
+        // rebuild would cancel that.
+        if hasNewContent, !fromObservation, !forceFull, hasDragInFlight(endedByRebuild: true) {
             GTKViewHost.hostsToReconcile[ObjectIdentifier(self)] = self
             return
         }
@@ -1425,7 +1449,9 @@ public class GTKViewHost: AnyViewHost, DependencyTrackingHost {
         // text input composing, #249): defer it to the end of the
         // interaction, keeping what this one asked for, so the deferred
         // rebuild re-runs body under observation tracking and isn't skipped
-        // as "inputs unchanged".
+        // as "inputs unchanged". Likewise a button or tap inside a drag, which
+        // would lose its click.
+        if GTKDragEvents.holdsRebuild(of: container) { gtkHoldRebuild(of: self) }
         lock.lock()
         if interactiveUpdateDepth > 0 {
             rebuildDeferredDuringInteraction = true
