@@ -276,6 +276,45 @@ final class Win32ColorStudioTests: XCTestCase {
         XCTAssertLessThan(inFrame.0, inFrame.1, "in a padding, still down the row: \(inFrame)")
     }
 
+    // MARK: Translucent gradients
+
+    /// The alpha track: a gradient from clear to blue over a checkerboard
+    /// shows the checkerboard at its clear end and blue at the other.
+    func testATranslucentGradientShowsTheCheckerboardBeneath() throws {
+        try showGradientOverChecks()
+        let light = pixel(2, 2), dark = pixel(7, 2)
+        XCTAssertGreaterThan(light.0, 200, "white check at the clear end: \(light)")
+        XCTAssertEqual(dark.0, 77, accuracy: 12, "gray check at the clear end: \(dark)")
+        let end = pixel(97, 2)
+        XCTAssertLessThan(end.0, 30, "blue at the other end: \(end)")
+        XCTAssertGreaterThan(end.2, 220, "blue at the other end: \(end)")
+    }
+
+    /// Without layered child windows it's blended over the background
+    /// around it, as before: the clear end is the dark window.
+    func testWithoutLayeredChildrenATranslucentGradientIsOverTheBackground() throws {
+        let saved = layeredChildrenProbe
+        layeredChildrenProbe = false
+        defer { layeredChildrenProbe = saved }
+        try showGradientOverChecks()
+        let c = pixel(2, 2)
+        XCTAssertLessThan(c.0, 40, "\(c)")
+    }
+
+    private func showGradientOverChecks() throws {
+        try show(LinearGradient(colors: [Color.blue.opacity(0), Color.blue], startPoint: .leading, endPoint: .trailing)
+            .background(Canvas { context, size in
+                for y in 0..<Int(size.height / 5) + 1 {
+                    for x in 0..<Int(size.width / 5) + 1 {
+                        let light = (x + y) % 2 == 0
+                        context.fill(Path(CGRect(x: Double(x * 5), y: Double(y * 5), width: 5, height: 5)),
+                                     with: .color(light ? .white : Color(white: 0.3)))
+                    }
+                }
+            })
+            .frame(width: 100, height: 10))
+    }
+
     // MARK: Regions
 
     /// An outline's region is made in one call from its rows: it covers

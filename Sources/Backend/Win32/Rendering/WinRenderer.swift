@@ -11799,13 +11799,13 @@ extension LinearGradient: WinRenderable {
         let stops = gradient.stops
         let (positions, rgba) = win32GradientStops(stops)
         let start = startPoint, end = endPoint
-        return createShapeSurface(draw: { rt, brush, w, h in
+        return win32SeeThroughIfTranslucent(createShapeSurface(draw: { rt, brush, w, h in
             win32FillGradient(rt, solid: brush, w: w, h: h, stops: stops, positions: positions, rgba: rgba) {
                 d2d1_RenderTarget_CreateLinearGradientBrush(
                     rt, $0, $1, $2,
                     Float(start.x) * w, Float(start.y) * h, Float(end.x) * w, Float(end.y) * h, $3)
             }
-        }, context: context)
+        }, context: context), stops: stops)
     }
 }
 
@@ -11823,13 +11823,13 @@ extension RadialGradient: WinRenderable {
         }
         let center = self.center
         let scale = Float(dpiScaleFactor(for: context.parent))
-        return createShapeSurface(draw: { rt, brush, w, h in
+        return win32SeeThroughIfTranslucent(createShapeSurface(draw: { rt, brush, w, h in
             let radius = max(Float(endR) * scale, 0.5)
             win32FillGradient(rt, solid: brush, w: w, h: h, stops: stops, positions: positions, rgba: rgba) {
                 d2d1_RenderTarget_CreateRadialGradientBrush(
                     rt, $0, $1, $2, Float(center.x) * w, Float(center.y) * h, radius, radius, $3)
             }
-        }, context: context)
+        }, context: context), stops: stops)
     }
 }
 
@@ -13183,12 +13183,33 @@ private let shapeStatePropName: UnsafePointer<WCHAR> = {
 /// window: its outline and nothing else, for an overlay through which the
 /// view under it shows. Nil if `hwnd` isn't a shape surface.
 func win32ShapeCoverageRegion(_ hwnd: HWND, width w: Int32, height h: Int32) -> HRGN? {
-    guard w > 0, h > 0, let ptr = GetPropW(hwnd, shapeStatePropName),
-          let factory = D2DRenderer.shared.d2dFactory else { return nil }
+    guard w > 0, h > 0, let ptr = GetPropW(hwnd, shapeStatePropName) else { return nil }
     let state = Unmanaged<ShapeDrawState>.fromOpaque(ptr).takeUnretainedValue()
     if let known = state.coverage, known.width == w, known.height == h {
         return win32Region(of: known.rects, width: w, height: h)
     }
+    return win32DrawShape(state, width: w, height: h) { _, pixels in
+        var rects: [RECT] = []
+        for y in 0..<Int(h) {
+            var x = 0
+            while x < Int(w) {
+                guard pixels[y * Int(w) + x] >> 24 != 0 else { x += 1; continue }
+                let start = x
+                while x < Int(w), pixels[y * Int(w) + x] >> 24 != 0 { x += 1 }
+                rects.append(RECT(left: Int32(start), top: Int32(y), right: Int32(x), bottom: Int32(y + 1)))
+            }
+        }
+        state.coverage = (w, h, rects)
+        return win32Region(of: rects, width: w, height: h)
+    } ?? nil
+}
+
+/// Draws `state` into a w × h bitmap that starts transparent, and hands
+/// its memory DC (with the bitmap selected) and its premultiplied BGRA
+/// pixels, top-down, to `use`.
+private func win32DrawShape<T>(_ state: ShapeDrawState, width w: Int32, height h: Int32,
+                               _ use: (HDC, UnsafeMutablePointer<UInt32>) -> T) -> T? {
+    guard w > 0, h > 0, let factory = D2DRenderer.shared.d2dFactory else { return nil }
     var info = BITMAPINFO()
     info.bmiHeader.biSize = DWORD(MemoryLayout<BITMAPINFOHEADER>.size)
     info.bmiHeader.biWidth = w
@@ -13214,19 +13235,77 @@ func win32ShapeCoverageRegion(_ hwnd: HWND, width w: Int32, height h: Int32) -> 
     state.draw(target, brush, Float(w), Float(h))
     guard d2d1_RenderTarget_EndDraw(target) >= 0 else { return nil }
     GdiFlush()
-    let pixels = raw.assumingMemoryBound(to: UInt32.self)
-    var rects: [RECT] = []
-    for y in 0..<Int(h) {
-        var x = 0
-        while x < Int(w) {
-            guard pixels[y * Int(w) + x] >> 24 != 0 else { x += 1; continue }
-            let start = x
-            while x < Int(w), pixels[y * Int(w) + x] >> 24 != 0 { x += 1 }
-            rects.append(RECT(left: Int32(start), top: Int32(y), right: Int32(x), bottom: Int32(y + 1)))
+    return use(dc, raw.assumingMemoryBound(to: UInt32.self))
+}
+
+// MARK: - Translucent gradients
+
+/// A gradient with a translucent stop lets the view beneath it show
+/// through (the checkerboard under an alpha track), not the background
+/// around it: drawn over a view, its window becomes a per-pixel
+/// see-through one (`UpdateLayeredWindow`) that Windows blends with what
+/// is beneath. Needs layered child windows; without them, or over no
+/// view, it's drawn over the background around it, as before.
+func win32SeeThroughIfTranslucent(_ hwnd: HWND?, stops: [Gradient.Stop]) -> HWND? {
+    guard let hwnd, stops.contains(where: { $0.color.alpha < 1 }) else { return hwnd }
+    SetWindowSubclass(hwnd, seeThroughShapeProc, 67, 0)
+    return hwnd
+}
+
+/// Windows made see-through so far: the pixels pushed last, for tests.
+nonisolated(unsafe) var win32SeeThroughShapes: [HWND: (width: Int32, height: Int32)] = [:]
+
+private let seeThroughShapeProc: SUBCLASSPROC = { (hwnd, uMsg, wParam, lParam, uIdSubclass, _) in
+    guard let hwnd else { return DefSubclassProc(hwnd, uMsg, wParam, lParam) }
+    switch uMsg {
+    case UINT(WM_PAINT):
+        // Decided on the first paint, once it's placed among its siblings.
+        if win32SeeThroughShapes[hwnd] == nil, win32LayeredChildrenSupported, win32HasViewBeneath(hwnd) {
+            let ex = win32_GetWindowLongPtrW(hwnd, GWL_EXSTYLE)
+            win32_SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex | LONG_PTR(WS_EX_LAYERED))
+            if win32PushSeeThroughShape(hwnd) {
+                ValidateRect(hwnd, nil)
+                return 0
+            }
+            win32_SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex)
+            win32SeeThroughShapes[hwnd] = nil
         }
+        return DefSubclassProc(hwnd, uMsg, wParam, lParam)
+    case UINT(WM_SIZE):
+        let result = DefSubclassProc(hwnd, uMsg, wParam, lParam)
+        if win32SeeThroughShapes[hwnd] != nil { _ = win32PushSeeThroughShape(hwnd) }
+        return result
+    case UINT(WM_NCDESTROY):
+        win32SeeThroughShapes[hwnd] = nil
+        RemoveWindowSubclass(hwnd, seeThroughShapeProc, uIdSubclass)
+        return DefSubclassProc(hwnd, uMsg, wParam, lParam)
+    default:
+        return DefSubclassProc(hwnd, uMsg, wParam, lParam)
     }
-    state.coverage = (w, h, rects)
-    return win32Region(of: rects, width: w, height: h)
+}
+
+/// Draws the shape on `hwnd` with its alpha and shows it with
+/// UpdateLayeredWindow. Returns whether Windows took it.
+private func win32PushSeeThroughShape(_ hwnd: HWND) -> Bool {
+    guard let ptr = GetPropW(hwnd, shapeStatePropName) else { return false }
+    let state = Unmanaged<ShapeDrawState>.fromOpaque(ptr).takeUnretainedValue()
+    var rect = RECT()
+    GetClientRect(hwnd, &rect)
+    let w = rect.right, h = rect.bottom
+    // Nothing to show yet: it is pushed again when it gets a size.
+    guard w > 0, h > 0 else {
+        win32SeeThroughShapes[hwnd] = (0, 0)
+        return true
+    }
+    let pushed = win32DrawShape(state, width: w, height: h) { dc, _ -> Bool in
+        var size = SIZE(cx: w, cy: h)
+        var source = POINT(x: 0, y: 0)
+        var blend = BLENDFUNCTION(BlendOp: BYTE(AC_SRC_OVER), BlendFlags: 0,
+                                  SourceConstantAlpha: 255, AlphaFormat: BYTE(AC_SRC_ALPHA))
+        return UpdateLayeredWindow(hwnd, nil, nil, &size, dc, &source, 0, &blend, DWORD(ULW_ALPHA))
+    } ?? false
+    if pushed { win32SeeThroughShapes[hwnd] = (w, h) }
+    return pushed
 }
 
 /// One region of all `rects` (inside w × h), made in one call instead of
