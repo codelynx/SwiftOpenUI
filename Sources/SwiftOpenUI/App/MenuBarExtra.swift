@@ -1,3 +1,5 @@
+import Foundation
+
 public protocol MenuBarExtraStyle {}
 
 public struct DefaultMenuBarExtraStyle: MenuBarExtraStyle {
@@ -43,6 +45,22 @@ public struct MenuBarExtra<Content: View>: Scene {
 
     public init(_ title: String, systemImage: String, @ViewBuilder content: () -> Content) {
         self.init(title: title, image: "", systemImage: systemImage, content: content(), isWindowStyle: false)
+    }
+
+    public init<IconLabel: View>(@ViewBuilder content: () -> Content, @ViewBuilder label: () -> IconLabel) {
+        let label = label()
+        var title = ProcessInfo.processInfo.processName
+        var image = ""
+        var systemImage: String?
+        if let icon = label as? Image {
+            if case .systemName(let name) = icon.source { systemImage = name }
+            if case .filePath(let path) = icon.source { image = path }
+        } else if let named = label as? Label {
+            if !named.title.isEmpty { title = named.title }
+            systemImage = named.systemImage
+            image = named.imagePath ?? ""
+        }
+        self.init(title: title, image: image, systemImage: systemImage, content: content(), isWindowStyle: false)
     }
 
     private init(

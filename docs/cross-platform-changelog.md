@@ -21,6 +21,12 @@ backend.
 
 ---
 
+## 2027-01-02 — Core — MenuBarExtra with a label builder
+
+- **Shared surface (core):** `MenuBarExtra(content:label:)`.
+- **Impact:** the tray icon is taken from an `Image` or `Label` as the label. Another view as the label is not drawn in the tray.
+- **Ping:** lorypelli
+
 ## 2027-01-02 — Core / GTK4 (Mac), Win32 (Windows) — `openWindow(id:)` opens a `WindowGroup`
 
 - **Shared surface (core):**
