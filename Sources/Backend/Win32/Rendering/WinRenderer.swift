@@ -9565,10 +9565,13 @@ extension NavigationSplitViewColumnWidthView: WinRendersChildrenUntracked, WinRe
 // MARK: - GeometryReader
 
 extension GeometryReader: WinRendersChildrenUntracked, WinRenderable {
+    /// It takes all the space it's offered, as in SwiftUI, and its proxy is
+    /// the size it got. That size is known only after layout: when it
+    /// differs from the one the content was built with, it's kept by the
+    /// reader's identity and its host builds the body again with it.
     public func winCreateWidget(in context: RenderContext) -> HWND? {
         registerStackClassIfNeeded(hInstance: context.hInstance)
 
-        // Create container that fills available space
         let container = CreateWindowExW(
             0, stackContainerClassName, nil,
             DWORD(WS_CHILD | WS_VISIBLE | WS_CLIPCHILDREN),
@@ -9576,33 +9579,96 @@ extension GeometryReader: WinRendersChildrenUntracked, WinRenderable {
             context.parent, nil, context.hInstance, nil
         )!
 
-        // Measure the parent to get available size
+        // The size from the last layout, kept by identity in the host's pass.
+        var kept: (store: RestorableStateStore, identity: ViewIdentity)?
+        if let lifecycle = win32CurrentPassLifecycle(),
+           let identity = lifecycle.recorder.record(Self.self) {
+            kept = (lifecycle.restorable, identity)
+        }
+        let known = kept.flatMap { $0.store.value(Win32GeometrySize.self, for: $0.identity) }
+
+        // Before any layout: the parent's size, or 300 x 200 points. Sizes
+        // stay in pixels for the HWNDs; the proxy that user code reads gets
+        // logical points, matching .frame() and friends.
         var parentRect = RECT()
         GetClientRect(context.parent, &parentRect)
-        let availW = Double(parentRect.right - parentRect.left)
-        let availH = Double(parentRect.bottom - parentRect.top)
-
-        // Use parent size or a default (300x200pt) if parent hasn't been sized
-        // yet. Sizes stay in pixels for the HWNDs; the proxy that user code
-        // reads gets logical points, matching .frame() and friends.
         let scale = dpiScaleFactor(for: context.parent)
-        let proxyW = availW > 0 ? availW : 300 * scale
-        let proxyH = availH > 0 ? availH : 200 * scale
+        let proxyW = known.map { Int32($0.width) }
+            ?? (parentRect.right > 0 ? parentRect.right : Int32(300 * scale))
+        let proxyH = known.map { Int32($0.height) }
+            ?? (parentRect.bottom > 0 ? parentRect.bottom : Int32(200 * scale))
 
-        let proxy = GeometryProxy(size: GeometrySize(width: proxyW / scale, height: proxyH / scale))
+        let proxy = GeometryProxy(size: GeometrySize(width: Double(proxyW) / scale, height: Double(proxyH) / scale))
         // The app's closure: what it reads is the host's. The views it
         // returns render untracked, so a child host in them tracks itself.
         let childView = win32TrackOwnReads { content(proxy) }
 
         let childContext = RenderContext(parent: container, hInstance: context.hInstance)
-        if let childHwnd = winRenderView(childView, in: childContext) {
-            SetWindowPos(childHwnd, nil, 0, 0, Int32(proxyW), Int32(proxyH), UINT(SWP_NOZORDER))
+        let childHwnd = winRenderView(childView, in: childContext)
+        if let childHwnd {
+            SetWindowPos(childHwnd, nil, 0, 0, proxyW, proxyH, UINT(SWP_NOZORDER))
         }
+        SetWindowPos(container, nil, 0, 0, proxyW, proxyH, UINT(SWP_NOZORDER | SWP_NOMOVE))
+        markExpandWidth(container)
+        markExpandHeight(container)
 
-        SetWindowPos(container, nil, 0, 0, Int32(proxyW), Int32(proxyH),
-                     UINT(SWP_NOZORDER | SWP_NOMOVE))
-
+        let info = Win32GeometryReaderInfo(child: childHwnd, built: Win32GeometrySize(width: Int(proxyW), height: Int(proxyH)),
+                                           kept: kept, host: Win32ViewHost.current)
+        SetWindowSubclass(container, geometryReaderProc, 64, DWORD_PTR(UInt(bitPattern: Unmanaged.passRetained(info).toOpaque())))
         return container
+    }
+}
+
+/// A GeometryReader's size in pixels.
+struct Win32GeometrySize: Equatable {
+    let width: Int, height: Int
+}
+
+final class Win32GeometryReaderInfo {
+    let child: HWND?
+    /// What the content was built with.
+    let built: Win32GeometrySize
+    let kept: (store: RestorableStateStore, identity: ViewIdentity)?
+    weak var host: Win32ViewHost?
+
+    init(child: HWND?, built: Win32GeometrySize, kept: (store: RestorableStateStore, identity: ViewIdentity)?,
+         host: Win32ViewHost?) {
+        self.child = child
+        self.built = built
+        self.kept = kept
+        self.host = host
+    }
+}
+
+private let geometryReaderProc: SUBCLASSPROC = { (hwnd, uMsg, wParam, lParam, uIdSubclass, dwRefData) in
+    guard let hwnd, dwRefData != 0 else { return DefSubclassProc(hwnd, uMsg, wParam, lParam) }
+    let info = Unmanaged<Win32GeometryReaderInfo>.fromOpaque(UnsafeMutableRawPointer(bitPattern: UInt(dwRefData))!)
+        .takeUnretainedValue()
+    switch uMsg {
+    case UINT(WM_SIZE):
+        var rect = RECT()
+        GetClientRect(hwnd, &rect)
+        if let child = info.child { SetWindowPos(child, nil, 0, 0, rect.right, rect.bottom, UINT(SWP_NOZORDER)) }
+        let size = Win32GeometrySize(width: Int(rect.right), height: Int(rect.bottom))
+        // Laid out at another size than the content was built for: build
+        // it again with this one.
+        if size != info.built, size.width > 0, size.height > 0, let (store, identity) = info.kept,
+           store.value(Win32GeometrySize.self, for: identity) != size {
+            store.set(size, for: identity)
+            info.host?.scheduleFullRebuild()
+        }
+        return 0
+    case UINT(WM_ERASEBKGND):
+        return eraseWithInheritedBackground(hwnd: hwnd, wParam: wParam)
+    case UINT(WM_CTLCOLORSTATIC), UINT(WM_CTLCOLORBTN):
+        if let parent = GetParent(hwnd) { return SendMessageW(parent, uMsg, wParam, lParam) }
+        return LRESULT(Int(bitPattern: GetSysColorBrush(COLOR_WINDOW)))
+    case UINT(WM_NCDESTROY):
+        Unmanaged<Win32GeometryReaderInfo>.fromOpaque(UnsafeMutableRawPointer(bitPattern: UInt(dwRefData))!).release()
+        RemoveWindowSubclass(hwnd, geometryReaderProc, uIdSubclass)
+        return DefSubclassProc(hwnd, uMsg, wParam, lParam)
+    default:
+        return DefSubclassProc(hwnd, uMsg, wParam, lParam)
     }
 }
 

@@ -30,7 +30,7 @@ final class Win32ColorStudioTests: XCTestCase {
     /// `view` at the top left of a dark window, as in Color Studio.
     private func show(_ view: some View, width: Int32 = 400, height: Int32 = 300) throws {
         let hi = GetModuleHandleW(nil)!
-        root = try XCTUnwrap(winRenderView(
+        root = try XCTUnwrap(winRenderRootView(
             VStack(alignment: .leading, spacing: 0) {
                 HStack(spacing: 0) { view; Spacer(minLength: 0) }
                 Spacer(minLength: 0)
@@ -85,6 +85,24 @@ final class Win32ColorStudioTests: XCTestCase {
     }
 
     private let dark = (26, 26, 26)
+
+    // MARK: GeometryReader
+
+    /// A track between its letter and its number: the reader takes what
+    /// is left, and its proxy is that size.
+    func testAGeometryReaderTakesWhatIsLeftAndKnowsItsSize() throws {
+        try show(HStack(spacing: 10) {
+            Color.green.frame(width: 12, height: 20)
+            GeometryReader { proxy in
+                Text("size \(Int(proxy.size.width)) x \(Int(proxy.size.height))")
+            }
+            .frame(height: 24)
+            Color.red.frame(width: 48, height: 22)
+        }.frame(width: 328))
+        XCTAssertTrue(studioDescendants(root).map(studioWindowText).contains("size 248 x 24"),
+                      "\(studioDescendants(root).map(studioWindowText).filter { !$0.isEmpty })")
+        assertColor(327 - 24, 12, (255, 0, 0), "the number field's place, inside the row")
+    }
 
     // MARK: What is behind a Direct2D view
 
