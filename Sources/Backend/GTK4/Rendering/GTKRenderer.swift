@@ -1444,6 +1444,8 @@ func gtkMarkInteractive(_ widget: UnsafeMutablePointer<GtkWidget>) {
 /// our gesture modifiers marked interactive, or a scrolled window (its
 /// scroll/zoom controllers are not focusable but very much interactive).
 private func gtkSubtreeContainsInteractive(_ widget: UnsafeMutablePointer<GtkWidget>) -> Bool {
+    // The pointer doesn't reach what is in it, as in a hidden view.
+    if gtk_widget_get_can_target(widget) == 0 { return false }
     if gtk_widget_get_focusable(widget) != 0 { return true }
     let gobject = UnsafeMutableRawPointer(widget).assumingMemoryBound(to: GObject.self)
     if g_object_get_data(gobject, gtkSwiftInteractiveMarker) != nil { return true }
@@ -1483,8 +1485,54 @@ private func gtkMarkLayoutTransparent(
     _ widget: UnsafeMutablePointer<GtkWidget>,
     content: UnsafeMutablePointer<GtkWidget>
 ) {
+    gtkNoteLayoutWrapper(widget)
     if gtkSubtreeContainsInteractive(content) { return }
     gtk_widget_set_can_target(widget, 0)
+}
+
+/// On the wrappers above, whose content may still change.
+private let gtkLayoutWrapperKey = "gtk-swift-layout-wrapper"
+
+private func gtkNoteLayoutWrapper(_ widget: UnsafeMutablePointer<GtkWidget>) {
+    g_object_set_data(gpointer(widget).assumingMemoryBound(to: GObject.self), gtkLayoutWrapperKey,
+                      UnsafeMutableRawPointer(bitPattern: 1))
+}
+
+private func gtkIsLayoutWrapper(_ widget: UnsafeMutablePointer<GtkWidget>) -> Bool {
+    g_object_get_data(gpointer(widget).assumingMemoryBound(to: GObject.self), gtkLayoutWrapperKey) != nil
+}
+
+/// A box around only `child` lets the pointer through as `child` does.
+func gtkCopyPointerTransparency(from child: UnsafeMutablePointer<GtkWidget>, to box: UnsafeMutablePointer<GtkWidget>) {
+    if gtkIsLayoutWrapper(child) { gtkNoteLayoutWrapper(box) }
+    gtk_widget_set_can_target(box, gtk_widget_get_can_target(child))
+}
+
+/// A host put `content` in its container, maybe after the views around it
+/// were built, as a GeometryReader does once it knows its size. Decide again
+/// whether the layout wrappers around it let the pointer through.
+func gtkContentArrived(_ content: UnsafeMutablePointer<GtkWidget>) {
+    var isInteractive: Bool?
+    var node = gtk_widget_get_parent(content)
+    while let widget = node {
+        node = gtk_widget_get_parent(widget)
+        let isTarget = gtk_widget_get_can_target(widget) != 0
+        guard gtkIsLayoutWrapper(widget) else {
+            // The pointer never gets past it, as in a hidden view.
+            if !isTarget { return }
+            continue
+        }
+        let interactive = isInteractive ?? gtkSubtreeContainsInteractive(content)
+        isInteractive = interactive
+        if interactive {
+            gtk_widget_set_can_target(widget, 1)
+        } else if isTarget {
+            // Something else in it may take input, and then so for the
+            // wrappers around it.
+            if gtkSubtreeContainsInteractive(widget) { return }
+            gtk_widget_set_can_target(widget, 0)
+        }
+    }
 }
 
 extension FrameView: GTKRendersChildrenUntracked, GTKRenderable, GTKDescribable {

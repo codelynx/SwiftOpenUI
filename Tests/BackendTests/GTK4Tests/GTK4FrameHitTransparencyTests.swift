@@ -164,6 +164,95 @@ final class GTK4FrameHitTransparencyTests: XCTestCase {
         XCTAssertEqual(gtk_widget_get_can_target(widget), gboolean(0),
                        "non-interactive layout wrapper must not be a pointer target")
     }
+
+    /// What takes a press in the middle of `view`, once its content came and
+    /// after each of `steps`: a button's label, "drag" or nil.
+    private func pressed(in view: some View, steps: [() -> Void] = []) throws -> [String?] {
+        let widget = widgetFromOpaque(gtkRenderView(view))
+        let window = try hostInRealizedWindow(widget, width: 300, height: 60)
+        defer { closeWindow(window) }
+        return try ([{}] + steps).map { step in
+            step()
+            settleWindows(atLeast: 0.1)
+            let center = try centerPoint(of: widget, in: window)
+            var node = gtk_widget_pick(window, center.x, center.y, GTK_PICK_DEFAULT)
+            while let picked = node, picked != window {
+                if GTKDragTarget.on(picked) != nil { return "drag" }
+                if widgetTypeName(picked) == "GtkButton" {
+                    return findDescendant(of: picked, typeName: "GtkLabel").map {
+                        String(cString: gtk_label_get_text(OpaquePointer($0)))
+                    }
+                }
+                node = gtk_widget_get_parent(picked)
+            }
+            return nil
+        }
+    }
+
+    private func overAButton(_ view: some View) -> some View {
+        ZStack {
+            Button("below") {}.frame(maxWidth: .infinity, maxHeight: .infinity)
+            view.frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+    }
+
+    /// A GeometryReader is empty when the frame around it is built: Color
+    /// Studio's sliders got no press until something rebuilt them.
+    func testPickReachesAGeometryReadersContentInsideAFrame() throws {
+        try requireGTK()
+        func slider() -> some View {
+            GeometryReader { _ in Color.gray.gesture(DragGesture(minimumDistance: 0).onChanged { _ in }) }
+        }
+        XCTAssertEqual(try pressed(in: slider().frame(height: 24)), ["drag"], "a fixed height")
+        XCTAssertEqual(try pressed(in: slider().frame(height: 24).frame(maxWidth: 200)), ["drag"], "a capped frame")
+        XCTAssertEqual(try pressed(in: slider().frame(height: 24).frame(width: 200, height: 40)), ["drag"], "two frames")
+        XCTAssertEqual(try pressed(in: HStack { slider() }.frame(maxWidth: .infinity, maxHeight: .infinity)),
+                       ["drag"], "a stack")
+        XCTAssertEqual(try pressed(in: overAButton(GeometryReader { _ in Button("go") {}.frame(width: 300, height: 60) })),
+                       ["go"], "a button")
+    }
+
+    func testAGeometryReaderWithoutInputLetsThePointerThrough() throws {
+        try requireGTK()
+        XCTAssertEqual(try pressed(in: overAButton(GeometryReader { _ in Text("x") })), ["below"])
+        XCTAssertEqual(try pressed(in: overAButton(GeometryReader { _ in Button("no") {} }.hidden())), ["below"])
+        XCTAssertEqual(try pressed(in: overAButton(Button("no") {}.hidden())), ["below"])
+    }
+
+    /// A view that rebuilds itself in a frame takes input only as long as its
+    /// button is there.
+    func testAButtonThatComesAndGoesInsideAFrame() throws {
+        try requireGTK()
+        let model = LateButtonModel()
+        XCTAssertEqual(try pressed(in: overAButton(LateButton(model: model)),
+                                   steps: [{ model.showsButton = true }, { model.showsButton = false },
+                                           { model.showsButton = true }]),
+                       ["below", "go", "below", "go"])
+    }
+
+    /// Another control in the frame stays reachable when the late one goes.
+    func testAFrameStaysATargetForItsOtherControls() throws {
+        try requireGTK()
+        let model = LateButtonModel()
+        model.showsButton = true
+        XCTAssertEqual(try pressed(in: overAButton(ZStack {
+            Button("other") {}.frame(maxWidth: .infinity, maxHeight: .infinity)
+            LateButton(model: model).frame(maxWidth: .infinity, maxHeight: .infinity)
+        }),
+                                   steps: [{ model.showsButton = false }]),
+                       ["go", "other"])
+    }
+}
+
+private final class LateButtonModel: SwiftOpenUI.ObservableObject {
+    @SwiftOpenUI.Published var showsButton = false
+}
+
+private struct LateButton: View {
+    @ObservedObject var model: LateButtonModel
+    var body: some View {
+        if model.showsButton { Button("go") {} } else { Text("not yet") }
+    }
 }
 
 // MARK: - Helpers

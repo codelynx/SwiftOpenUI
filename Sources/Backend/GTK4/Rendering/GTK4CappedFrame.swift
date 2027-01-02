@@ -143,7 +143,7 @@ func gtkLimitingWidth(of child: UnsafeMutablePointer<GtkWidget>, to limit: Doubl
     gtk_widget_set_vexpand(box, gtk_widget_get_vexpand(child))
     gtk_widget_set_halign(child, GTK_ALIGN_FILL)
     gtk_widget_set_valign(child, GTK_ALIGN_FILL)
-    gtk_widget_set_can_target(box, gtk_widget_get_can_target(child))
+    gtkCopyPointerTransparency(from: child, to: box)
     gtk_box_append(boxPointer(box), child)
     gtkMarkSpacingEdge(box, .passthrough)
     gtkMarkLayoutTraitsPassthrough(box, .priority)

@@ -1544,6 +1544,7 @@ public class GTKViewHost: AnyViewHost, DependencyTrackingHost {
             gtk_widget_set_valign(newChild, GTK_ALIGN_FILL)
         }
         gtk_box_append(boxPointer(container), newChild)
+        gtkContentArrived(newChild)
 
         // A NavigationStack in this subtree has a new header bar.
         GTKContentBar.rebuilt(newChild)
