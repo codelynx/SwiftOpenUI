@@ -72,6 +72,12 @@ final class LayoutTests: XCTestCase {
         XCTAssertEqual(view.background.shape.cornerRadius, 4)
     }
 
+    /// A name that is a color and a hierarchical style is the style here.
+    func testBackgroundStyleInShapeIsNotAmbiguous() {
+        let view = Text("A").background(.quaternary, in: RoundedRectangle(cornerRadius: 4))
+        XCTAssertEqual(view.background.color, HierarchicalShapeStyle.quaternary.approximatedColor)
+    }
+
     func testColorHexOutput() {
         let color = Color(red: 1.0, green: 0.0, blue: 0.0)
         XCTAssertEqual(color.hex, "#FF0000")

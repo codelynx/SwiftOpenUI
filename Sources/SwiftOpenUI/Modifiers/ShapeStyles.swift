@@ -45,6 +45,8 @@ public struct Material: Sendable, Equatable {
 
 extension View {
     /// A background of one color in a shape.
+    /// Disfavored, so `.quaternary` and the like stay hierarchical styles.
+    @_disfavoredOverload
     public func background<S: Shape>(_ color: Color, in shape: S) -> BackgroundView<Self, FilledShape<S>> {
         background(shape.fill(color))
     }
