@@ -234,13 +234,20 @@ private func win32MoveNextToPointer(_ window: HWND) {
     var info = MONITORINFO()
     info.cbSize = DWORD(MemoryLayout<MONITORINFO>.size)
     GetMonitorInfoW(MonitorFromPoint(point, DWORD(MONITOR_DEFAULTTONEAREST)), &info)
-    let work = info.rcWork
     var frame = RECT()
     GetWindowRect(window, &frame)
-    let width = frame.right - frame.left, height = frame.bottom - frame.top
+    let placed = win32Frame(
+        nextTo: point, width: frame.right - frame.left, height: frame.bottom - frame.top, in: info.rcWork)
+    SetWindowPos(window, nil, placed.left, placed.top,
+                 placed.right - placed.left, placed.bottom - placed.top, UINT(SWP_NOZORDER))
+}
+
+func win32Frame(nextTo point: POINT, width: LONG, height: LONG, in work: RECT) -> RECT {
+    let width = min(width, work.right - work.left)
+    let height = min(height, work.bottom - work.top)
     let x = max(work.left, min(point.x - width / 2, work.right - width))
-    let y = point.y > (work.top + work.bottom) / 2 ? max(work.top, work.bottom - height) : work.top
-    SetWindowPos(window, nil, x, y, 0, 0, UINT(SWP_NOZORDER | SWP_NOSIZE))
+    let y = max(work.top, min(point.y - height / 2, work.bottom - height))
+    return RECT(left: x, top: y, right: x + width, bottom: y + height)
 }
 
 /// Opens the extra's window. Closing it hides it while there is an icon to

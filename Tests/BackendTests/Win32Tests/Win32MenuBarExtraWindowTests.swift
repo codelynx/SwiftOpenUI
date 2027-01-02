@@ -4,6 +4,18 @@ import SwiftOpenUI
 import WinSDK
 
 final class Win32MenuBarExtraWindowTests: XCTestCase {
+    func testWindowOpensByThePointerInsideTheWorkArea() {
+        let work = RECT(left: 60, top: 0, right: 1920, bottom: 1040)
+        func place(_ x: LONG, _ y: LONG, _ width: LONG, _ height: LONG) -> [LONG] {
+            let frame = win32Frame(nextTo: POINT(x: x, y: y), width: width, height: height, in: work)
+            return [frame.left, frame.top, frame.right, frame.bottom]
+        }
+
+        XCTAssertEqual(place(1800, 1060, 400, 600), [1520, 440, 1920, 1040])
+        XCTAssertEqual(place(30, 500, 400, 200), [60, 400, 460, 600])
+        XCTAssertEqual(place(900, 1060, 3000, 2000), [60, 0, 1920, 1040])
+    }
+
     func testWindowTakesTheSizeOfItsContent() throws {
         let scene = MenuBarExtra("Tray", systemImage: "star") {
             Text("content").frame(width: 392, height: 500)
