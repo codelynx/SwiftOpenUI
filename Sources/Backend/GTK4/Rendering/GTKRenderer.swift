@@ -7843,8 +7843,6 @@ extension DrawingContext {
 
     /// Stroke a Path with the given shading and style.
     public func stroke(_ path: Path, with shading: Shading, style: StrokeStyle = StrokeStyle()) {
-        let (r, g, b, a) = shading.colorComponents
-        gtk_swift_cairo_set_source_rgba(cr, r, g, b, a)
         gtk_swift_cairo_set_line_width(cr, Double(style.lineWidth))
 
         let cairoCap: cairo_line_cap_t
@@ -7875,6 +7873,7 @@ extension DrawingContext {
         }
 
         gtkAddPath(path, to: cr)
+        guard setSource(shading, measure: cairo_stroke_extents) else { return cairo_new_path(cr) }
         gtk_swift_cairo_stroke(cr)
     }
 
@@ -7885,9 +7884,8 @@ extension DrawingContext {
 
     /// Fill a Path with the given shading.
     public func fill(_ path: Path, with shading: Shading) {
-        let (r, g, b, a) = shading.colorComponents
-        gtk_swift_cairo_set_source_rgba(cr, r, g, b, a)
         gtkAddPath(path, to: cr)
+        guard setSource(shading, measure: cairo_fill_extents) else { return cairo_new_path(cr) }
         gtk_swift_cairo_fill(cr)
     }
 }
@@ -7960,6 +7958,8 @@ extension Canvas: GTKRenderable, GTKDescribable {
                 guard let cr = cr, let userData = userData else { return }
                 let box = Unmanaged<SizedDrawClosureBox>.fromOpaque(userData).takeUnretainedValue()
                 let context = DrawingContext(cr: cr)
+                GTKConicImages.scale = widget.map { gtkSurfaceScale(of: $0) } ?? 1
+                defer { GTKConicImages.scale = 1 }
                 if let sizedHandler = box.sizedClosure {
                     sizedHandler(context, CGSize(width: CGFloat(w), height: CGFloat(h)))
                 } else {
