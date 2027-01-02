@@ -8248,6 +8248,14 @@ extension ToolbarItem: WinRendersChildrenUntracked, WinRenderable {
     }
 }
 
+/// A group outside a `.toolbar` (which doesn't compile in SwiftUI): its views
+/// in a row, as in a bar, instead of a crash in its `body`.
+extension ToolbarItemGroup: WinRendersChildrenUntracked, WinRenderable {
+    public func winCreateWidget(in context: RenderContext) -> HWND? {
+        winRenderView(HStack { content }, in: context)
+    }
+}
+
 // MARK: - Disabled
 
 extension DisabledView: WinRendersChildrenUntracked, WinRenderable {

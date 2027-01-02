@@ -50,6 +50,32 @@ final class GTK4ToolbarPlacementTests: XCTestCase {
         XCTAssertEqual(buttonTitles(in: header, side: .end), ["Add", "Train", "Share"])
         XCTAssertEqual(buttonTitles(in: header, side: .start), [])
     }
+
+    /// Outside a `.toolbar` (which doesn't compile in SwiftUI) a group shows
+    /// its views in a row, instead of crashing in its `body`.
+    func testGroupOutsideAToolbarShowsItsViewsInARow() throws {
+        let view = VStack {
+            ToolbarItemGroup {
+                Button("Add") {}
+                Button("Share") {}
+            }
+        }
+        let window = try presented(view)
+        defer { close(window) }
+
+        var buttons: [Widget] = []
+        walk(window) { w in if typeName(w) == "GtkButton" { buttons.append(w) } }
+        let titles = buttons.compactMap { w in
+            gtk_button_get_label(UnsafeMutableRawPointer(w).assumingMemoryBound(to: GtkButton.self)).map { String(cString: $0) }
+        }
+        XCTAssertEqual(titles, ["Add", "Share"])
+        guard buttons.count == 2 else { return }
+        var a = graphene_rect_t(), b = graphene_rect_t()
+        XCTAssertNotEqual(gtk_widget_compute_bounds(buttons[0], window, &a), 0)
+        XCTAssertNotEqual(gtk_widget_compute_bounds(buttons[1], window, &b), 0)
+        XCTAssertLessThan(a.origin.x, b.origin.x, "side by side")
+        XCTAssertEqual(a.origin.y, b.origin.y, accuracy: 1, "in one row")
+    }
 }
 
 // MARK: - Helpers
