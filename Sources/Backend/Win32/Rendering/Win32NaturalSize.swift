@@ -111,8 +111,9 @@ private enum Win32NaturalSizer {
                            height: Int32(ceil(result.containerSize.height)))
         case .wrapper:
             // A button with a view as its label is as big as its label's
-            // natural size; it may lay the label out narrower (#626).
-            if let natural = win32CustomLabelButtonChildNatural(container) {
+            // natural size and its padding; it may lay the label out
+            // narrower (#626).
+            if let natural = win32CustomLabelButtonNatural(container) {
                 return WinSize(width: natural.width, height: natural.height)
             }
             return windowSize(of: container)
@@ -147,8 +148,9 @@ private enum Win32NaturalSizer {
         case .frame(let info):
             info.childNaturalSize = natural.viewSize
         case .wrapper:
-            if win32SetCustomLabelButtonChildNatural(container, (natural.width, natural.height)) {
-                return natural
+            if win32SetCustomLabelButtonChildNatural(container, (natural.width, natural.height)),
+               let button = win32CustomLabelButtonNatural(container) {
+                return WinSize(width: button.width, height: button.height)
             }
             // The insets around the child stay the same.
             let container = windowSize(of: container), old = windowSize(of: child)

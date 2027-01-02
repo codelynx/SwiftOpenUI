@@ -1697,9 +1697,12 @@ func createNativeButton(title: String, action: @escaping () -> Void,
                         context: RenderContext) -> HWND? {
     registerD2DSurfaceClassIfNeeded(hInstance: context.hInstance)
 
-    let measured = measureText(title, hwnd: context.parent)
-    let buttonWidth = measured.width + px(24, for: context.parent)
-    let buttonHeight = measured.height + px(12, for: context.parent)
+    let isCompact = getCurrentEnvironment().controlSize.isCompact
+    let compactFormat = isCompact ? win32CompactTextFormat(context.parent) : nil
+    let measured = win32MeasureControlText(title, format: compactFormat, hwnd: context.parent)
+    let padding = win32FlatButtonPadding(isCompact, for: context.parent)
+    let buttonWidth = measured.width + padding.width
+    let buttonHeight = measured.height + padding.height
 
     let hwnd = CreateWindowExW(
         0, d2dSurfaceClassName, nil,
@@ -1712,6 +1715,8 @@ func createNativeButton(title: String, action: @escaping () -> Void,
 
     let state = FlatButtonState(hwnd: hwnd, title: title, action: action, buttonStyle: style)
     state.wrapsInListRow = wrapsInListRow
+    state.customTextFormat = compactFormat
+    state.isCompact = isCompact
     let ptr = Unmanaged.passRetained(state).toOpaque()
     SetWindowSubclass(hwnd, flatButtonProc, 48, DWORD_PTR(UInt(bitPattern: ptr)))
 
@@ -1729,6 +1734,8 @@ class FlatButtonState {
     /// A NavigationLink's title wraps in a List row, in any style, as in
     /// SwiftUI (#616).
     var wrapsInListRow = false
+    var isCompact = false
+    var titleInset: Int32 { px(isCompact ? 8 : 12, for: hwnd) }
     /// The font last set (WM_SETFONT), answered to WM_GETFONT: a style
     /// modifier adds to it instead of starting from the body font (#646).
     var font: HFONT?
@@ -2044,8 +2051,9 @@ let flatButtonProc: SUBCLASSPROC = { (hwnd, uMsg, wParam, lParam, uIdSubclass, d
                     return (measureText(state.title, hwnd: hwnd!).width,
                             measureText(state.title, hwnd: hwnd!).height)
                 }()
-                let bw = tw + px(24, for: hwnd!)
-                let bh = th + px(12, for: hwnd!)
+                let padding = win32FlatButtonPadding(state.isCompact, for: hwnd!)
+                let bw = tw + padding.width
+                let bh = th + padding.height
                 SetWindowPos(hwnd, nil, 0, 0, bw, bh, UINT(SWP_NOZORDER | SWP_NOMOVE))
                 InvalidateRect(hwnd, nil, false)
             }
@@ -2118,13 +2126,18 @@ func createCustomLabelButton<Label: View>(label: Label, action: @escaping () -> 
 
     if !wraps, let child = childHwnd {
         let isButton: (HWND) -> Bool = {
-            win32CustomLabelButtonChildNatural($0) != nil || win32FlatButtonTitleColor($0) != nil
+            win32CustomLabelButtonNatural($0) != nil || win32FlatButtonTitleColor($0) != nil
         }
         if hostedNodeKind(of: child) == .text { win32MarkTitleTexts(in: container, isButton: isButton) }
         else { win32MarkTitleTexts(in: child, isButton: isButton) }
     }
 
-    // Size the container to fit the label + button padding
+    let isBordered = !style.win32IsBare && !(isLink && win32IsInListRow(container))
+    let isCompact = env.controlSize.isCompact
+    let padding: Win32NaturalPair = isBordered
+        ? (px(isCompact ? 16 : 24, for: container), px(isCompact ? 6 : 12, for: container))
+        : (0, 0)
+
     var naturalW: Int32 = 24
     var naturalH: Int32 = 12
     if let child = childHwnd {
@@ -2133,7 +2146,8 @@ func createCustomLabelButton<Label: View>(label: Label, action: @escaping () -> 
         naturalW = childRect.right - childRect.left
         naturalH = childRect.bottom - childRect.top
     }
-    SetWindowPos(container, nil, 0, 0, naturalW, naturalH, UINT(SWP_NOZORDER | SWP_NOMOVE))
+    SetWindowPos(container, nil, 0, 0, naturalW + padding.width, naturalH + padding.height,
+                 UINT(SWP_NOZORDER | SWP_NOMOVE))
 
     // Center the label inside the container
     if let child = childHwnd {
@@ -2141,8 +2155,8 @@ func createCustomLabelButton<Label: View>(label: Label, action: @escaping () -> 
         GetWindowRect(child, &childRect)
         let cw = childRect.right - childRect.left
         let ch = childRect.bottom - childRect.top
-        let x = (naturalW - cw) / 2
-        let y = (naturalH - ch) / 2
+        let x = (naturalW + padding.width - cw) / 2
+        let y = (naturalH + padding.height - ch) / 2
         SetWindowPos(child, nil, x, y, cw, ch, UINT(SWP_NOZORDER))
     }
 
@@ -2156,6 +2170,8 @@ func createCustomLabelButton<Label: View>(label: Label, action: @escaping () -> 
     // Install click handler
     let btnInfo = CustomButtonInfo(action: action, child: childHwnd)
     btnInfo.childNatural = (naturalW, naturalH)
+    btnInfo.padding = padding
+    btnInfo.isBordered = isBordered
     btnInfo.borderless = borderless
     btnInfo.bare = style.win32IsBare
     btnInfo.dimmed = dimmed
@@ -2178,7 +2194,7 @@ extension FlatButtonState {
     func singleLineTitleBox(width w: Float, format: DWriteTextFormat) -> (x: Float, width: Float, text: String) {
         let measure = { (s: String) in D2DRenderer.shared.measureText(s, format: format).0 }
         if measure(title) + 2 * Float(pxExact(6, for: hwnd)) <= w { return (0, w, title) }
-        let boxWidth = max(w - 2 * Float(px(12, for: hwnd)), measure("…"))
+        let boxWidth = max(w - 2 * Float(titleInset), measure("…"))
         let x = (w - boxWidth) / 2
         guard let first = title.first, measure(title) > boxWidth else { return (x, boxWidth, title) }
         return (x, boxWidth, measure(String(first) + "…") > boxWidth ? "…" : title)
@@ -2263,7 +2279,7 @@ func win32FlatButtonMinWidth(_ hwnd: HWND, natural: Int32) -> Int32? {
         return min(natural, Int32(longest.rounded(.up)) + 1)
     }
     let ellipsis = D2DRenderer.shared.measureText("…", format: fmt).0
-    return min(natural, Int32(ellipsis.rounded(.up)) + 2 * px(12, for: hwnd))
+    return min(natural, Int32(ellipsis.rounded(.up)) + 2 * state.titleInset)
 }
 
 private func flatButtonState(_ hwnd: HWND) -> FlatButtonState? {
@@ -2320,10 +2336,10 @@ func winRefreshButton(_ hwnd: HWND, title: String?, action: @escaping () -> Void
         state.action = action
         guard let title, title != state.title else { return true }
         let parent = GetParent(hwnd) ?? hwnd
-        let oldSize = winFlatButtonSize(state.title, against: parent)
+        let oldSize = winFlatButtonSize(state.title, of: state, against: parent)
         state.title = title
         InvalidateRect(hwnd, nil, false)
-        let newSize = winFlatButtonSize(title, against: parent)
+        let newSize = winFlatButtonSize(title, of: state, against: parent)
         if newSize != oldSize {
             winPropagateNaturalSize(of: hwnd, to: newSize)
         }
@@ -2337,9 +2353,15 @@ func winRefreshButton(_ hwnd: HWND, title: String?, action: @escaping () -> Void
 }
 
 /// A flat button's natural size for `title`, as `createNativeButton` sizes it.
-private func winFlatButtonSize(_ title: String, against parent: HWND) -> WinSize {
-    let measured = measureText(title, hwnd: parent)
-    return WinSize(width: measured.width + px(24, for: parent), height: measured.height + px(12, for: parent))
+private func winFlatButtonSize(_ title: String, of state: FlatButtonState, against parent: HWND) -> WinSize {
+    let measured = win32MeasureControlText(
+        title, format: state.isCompact ? state.customTextFormat : nil, hwnd: parent)
+    let padding = win32FlatButtonPadding(state.isCompact, for: parent)
+    return WinSize(width: measured.width + padding.width, height: measured.height + padding.height)
+}
+
+private func win32FlatButtonPadding(_ isCompact: Bool, for hwnd: HWND) -> WinSize {
+    WinSize(width: px(isCompact ? 16 : 24, for: hwnd), height: px(isCompact ? 6 : 12, for: hwnd))
 }
 
 /// Subclass proc that returns HTTRANSPARENT for WM_NCHITTEST,
@@ -2382,6 +2404,8 @@ private class CustomButtonInfo {
     var backgroundCache = InheritedBackgroundCache()
     /// The label's natural size.
     var childNatural: Win32NaturalPair = (0, 0)
+    var padding: Win32NaturalPair = (0, 0)
+    var isBordered = false
     init(action: @escaping () -> Void, child: HWND?) {
         self.action = action
         self.child = child
@@ -2396,16 +2420,18 @@ func win32CustomLabelButtonHeight(_ hwnd: HWND, width: Int32) -> Int32? {
     let info = Unmanaged<CustomButtonInfo>.fromOpaque(UnsafeMutableRawPointer(bitPattern: UInt(ref))!)
         .takeUnretainedValue()
     guard let child = info.child else { return nil }
-    return win32HeightForWidth(child, min(width, info.childNatural.width), natural: info.childNatural)
+    let childWidth = min(max(0, width - info.padding.width), info.childNatural.width)
+    return win32HeightForWidth(child, childWidth, natural: info.childNatural) + info.padding.height
 }
 
-/// A button with a view as its label: its label's natural size, which is
-/// its own. Nil if `hwnd` isn't one.
-func win32CustomLabelButtonChildNatural(_ hwnd: HWND) -> Win32NaturalPair? {
+/// A button with a view as its label: its natural size, its label's and
+/// its padding. Nil if `hwnd` isn't one.
+func win32CustomLabelButtonNatural(_ hwnd: HWND) -> Win32NaturalPair? {
     var ref: DWORD_PTR = 0
     guard GetWindowSubclass(hwnd, customButtonProc, 30, &ref), ref != 0 else { return nil }
-    return Unmanaged<CustomButtonInfo>.fromOpaque(UnsafeMutableRawPointer(bitPattern: UInt(ref))!)
-        .takeUnretainedValue().childNatural
+    let info = Unmanaged<CustomButtonInfo>.fromOpaque(UnsafeMutableRawPointer(bitPattern: UInt(ref))!)
+        .takeUnretainedValue()
+    return (info.childNatural.width + info.padding.width, info.childNatural.height + info.padding.height)
 }
 
 /// Record a new natural size of a button's label (its state changed).
@@ -2426,7 +2452,7 @@ func win32CustomLabelButtonMinWidth(_ hwnd: HWND) -> Int32? {
     let info = Unmanaged<CustomButtonInfo>.fromOpaque(UnsafeMutableRawPointer(bitPattern: UInt(ref))!)
         .takeUnretainedValue()
     guard let child = info.child else { return nil }
-    return win32MinWidth(child, natural: info.childNatural)
+    return win32MinWidth(child, natural: info.childNatural) + info.padding.width
 }
 
 /// Whether `hwnd` is a borderless button with a view as its label.
@@ -2603,7 +2629,20 @@ private let customButtonProc: SUBCLASSPROC = { (hwnd, uMsg, wParam, lParam, uIdS
         let eraseDC = HDC(bitPattern: Int(bitPattern: UInt(wParam)))
         var eraseRect = RECT()
         GetClientRect(hwnd, &eraseRect)
-        FillRect(eraseDC, &eraseRect, GetSysColorBrush(info.pressed ? COLOR_BTNSHADOW : COLOR_BTNFACE))
+        let face = GetSysColorBrush(info.pressed ? COLOR_BTNSHADOW : COLOR_BTNFACE)
+        guard info.isBordered else {
+            FillRect(eraseDC, &eraseRect, face)
+            return 1
+        }
+        _ = eraseWithInheritedBackground(hwnd: hwnd!, wParam: wParam)
+        let pen = CreatePen(PS_SOLID, 1, win32_RGB(191, 191, 199))
+        let oldPen = SelectObject(eraseDC, pen)
+        let oldBrush = SelectObject(eraseDC, face)
+        let corner = px(10, for: hwnd!)
+        RoundRect(eraseDC, 0, 0, eraseRect.right, eraseRect.bottom, corner, corner)
+        SelectObject(eraseDC, oldPen)
+        SelectObject(eraseDC, oldBrush)
+        DeleteObject(pen)
         return 1
 
     // --- Layout ---
@@ -2614,7 +2653,7 @@ private let customButtonProc: SUBCLASSPROC = { (hwnd, uMsg, wParam, lParam, uIdS
             // The label gets the width the button has, up to its own: its
             // texts wrap, or are cut short with "…" (#626).
             let containerW = containerRect.right - containerRect.left
-            let cw = min(info.childNatural.width, max(0, containerW))
+            let cw = min(info.childNatural.width, max(0, containerW - info.padding.width))
             let ch = win32HeightForWidth(child, cw, natural: info.childNatural)
             let containerH = containerRect.bottom - containerRect.top
             let x = (containerW - cw) / 2
@@ -7479,6 +7518,21 @@ extension TabView: WinRendersChildrenUntracked, WinRenderable {
 
 // MARK: - D2D Segmented Control
 
+private let compactControlFontSize: Double = 12
+
+func win32CompactTextFormat(_ hwnd: HWND, bold: Bool = false) -> DWriteTextFormat? {
+    D2DRenderer.shared.textFormat(
+        fontSize: Float(compactControlFontSize * dpiScaleFactor(for: hwnd)), bold: bold)
+}
+
+func win32MeasureControlText(
+    _ text: String, format: DWriteTextFormat?, hwnd: HWND
+) -> (width: Int32, height: Int32) {
+    guard let format else { return measureText(text, hwnd: hwnd) }
+    let (width, height) = D2DRenderer.shared.measureText(text, format: format)
+    return (Int32(width.rounded(.up)) + px(4, for: hwnd), Int32(height.rounded(.up)) + px(2, for: hwnd))
+}
+
 /// State for a D2D-rendered segmented control (replaces radio buttons).
 private class SegmentedControlState: Win32D2DPrintable {
     var backgroundCache = InheritedBackgroundCache()
@@ -7491,6 +7545,7 @@ private class SegmentedControlState: Win32D2DPrintable {
     var hovered: Int = -1
     var pressed: Int = -1
     var tracking: Bool = false
+    var isCompact = false
     let onChanged: ((Int) -> Void)?
     var renderTarget: D2DRenderTarget?
     var brush: D2DBrush?
@@ -7607,9 +7662,9 @@ private class SegmentedControlState: Win32D2DPrintable {
             }
 
             // Text — centered in segment; selected uses semibold weight
-            let fmt = isSelected
-                ? D2DRenderer.shared.textFormat(for: hwnd, bold: true)
-                : D2DRenderer.shared.textFormat(for: hwnd)
+            let fmt = isCompact
+                ? win32CompactTextFormat(hwnd, bold: isSelected)
+                : D2DRenderer.shared.textFormat(for: hwnd, bold: isSelected)
             if let fmt = fmt {
                 if !enabled {
                     d2d1_SolidColorBrush_SetColor(brush, 0.6, 0.6, 0.6, 1)
@@ -7815,13 +7870,19 @@ extension Picker: WinMeasurable {
         return (comboX, triggerW, rowH)
     }
 
+    func segmentMetrics(against hwnd: HWND) -> (widths: [Int32], height: Int32) {
+        let isCompact = getCurrentEnvironment().controlSize.isCompact
+        let format = isCompact ? win32CompactTextFormat(hwnd) : nil
+        let padding = px(isCompact ? 14 : 24, for: hwnd)
+        let widths = options.map { win32MeasureControlText($0, format: format, hwnd: hwnd).width + padding }
+        return (widths, px(isCompact ? 22 : 28, for: hwnd))
+    }
+
     private func segmentedIntrinsicSize(against hwnd: HWND) -> WinSize {
-        let segmentPadding = px(24, for: hwnd)
-        let segmentHeight = px(28, for: hwnd)
+        let metrics = segmentMetrics(against: hwnd)
         let label = getCurrentEnvironment().labelsHidden ? "" : self.label
-        var width: Int32 = label.isEmpty ? 0 : measureText(label, hwnd: hwnd).width + px(8, for: hwnd)
-        for option in options { width += measureText(option, hwnd: hwnd).width + segmentPadding }
-        return WinSize(width: width, height: segmentHeight)
+        let labelWidth: Int32 = label.isEmpty ? 0 : measureText(label, hwnd: hwnd).width + px(8, for: hwnd)
+        return WinSize(width: metrics.widths.reduce(labelWidth, +), height: metrics.height)
     }
 }
 
@@ -7985,7 +8046,8 @@ extension Picker: WinRenderable {
         )!
 
         var x: Int32 = 0
-        let segmentHeight = px(28, for: context.parent)
+        let metrics = segmentMetrics(against: context.parent)
+        let segmentHeight = metrics.height
         let clampedSel = options.isEmpty ? 0 : max(0, min(selected, options.count - 1))
 
         // Optional label — hidden when `.labelsHidden()` wrapped us.
@@ -8003,13 +8065,7 @@ extension Picker: WinRenderable {
             x += labelMeasured.width + px(8, for: context.parent)
         }
 
-        // Compute segment widths from text measurement
-        let segmentPadding = px(24, for: context.parent)
-        var segmentWidths: [Int32] = []
-        for option in options {
-            let measured = measureText(option, hwnd: context.parent)
-            segmentWidths.append(measured.width + segmentPadding)
-        }
+        let segmentWidths = metrics.widths
         let totalWidth = segmentWidths.reduce(0 as Int32, +)
 
         // D2D segmented control — single HWND drawing all segments
@@ -8025,6 +8081,7 @@ extension Picker: WinRenderable {
                 hwnd: segHwnd, segments: options, segmentWidths: segmentWidths,
                 segmentHeight: segmentHeight, selected: clampedSel, onChanged: onChanged
             )
+            state.isCompact = getCurrentEnvironment().controlSize.isCompact
             let ptr = Unmanaged.passRetained(state).toOpaque()
             SetWindowSubclass(segHwnd, segmentedControlProc, 43, DWORD_PTR(UInt(bitPattern: ptr)))
             if let labelHwnd {

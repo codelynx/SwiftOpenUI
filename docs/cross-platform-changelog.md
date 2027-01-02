@@ -21,6 +21,18 @@ backend.
 
 ---
 
+## 2027-01-02 — Core / GTK4, Win32 — controlSize takes effect
+
+- **Shared surface (core):** `.controlSize(_:)` now sets `EnvironmentValues.controlSize` (it returned the view unchanged).
+- **Impact:** with `.small` or `.mini`, GTK4 draws buttons, segmented pickers and dropdowns smaller; Win32 buttons and segmented pickers. Web and Android ignore it, as before.
+- **Ping:** lorypelli
+
+## 2027-01-02 — GTK4, Win32 — buttons with a view as their label keep the bezel
+
+- **Shared surface:** none in core; a visible change of both backends.
+- **Impact:** a `Button { … } label: { view }` in the default, `.bordered` or `.borderedProminent` style now has the padding and border a string title has, as on macOS. Use `.buttonStyle(.plain)` for the label alone.
+- **Ping:** lorypelli
+
 ## 2027-01-02 — Core / GTK4 (Mac), Win32 (Windows) — `openWindow(id:)` opens a `WindowGroup`
 
 - **Shared surface (core):**

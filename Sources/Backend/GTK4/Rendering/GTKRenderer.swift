@@ -718,10 +718,7 @@ extension Button: GTKRendersChildrenUntracked, GTKRenderable, GTKDescribable {
             childWantsHExpand = gtk_widget_get_hexpand(childWidget) != 0
             let btnPtr = UnsafeMutableRawPointer(button).assumingMemoryBound(to: GtkButton.self)
             gtk_button_set_child(btnPtr, childWidget)
-            // Remove GTK default button border/padding so custom-styled
-            // labels (with .background/.frame) render cleanly. A borderless
-            // one keeps the outline, which shows the focus.
-            if buttonStyleType != .borderless {
+            if buttonStyleType == .plain {
                 applyCSSToWidget(button, properties: """
                     border: none;
                     outline: none;
@@ -739,6 +736,7 @@ extension Button: GTKRendersChildrenUntracked, GTKRenderable, GTKDescribable {
         gtk_widget_set_halign(button, childWantsHExpand ? GTK_ALIGN_FILL : GTK_ALIGN_START)
 
         gtkApplyButtonStyle(buttonStyleType, to: button)
+        if !buttonStyleType.gtkIsBare { gtkApplyControlSize(to: button) }
 
         let buttonBox = GTKButtonBox(button: button, action: action)
         gtkMarkHostedNodeKind(button, kind: .button)
@@ -837,6 +835,11 @@ func gtkApplyButtonStyle(_ style: ButtonStyleType, to button: UnsafeMutablePoint
     case .automatic:
         break // default GTK button styling
     }
+}
+
+func gtkApplyControlSize(to widget: UnsafeMutablePointer<GtkWidget>) {
+    guard getCurrentEnvironment().controlSize.isCompact else { return }
+    applyCSSToWidget(widget, properties: "padding: 2px 6px; min-height: 0; font-size: 0.85em;")
 }
 
 // MARK: - keyboardShortcut GTK extension
@@ -6984,6 +6987,7 @@ extension Picker: GTKRenderable {
         for cStr in cStrings { cStr.map { free($0) } }
 
         let dropdownOp = OpaquePointer(dropdown)
+        if let toggle = gtk_widget_get_first_child(dropdown) { gtkApplyControlSize(to: toggle) }
         let clampedSelection = max(0, min(selected, options.count - 1))
         if !options.isEmpty {
             gtk_drop_down_set_selected(dropdownOp, guint(clampedSelection))
@@ -7030,6 +7034,7 @@ extension Picker: GTKRenderable {
         for option in options {
             let button = gtk_toggle_button_new_with_label(option)!
             gtkKeepFocusOnClick(button)
+            gtkApplyControlSize(to: button)
 
             if let first = firstButton {
                 gtk_swift_toggle_button_set_group(button, first)
