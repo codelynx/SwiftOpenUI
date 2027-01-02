@@ -1735,6 +1735,7 @@ class FlatButtonState {
     /// SwiftUI (#616).
     var wrapsInListRow = false
     var isCompact = false
+    var titleInset: Int32 { px(isCompact ? 8 : 12, for: hwnd) }
     /// The font last set (WM_SETFONT), answered to WM_GETFONT: a style
     /// modifier adds to it instead of starting from the body font (#646).
     var font: HFONT?
@@ -2193,7 +2194,7 @@ extension FlatButtonState {
     func singleLineTitleBox(width w: Float, format: DWriteTextFormat) -> (x: Float, width: Float, text: String) {
         let measure = { (s: String) in D2DRenderer.shared.measureText(s, format: format).0 }
         if measure(title) + 2 * Float(pxExact(6, for: hwnd)) <= w { return (0, w, title) }
-        let boxWidth = max(w - 2 * Float(px(12, for: hwnd)), measure("…"))
+        let boxWidth = max(w - 2 * Float(titleInset), measure("…"))
         let x = (w - boxWidth) / 2
         guard let first = title.first, measure(title) > boxWidth else { return (x, boxWidth, title) }
         return (x, boxWidth, measure(String(first) + "…") > boxWidth ? "…" : title)
@@ -2278,7 +2279,7 @@ func win32FlatButtonMinWidth(_ hwnd: HWND, natural: Int32) -> Int32? {
         return min(natural, Int32(longest.rounded(.up)) + 1)
     }
     let ellipsis = D2DRenderer.shared.measureText("…", format: fmt).0
-    return min(natural, Int32(ellipsis.rounded(.up)) + 2 * px(12, for: hwnd))
+    return min(natural, Int32(ellipsis.rounded(.up)) + 2 * state.titleInset)
 }
 
 private func flatButtonState(_ hwnd: HWND) -> FlatButtonState? {
