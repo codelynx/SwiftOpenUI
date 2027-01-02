@@ -68,6 +68,7 @@ func win32InstallDrag(_ registration: Win32DragRegistration, on hwnd: HWND) {
         press.update(place, with: registration.handlers, view: hwnd)
     }
     win32DragRegistrations[hwnd, default: []].append(registration)
+    win32MarkGestureRoot(hwnd)
     func install(_ window: HWND) {
         SetWindowSubclass(window, win32DragProc, dragSubclassID, 0)
         for child in win32ViewChildren(of: window) { install(child) }

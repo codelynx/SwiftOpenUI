@@ -90,7 +90,7 @@ func win32LaterLayerTakesPointer(over hwnd: HWND, lParam: LPARAM) -> Bool {
         if GetPropW(parent, overlapPropName) != nil {
             var later = GetWindow(layer, UINT(GW_HWNDNEXT))
             while let sibling = later {
-                if win32HasSomethingToHit(sibling, at: point) { return true }
+                if win32HasSomethingToHit(sibling, at: point, in: sibling) { return true }
                 later = GetWindow(sibling, UINT(GW_HWNDNEXT))
             }
         }
@@ -99,8 +99,9 @@ func win32LaterLayerTakesPointer(over hwnd: HWND, lParam: LPARAM) -> Bool {
 }
 
 /// Whether `hwnd` or a window inside it takes the pointer at `point`
-/// (screen coordinates).
-func win32HasSomethingToHit(_ hwnd: HWND, at point: POINT) -> Bool {
+/// (screen coordinates). `layer` holds `hwnd`: a gesture from around it
+/// doesn't make its empty parts something to hit.
+func win32HasSomethingToHit(_ hwnd: HWND, at point: POINT, in layer: HWND) -> Bool {
     guard IsWindowVisible(hwnd) else { return false }
     var rect = RECT()
     GetWindowRect(hwnd, &rect)
@@ -115,23 +116,23 @@ func win32HasSomethingToHit(_ hwnd: HWND, at point: POINT) -> Bool {
         }
     }
     if win32IsMouseTransparent(hwnd) { return false }
-    for child in win32ViewChildren(of: hwnd) where win32HasSomethingToHit(child, at: point) {
+    for child in win32ViewChildren(of: hwnd) where win32HasSomethingToHit(child, at: point, in: layer) {
         return true
     }
     return takesPointerItself(hwnd, at: POINT(x: point.x - rect.left, y: point.y - rect.top),
-                              size: (rect.right - rect.left, rect.bottom - rect.top))
+                              size: (rect.right - rect.left, rect.bottom - rect.top), in: layer)
 }
 
 /// Whether `hwnd` itself, not a window inside it, takes the pointer at
 /// `point` (window coordinates).
-private func takesPointerItself(_ hwnd: HWND, at point: POINT, size: (Int32, Int32)) -> Bool {
+private func takesPointerItself(_ hwnd: HWND, at point: POINT, size: (Int32, Int32), in layer: HWND) -> Bool {
     // A shape is hit where it draws, with a gesture or without.
     if GetPropW(hwnd, hitsByShapePropName) != nil {
         guard let region = win32ShapeCoverageRegion(hwnd, width: size.0, height: size.1) else { return true }
         defer { DeleteObject(region) }
         return PtInRegion(region, point.x, point.y)
     }
-    if win32HasPointerGesture(hwnd) { return true }
+    if win32HasPointerGesture(hwnd, from: layer) { return true }
     if isSpacerHwnd(hwnd) || win32IsClearColor(hwnd) { return false }
     switch windowClassName(hwnd) {
     case "SwiftUIStack", "SwiftUIContainer", "SwiftUILiftPlaceholder":

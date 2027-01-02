@@ -12626,11 +12626,24 @@ private func win32CreateNativeBlur<Content: View, Kept>(content: Content, radius
 private func installGestureRecursively<T: AnyObject>(
     on hwnd: HWND, handler: T, proc: SUBCLASSPROC, subclassID: UINT_PTR
 ) {
+    win32MarkGestureRoot(hwnd)
+    installGesture(on: hwnd, handler: handler, proc: proc, subclassID: subclassID)
+}
+
+/// A window inside with a gesture of the same kind keeps it, and so do the
+/// windows inside that one: the inner gesture gets the press, as in
+/// SwiftUI. Setting the subclass again would replace its handler, and the
+/// handler would never be released.
+private func installGesture<T: AnyObject>(
+    on hwnd: HWND, handler: T, proc: SUBCLASSPROC, subclassID: UINT_PTR
+) {
+    var own: DWORD_PTR = 0
+    guard !GetWindowSubclass(hwnd, proc, subclassID, &own) else { return }
     let ptr = Unmanaged.passRetained(handler).toOpaque()
     SetWindowSubclass(hwnd, proc, subclassID, DWORD_PTR(UInt(bitPattern: ptr)))
 
     for child in win32ViewChildren(of: hwnd) {
-        installGestureRecursively(on: child, handler: handler, proc: proc, subclassID: subclassID)
+        installGesture(on: child, handler: handler, proc: proc, subclassID: subclassID)
     }
 }
 
@@ -12647,6 +12660,34 @@ func win32HasPointerGesture(_ hwnd: HWND) -> Bool {
     return GetWindowSubclass(hwnd, tapGestureProc, tapGestureSubclassID, &ref)
         || GetWindowSubclass(hwnd, longPressGestureProc, longPressSubclassID, &ref)
         || GetWindowSubclass(hwnd, win32DragSubclass.proc, win32DragSubclass.id, &ref)
+}
+
+private let gestureRootPropName: UnsafePointer<WCHAR> = {
+    "SwiftUIGestureRoot".withCString(encodedAs: UTF16.self) { ptr in
+        let len = wcslen(ptr) + 1
+        let buf = UnsafeMutablePointer<WCHAR>.allocate(capacity: len)
+        buf.initialize(from: ptr, count: len)
+        return UnsafePointer(buf)
+    }
+}()
+
+/// `hwnd` is the window of a view with a tap, a long press or a drag.
+func win32MarkGestureRoot(_ hwnd: HWND) {
+    SetPropW(hwnd, gestureRootPropName, HANDLE(bitPattern: 1))
+}
+
+/// Whether a gesture on `hwnd` comes from a view inside `layer` (or
+/// `layer` itself), not from one around it.
+func win32HasPointerGesture(_ hwnd: HWND, from layer: HWND) -> Bool {
+    guard win32HasPointerGesture(hwnd) else { return false }
+    var node: HWND? = hwnd
+    while let current = node {
+        if GetPropW(current, gestureRootPropName) != nil { return true }
+        if current == layer { return false }
+        if let lifted = win32LiftedLayer(lifted: current) { node = GetParent(lifted.placeholder); continue }
+        node = GetParent(current)
+    }
+    return false
 }
 
 /// `.allowsHitTesting(false)`: the pointer goes through.
@@ -12724,10 +12765,27 @@ extension TapGestureView: WinRendersChildrenUntracked, WinRenderable {
 
         let handler = TapGestureHandler(requiredCount: count,
                                         action: bindActionToCurrentEnvironment(action))
+        handler.root = hwnd
         installGestureRecursively(on: hwnd, handler: handler,
                                   proc: tapGestureProc, subclassID: tapGestureSubclassID)
         return hwnd
     }
+}
+
+/// Whether a press on `hwnd` is on a button inside the view of a tap
+/// gesture whose window is `root`: the button gets the click, not the tap,
+/// as in SwiftUI.
+private func win32PressIsOnButton(_ hwnd: HWND, inside root: HWND?) -> Bool {
+    var node: HWND? = hwnd
+    while let current = node, current != root {
+        if win32TakesClicks(current) { return true }
+        var buffer = [WCHAR](repeating: 0, count: 16)
+        GetClassNameW(current, &buffer, Int32(buffer.count))
+        if String(decodingCString: buffer, as: UTF16.self).lowercased() == "button" { return true }
+        guard root != nil else { return false }
+        node = win32ViewParent(of: current)
+    }
+    return false
 }
 
 private class TapGestureHandler {
@@ -12735,6 +12793,8 @@ private class TapGestureHandler {
     let sequence = win32NextGestureSequence()
     let requiredCount: Int
     let action: () -> Void
+    /// The window of the view with the gesture.
+    var root: HWND?
     var clickCount: Int = 0
     var lastClickTime: DWORD = 0
     /// True after WM_LBUTTONDOWN on any subclassed HWND.
@@ -12759,7 +12819,7 @@ private let tapGestureProc: SUBCLASSPROC = { (hwnd, uMsg, wParam, lParam, uIdSub
         // WM_LBUTTONDBLCLK is sent instead of WM_LBUTTONDOWN for the second
         // click of a double-click when the window class has CS_DBLCLKS.
         // STATIC controls have this by default.
-        handler.armed = true
+        handler.armed = !win32PressIsOnButton(hwnd!, inside: handler.root)
         return DefSubclassProc(hwnd, uMsg, wParam, lParam)
 
     case UINT(WM_LBUTTONUP):
