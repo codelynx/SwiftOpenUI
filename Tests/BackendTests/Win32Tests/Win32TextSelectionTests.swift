@@ -191,6 +191,16 @@ final class Win32TextSelectionTests: XCTestCase {
         XCTAssertNotEqual(style(centered) & LONG_PTR(ES_MULTILINE), 0, "still multi-line")
     }
 
+    func testSelectableTextFitsItsLine() throws {
+        let root = try XCTUnwrap(winRenderView(VStack {
+            Text("1.2.3").textSelection(.enabled)
+            Text("AA:BB:CC:DD:EE:FF").foregroundStyle(.secondary).textSelection(.enabled)
+        }, in: testContext()))
+        for text in ["1.2.3", "AA:BB:CC:DD:EE:FF"] {
+            XCTAssertEqual(SendMessageW(try window(text, in: root), UINT(EM_GETLINECOUNT), 0, 0), 1, text)
+        }
+    }
+
     /// A selectable Text isn't an input: the host's input state counts the
     /// TextField only.
     func testNotCountedAsAnInput() throws {
