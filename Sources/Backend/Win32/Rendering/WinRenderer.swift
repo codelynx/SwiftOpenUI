@@ -6424,22 +6424,14 @@ extension ProgressView: WinRenderable {
     }
 }
 
-extension Label: WinRenderable {
+extension Label: WinRendersChildrenUntracked, WinRenderable {
     public func winCreateWidget(in context: RenderContext) -> HWND? {
-        let displayText: String
-        if let icon = systemImage {
-            displayText = "[\(icon)] \(title)"
-        } else {
-            displayText = title
-        }
-        let measured = measureText(displayText, hwnd: context.parent)
-        return withBodyFont(displayText.withCString(encodedAs: UTF16.self) { wstr in
-            win32_CreateChildWindow(
-                win32_WC_STATIC(), wstr, DWORD(SS_LEFTNOWORDWRAP | SS_NOTIFY | SS_NOPREFIX),
-                0, 0, measured.width + px(4, for: context.parent), measured.height + px(2, for: context.parent),
-                context.parent, nil, context.hInstance
-            )
-        })
+        if let customContent { return winRenderView(customContent, in: context) }
+        guard let systemImage else { return winRenderView(Text(title), in: context) }
+        return winRenderView(HStack(spacing: 6) {
+            Image(systemName: systemImage)
+            Text(title)
+        }, in: context)
     }
 }
 

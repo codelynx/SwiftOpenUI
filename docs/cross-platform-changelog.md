@@ -21,6 +21,12 @@ backend.
 
 ---
 
+## 2027-01-02 — Core / all backends — Label with title and icon builders
+
+- **Shared surface (core):** `Label` also takes `title:` and `icon:` view builders, kept in `customContent`; every backend draws it.
+- **Impact:** GTK4 and Win32 now draw a mapped SF Symbol name in `Label(_:systemImage:)` as `Image(systemName:)` does (Win32 showed `[name]` as text). GTK4 keeps unmapped names as icon theme names.
+- **Ping:** lorypelli
+
 ## 2027-01-02 — Core / GTK4 (Mac), Win32 (Windows) — `openWindow(id:)` opens a `WindowGroup`
 
 - **Shared surface (core):**

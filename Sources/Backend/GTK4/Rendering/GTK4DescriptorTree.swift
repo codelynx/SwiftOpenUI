@@ -723,6 +723,7 @@ private func gtkLeafValue(_ view: some View) -> String? {
     // A file is recorded by its path: one changed on disk under the same
     // path isn't noticed (#67).
     if let label = view as? Label {
+        if label.customContent != nil { return nil }
         // Rendered from its title and icon alone.
         return String(reflecting: (label.title, label.systemImage, label.imagePath))
     }

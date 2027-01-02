@@ -57,6 +57,7 @@ extension AspectRatioView: AndroidRenderable {
 /// The icon and the title beside each other, as wide as they are.
 extension SwiftOpenUI.Label: AndroidRenderable {
     public func androidCreateNode() -> RenderNode {
+        if let customContent { return androidRenderView(customContent) }
         let node = RenderNode(type: "label")
         if let imagePath {
             node.children.append(androidRenderView(Image(filePath: imagePath).resizable().scaledToFit().frame(width: 16, height: 16)))

@@ -2944,15 +2944,20 @@ final class Win32RenderTests: XCTestCase {
         XCTAssertNotNil(hwnd)
     }
 
-    func testLabelCreatesStatic() {
+    func testLabelWithoutSymbolNameShowsItsTitle() {
         let ctx = testContext()
         let hwnd = winRenderView(Label("Settings", systemImage: "gear"), in: ctx)
         XCTAssertNotNil(hwnd)
-        let buf = UnsafeMutablePointer<WCHAR>.allocate(capacity: 64)
-        defer { buf.deallocate() }
-        GetWindowTextW(hwnd!, buf, 64)
-        let text = String(decodingCString: buf, as: UTF16.self)
-        XCTAssertEqual(text, "[gear] Settings")
+        var texts: [String] = []
+        var child = GetWindow(hwnd!, UINT(GW_CHILD))
+        while let current = child {
+            var buffer = [WCHAR](repeating: 0, count: 64)
+            GetWindowTextW(current, &buffer, 64)
+            texts.append(String(decodingCString: buffer, as: UTF16.self))
+            child = GetWindow(current, UINT(GW_HWNDNEXT))
+        }
+        XCTAssertTrue(texts.contains("Settings"), "\(texts)")
+        XCTAssertFalse(texts.contains { $0.contains("[gear]") }, "\(texts)")
     }
 
     func testLinkCreatesButton() {

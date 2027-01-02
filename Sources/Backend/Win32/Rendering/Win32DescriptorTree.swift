@@ -294,6 +294,7 @@ func winLabelIsComparedByValue(_ node: Win32DescriptorNode) -> Bool {
 /// under the same path isn't noticed.
 func winLeafValue(_ view: some View) -> String? {
     if let label = view as? Label {
+        if label.customContent != nil { return nil }
         return String(reflecting: (label.title, label.systemImage, label.imagePath))
     }
     guard let image = view as? Image else { return nil }

@@ -4138,6 +4138,8 @@ extension Stepper: WebRenderable {
 
 extension SwiftOpenUI.Label: WebRenderable {
     public func webCreateElement() -> JSValue {
+        if let customContent { return webRenderView(customContent) }
+
         let container = document.createElement("span")
         container.style = "display: inline-flex; align-items: center; gap: 4px;"
 
