@@ -71,13 +71,15 @@ public struct Win32SliderDescriptor: Equatable {
     /// The binding, installed on a kept slider by every narrow pass. Not
     /// compared: bindings have no identity.
     public let binding: Binding<Double>?
+    public let onEditingChanged: ((Bool) -> Void)?
 
     public init(value: Double, range: ClosedRange<Double>, step: Double,
-                binding: Binding<Double>? = nil) {
+                binding: Binding<Double>? = nil, onEditingChanged: ((Bool) -> Void)? = nil) {
         self.value = value
         self.range = range
         self.step = step
         self.binding = binding
+        self.onEditingChanged = onEditingChanged
     }
 
     public static func == (lhs: Self, rhs: Self) -> Bool {
@@ -1133,7 +1135,7 @@ private func winApplyKeepHook(action: Win32ExecutorAction,
         refreshed = slot.map { winRefreshButton($0, title: button.title, action: button.action) } ?? false
     }
     if performMutation, case let .slider(slider) = action.currentDescriptor.props {
-        refreshed = slot.map { winRefreshSlider($0, value: slider.value, binding: slider.binding) } ?? false
+        refreshed = slot.map { winRefreshSlider($0, value: slider.value, binding: slider.binding, onEditingChanged: slider.onEditingChanged) } ?? false
     }
     let childResults = action.children.map { winApplyHook(action: $0, performMutation: performMutation) }
     let isButtonTitleUpdate = action.kind == .update && action.updateIntent == .buttonTitle
@@ -1204,7 +1206,8 @@ private func winApplySliderValueHook(action: Win32ExecutorAction,
         if case let .slider(slider) = action.currentDescriptor.props,
            let slotID = action.resultingNode.nativeSlotID ?? action.previousNode?.nativeSlotID,
            let hwnd = HWND(bitPattern: slotID) {
-            mutationSucceeded = winRefreshSlider(hwnd, value: slider.value, binding: slider.binding)
+            mutationSucceeded = winRefreshSlider(hwnd, value: slider.value, binding: slider.binding,
+                                             onEditingChanged: slider.onEditingChanged)
         } else {
             mutationSucceeded = false
         }
