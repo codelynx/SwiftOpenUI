@@ -148,5 +148,19 @@ public enum MaterialSymbolsCodepoints {
         "toggle_on":           0xE9F6,
         "volume_off":          0xE04F,
         "volume_up":           0xE050,
+
+        "bolt":                0xEA0B,
+        "water_drop":          0xE798,
+        "earbud_left":         0xF326,
+        "earbud_right":        0xF325,
+        "earbuds":             0xF003,
+        "earbud_case":         0xF327,
+        "hardware":            0xEA59,
+        "touch_app":           0xE913,
+        "call":                0xF0D4,
+        "tune":                0xE429,
+        "instant_mix":         0xE026,
+        "graphic_eq":          0xE1B8,
+        "construction":        0xEA3C,
     ]
 }
