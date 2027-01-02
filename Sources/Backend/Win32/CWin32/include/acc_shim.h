@@ -35,6 +35,8 @@ int win32_SetAccessibleInvisible(HWND hwnd);
 
 int win32_IsAccessibleInvisible(HWND hwnd);
 
+void win32_ClearAccessibleState(HWND hwnd);
+
 /// Remove the name and AutomationId set above (call before the window
 /// goes, as Microsoft recommends).
 void win32_ClearAccessibilityProps(HWND hwnd);

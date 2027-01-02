@@ -1218,7 +1218,10 @@ extension AccessibilityHiddenView: WinRendersChildrenUntracked, WinRenderable, W
     public func winCreateWidget(in context: RenderContext) -> HWND? {
         guard let hwnd = winRenderView(content, in: context) else { return nil }
         if isHidden {
+            SetPropW(hwnd, accessibilityHiddenPropName, HANDLE(bitPattern: 1))
             win32HideFromAccessibility(hwnd)
+        } else {
+            win32ShowToAccessibility(hwnd)
         }
         return hwnd
     }
@@ -1230,6 +1233,25 @@ extension AccessibilityHiddenView: WinRendersChildrenUntracked, WinRenderable, W
             props: .accessibilityHidden(isHidden),
             children: [winDescribeView(content)]
         )
+    }
+}
+
+private let accessibilityHiddenPropName: UnsafePointer<WCHAR> = {
+    let name = Array("SwiftOpenUI.accessibilityHidden".utf16) + [0]
+    let pointer = UnsafeMutablePointer<WCHAR>.allocate(capacity: name.count)
+    pointer.initialize(from: name, count: name.count)
+    return UnsafePointer(pointer)
+}()
+
+private func win32ShowToAccessibility(_ hwnd: HWND) {
+    RemovePropW(hwnd, accessibilityHiddenPropName)
+    win32_ClearAccessibleState(hwnd)
+    var child = GetWindow(hwnd, UINT(GW_CHILD))
+    while let current = child {
+        if GetPropW(current, accessibilityHiddenPropName) == nil {
+            win32ShowToAccessibility(current)
+        }
+        child = GetWindow(current, UINT(GW_HWNDNEXT))
     }
 }
 
@@ -1283,6 +1305,7 @@ func win32AccessibleName(_ hwnd: HWND) -> String? {
 private let accessibilityNameProc: SUBCLASSPROC = { hwnd, uMsg, wParam, lParam, uIdSubclass, _ in
     if uMsg == UINT(WM_NCDESTROY), let hwnd {
         win32_ClearAccessibilityProps(hwnd)
+        RemovePropW(hwnd, accessibilityHiddenPropName)
         RemoveWindowSubclass(hwnd, accessibilityNameProc, uIdSubclass)
     }
     return DefSubclassProc(hwnd, uMsg, wParam, lParam)

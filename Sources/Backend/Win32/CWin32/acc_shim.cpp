@@ -60,6 +60,13 @@ extern "C" int win32_SetAccessibleInvisible(HWND hwnd) {
     return SUCCEEDED(hr) ? 1 : 0;
 }
 
+extern "C" void win32_ClearAccessibleState(HWND hwnd) {
+    IAccPropServices *services = accPropServices();
+    if (!services || !hwnd) return;
+    MSAAPROPID prop = kPROPID_ACC_STATE;
+    services->ClearHwndProps(hwnd, (DWORD)OBJID_CLIENT, CHILDID_SELF, &prop, 1);
+}
+
 extern "C" int win32_IsAccessibleInvisible(HWND hwnd) {
     IAccessible *acc = NULL;
     if (!hwnd || FAILED(AccessibleObjectFromWindow(hwnd, (DWORD)OBJID_CLIENT, __uuidof(IAccessible),
