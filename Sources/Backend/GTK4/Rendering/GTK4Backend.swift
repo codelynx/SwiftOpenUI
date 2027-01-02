@@ -736,6 +736,15 @@ func gtkSetupMenuBarIfNeeded(
     }
 }
 
+/// Lets `Clipboard.copy` work. The display is looked up at each copy: GTK opens
+/// it only once the app runs.
+func gtkSetUpClipboard() {
+    Clipboard.backendCopy = { text in
+        guard let display = gdk_display_get_default() else { return }
+        gdk_clipboard_set_text(gdk_display_get_clipboard(display), text)
+    }
+}
+
 /// GTK4 rendering backend for SwiftOpenUI.
 public struct GTK4Backend: RenderBackend {
     public init() {}
@@ -746,6 +755,7 @@ public struct GTK4Backend: RenderBackend {
         // to do exactly once per process, and must happen before any widget
         // asks Pango to resolve the "Material Symbols Rounded" family.
         gtkRegisterBundledIconFonts()
+        gtkSetUpClipboard()
 
         // Spelled as a raw value rather than G_APPLICATION_DEFAULT_FLAGS: that
         // enumerator is not visible to the Swift importer on every GLib version
