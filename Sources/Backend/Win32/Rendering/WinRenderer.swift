@@ -1243,6 +1243,17 @@ private let accessibilityHiddenPropName: UnsafePointer<WCHAR> = {
     return UnsafePointer(pointer)
 }()
 
+func win32HideLateRow(_ row: HWND, in stack: HWND) {
+    var current: HWND? = stack
+    while let ancestor = current {
+        if GetPropW(ancestor, accessibilityHiddenPropName) != nil {
+            win32HideFromAccessibility(row)
+            return
+        }
+        current = GetParent(ancestor)
+    }
+}
+
 private func win32ShowToAccessibility(_ hwnd: HWND) {
     RemovePropW(hwnd, accessibilityHiddenPropName)
     win32_ClearAccessibleState(hwnd)

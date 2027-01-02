@@ -42,6 +42,41 @@ final class Win32AccessibilityHiddenTests: XCTestCase {
         XCTAssertEqual(win32_IsAccessibleInvisible(try XCTUnwrap(text("row", under: context.parent))), 0)
     }
 
+    func testARowBuiltAfterScrollingIsHidden() throws {
+        let context = try window()
+        defer { DestroyWindow(context.parent) }
+        SetWindowSubclass(context.parent, accessibilityHiddenTestProc, 736, 0)
+
+        _ = winRenderView(
+            ScrollView { LazyVStack { ForEach(0..<200, id: \.self) { Text("row \($0)") } } }
+                .frame(width: 200, height: 100)
+                .accessibilityHidden(true),
+            in: context)
+        pump()
+        XCTAssertNil(text("row 199", under: context.parent))
+
+        let scroll = try XCTUnwrap(scroller(under: context.parent))
+        SendMessageW(scroll, UINT(WM_VSCROLL), WPARAM(SB_BOTTOM), 0)
+        pump()
+        SendMessageW(scroll, UINT(WM_VSCROLL), WPARAM(SB_BOTTOM), 0)
+        pump()
+
+        let row = try XCTUnwrap(text("row 199", under: context.parent))
+        XCTAssertNotEqual(win32_IsAccessibleInvisible(row), 0)
+    }
+
+    private func scroller(under parent: HWND) -> HWND? {
+        var child = GetWindow(parent, UINT(GW_CHILD))
+        while let current = child {
+            var buffer = [WCHAR](repeating: 0, count: 64)
+            GetClassNameW(current, &buffer, Int32(buffer.count))
+            if String(decodingCString: buffer, as: UTF16.self) == "SwiftUIScrollView" { return current }
+            if let found = scroller(under: current) { return found }
+            child = GetWindow(current, UINT(GW_HWNDNEXT))
+        }
+        return nil
+    }
+
     private func window() throws -> RenderContext {
         let instance = GetModuleHandleW(nil)!
         let root = try XCTUnwrap("STATIC".withCString(encodedAs: UTF16.self) { name in
