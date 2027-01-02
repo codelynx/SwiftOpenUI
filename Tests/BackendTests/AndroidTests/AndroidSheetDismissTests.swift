@@ -131,7 +131,7 @@ final class AndroidSheetDismissTests: XCTestCase {
             .alert("Title", isPresented: shown.projectedValue, actions: [AlertButton("OK") { dismiss() }], message: ""))
         try tap("OK", in: node)
         XCTAssertEqual(outerDismissals, 1)
-        let drag = try XCTUnwrap(androidDragHandlers.values.first)
+        let drag = try XCTUnwrap(androidDragGestures.values.first).handlers
         let value = DragGestureValue(startLocation: (x: 0, y: 0), location: (x: 1, y: 1), translation: (width: 1, height: 1))
         drag.onChanged?(value)
         drag.onEnded?(value)

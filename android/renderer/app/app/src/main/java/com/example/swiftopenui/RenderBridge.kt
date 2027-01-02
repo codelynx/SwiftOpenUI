@@ -19,9 +19,15 @@ class RenderBridge {
 
     external fun nativeOnSliderChange(nodeId: Long, value: Double): String?
 
-    /// Handle a drag gesture event. Returns new JSON if @State changed.
-    /// phase: 0 = changed (continuous), 1 = ended
-    external fun nativeOnDragEvent(nodeId: Long, phase: Int, startX: Double, startY: Double, currentX: Double, currentY: Double): String?
+    /// The finger and a drag under it, in logical points (see DragRoot). Returns
+    /// new JSON if @State changed.
+    external fun nativeOnDrag(event: Int, nodeId: Long, x: Double, y: Double, originX: Double, originY: Double, hasClickInside: Boolean): String?
+
+    /// After a drag event: 1 = a drag took the press, 2 = it isn't to scroll, 0.
+    external fun nativeDragState(): Int
+
+    /// Draw a canvas at a size in logical points: the numbers for CanvasPlayer.
+    external fun nativeDrawCanvas(nodeId: Long, width: Double, height: Double): DoubleArray?
 
     /// Notify Swift of a focus change. Does not return JSON — focus changes
     /// update @FocusState without triggering a rebuild.

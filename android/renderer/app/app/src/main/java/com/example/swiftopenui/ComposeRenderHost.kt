@@ -30,10 +30,10 @@ import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.draw.alpha
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
@@ -91,8 +91,8 @@ object ComposeRenderHost {
     /// Callback invoked when focus changes. Set by MainActivity.
     var onFocusChange: ((Long, Boolean) -> Unit)? = null
 
-    /// Callback invoked on drag events (phase 0=changed, 1=ended).
-    var onDragEvent: ((Long, Int, Double, Double, Double, Double) -> String?)? = null
+    /// For drags and canvases, which need more than a callback. Set by MainActivity.
+    var bridge: RenderBridge? = null
 
     /// The back button nodeId from the current NavigationStack, or 0 if at root.
     /// Updated each time a navigationStack node is rendered.
@@ -104,7 +104,7 @@ object ComposeRenderHost {
     @Composable
     fun RenderFromJSON(json: String, onNewJson: (String) -> Unit) {
         val root = remember(json) { JSONObject(json) }
-        RenderNode(root, onNewJson)
+        DragRootBox(bridge, onNewJson) { RenderNode(root, onNewJson) }
     }
 
     @Composable
@@ -126,31 +126,7 @@ object ComposeRenderHost {
                 }
         }
 
-        // Drag gesture: wrap in pointer input handler
-        val hasDrag = props.optString("onDrag", "") == "true" && nodeId != 0L
-        val dragModifier = if (hasDrag) {
-            Modifier.pointerInput(nodeId) {
-                var startX = 0f; var startY = 0f; var lastX = 0f; var lastY = 0f
-                detectDragGestures(
-                    onDragStart = { offset -> startX = offset.x; startY = offset.y; lastX = startX; lastY = startY },
-                    onDrag = { change, _ ->
-                        change.consume()
-                        lastX = change.position.x; lastY = change.position.y
-                        val d = density
-                        val nj = onDragEvent?.invoke(nodeId, 0,
-                            (startX / d).toDouble(), (startY / d).toDouble(),
-                            (change.position.x / d).toDouble(), (change.position.y / d).toDouble())
-                        if (nj != null) onNewJson(nj)
-                    },
-                    onDragEnd = {
-                        val nj = onDragEvent?.invoke(nodeId, 1,
-                            (startX / density).toDouble(), (startY / density).toDouble(),
-                            (lastX / density).toDouble(), (lastY / density).toDouble())
-                        if (nj != null) onNewJson(nj)
-                    }
-                )
-            }
-        } else Modifier
+        val dragModifier = dragModifier(props.optString("drags", ""))
 
         val tapModifier = tapModifier(props) { id ->
             onButtonClick?.invoke(id)?.let(onNewJson)
@@ -217,6 +193,7 @@ object ComposeRenderHost {
                 "picker" -> RenderPicker(props, children, onNewJson)
                 "divider" -> HorizontalDivider(color = Color(0xFFCCCCCC), thickness = 1.dp)
                 "color" -> RenderColor(props)
+                "canvas" -> RenderCanvas(node, nodeId)
                 "empty" -> {}
                 "group" -> RenderContainer(children, onNewJson)
                 "padding" -> RenderPadding(props, children, onNewJson)
@@ -469,7 +446,9 @@ object ComposeRenderHost {
                 }
             ) {
                 Box(modifier = Modifier.fillMaxWidth().padding(16.dp).navigationBarsPadding(), contentAlignment = Alignment.TopCenter) {
-                    CompositionLocalProvider(LocalInListRow provides false, LocalHasHeight provides false) { RenderNode(content, onNewJson) }
+                    CompositionLocalProvider(LocalInListRow provides false, LocalHasHeight provides false) {
+                        DragRootBox(bridge, onNewJson) { RenderNode(content, onNewJson) }
+                    }
                 }
             }
         }
@@ -1068,6 +1047,29 @@ object ComposeRenderHost {
             .background(color))
     }
 
+    /** `Canvas`: Swift draws once the size is known, and again for each new tree. */
+    @Composable
+    private fun RenderCanvas(node: JSONObject, nodeId: Long) {
+        val player = remember(node) {
+            var size = androidx.compose.ui.geometry.Size.Unspecified
+            var player: CanvasPlayer? = null
+            { newSize: androidx.compose.ui.geometry.Size ->
+                if (newSize != size) {
+                    size = newSize
+                    player = bridge?.nativeDrawCanvas(nodeId, newSize.width.toDouble(), newSize.height.toDouble())?.let(::CanvasPlayer)
+                }
+                player
+            }
+        }
+        Canvas(Modifier.fillMaxSize().clipToBounds()) {
+            val canvas = drawContext.canvas.nativeCanvas
+            canvas.save()
+            canvas.scale(density, density)
+            player(size / density)?.play(canvas)
+            canvas.restore()
+        }
+    }
+
     @Composable
     private fun RenderContainer(children: JSONArray, onNewJson: (String) -> Unit) {
         Column(
@@ -1395,7 +1397,7 @@ object ComposeRenderHost {
         "progressview", "scrollview", "list"
     )
 
-    private val colorTypes = setOf("color", "filledShape", "strokedShape")
+    private val colorTypes = setOf("color", "canvas", "filledShape", "strokedShape")
 
     private fun isModalType(type: String): Boolean {
         return type == "sheet" || type == "alert"

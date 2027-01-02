@@ -196,39 +196,36 @@ public func jniOnSliderChange(
     return nil
 }
 
-/// Handle a drag gesture event from Kotlin.
-/// Called continuously during drag (onChanged) and once at end (onEnded).
-/// Drag events do NOT trigger rebuilds — the callback updates @State which does.
+/// The finger on the screen and a drag under it: see `AndroidDrag`.
+/// Returns new JSON if a handler changed a state, or null.
 ///
-/// Called from Kotlin: `RenderBridge.nativeOnDragEvent(nodeId, phase, startX, startY, currentX, currentY)`
-@_cdecl("Java_com_example_swiftopenui_RenderBridge_nativeOnDragEvent")
-public func jniOnDragEvent(
+/// Called from Kotlin: `RenderBridge.nativeOnDrag(event, nodeId, x, y, originX, originY, hasClickInside)`
+/// `event`: 0 = the first drag of a press, 1 = one more, 2 = moved,
+/// 3 = released, 4 = canceled. The last four only count for 0 and 1.
+@_cdecl("Java_com_example_swiftopenui_RenderBridge_nativeOnDrag")
+public func jniOnDrag(
     env: UnsafeMutableRawPointer?,
     thisObj: UnsafeMutableRawPointer?,
+    event: Int32,
     nodeId: Int64,
-    phase: Int32,  // 0 = changed, 1 = ended
-    startX: Double, startY: Double,
-    currentX: Double, currentY: Double
+    x: Double, y: Double,
+    originX: Double, originY: Double,
+    hasClickInside: UInt8
 ) -> UnsafeMutableRawPointer? {
     guard let env = env, let session = currentSession else { return nil }
 
     session.host.pendingJSON = nil
     session.host.needsRebuild = false
 
-    if let handler = androidDragHandlers[nodeId] {
-        let value = DragGestureValue(
-            startLocation: (x: startX, y: startY),
-            location: (x: currentX, y: currentY),
-            translation: (width: currentX - startX, height: currentY - startY)
-        )
-        if phase == 0 {
-            handler.onChanged?(value)
-        } else {
-            handler.onEnded?(value)
-        }
+    switch event {
+    case 0, 1:
+        AndroidDrag.add(nodeId, isFirst: event == 0, at: (x, y), origin: (originX, originY),
+                        hasClickInside: hasClickInside != 0)
+    case 2: AndroidDrag.move(to: (x, y))
+    case 3: AndroidDrag.release(at: (x, y))
+    default: AndroidDrag.cancel()
     }
 
-    // If the callback mutated @State, rebuild
     if session.host.needsRebuild {
         session.host.needsRebuild = false
         session.host.rebuild()
@@ -240,6 +237,26 @@ public func jniOnDragEvent(
     }
 
     return nil
+}
+
+/// What the last drag event means for the views around: 1 = a drag took the
+/// press, so it's no tap and scrolls nothing; 2 = it isn't to scroll; 0.
+@_cdecl("Java_com_example_swiftopenui_RenderBridge_nativeDragState")
+public func jniDragState(env: UnsafeMutableRawPointer?, thisObj: UnsafeMutableRawPointer?) -> Int32 {
+    AndroidDrag.tookPress ? 1 : AndroidDrag.holdsScrolling ? 2 : 0
+}
+
+/// Draw the canvas `nodeId` at a size in logical points: the numbers of
+/// `androidEncode`, or null if it's gone.
+@_cdecl("Java_com_example_swiftopenui_RenderBridge_nativeDrawCanvas")
+public func jniDrawCanvas(
+    env: UnsafeMutableRawPointer?,
+    thisObj: UnsafeMutableRawPointer?,
+    nodeId: Int64,
+    width: Double, height: Double
+) -> UnsafeMutableRawPointer? {
+    guard let env = env, let draw = androidCanvasDrawings[nodeId] else { return nil }
+    return jniNewDoubleArray(env: env, draw(width, height))
 }
 
 /// Handle a focus change event from Kotlin.
@@ -305,12 +322,26 @@ private func createSessionForExample(name: String) -> AndroidViewHost {
         return createNavigationDemoSession()
     case "TextFieldDemo":
         return createTextFieldDemoSession()
+    case "CanvasDemo":
+        return createSession(AndroidCanvasDemo())
     default:
         // Non-interactive examples: wrap in a host that just re-renders statically
         return AndroidViewHost {
             renderStaticExample(name: name)
         }
     }
+}
+
+/// A session that shows `view` and keeps its state.
+private func createSession<V: View>(_ view: V) -> AndroidViewHost {
+    let host = AndroidViewHost {
+        let window = RenderNode(type: "window")
+        window.props["title"] = "SwiftOpenUI"
+        window.children = [androidRenderView(view)]
+        return renderNodeToJSON(window)
+    }
+    installState(view, host: host)
+    return host
 }
 
 /// Create an interactive StateDemo with real @State.
@@ -673,4 +704,17 @@ func jniNewString(env: UnsafeMutableRawPointer, string: String) -> UnsafeMutable
     return string.withCString { cStr in
         fn(env, cStr)
     }
+}
+
+/// Create a Java `double[]` via JNI.
+func jniNewDoubleArray(env: UnsafeMutableRawPointer, _ values: [Double]) -> UnsafeMutableRawPointer? {
+    let functions = env.assumingMemoryBound(to: UnsafeMutablePointer<UnsafeMutableRawPointer?>.self).pointee
+
+    // NewDoubleArray is function #182, SetDoubleArrayRegion #214
+    let newArray = unsafeBitCast(functions[182]!, to: (@convention(c) (UnsafeMutableRawPointer?, Int32) -> UnsafeMutableRawPointer?).self)
+    let setRegion = unsafeBitCast(functions[214]!, to: (@convention(c) (UnsafeMutableRawPointer?, UnsafeMutableRawPointer?, Int32, Int32, UnsafePointer<Double>?) -> Void).self)
+
+    guard let array = newArray(env, Int32(values.count)) else { return nil }
+    values.withUnsafeBufferPointer { setRegion(env, array, 0, Int32(values.count), $0.baseAddress) }
+    return array
 }

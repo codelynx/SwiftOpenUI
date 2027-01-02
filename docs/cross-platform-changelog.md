@@ -21,6 +21,17 @@ backend.
 
 ---
 
+## 2027-01-02 — Android and core (Mac) — Canvas and drags
+
+- Android draws `Canvas`, with gradients, and its drags follow SwiftUI, with
+  `DragPress`.
+- **Shared surface (core):** new `DrawingRecorder` and `DrawingCommand`, which
+  list what a `Canvas` draws, and `PathElement.arcSweep(from:to:clockwise:)`,
+  copied from `win32ArcSweep` with its tests.
+- **Impact:** none on the others. Win32: please use `arcSweep` in place of
+  `win32ArcSweep` when you're there next.
+- **Ping:** Mac coordinator.
+
 ## 2027-01-02 — Core (Mac) — shared drag rules and conic gradient image
 
 - **Shared surface (core):** new `DragPress` with `DragHandlers` and `DragPlace`

@@ -38,7 +38,7 @@ private struct AndroidLayoutMeasureContext: LayoutMeasureContext {
             expandsH = true
         case "divider":
             size = ViewSize(width: proposal.width ?? 1.0, height: 1.0)
-        case "color":
+        case "color", "canvas":
             expandsW = true
             expandsH = true
         case "filledShape", "strokedShape":
@@ -1179,21 +1179,6 @@ extension LongPressGestureView: AndroidRenderable {
             node.props["longPress"] = "\(minimumDuration):\(id)"
             androidButtonActions[id] = androidBindingRenderEnvironment(action)
         }
-        return node
-    }
-}
-
-extension DragGestureView: AndroidRenderable {
-    public func androidCreateNode() -> RenderNode {
-        let node = androidRenderView(content)
-        guard getCurrentEnvironment().isEnabled else { return node }
-        node.props["onDrag"] = "true"
-        node.props["dragMinDist"] = "\(minimumDistance)"
-        androidDragHandlers[node.id] = AndroidDragHandler(
-            minimumDistance: minimumDistance,
-            onChanged: onChanged.map { androidBindingRenderEnvironment($0) },
-            onEnded: onEnded.map { androidBindingRenderEnvironment($0) }
-        )
         return node
     }
 }

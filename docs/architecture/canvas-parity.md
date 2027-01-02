@@ -44,7 +44,7 @@ The [layout-sized initializer](../../Sources/SwiftOpenUI/Views/Canvas.swift) giv
 | [GTK4](../../Sources/Backend/GTK4/Rendering/GTKRenderer.swift) | Cairo fills and strokes. Shared path conversion handles lines, curves and arcs. | Check clipping after resize. Custom shape clips use the path on GTK 4.14+ and a rectangle on older versions. |
 | [Win32](../../Sources/Backend/Win32/Rendering/WinRenderer.swift) | Direct2D geometry. Stroke styles translate dash lengths from points to multiples of line width. | Check thin strokes and custom paths at multiple display scales. Some drawing operations are limited. |
 | [Web](../../Sources/Backend/Web/Rendering/WebRenderer.swift) | Canvas 2D path operations include cubic curves, arcs, ellipses, fills and dashed strokes. | Resize the canvas and draw a solid line after a dashed one to check stroke state. |
-| Android | The SwiftOpenUI Canvas view lacks a renderer. | Use supported shapes or provide an alternate view. |
+| Android | The core's `DrawingRecorder` lists what the closure draws, and Compose plays it back. | A scale counts for the whole of a path, also for points added before it. |
 
 The shared [Path](../../Sources/SwiftOpenUI/Views/Path.swift) exposes cubic curves via `addCurve(to:control1:control2:)`. For a quadratic curve with endpoints A and B and control Q, use cubic controls A + ⅔(Q − A) and B + ⅔(Q − B). Check the actual backend before depending on transforms, filters, text or image drawing.
 

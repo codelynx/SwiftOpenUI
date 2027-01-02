@@ -216,6 +216,7 @@ Available examples (`JNIBridge.swift`):
 | `StateDemo` | Yes: counter, toggle, show/hide, `@Binding`, computed sum |
 | `NavigationDemo` | Yes: pushes pages |
 | `TextFieldDemo` | Yes: counter and text input, which survives rebuilds |
+| `CanvasDemo` | Yes: a hue ring to turn and a sheet to draw on |
 
 To check that taps reach `@State`, use `StateDemo`, not `Buttons`.
 
