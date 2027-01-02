@@ -21,6 +21,15 @@ backend.
 
 ---
 
+## 2027-01-02 — Core, Web and Android (Mac) — `Clipboard.copy`
+
+- **Shared surface (core):** new `Clipboard.copy(_:)` and `Clipboard.isAvailable`,
+  for plain text. A backend sets `Clipboard.backendCopy` before the first view is
+  built.
+- **Impact:** Color Studio has its copy button wherever copying works. GTK4 and
+  Win32: set `backendCopy`, and the button appears; the example needs no change.
+- **Ping:** Mac coordinator.
+
 ## 2027-01-02 — Examples (Mac) — Color Studio's view is a library target
 
 - **Shared surface:** the files of `Examples/Showcase/ColorMixer` except

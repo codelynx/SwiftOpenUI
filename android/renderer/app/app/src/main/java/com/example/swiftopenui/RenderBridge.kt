@@ -1,5 +1,9 @@
 package com.example.swiftopenui
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+
 /// JNI bridge to Swift BackendAndroid.
 class RenderBridge {
     /// Legacy: render a named example to a JSON render tree (one-shot, no state).
@@ -49,5 +53,14 @@ class RenderBridge {
         }
 
         val isLoaded get() = loaded
+
+        /// Set by the Activity; the application, so it outlives that.
+        var application: Context? = null
+
+        /// Called from Swift, for Clipboard.copy.
+        @JvmStatic
+        fun copy(text: String) {
+            application?.getSystemService(ClipboardManager::class.java)?.setPrimaryClip(ClipData.newPlainText(null, text))
+        }
     }
 }

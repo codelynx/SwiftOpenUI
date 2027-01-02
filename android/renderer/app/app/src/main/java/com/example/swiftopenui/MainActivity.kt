@@ -34,6 +34,8 @@ class MainActivity : ComponentActivity() {
         val exampleName = intent.getStringExtra("example") ?: "HelloWorld"
         Log.d(TAG, "Starting example: $exampleName")
 
+        RenderBridge.application = applicationContext
+
         // Wire callbacks: Kotlin → Swift
         ComposeRenderHost.onButtonClick = { nodeId ->
             Log.d(TAG, "Button clicked: nodeId=$nodeId")

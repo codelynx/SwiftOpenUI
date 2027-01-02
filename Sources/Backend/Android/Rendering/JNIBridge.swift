@@ -35,6 +35,7 @@ public func jniCreateSession(
         return jniNewString(env: env, string: json)
     }
 
+    Clipboard.backendCopy = androidCopy
     // Create a new session
     let host = createSessionForExample(name: name)
     currentSession = AndroidSession(host: host, exampleName: name)
@@ -53,13 +54,24 @@ private func jniHandleEvent(_ env: UnsafeMutableRawPointer?, _ event: () -> Void
     guard let env, let host = currentSession?.host else { return nil }
     host.pendingJSON = nil
     host.needsRebuild = false
+    eventEnv = env
     event()
+    eventEnv = nil
     if host.needsRebuild {
         host.needsRebuild = false
         host.rebuild()
     }
     defer { host.pendingJSON = nil }
     return host.pendingJSON.flatMap { jniNewString(env: env, string: $0) }
+}
+
+/// Java's side of the event being handled: it's valid only during the event.
+private var eventEnv: UnsafeMutableRawPointer?
+
+/// `Clipboard.copy`, during an event: calls `RenderBridge.copy(text)` in Kotlin.
+private func androidCopy(_ text: String) {
+    guard let env = eventEnv else { return }
+    jniCallStatic(env: env, class: "com/example/swiftopenui/RenderBridge", method: "copy", text)
 }
 
 /// Handle a button click event. Invokes the button's action closure,
@@ -656,4 +668,22 @@ func jniNewDoubleArray(env: UnsafeMutableRawPointer, _ values: [Double]) -> Unsa
     guard let array = newArray(env, Int32(values.count)) else { return nil }
     values.withUnsafeBufferPointer { setRegion(env, array, 0, Int32(values.count), $0.baseAddress) }
     return array
+}
+
+/// Call a static Java method that takes one String and returns nothing.
+private func jniCallStatic(env: UnsafeMutableRawPointer, class className: String, method: String, _ argument: String) {
+    typealias Pointer = UnsafeMutableRawPointer
+    let functions = env.assumingMemoryBound(to: UnsafeMutablePointer<Pointer?>.self).pointee
+
+    // FindClass is function #6, GetStaticMethodID #113, CallStaticVoidMethodA #143
+    let findClass = unsafeBitCast(functions[6]!, to: (@convention(c) (Pointer?, UnsafePointer<CChar>?) -> Pointer?).self)
+    let getMethod = unsafeBitCast(functions[113]!, to: (@convention(c) (Pointer?, Pointer?, UnsafePointer<CChar>?, UnsafePointer<CChar>?) -> Pointer?).self)
+    let call = unsafeBitCast(functions[143]!, to: (@convention(c) (Pointer?, Pointer?, Pointer?, UnsafePointer<Int64>?) -> Void).self)
+
+    guard let javaClass = findClass(env, className),
+          let methodID = getMethod(env, javaClass, method, "(Ljava/lang/String;)V"),
+          let string = jniNewString(env: env, string: argument) else { return }
+    // A jvalue is 8 bytes; a reference fills all of them in a 64-bit process.
+    var value = Int64(Int(bitPattern: string))
+    call(env, javaClass, methodID, &value)
 }

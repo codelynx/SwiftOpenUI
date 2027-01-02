@@ -1,7 +1,7 @@
 # RFC: Arrow keys, clipboard and spoken values
 
-> **Status: draft 2027-01-02, for the owner's decision.** Nothing here is
-> implemented. Follows `canvas-gradients-drag-gesture.md`, part 3.
+> **Status: draft 2027-01-02, for the owner's decision.** Only copying text (part 3)
+> is implemented, in the core, on the Web and on Android. Follows `canvas-gradients-drag-gesture.md`, part 3.
 
 ## Problem
 
@@ -11,7 +11,7 @@ Color Studio is one view on all platforms, but some of it works only on macOS.
 | On macOS | Elsewhere today |
 |---|---|
 | Arrow keys change the hue and the brightness | Nothing: a custom view can't take the keyboard |
-| A button copies the hex code | No button |
+| A button copies the hex code | The same on the Web and Android; no button on GTK4 and Win32 yet |
 | A screen reader says "hue, 206°" and can change it | It gets the name at most, on GTK4 and Win32; no value, and no way to change it |
 | The front swatch lets clicks through to the one behind it | It catches them where the two overlap |
 | Wrong input beeps | Silence |
@@ -86,6 +86,8 @@ Clipboard.copy("#50A0DC")
   other kinds of content.
 - On macOS, shared code keeps using `NSPasteboard` in a small `#if`, as examples
   there import Apple's SwiftUI.
+- `Clipboard.isAvailable` says whether copying works, so that an app can leave out the
+  button. A backend makes it work by setting `Clipboard.backendCopy` at the start.
 - It returns nothing. A browser reports later whether it worked, and only allows it
   during a click and on a secure page (`https` or `localhost`).
 
