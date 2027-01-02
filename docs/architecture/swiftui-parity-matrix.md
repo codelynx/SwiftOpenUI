@@ -196,7 +196,7 @@ Last updated: 2027-01-01
 |---------|---------|-------------|-------|
 | App protocol | Y | Y | |
 | Scene protocol | Y | Y | |
-| Window | Y | Y | Single-instance identified scene; GTK4 + Win32 render it and support openWindow(id:) (`OpenWindowAction`) |
+| Window | Y | Y | Single-instance identified scene; GTK4 + Win32 render it and support openWindow(id:) (`OpenWindowAction`). As in SwiftUI, only the app's first scene opens at launch, or the windows with `.defaultLaunchBehavior(.presented)` instead. Where SwiftUI opens nothing (the first scene is a `MenuBarExtra` or is suppressed), the first `WindowGroup` opens, as nothing else can open it |
 | WindowGroup | Y | Y | Title + content. Centers its root view on each axis where the view doesn't expand (Win32; GTK4 #137; Web #147) |
 | MenuBarExtra | Y | ~ | A tray icon on GTK4 (`StatusNotifierItem` over D-Bus) and Win32 (`Shell_NotifyIconW`), with `.menu` and `.window` styles. The icon is a PNG (`image:`) or a symbol (`systemImage:`). Without a tray at launch (GNOME needs its AppIndicator extension), or if Windows doesn't take the icon, the content opens in a window. On GNOME a click opens the menu in both styles, and a double click shows or hides the `.window` style's window. No `isInserted:`, no label view, and a `Toggle` isn't a checked menu item. Web and Android skip the scene |
 | @SceneBuilder | Y | Y | Two-scene overload (TupleScene). Web shows the first WindowGroup; a `Window(id:)` isn't shown at launch, a second WindowGroup is skipped with a warning (#152) |

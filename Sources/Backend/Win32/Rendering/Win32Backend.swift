@@ -154,11 +154,16 @@ private func adjustedWindowSize(clientWidth: Int32, clientHeight: Int32, style: 
 
 /// Protocol for scenes that can render onto a Win32 window.
 protocol Win32WindowRenderable {
-    func win32Render(hInstance: HINSTANCE)
+    /// Set the scene up, and open its window if it opens at launch.
+    func win32Render(hInstance: HINSTANCE, opensAtLaunch: Bool)
 }
 
 extension WindowGroup: Win32WindowRenderable {
-    func win32Render(hInstance: HINSTANCE) {
+    func win32Render(hInstance: HINSTANCE, opensAtLaunch: Bool) {
+        guard opensAtLaunch else {
+            print("SwiftOpenUI: the WindowGroup \"\(title)\" isn't shown; only the first scene opens at launch.")
+            return
+        }
         // Register the main window class
         let className: [WCHAR] = Array("SwiftOpenUIMainWindow".utf16) + [0]
 
@@ -828,8 +833,13 @@ public struct Win32Backend: RenderBackend {
         setCurrentEnvironment(env)
 
         let instance = A()
-        let scene = instance.body
-        win32RenderScene(scene, hInstance: hInstance)
+        win32RenderScenes(of: instance.body, hInstance: hInstance)
+        // The tray icon is added (or its fallback window opened) while its
+        // scene renders, so nothing else can keep the app alive later.
+        if win32NothingOpenedAtLaunch {
+            print("SwiftOpenUI: no window opened at launch and there is no tray icon; quitting.")
+            return
+        }
 
         // Hybrid Win32 + Foundation run loop.
         // Swift/Foundation timers (e.g. Timer.scheduledTimer) need the main
@@ -861,27 +871,34 @@ public struct Win32Backend: RenderBackend {
     }
 }
 
-/// Recursively render a Scene.
-private func win32RenderScene<S: Scene>(_ scene: S, hInstance: HINSTANCE) {
-    if let renderable = scene as? Win32WindowRenderable {
-        renderable.win32Render(hInstance: hInstance)
-        return
+/// Render the scenes an app's body is made of. Core decides which of them
+/// open their window at launch.
+func win32RenderScenes(of root: some Scene, hInstance: HINSTANCE) {
+    defer { win32ScenePath = "0" }
+    for appScene in appScenes(in: root) {
+        win32ScenePath = appScene.path
+        (appScene.scene as? Win32WindowRenderable)?.win32Render(
+            hInstance: hInstance, opensAtLaunch: appScene.opensAtLaunch)
     }
-    if S.Body.self != Never.self {
-        win32RenderScene(scene.body, hInstance: hInstance)
-    }
+}
+
+/// No window is open and no tray icon is there: the app would run with
+/// nothing on screen, as with a single suppressed `Window`.
+var win32NothingOpenedAtLaunch: Bool {
+    Win32WindowRegistry.shared.hasNoLiveWindows
 }
 
 // MARK: - Window scene (single-instance, identified windows)
 
 extension Window: Win32WindowRenderable {
-    func win32Render(hInstance: HINSTANCE) {
-        // Register a factory so openWindow(id:) can create or refocus later.
+    func win32Render(hInstance: HINSTANCE, opensAtLaunch: Bool) {
+        // Register a factory so openWindow(id:) can create or refocus later,
+        // whether or not it opens now.
         Win32WindowRegistry.shared.register(id: id) { [self] in
             self.win32CreateWindow(hInstance: hInstance)
         }
 
-        if launchBehavior != .suppressed {
+        if opensAtLaunch {
             Win32WindowRegistry.shared.open(id: id, hInstance: hInstance)
         }
     }
@@ -1101,21 +1118,10 @@ private let windowSceneWndProc: WNDPROC = { (hwnd, uMsg, wParam, lParam) in
     }
 }
 
-// MARK: - TupleScene support
+// MARK: - Scene path
 
 /// Where the scene being rendered sits in the app's scene tree.
 private(set) var win32ScenePath = "0"
-
-extension TupleScene: Win32WindowRenderable {
-    func win32Render(hInstance: HINSTANCE) {
-        let path = win32ScenePath
-        defer { win32ScenePath = path }
-        win32ScenePath = path + ".0"
-        win32RenderScene(scene0, hInstance: hInstance)
-        win32ScenePath = path + ".1"
-        win32RenderScene(scene1, hInstance: hInstance)
-    }
-}
 
 // MARK: - Win32 Window Registry
 

@@ -51,7 +51,7 @@ final class GTK4StatusItemTests: XCTestCase {
         let app = makeApp()
 
         let menu = MenuBarExtra("Same title", image: "missing") { Button("Quit") {} }
-        TupleScene(menu, menu.menuBarExtraStyle(.window)).gtkRender(app: app)
+        gtkRenderScenes(of: TupleScene(menu, menu.menuBarExtraStyle(.window)), app: app)
 
         let ids = ["MenuBarExtra.0.0", "MenuBarExtra.0.1"]
         let registry = GTK4WindowRegistry.shared
@@ -87,8 +87,7 @@ final class GTK4StatusItemTests: XCTestCase {
     private func makeItem(windowID: String) throws -> GTK4StatusItem {
         let app = makeApp()
         Window("Tray test", id: windowID) { Text("Hello") }
-            .defaultLaunchBehavior(.suppressed)
-            .gtkRender(app: app)
+            .gtkRender(app: app, opensAtLaunch: false)
         return GTK4StatusItem(
             app: app, title: "Tray test", imagePath: "missing", systemImage: nil, index: 90,
             isWindowStyle: true, windowID: windowID, entries: { [] }

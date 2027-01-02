@@ -34,7 +34,7 @@ public struct YourBackend: RenderBackend {
 }
 ```
 
-Handle `WindowGroup` by extending it with a rendering protocol:
+`appScenes(in: instance.body)` gives the scenes in order, and which of them open a window at launch. Handle `WindowGroup` by extending it with a rendering protocol:
 
 ```swift
 protocol YourWindowRenderable {

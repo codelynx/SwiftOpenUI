@@ -56,7 +56,7 @@ final class Win32StatusItemTests: XCTestCase {
     func testWindowStyleTogglesAndKeepsTheWindow() throws {
         let extra = MenuBarExtra("Status item test", image: "missing") { Text("Hello") }
             .menuBarExtraStyle(.window)
-        extra.win32Render(hInstance: GetModuleHandleW(nil)!)
+        extra.win32Render(hInstance: GetModuleHandleW(nil)!, opensAtLaunch: true)
         let registry = Win32WindowRegistry.shared
         XCTAssertEqual(shell, [Int32(NIM_ADD)])
         XCTAssertNil(registry.liveWindow(id: extra.window(scenePath: "0").id))
@@ -80,7 +80,7 @@ final class Win32StatusItemTests: XCTestCase {
     func testWithoutATrayIconTheMenuStyleShowsAWindowAndClosingItQuits() throws {
         useShell(accepts: false)
         let extra = MenuBarExtra("No tray test", image: "missing") { Button("Quit") {} }
-        extra.win32Render(hInstance: GetModuleHandleW(nil)!)
+        extra.win32Render(hInstance: GetModuleHandleW(nil)!, opensAtLaunch: true)
         let registry = Win32WindowRegistry.shared
         XCTAssertFalse(registry.hasStatusItem)
         let window = try XCTUnwrap(registry.liveWindow(id: extra.window(scenePath: "0").id))
@@ -96,7 +96,7 @@ final class Win32StatusItemTests: XCTestCase {
         useShell(accepts: false)
         let extra = MenuBarExtra("Late tray test", image: "missing") { Text("Hello") }
             .menuBarExtraStyle(.window)
-        extra.win32Render(hInstance: GetModuleHandleW(nil)!)
+        extra.win32Render(hInstance: GetModuleHandleW(nil)!, opensAtLaunch: true)
         let registry = Win32WindowRegistry.shared
         let window = try XCTUnwrap(registry.liveWindow(id: extra.window(scenePath: "0").id))
         defer { DestroyWindow(window) }
