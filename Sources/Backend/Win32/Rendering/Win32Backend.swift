@@ -99,8 +99,12 @@ private func layoutRootContent(_ state: MainWindowState, in hwnd: HWND) {
     let content = state.contentHwnd
     let cw = state.expandsWidth
         ? min(clientW, expandMaxWidth(content) ?? clientW) : min(state.naturalContentW, clientW)
+    // Its height at that width: text narrower than its line wraps onto more
+    // lines (#342).
     let ch = state.expandsHeight
-        ? min(clientH, expandMaxHeight(content) ?? clientH) : min(state.naturalContentH, clientH)
+        ? min(clientH, expandMaxHeight(content) ?? clientH)
+        : min(clientH, win32HeightForWidth(content, cw,
+                                           natural: (state.naturalContentW, state.naturalContentH)))
     SetWindowPos(content, nil, (clientW - cw) / 2, (clientH - ch) / 2, cw, ch, UINT(SWP_NOZORDER))
 }
 
@@ -125,14 +129,17 @@ private func mainWindowState(of hwnd: HWND) -> MainWindowState? {
         .takeUnretainedValue()
 }
 
-/// A WindowGroup or Window window's root content wants a new natural size
-/// (it was rebuilt): keep it, follow its expansion, and place it again.
-/// Returns false when `content` isn't such a window's root content.
+/// A WindowGroup or Window window's root content was rebuilt with a new
+/// natural size, or only starts or stops expanding (`natural` nil): keep
+/// the size, follow its expansion, and place it again. Returns false when
+/// `content` isn't such a window's root content.
 @discardableResult
-func win32RootContentNaturalSizeChanged(_ content: HWND, in window: HWND, to natural: WinSize) -> Bool {
+func win32RootContentChanged(_ content: HWND, in window: HWND, naturalSize natural: WinSize?) -> Bool {
     guard let state = mainWindowState(of: window), state.contentHwnd == content else { return false }
-    state.naturalContentW = natural.width
-    state.naturalContentH = natural.height
+    if let natural {
+        state.naturalContentW = natural.width
+        state.naturalContentH = natural.height
+    }
     state.expandsWidth = shouldExpandWidth(content)
     state.expandsHeight = shouldExpandHeight(content)
     layoutRootContent(state, in: window)

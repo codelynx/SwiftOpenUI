@@ -182,6 +182,34 @@ func windowSize(of hwnd: HWND) -> WinSize {
     return WinSize(width: r.right - r.left, height: r.bottom - r.top)
 }
 
+/// Whether a node expands on each axis, and up to which caps.
+struct Win32Expansion: Equatable {
+    var width: Bool, height: Bool
+    var maxWidth: Int32?, maxHeight: Int32?
+
+    init(of hwnd: HWND) {
+        width = shouldExpandWidth(hwnd)
+        height = shouldExpandHeight(hwnd)
+        maxWidth = expandMaxWidth(hwnd)
+        maxHeight = expandMaxHeight(hwnd)
+    }
+}
+
+/// A rebuild changed whether `node` (a host's container) expands. The hosts
+/// that only wrap it take its flags, and if that reaches a WindowGroup or
+/// Window window's root content, the window places it again. (A stack reads
+/// its children's flags each time it lays out; this doesn't lay one out.)
+func winPropagateExpansionChange(of node: HWND) {
+    var node = node
+    while let parent = GetParent(node), let host = win32ViewHost(ofContainer: parent), host.wraps(node) {
+        host.resyncExpandFlagsFromChild()
+        node = parent
+    }
+    if let window = GetParent(node) {
+        win32RootContentChanged(node, in: window, naturalSize: nil)
+    }
+}
+
 /// Tell the layouts above `node` that its natural size is now `natural`, and
 /// lay the affected path out again.
 func winPropagateNaturalSize(of node: HWND, to natural: WinSize) {
@@ -202,7 +230,7 @@ func winPropagateNaturalSize(of node: HWND, to natural: WinSize) {
     } else if let top = path.last, let window = GetParent(top.hwnd) {
         // A WindowGroup or Window window centers its root content at its
         // natural size: place it again at the new one.
-        win32RootContentNaturalSizeChanged(top.hwnd, in: window, to: top.natural)
+        win32RootContentChanged(top.hwnd, in: window, naturalSize: top.natural)
     }
     guard path.count > 1 else { return }
 

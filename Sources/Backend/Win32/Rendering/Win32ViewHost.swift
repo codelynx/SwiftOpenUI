@@ -836,7 +836,14 @@ public class Win32ViewHost: AnyViewHost, DependencyTrackingHost {
 
         if let newChild = newChild {
             currentChild = newChild
+            let previousExpansion = Win32Expansion(of: container)
             syncExpandFlagsFromChild()
+            // A container's flags are read by its parent as it lays out, but
+            // a window keeps its root content's: tell the window when they
+            // change, before the new natural size below (which may not change).
+            if Win32Expansion(of: container) != previousExpansion {
+                winPropagateExpansionChange(of: container)
+            }
             let previousNatural = childNaturalSize
             let natural = windowSize(of: newChild)
             childNaturalSize = natural
@@ -852,6 +859,13 @@ public class Win32ViewHost: AnyViewHost, DependencyTrackingHost {
             retainedExecutorRoot = nil
         }
     }
+
+    /// Whether `hwnd` is what this host shows (the host adds nothing around it).
+    func wraps(_ hwnd: HWND) -> Bool { currentChild == hwnd }
+
+    /// Takes the flags of what it shows again, after that changed in its own
+    /// rebuild.
+    func resyncExpandFlagsFromChild() { syncExpandFlagsFromChild() }
 
     /// Layout the current child to fill the container.
     /// Mirror the hosted child's expand flags onto the stable container.
