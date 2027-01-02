@@ -837,6 +837,10 @@ public struct Win32Backend: RenderBackend {
         // icon glyphs via CreateFontW("Material Symbols Rounded").
         win32RegisterBundledIconFont()
 
+        // Clipboard.copy puts text on the Windows clipboard (Color
+        // Studio's copy icon shows when it's set).
+        Clipboard.backendCopy = { text in win32CopyToClipboard(text) }
+
         // Inject openWindow action into the environment so views
         // can programmatically open Window scenes by id.
         var env = getCurrentEnvironment()
