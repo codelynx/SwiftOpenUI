@@ -1,22 +1,21 @@
 import XCTest
 @testable import SwiftOpenUI
-@testable import BackendWeb
 
 /// A press and the drags it becomes. What is called when was measured in
 /// SwiftUI (docs/proposals/canvas-gradients-drag-gesture.md).
-final class WebDragPressTests: XCTestCase {
+final class DragPressTests: XCTestCase {
     private var calls: [String] = []
 
     override func setUp() { calls = [] }
 
-    private func handlers(_ name: String) -> WebDragHandlers {
-        WebDragHandlers(
+    private func handlers(_ name: String) -> DragHandlers {
+        DragHandlers(
             onChanged: { self.calls.append("\(name)changed \(Int($0.translation.width))") },
             onEnded: { self.calls.append("\(name)ended \(Int($0.translation.width))") })
     }
 
-    private func press(_ drags: (name: String, distance: Double, click: Bool)...) -> WebDragPress {
-        let press = WebDragPress(start: (50, 50))
+    private func press(_ drags: (name: String, distance: Double, click: Bool)...) -> DragPress {
+        let press = DragPress(start: (50, 50))
         for drag in drags {
             press.add(.init(minimumDistance: drag.distance, hasClickInside: drag.click,
                             origin: (0, 0), handlers: handlers(drag.name)))
@@ -25,7 +24,7 @@ final class WebDragPressTests: XCTestCase {
     }
 
     /// Move right by each of `steps`, and release at the last.
-    private func drag(_ press: WebDragPress, _ steps: Double...) -> Bool {
+    private func drag(_ press: DragPress, _ steps: Double...) -> Bool {
         for step in steps { press.move(to: (50 + step, 50)) }
         return press.release(at: (50 + (steps.last ?? 0), 50))
     }
@@ -76,17 +75,44 @@ final class WebDragPressTests: XCTestCase {
     }
 
     func testRenderedAgainCallsTheNewHandlers() {
-        let lifecycle = WebLifecycle()
-        func place(_ index: Int) -> WebDragPlace {
-            WebDragPlace(lifecycle: lifecycle, identity: ViewIdentity(path: ViewPath([.child(index)]), type: Int.self))
+        let lifecycle = NSObject()
+        func place(_ index: Int) -> DragPlace {
+            DragPlace(lifecycle: lifecycle, identity: ViewIdentity(path: ViewPath([.child(index)]), type: Int.self))
         }
-        let press = WebDragPress(start: (50, 50))
+        let press = DragPress(start: (50, 50))
         press.add(.init(minimumDistance: 0, origin: (0, 0), place: place(1), handlers: handlers("old ")))
         press.update(place(2), with: handlers("other "))
-        press.update(WebDragPlace(lifecycle: WebLifecycle(), identity: place(1).identity), with: handlers("other "))
+        press.update(DragPlace(lifecycle: NSObject(), identity: place(1).identity), with: handlers("other "))
         press.move(to: (60, 50))
         press.update(place(1), with: handlers("new "))
         XCTAssertTrue(drag(press, 20))
         XCTAssertEqual(calls, ["old changed 0", "old changed 10", "new changed 20", "new ended 20"])
+    }
+
+    /// A system may send one after each rebuild.
+    func testAMoveToTheSamePointCallsNothing() {
+        let press = press(("", 0, false))
+        press.move(to: (50, 50))
+        press.move(to: (60, 50))
+        press.move(to: (60, 50))
+        XCTAssertEqual(calls, ["changed 0", "changed 10"])
+    }
+
+    /// Distances and values are in logical points, in the view's coordinates.
+    func testScale() {
+        var values: [DragGestureValue] = []
+        let press = DragPress(start: (120, 140), scale: 2)
+        press.add(.init(minimumDistance: 10, origin: (100, 100),
+                        handlers: DragHandlers(onChanged: { values.append($0) })))
+        press.move(to: (139, 140))
+        XCTAssertEqual(values.count, 0)
+        press.move(to: (140, 150))
+        XCTAssertEqual(values.count, 1)
+        XCTAssertEqual(values.first?.startLocation.x, 10)
+        XCTAssertEqual(values.first?.startLocation.y, 20)
+        XCTAssertEqual(values.first?.location.x, 20)
+        XCTAssertEqual(values.first?.location.y, 25)
+        XCTAssertEqual(values.first?.translation.width, 10)
+        XCTAssertEqual(values.first?.translation.height, 5)
     }
 }

@@ -116,6 +116,18 @@ Coordinator owns:
 - parity matrix updates
 - repo-level status docs
 
+### Shared first
+
+What doesn't need a native API belongs in `Sources/SwiftOpenUI/`, once, with its
+tests: rules, state, arithmetic, parsing, pixel data. A backend keeps the native
+part: windows, events, drawing calls.
+
+- Look for an existing shared type before writing one.
+- A worker who needs something shared, or sees that another backend has the same
+  code, tells the coordinator, who adds it to the core. Don't copy it.
+- Example: `DragPress` holds the rules of a drag; each backend only sends it the
+  pointer's events.
+
 ## Concurrent Sessions
 
 Several agent sessions may run against this repo at once. They share one working

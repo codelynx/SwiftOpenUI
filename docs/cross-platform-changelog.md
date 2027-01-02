@@ -21,6 +21,16 @@ backend.
 
 ---
 
+## 2027-01-02 — Core (Mac) — shared drag rules and conic gradient image
+
+- **Shared surface (core):** new `DragPress` with `DragHandlers` and `DragPlace`
+  (the rules of a press, from Web and Win32), and `conicGradientPixels` (from
+  Win32).
+- **Impact:** Web uses `DragPress`. Win32: please replace `Win32DragPress`,
+  `Win32DragHandlers`, `Win32DragPlace` and `win32ConicPixels` with them. GTK4:
+  please use them from the start.
+- **Ping:** Mac coordinator.
+
 ## 2027-01-02 — Win32 (Windows) — gradients and drags
 
 - `Canvas` draws linear and conic gradients. `.gesture(DragGesture())` and

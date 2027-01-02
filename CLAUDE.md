@@ -101,6 +101,7 @@ swift package create-bundle HelloWorld --allow-writing-to-package-directory
 ## Key Design Decisions
 
 - **Core is platform-independent**: `Sources/SwiftOpenUI/` has no dependency on native UI toolkits. GTK/Win32/Web/Android rendering code lives in `Sources/Backend/`.
+- **Shared first**: what doesn't need a native API goes into the core once, with its tests; backends keep only the native part (`AGENTS.md`, "Shared first").
 - **Protocol-based rendering**: Backends extend core views with `GTKRenderable` / `WebRenderable` / etc. The renderer checks `if let renderable = view as? Renderable` before falling back to body recursion.
 - **On macOS, examples use real SwiftUI**: `#if os(macOS) import SwiftUI` — validates API compatibility.
 - **Manifest conditionals check HOST, not target**: `#if os()` and `#if arch()` in Package.swift evaluate the build machine. Example deps always include SwiftOpenUI. Web backend + JavaScriptKit are gated to `#if os(macOS)` (Wasm cross-compilation always happens from macOS). JavaScriptKit 0.64 needs Swift tools 6.3, so a macOS build needs an Xcode whose Swift is 6.3 or later (Xcode 26.6+); native Linux/Windows builds, CI and Wasm use 6.4.4 (`.swift-version`). GTK4 and Win32 backends are gated to their native OS.

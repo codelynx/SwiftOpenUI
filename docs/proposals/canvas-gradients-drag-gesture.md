@@ -69,6 +69,7 @@ color, or nothing to draw: it reads `Shading.paint` (`Shading.swift`).
 | Win32 | The brush `LinearGradient` uses already | Direct2D has none. Suggested: a bitmap brush, kept until the gradient, its center or the scale changes |
 | Android | Has no `Canvas` yet | The same |
 
+The core's `conicGradientPixels` makes the image, in the pixel format of both.
 GTK4 and Win32 choose how to draw the conic gradient. What counts is the result:
 no visible seams between sectors, and no delay while dragging.
 
@@ -126,9 +127,10 @@ taken over), it ends and `onEnded` is not called. I didn't measure this one.
 
 ### Where the backends are today
 
-Before this change, from reading the code; not run. The Web row is done: see
-`WebDragGesture.swift`, whose `WebDragPress` holds the rules above without any
-DOM, and its tests.
+Before this change, from reading the code; not run. The rules above are in the
+core's `DragPress`, without any native view, with their tests: a backend finds
+the drags under the pointer and sends it the events. Web uses it
+(`WebDragGesture.swift`); Win32 has its own copy, to be replaced.
 
 | | Press at distance 0 | Redraw during the drag | Canceled by the system |
 |---|---|---|---|
