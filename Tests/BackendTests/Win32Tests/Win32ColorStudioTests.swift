@@ -517,3 +517,72 @@ private struct ReaderRow: View {
         .padding(16)
     }
 }
+
+// MARK: - A slider in a GeometryReader at the first touch
+
+/// Which of two GeometryReaders the track is in: changing it replaces it.
+final class ReaderSwap: SwiftOpenUI.ObservableObject {
+    @SwiftOpenUI.Published var second = false
+}
+
+/// A Color Studio slider: a track sized by a GeometryReader, in a frame of
+/// fixed height, dragged anywhere on it.
+private struct ReaderSlider: View {
+    @ObservedObject var swap: ReaderSwap
+    let seen: ReaderBuilds
+    var body: some View {
+        VStack(spacing: 0) {
+            if swap.second {
+                GeometryReader { proxy in track(proxy.size.width) }
+            } else {
+                GeometryReader { proxy in track(proxy.size.width) }
+            }
+        }
+        .frame(width: 200, height: 24)
+    }
+
+    private func track(_ width: Double) -> some View {
+        Capsule().fill(Color.gray).frame(width: width, height: 10)
+            .frame(height: 24)
+            .contentShape(Rectangle())
+            .gesture(DragGesture(minimumDistance: 0).onChanged { seen.count = Int($0.location.x) })
+    }
+}
+
+extension Win32ColorStudioTests {
+    /// On GTK4 a slider's content in a GeometryReader came later than the
+    /// frame around it, and ignored the pointer until a rebuild. Here the
+    /// first press right after the window is shown drags it, and the first
+    /// press after the GeometryReader was replaced.
+    func testASliderInAGeometryReaderTakesTheFirstPress() throws {
+        let swap = ReaderSwap(), seen = ReaderBuilds()
+        try show(ReaderSlider(swap: swap, seen: seen))
+        try drag(from: 60, to: 120, y: 12)
+        XCTAssertEqual(seen.count, 120, "the first drag after the window is shown")
+
+        seen.count = 0
+        swap.second = true
+        pump()
+        try drag(from: 40, to: 90, y: 12)
+        XCTAssertEqual(seen.count, 90, "the first drag after the GeometryReader was replaced")
+    }
+
+    /// A press where Windows sends it, a move, and a release.
+    private func drag(from x0: Int32, to x1: Int32, y: Int32) throws {
+        var screen = POINT(x: x0, y: y)
+        ClientToScreen(window, &screen)
+        let hit = try XCTUnwrap(WindowFromPoint(screen))
+        var client = screen
+        ScreenToClient(hit, &client)
+        let lp = LPARAM(UInt16(bitPattern: Int16(client.x))) | (LPARAM(UInt16(bitPattern: Int16(client.y))) << 16)
+        SendMessageW(hit, UINT(WM_LBUTTONDOWN), WPARAM(MK_LBUTTON), lp)
+        let captured = GetCapture() ?? hit
+        var to = POINT(x: x1, y: y)
+        ClientToScreen(window, &to)
+        ScreenToClient(captured, &to)
+        let lp2 = LPARAM(UInt16(bitPattern: Int16(to.x))) | (LPARAM(UInt16(bitPattern: Int16(to.y))) << 16)
+        SendMessageW(captured, UINT(WM_MOUSEMOVE), WPARAM(MK_LBUTTON), lp2)
+        SendMessageW(GetCapture() ?? captured, UINT(WM_LBUTTONUP), 0, lp2)
+        pump()
+    }
+}
