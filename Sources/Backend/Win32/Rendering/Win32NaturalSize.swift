@@ -199,6 +199,10 @@ func winPropagateNaturalSize(of node: HWND, to natural: WinSize) {
     if let top = path.last, let window = GetParent(top.hwnd), winContentFittingInset(of: window) != nil {
         winFitWindow(window, toContent: top.hwnd, natural: top.natural)
         relayout(top.hwnd)
+    } else if let top = path.last, let window = GetParent(top.hwnd) {
+        // A WindowGroup or Window window centers its root content at its
+        // natural size: place it again at the new one.
+        win32RootContentNaturalSizeChanged(top.hwnd, in: window, to: top.natural)
     }
     guard path.count > 1 else { return }
 
