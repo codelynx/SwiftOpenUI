@@ -14,6 +14,7 @@ import BackendWeb
 #endif
 #endif
 
+#if !os(macOS)
 // MARK: - Color Utilities
 
 struct RGB {
@@ -268,6 +269,8 @@ struct SliderRow: View {
         }
     }
 }
+
+#endif
 
 // MARK: - App
 
