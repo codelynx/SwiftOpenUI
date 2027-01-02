@@ -342,6 +342,18 @@ final class Win32DragGestureTests: XCTestCase {
         XCTAssertEqual(events.log.count, 3)
     }
 
+    /// Two drags at one path (`AnyView(AnyView(x).gesture(a)).gesture(b)`),
+    /// each rebuilding the whole view at every step: after a rebuild the
+    /// press still goes to the inner one, not to the outer one's handlers.
+    func testANestedDragKeepsThePressThroughRebuilds() throws {
+        let events = Events()
+        try show(NestedDrags(events: events))
+        press((50, 50))
+        for step in 1...4 { move((50 + Int32(step) * 10, 50)) }
+        release((90, 50))
+        XCTAssertEqual(events.log, ["in", "in", "in", "in", "in"], "\(events.log)")
+    }
+
     /// The outer one gets a click the inner one doesn't take, at the release.
     func testTheOuterDragGetsAClickTheInnerDoesNotTake() throws {
         let events = Events()
@@ -525,6 +537,17 @@ private struct Disappearing: View {
 }
 
 /// Window content as an app has it, top-leading in a stretched root.
+private struct NestedDrags: View {
+    let events: Events
+    @State private var steps = 0
+
+    var body: some View {
+        AnyView(AnyView(Color.gray.frame(width: 200, height: 100).overlay(Text("step \(steps)")))
+            .gesture(DragGesture(minimumDistance: 0).onChanged { _ in events.log.append("in"); steps += 1 }))
+            .gesture(DragGesture(minimumDistance: 0).onChanged { _ in events.log.append("out"); steps += 1 })
+    }
+}
+
 private struct TopLeading<Content: View>: View {
     let content: Content
     var body: some View {

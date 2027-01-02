@@ -12770,7 +12770,10 @@ private let longPressGestureProc: SUBCLASSPROC = { (hwnd, uMsg, wParam, lParam, 
 
 extension DragGestureView: WinRendersChildrenUntracked, WinRenderable {
     public func winCreateWidget(in context: RenderContext) -> HWND? {
-        guard let hwnd = winRenderView(content, in: context) else { return nil }
+        // The content one step down the path: a drag inside it then has
+        // another place than this one, and keeps its press through a
+        // rebuild. This drag's own place stays at this path.
+        guard let hwnd = withViewPathComponent(.child(0), { winRenderView(content, in: context) }) else { return nil }
         // A disabled drag does nothing.
         guard getCurrentEnvironment().isEnabled else { return hwnd }
         let registration = Win32DragRegistration(
