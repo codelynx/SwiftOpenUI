@@ -258,10 +258,12 @@ private func win32ShowStatusMenu(_ entries: [WinMenuEntry], owner: HWND) {
 }
 
 extension MenuBarExtra: Win32WindowRenderable {
-    func win32Render(hInstance: HINSTANCE) {
-        // Registered for the menu style too, for the fallback window.
+    func win32Render(hInstance: HINSTANCE, opensAtLaunch: Bool) {
+        // Registered for the menu style too, for the fallback window. It
+        // doesn't open as a launch scene: only onUnavailable opens it, when
+        // the tray won't take the icon.
         let scene = window(scenePath: win32ScenePath)
-        scene.win32Render(hInstance: hInstance)
+        scene.win32Render(hInstance: hInstance, opensAtLaunch: false)
         let icon = { () -> HICON? in
             guard let systemImage else { return win32StatusIcon(path: imagePath) }
             return win32StatusSymbolIcon(
