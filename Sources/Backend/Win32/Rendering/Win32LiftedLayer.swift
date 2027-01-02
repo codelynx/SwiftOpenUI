@@ -497,7 +497,7 @@ func win32IsLiftedOverlay(_ hwnd: HWND) -> Bool {
 }
 
 /// Solid brushes for what is behind lifted slots, by color.
-private var slotBrushes: [COLORREF: HBRUSH] = [:]
+let win32SlotBrushes = Win32RecentBrushes()
 
 /// `answer` from the slot's parent, or, when it's hollow, a solid brush of
 /// the color behind the layer's placeholder.
@@ -508,8 +508,7 @@ private func win32SolidSlotAnswer(_ answer: LRESULT, _ layer: Win32LiftedLayer) 
           logBrush.lbStyle == UINT(BS_NULL) else { return answer }
     let c = inheritedBackgroundColor(for: layer.placeholder)
     let ref = win32_RGB(UInt8((c.r * 255).rounded()), UInt8((c.g * 255).rounded()), UInt8((c.b * 255).rounded()))
-    if slotBrushes[ref] == nil { slotBrushes[ref] = CreateSolidBrush(ref) }
-    return LRESULT(Int(bitPattern: slotBrushes[ref]))
+    return LRESULT(Int(bitPattern: win32SlotBrushes.brush(ref)))
 }
 
 // MARK: - Halos

@@ -276,6 +276,26 @@ final class Win32ColorStudioTests: XCTestCase {
         XCTAssertLessThan(inFrame.0, inFrame.1, "in a padding, still down the row: \(inFrame)")
     }
 
+    // MARK: Brushes
+
+    /// A backdrop that keeps changing color: the brushes for it don't pile
+    /// up in GDI.
+    func testBrushesForChangingColorsDontPileUp() {
+        let brushes = Win32RecentBrushes(capacity: 8)
+        var last: HBRUSH?
+        for i in 0..<500 { last = brushes.brush(win32_RGB(UInt8(i % 256), UInt8(i / 256), 7)) }
+        XCTAssertEqual(brushes.brush(win32_RGB(243, 1, 7)), last, "the newest is kept")
+        // GDI keeps a few freed solid brushes for reuse: after a first
+        // round, the count stays flat however many colors come.
+        let before = GetGuiResources(GetCurrentProcess(), DWORD(GR_GDIOBJECTS))
+        for i in 0..<5000 { _ = brushes.brush(win32_RGB(UInt8(i % 256), UInt8((i / 256) % 256), 9)) }
+        let after = GetGuiResources(GetCurrentProcess(), DWORD(GR_GDIOBJECTS))
+        XCTAssertEqual(brushes.count, 8)
+        XCTAssertLessThanOrEqual(Int(after) - Int(before), 2, "GDI objects \(before) -> \(after)")
+        XCTAssertEqual(win32SlotBrushes.capacity, 8)
+        XCTAssertEqual(win32PlainEditBrushes.capacity, 8)
+    }
+
     // MARK: Text fields
 
     /// A number field: plain, on a faint box over the dark window, in the

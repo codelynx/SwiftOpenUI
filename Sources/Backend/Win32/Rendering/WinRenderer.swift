@@ -502,7 +502,7 @@ private let plainEditProc: SUBCLASSPROC = { (hwnd, uMsg, wParam, lParam, uIdSubc
 }
 
 /// Solid brushes for plain fields over a see-through parent, by color.
-private var plainEditBrushes: [COLORREF: HBRUSH] = [:]
+let win32PlainEditBrushes = Win32RecentBrushes()
 
 private let plainEditParentProc: SUBCLASSPROC = { (hwnd, uMsg, wParam, lParam, uIdSubclass, _) in
     switch uMsg {
@@ -521,8 +521,7 @@ private let plainEditParentProc: SUBCLASSPROC = { (hwnd, uMsg, wParam, lParam, u
         } else {
             let c = inheritedBackgroundColor(for: edit)
             color = win32_RGB(UInt8(c.r * 255), UInt8(c.g * 255), UInt8(c.b * 255))
-            if plainEditBrushes[color] == nil { plainEditBrushes[color] = CreateSolidBrush(color) }
-            brush = plainEditBrushes[color]
+            brush = win32PlainEditBrushes.brush(color)
         }
         SetBkMode(hdc, OPAQUE)
         SetBkColor(hdc, color)

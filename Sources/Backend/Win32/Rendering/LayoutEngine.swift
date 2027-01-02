@@ -920,3 +920,28 @@ func findRootWindow(from hwnd: HWND) -> HWND {
     }
     return current
 }
+
+/// Solid brushes by color, keeping only the few used last: a background
+/// that keeps changing color mustn't use up the process's GDI objects. A
+/// brush answered to WM_CTLCOLOR* is used while that control paints, so
+/// it's deleted only on a later request. UI thread only.
+final class Win32RecentBrushes {
+    private var brushes: [(color: COLORREF, brush: HBRUSH)] = []
+    let capacity: Int
+
+    init(capacity: Int = 8) { self.capacity = capacity }
+
+    func brush(_ color: COLORREF) -> HBRUSH? {
+        if let i = brushes.firstIndex(where: { $0.color == color }) {
+            let entry = brushes.remove(at: i)
+            brushes.append(entry)
+            return entry.brush
+        }
+        guard let brush = CreateSolidBrush(color) else { return nil }
+        brushes.append((color, brush))
+        while brushes.count > capacity { DeleteObject(brushes.removeFirst().brush) }
+        return brush
+    }
+
+    var count: Int { brushes.count }
+}
