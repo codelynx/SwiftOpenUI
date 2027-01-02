@@ -25,6 +25,14 @@ final class GTK4ControlSizeTests: XCTestCase {
         XCTAssertLessThan(naturalWidth(picker.controlSize(.small)), naturalWidth(picker))
     }
 
+    func testSmallNavigationLinksAreSmaller() throws {
+        try XCTSkipIf(gtk_is_initialized() == 0, "GTK could not initialize.")
+
+        let link = NavigationLink("Details") { Text("page") }
+
+        XCTAssertLessThan(naturalWidth(link.controlSize(.small)), naturalWidth(link))
+    }
+
     private func naturalWidth(_ view: some View) -> Int32 {
         let widget = widgetFromOpaque(gtkRenderView(view))
         let window = gtk_window_new()!

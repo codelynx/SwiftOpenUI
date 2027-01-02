@@ -1700,8 +1700,9 @@ func createNativeButton(title: String, action: @escaping () -> Void,
     let isCompact = getCurrentEnvironment().controlSize.isCompact
     let compactFormat = isCompact ? win32CompactTextFormat(context.parent) : nil
     let measured = win32MeasureControlText(title, format: compactFormat, hwnd: context.parent)
-    let buttonWidth = measured.width + px(isCompact ? 16 : 24, for: context.parent)
-    let buttonHeight = measured.height + px(isCompact ? 6 : 12, for: context.parent)
+    let padding = win32FlatButtonPadding(isCompact, for: context.parent)
+    let buttonWidth = measured.width + padding.width
+    let buttonHeight = measured.height + padding.height
 
     let hwnd = CreateWindowExW(
         0, d2dSurfaceClassName, nil,
@@ -1715,6 +1716,7 @@ func createNativeButton(title: String, action: @escaping () -> Void,
     let state = FlatButtonState(hwnd: hwnd, title: title, action: action, buttonStyle: style)
     state.wrapsInListRow = wrapsInListRow
     state.customTextFormat = compactFormat
+    state.isCompact = isCompact
     let ptr = Unmanaged.passRetained(state).toOpaque()
     SetWindowSubclass(hwnd, flatButtonProc, 48, DWORD_PTR(UInt(bitPattern: ptr)))
 
@@ -1732,6 +1734,7 @@ class FlatButtonState {
     /// A NavigationLink's title wraps in a List row, in any style, as in
     /// SwiftUI (#616).
     var wrapsInListRow = false
+    var isCompact = false
     /// The font last set (WM_SETFONT), answered to WM_GETFONT: a style
     /// modifier adds to it instead of starting from the body font (#646).
     var font: HFONT?
@@ -2047,8 +2050,9 @@ let flatButtonProc: SUBCLASSPROC = { (hwnd, uMsg, wParam, lParam, uIdSubclass, d
                     return (measureText(state.title, hwnd: hwnd!).width,
                             measureText(state.title, hwnd: hwnd!).height)
                 }()
-                let bw = tw + px(24, for: hwnd!)
-                let bh = th + px(12, for: hwnd!)
+                let padding = win32FlatButtonPadding(state.isCompact, for: hwnd!)
+                let bw = tw + padding.width
+                let bh = th + padding.height
                 SetWindowPos(hwnd, nil, 0, 0, bw, bh, UINT(SWP_NOZORDER | SWP_NOMOVE))
                 InvalidateRect(hwnd, nil, false)
             }
@@ -2331,10 +2335,10 @@ func winRefreshButton(_ hwnd: HWND, title: String?, action: @escaping () -> Void
         state.action = action
         guard let title, title != state.title else { return true }
         let parent = GetParent(hwnd) ?? hwnd
-        let oldSize = winFlatButtonSize(state.title, against: parent)
+        let oldSize = winFlatButtonSize(state.title, of: state, against: parent)
         state.title = title
         InvalidateRect(hwnd, nil, false)
-        let newSize = winFlatButtonSize(title, against: parent)
+        let newSize = winFlatButtonSize(title, of: state, against: parent)
         if newSize != oldSize {
             winPropagateNaturalSize(of: hwnd, to: newSize)
         }
@@ -2348,9 +2352,15 @@ func winRefreshButton(_ hwnd: HWND, title: String?, action: @escaping () -> Void
 }
 
 /// A flat button's natural size for `title`, as `createNativeButton` sizes it.
-private func winFlatButtonSize(_ title: String, against parent: HWND) -> WinSize {
-    let measured = measureText(title, hwnd: parent)
-    return WinSize(width: measured.width + px(24, for: parent), height: measured.height + px(12, for: parent))
+private func winFlatButtonSize(_ title: String, of state: FlatButtonState, against parent: HWND) -> WinSize {
+    let measured = win32MeasureControlText(
+        title, format: state.isCompact ? state.customTextFormat : nil, hwnd: parent)
+    let padding = win32FlatButtonPadding(state.isCompact, for: parent)
+    return WinSize(width: measured.width + padding.width, height: measured.height + padding.height)
+}
+
+private func win32FlatButtonPadding(_ isCompact: Bool, for hwnd: HWND) -> WinSize {
+    WinSize(width: px(isCompact ? 16 : 24, for: hwnd), height: px(isCompact ? 6 : 12, for: hwnd))
 }
 
 /// Subclass proc that returns HTTRANSPARENT for WM_NCHITTEST,

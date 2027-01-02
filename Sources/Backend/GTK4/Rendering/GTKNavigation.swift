@@ -819,6 +819,7 @@ extension NavigationLink: GTKRendersChildrenUntracked, GTKRenderable {
         }
         if !wraps { GTKTextSetting.titleLine.apply(to: button) }
         gtkApplyButtonStyle(environment.buttonStyle, to: button)
+        if !environment.buttonStyle.gtkIsBare { gtkApplyControlSize(to: button) }
         gtkApplyEnabledState(to: button)
 
         gtkColorTitle(of: button)
