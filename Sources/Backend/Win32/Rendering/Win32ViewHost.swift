@@ -838,17 +838,21 @@ public class Win32ViewHost: AnyViewHost, DependencyTrackingHost {
             currentChild = newChild
             let previousExpansion = Win32Expansion(of: container)
             syncExpandFlagsFromChild()
-            // A container's flags are read by its parent as it lays out, but
-            // a window keeps its root content's: tell the window when they
-            // change, before the new natural size below (which may not change).
-            if Win32Expansion(of: container) != previousExpansion {
-                winPropagateExpansionChange(of: container)
-            }
+            let expansionChanged = Win32Expansion(of: container) != previousExpansion
+            // Read the new child's natural size before anything is placed:
+            // placing the container resizes the child to fill it, and that
+            // stretched size isn't its natural one.
             let previousNatural = childNaturalSize
             let natural = windowSize(of: newChild)
             childNaturalSize = natural
             layoutChild()
             captureRetainedDescriptorState()
+            // A container's flags are read by its parent as it lays out, but
+            // a window keeps its root content's: tell the window when they
+            // change, even if the natural size doesn't.
+            if expansionChanged {
+                winPropagateExpansionChange(of: container)
+            }
             // The container keeps the size its parent gave it; if the new
             // content wants a different size, the parent must lay out again.
             if let previousNatural, previousNatural != natural {

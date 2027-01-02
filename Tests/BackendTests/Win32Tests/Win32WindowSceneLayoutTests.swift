@@ -246,6 +246,79 @@ final class Win32WindowSceneLayoutTests: XCTestCase {
         try assertCentered(window)
     }
 
+    private func size(_ window: HWND) throws -> (width: Int32, height: Int32) {
+        let frame = try contentFrame(window)
+        return (frame.right - frame.left, frame.bottom - frame.top)
+    }
+
+    /// Switches `model` in one rebuild and pumps.
+    private func set(_ model: AxisModel, width: Bool? = nil, height: Bool? = nil, long: Bool? = nil) {
+        model.change(width: width, height: height, long: long)
+        pump()
+    }
+
+    private func assertNatural(_ window: HWND, _ natural: (width: Int32, height: Int32),
+                               _ message: String, file: StaticString = #filePath, line: UInt = #line) throws {
+        let now = try size(window)
+        XCTAssertEqual(now.width, natural.width, "width \(message)", file: file, line: line)
+        XCTAssertEqual(now.height, natural.height, "height \(message)", file: file, line: line)
+        try assertCentered(window, file: file, line: line)
+    }
+
+    func testContentThatStartsOrStopsFillingTheWidthGetsItsNaturalWidthBack() throws {
+        let model = AxisModel()
+        let window = try open("wsl-width-toggle") { AxisContent(model: model) }
+        let natural = try size(window)
+        for round in 1...2 {
+            set(model, width: true)
+            XCTAssertEqual(try size(window).width, clientRect(window).right, "fills the width, round \(round)")
+            XCTAssertEqual(try size(window).height, natural.height, "keeps its height, round \(round)")
+            set(model, width: false)
+            try assertNatural(window, natural, "after it stops filling, round \(round)")
+        }
+        // Resized while it fills: it must still know its natural width (a
+        // stretched width read as the natural one shows only when the
+        // window places it at a size it doesn't already have).
+        set(model, width: true)
+        resize(window, width: 440, height: 320)
+        XCTAssertEqual(try size(window).width, clientRect(window).right, "fills the resized window")
+        set(model, width: false)
+        try assertNatural(window, natural, "after it stops filling in the resized window")
+    }
+
+    func testContentThatFillsBothAxesGetsItsNaturalSizeBack() throws {
+        let model = AxisModel()
+        let window = try open("wsl-both-toggle") { AxisContent(model: model) }
+        let natural = try size(window)
+        let client = clientRect(window)
+        set(model, width: true, height: true)
+        XCTAssertEqual(try size(window).width, client.right)
+        XCTAssertEqual(try size(window).height, client.bottom)
+        set(model, width: false, height: false)
+        try assertNatural(window, natural, "after it stops filling")
+    }
+
+    func testFillingAndTextChangingInOneRebuild() throws {
+        let model = AxisModel()
+        let window = try open("wsl-fill-and-text") { AxisContent(model: model) }
+        set(model, long: true)
+        let longNatural = try size(window)
+        set(model, width: true, long: false)
+        XCTAssertEqual(try size(window).width, clientRect(window).right)
+        set(model, width: false, long: true)
+        try assertNatural(window, longNatural, "of the long text after it stops filling")
+    }
+
+    func testFillingInsideAnotherStatefulViewGetsItsNaturalWidthBack() throws {
+        let model = AxisModel()
+        let window = try open("wsl-width-nested") { AxisOuter(model: model) }
+        let natural = try size(window)
+        set(model, width: true)
+        XCTAssertEqual(try size(window).width, clientRect(window).right)
+        set(model, width: false)
+        try assertNatural(window, natural, "after it stops filling")
+    }
+
     func testExpandingContentFillsTheWindow() throws {
         let window = try open("wsl-fill") {
             VStack {
@@ -284,6 +357,37 @@ private struct FillContent: View {
             Text("two")
         }
         .frame(maxHeight: model.fills ? .infinity : nil)
+    }
+}
+
+/// Changes several settings with one notification, so they land in one
+/// rebuild.
+private final class AxisModel: SwiftOpenUI.ObservableObject {
+    @SwiftOpenUI.Published private(set) var state = (width: false, height: false, long: false)
+
+    func change(width: Bool?, height: Bool?, long: Bool?) {
+        state = (width ?? state.width, height ?? state.height, long ?? state.long)
+    }
+}
+
+private struct AxisContent: View {
+    @SwiftOpenUI.ObservedObject var model: AxisModel
+    var body: some View {
+        VStack(alignment: .leading) {
+            Text("one")
+            Text(model.state.long ? "a much longer second line" : "two")
+        }
+        .frame(maxWidth: model.state.width ? .infinity : nil,
+               maxHeight: model.state.height ? .infinity : nil,
+               alignment: .leading)
+    }
+}
+
+/// A stateful view around the changing one: two hosts.
+private struct AxisOuter: View {
+    @SwiftOpenUI.ObservedObject var model: AxisModel
+    var body: some View {
+        AxisContent(model: model)
     }
 }
 
