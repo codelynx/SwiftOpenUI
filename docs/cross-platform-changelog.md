@@ -21,6 +21,12 @@ backend.
 
 ---
 
+## 2027-01-02 — Win32 — .toggleStyle(.switch) draws a switch
+
+- **Shared surface:** none in core; a visible change of the Win32 backend.
+- **Impact:** a `.switch` toggle is drawn as a switch (it was a checkbox). It is still a `BS_AUTOCHECKBOX` button, so state, keyboard and accessibility are unchanged.
+- **Ping:** lorypelli
+
 ## 2027-01-02 — Core / GTK4 (Mac), Win32 (Windows) — `openWindow(id:)` opens a `WindowGroup`
 
 - **Shared surface (core):**
