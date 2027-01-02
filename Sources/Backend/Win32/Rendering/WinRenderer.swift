@@ -9772,6 +9772,7 @@ final class Win32GeometryReaderInfo {
     let built: Win32GeometrySize
     let kept: (store: RestorableStateStore, identity: ViewIdentity)?
     weak var host: Win32ViewHost?
+    var checkPosted = false
 
     init(child: HWND?, built: Win32GeometrySize, kept: (store: RestorableStateStore, identity: ViewIdentity)?,
          host: Win32ViewHost?) {
@@ -9780,6 +9781,10 @@ final class Win32GeometryReaderInfo {
         self.kept = kept
         self.host = host
     }
+}
+
+private let geometryReaderCheckMessage = "SwiftUIGeometryReaderCheck".withCString(encodedAs: UTF16.self) {
+    RegisterWindowMessageW($0)
 }
 
 private let geometryReaderProc: SUBCLASSPROC = { (hwnd, uMsg, wParam, lParam, uIdSubclass, dwRefData) in
@@ -9791,11 +9796,22 @@ private let geometryReaderProc: SUBCLASSPROC = { (hwnd, uMsg, wParam, lParam, uI
         var rect = RECT()
         GetClientRect(hwnd, &rect)
         if let child = info.child { SetWindowPos(child, nil, 0, 0, rect.right, rect.bottom, UINT(SWP_NOZORDER)) }
+        // Sizes pass by during layout, and a rebuild lays out the new tree
+        // hidden first: look again once layout is done.
+        if !info.checkPosted {
+            info.checkPosted = true
+            PostMessageW(hwnd, geometryReaderCheckMessage, 0, 0)
+        }
+        return 0
+    case geometryReaderCheckMessage:
+        info.checkPosted = false
+        var rect = RECT()
+        GetClientRect(hwnd, &rect)
         let size = Win32GeometrySize(width: Int(rect.right), height: Int(rect.bottom))
-        // Laid out at another size than the content was built for: build
-        // it again with this one.
-        if size != info.built, size.width > 0, size.height > 0, let (store, identity) = info.kept,
-           store.value(Win32GeometrySize.self, for: identity) != size {
+        // Shown at another size than the content was built for: build it
+        // again with this one.
+        if IsWindowVisible(hwnd), size != info.built, size.width > 0, size.height > 0,
+           let (store, identity) = info.kept, store.value(Win32GeometrySize.self, for: identity) != size {
             store.set(size, for: identity)
             info.host?.scheduleFullRebuild()
         }

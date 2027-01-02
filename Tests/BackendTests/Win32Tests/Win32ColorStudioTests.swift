@@ -166,6 +166,20 @@ final class Win32ColorStudioTests: XCTestCase {
         assertColor(230, 12, (255, 0, 0), "the red beside it, not the handle")
     }
 
+    /// A rebuild lays the new tree out hidden first: the reader must not
+    /// take the sizes it passes through there for new ones, and rebuild
+    /// again, and again.
+    func testAGeometryReaderSettles() throws {
+        let builds = ReaderBuilds()
+        // In a view with its own state, as Color Studio is: its host
+        // rebuilds it by itself.
+        try show(ReaderRow(builds: builds))
+        let settled = builds.count
+        for _ in 0..<20 { pump(); Sleep(10) }
+        XCTAssertEqual(builds.count, settled, "it keeps building")
+        XCTAssertLessThanOrEqual(settled, 16)
+    }
+
     // MARK: Text fields
 
     /// A number field: plain, on a faint box over the dark window, in the
@@ -276,4 +290,38 @@ private func studioWindowText(_ hwnd: HWND) -> String {
     var buffer = [WCHAR](repeating: 0, count: 64)
     GetWindowTextW(hwnd, &buffer, 64)
     return String(decodingCString: buffer, as: UTF16.self)
+}
+
+private final class ReaderBuilds {
+    var count = 0
+}
+
+private struct ReaderRow: View {
+    let builds: ReaderBuilds
+    @State private var value = 0.5
+
+    var body: some View {
+        VStack(spacing: 3) {
+            ForEach(0..<4) { row in
+                HStack(spacing: 10) {
+                    Text("H").frame(width: 12)
+                    GeometryReader { proxy in
+                        let _ = builds.count += 1
+                        ZStack(alignment: .leading) {
+                            Color.blue.frame(width: proxy.size.width - 10, height: 10)
+                                .clipShape(Capsule())
+                                .padding(.horizontal, 5)
+                            Circle().fill(Color.white).frame(width: 12, height: 12)
+                                .shadow(color: Color.black.opacity(0.45), radius: 1.5, y: 1)
+                                .offset(x: (proxy.size.width - 10) * value - 1)
+                        }
+                        .frame(height: proxy.size.height)
+                    }
+                    .frame(height: 24)
+                    TextField("", text: .constant("206")).textFieldStyle(.plain).frame(width: 48)
+                }
+            }
+        }
+        .padding(16)
+    }
 }
