@@ -21,6 +21,12 @@ backend.
 
 ---
 
+## 2027-01-02 — Win32 — a MenuBarExtra window fits its content
+
+- **Shared surface:** none in core; a visible change of the Win32 backend.
+- **Impact:** a `.window`-style `MenuBarExtra` without `.defaultWindowSize` is as large as its content, as on macOS (it was 400x300), and a click on the icon opens it next to the pointer.
+- **Ping:** lorypelli
+
 ## 2027-01-02 — Core / GTK4 (Mac), Win32 (Windows) — `openWindow(id:)` opens a `WindowGroup`
 
 - **Shared surface (core):**

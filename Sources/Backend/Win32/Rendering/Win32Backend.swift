@@ -988,6 +988,11 @@ extension Window: Win32WindowRenderable {
             }
             attachMainWindowState(state, to: hwnd)
             layoutRootContent(state, in: hwnd)
+            if id.hasPrefix("MenuBarExtra."), defaultWindowWidth == nil, defaultWindowHeight == nil {
+                winFitToContent(hwnd, inset: 0)
+                winFitWindow(hwnd, toContent: contentHwnd,
+                             natural: WinSize(width: state.naturalContentW, height: state.naturalContentH))
+            }
         }
 
         // Set up menu bar from Commands if declared (shared app-wide)

@@ -225,6 +225,22 @@ private func win32ToggleStatusWindow(id: String, hInstance: HINSTANCE) {
         return
     }
     win32OpenStatusWindow(id: id, hInstance: hInstance)
+    if let window = registry.liveWindow(id: id) { win32MoveNextToPointer(window) }
+}
+
+private func win32MoveNextToPointer(_ window: HWND) {
+    var point = POINT()
+    GetCursorPos(&point)
+    var info = MONITORINFO()
+    info.cbSize = DWORD(MemoryLayout<MONITORINFO>.size)
+    GetMonitorInfoW(MonitorFromPoint(point, DWORD(MONITOR_DEFAULTTONEAREST)), &info)
+    let work = info.rcWork
+    var frame = RECT()
+    GetWindowRect(window, &frame)
+    let width = frame.right - frame.left, height = frame.bottom - frame.top
+    let x = max(work.left, min(point.x - width / 2, work.right - width))
+    let y = point.y > (work.top + work.bottom) / 2 ? max(work.top, work.bottom - height) : work.top
+    SetWindowPos(window, nil, x, y, 0, 0, UINT(SWP_NOZORDER | SWP_NOSIZE))
 }
 
 /// Opens the extra's window. Closing it hides it while there is an icon to
