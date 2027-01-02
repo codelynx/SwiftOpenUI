@@ -7,9 +7,18 @@ import SwiftOpenUI
 /// Only the first scene's window opens at launch; `openWindow(id:)` opens the
 /// others. Real windows.
 final class GTK4SceneLaunchTests: XCTestCase {
+    private var savedEnvironment = getCurrentEnvironment()
+
+    override func setUp() {
+        super.setUp()
+        savedEnvironment = getCurrentEnvironment()
+        Seen.environments = []
+    }
+
     /// The first app that registers becomes the process's default one, and
     /// later tests expect none.
     override func tearDown() {
+        setCurrentEnvironment(savedEnvironment)
         for (_, window) in allWindows() { gtk_window_destroy(window) }
         g_application_set_default(nil)
         super.tearDown()
@@ -86,6 +95,38 @@ final class GTK4SceneLaunchTests: XCTestCase {
         XCTAssertEqual(windows().keys.sorted(), ["launch-first"])
         GTK4WindowRegistry.shared.open(id: "launch-group")
         XCTAssertEqual(windows().keys.sorted(), ["launch-first", "launch-group"])
+    }
+
+    /// Not that of the button that opens it, which its action runs under.
+    func testAWindowOpenedLaterHasTheAppsEnvironment() throws {
+        try launch(TupleScene(
+            window("first"),
+            TupleScene(
+                WindowGroup("launch-group", id: "launch-group") { EnvironmentProbe() },
+                SwiftOpenUI.Window("launch-second", id: "launch-second") { EnvironmentProbe() })))
+        var opener = getCurrentEnvironment()
+        opener.isEnabled = false
+        opener.tint = .red
+        for id in ["launch-group", "launch-second"] {
+            Seen.environments = []
+            setCurrentEnvironment(opener)
+            GTK4WindowRegistry.shared.open(id: id)
+            XCTAssertFalse(Seen.environments.isEmpty, id)
+            XCTAssertTrue(Seen.environments.allSatisfy { $0.isEnabled && $0.tint == nil }, "\(id) has the opener's")
+        }
+    }
+
+    private enum Seen {
+        static var environments: [(isEnabled: Bool, tint: Color?)] = []
+    }
+
+    private struct EnvironmentProbe: View {
+        @Environment(\.isEnabled) var isEnabled
+        @Environment(\.tint) var tint
+        var body: some View {
+            let _ = Seen.environments.append((isEnabled, tint))
+            Text("probe")
+        }
     }
 
     private struct Counter: View {

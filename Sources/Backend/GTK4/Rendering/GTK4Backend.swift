@@ -175,22 +175,25 @@ extension WindowGroup: GTKWindowRenderable {
     }
 
     func gtkRender(app: OpaquePointer, opensAtLaunch: Bool) {
+        // The app's environment: a window opened from a button doesn't take
+        // that button's tint or disabled state.
+        let environment = getCurrentEnvironment()
         if let id {
             // Each open makes a new window, as no live one is recorded.
-            GTK4WindowRegistry.shared.register(id: id) { gtkCreateWindow(app: app) }
+            GTK4WindowRegistry.shared.register(id: id) { gtkCreateWindow(app: app, environment: environment) }
         } else if !opensAtLaunch {
             print("SwiftOpenUI: the WindowGroup \"\(title)\" isn't shown; only the first scene opens at launch, and openWindow needs an id.")
         }
-        if opensAtLaunch { gtkCreateWindow(app: app) }
+        if opensAtLaunch { gtkCreateWindow(app: app, environment: environment) }
     }
 
-    private func gtkCreateWindow(app: OpaquePointer) {
+    private func gtkCreateWindow(app: OpaquePointer, environment: EnvironmentValues) {
         let window = gtk_application_window_new(gtkApplicationPointer(app))!
         let winPtr = windowPointer(window)
         gtk_window_set_title(winPtr, title)
 
         // Set window ID in environment for keyboard shortcut scoping
-        var wgEnv = getCurrentEnvironment().gtkShownElsewhere
+        var wgEnv = environment
         wgEnv.windowID = Int(bitPattern: winPtr)
         setCurrentEnvironment(wgEnv)
 
@@ -797,9 +800,11 @@ public struct GTK4Backend: RenderBackend {
 extension Window: GTKWindowRenderable {
     func gtkRender(app: OpaquePointer, opensAtLaunch: Bool) {
         // Register a factory for all Window scenes so openWindow(id:) works
-        // regardless of launch behavior.
+        // regardless of launch behavior. It gets the app's environment, not
+        // that of the button that opens it.
+        let environment = getCurrentEnvironment()
         GTK4WindowRegistry.shared.register(id: id) { [self] in
-            self.gtkCreateWindow(app: app)
+            self.gtkCreateWindow(app: app, environment: environment)
         }
 
         // Use the registry's open(id:) to create or refocus. This prevents duplicates when the GtkApplication
@@ -809,13 +814,13 @@ extension Window: GTKWindowRenderable {
         }
     }
 
-    func gtkCreateWindow(app: OpaquePointer) {
+    func gtkCreateWindow(app: OpaquePointer, environment: EnvironmentValues) {
         let window = gtk_application_window_new(gtkApplicationPointer(app))!
         let winPtr = windowPointer(window)
         gtk_window_set_title(winPtr, title)
 
         // Set window ID in environment for keyboard shortcut scoping
-        var wsEnv = getCurrentEnvironment().gtkShownElsewhere
+        var wsEnv = environment
         wsEnv.windowID = Int(bitPattern: winPtr)
         setCurrentEnvironment(wsEnv)
 

@@ -170,7 +170,7 @@ Last updated: 2027-01-01
 | @FocusState | Y | Y | Bool and enum variants; a change rebuilds the view that reads it, from code or from a platform focus event (#276) |
 | @Observable | Y | Y | Swift Observation framework, withObservationTracking |
 | ObservableObject | Y | Y | Protocol marker |
-| OpenWindowAction (env) | Y | ~ | Opens a `Window`, or a new window of a `WindowGroup`, by its id. GTK4: both; Win32: `Window` only so far. Web: resolves to no-op default. |
+| OpenWindowAction (env) | Y | ~ | Opens a `Window`, or a new window of a `WindowGroup`, by its id. GTK4 and Win32. The window gets the app's environment, not the opener's. Web: resolves to no-op default. |
 | @AppStorage | Y | Y | `UserDefaults` (`.standard` or `store:`), through swift-corelibs-foundation on Linux and Windows, where each write is saved to disk at once. A write rebuilds every view with the same key, in any window. A write straight to `UserDefaults`, not through `@AppStorage`, doesn't. On Web each write is also kept in the browser's `localStorage`, under the app's name, so values survive a reload; only for the standard store, not a `store:` of your own |
 | @SceneStorage | Y | - | |
 | @FetchRequest | Y | - | Core Data specific |
@@ -197,7 +197,7 @@ Last updated: 2027-01-01
 | App protocol | Y | Y | |
 | Scene protocol | Y | Y | |
 | Window | Y | Y | Single-instance identified scene; GTK4 + Win32 render it and support openWindow(id:) (`OpenWindowAction`). As in SwiftUI, only the app's first scene opens at launch, or the windows with `.defaultLaunchBehavior(.presented)` instead. Where SwiftUI opens nothing (the first scene is a `MenuBarExtra` or is suppressed), the first `WindowGroup` without an id opens, as nothing else can open it |
-| WindowGroup | Y | Y | Title + content, and an optional id: as in SwiftUI, each `openWindow(id:)` opens a new window with its own state (GTK4; not on Win32 yet). No `WindowGroup(for:)`. Centers its root view on each axis where the view doesn't expand (Win32; GTK4 #137; Web #147) |
+| WindowGroup | Y | Y | Title + content, and an optional id: as in SwiftUI, each `openWindow(id:)` opens a new window with its own state (GTK4, Win32). No `WindowGroup(for:)`. Centers its root view on each axis where the view doesn't expand (Win32; GTK4 #137; Web #147) |
 | MenuBarExtra | Y | ~ | A tray icon on GTK4 (`StatusNotifierItem` over D-Bus) and Win32 (`Shell_NotifyIconW`), with `.menu` and `.window` styles. The icon is a PNG (`image:`) or a symbol (`systemImage:`). Without a tray at launch (GNOME needs its AppIndicator extension), or if Windows doesn't take the icon, the content opens in a window. On GNOME a click opens the menu in both styles, and a double click shows or hides the `.window` style's window. No `isInserted:`, no label view, and a `Toggle` isn't a checked menu item. Web and Android skip the scene |
 | @SceneBuilder | Y | Y | Two-scene overload (TupleScene). Web shows the first WindowGroup; a `Window(id:)` isn't shown at launch, a second WindowGroup is skipped with a warning (#152) |
 | @ViewBuilder | Y | Y | Up to 12 children |
