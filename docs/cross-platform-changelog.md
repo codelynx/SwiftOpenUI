@@ -21,6 +21,17 @@ backend.
 
 ---
 
+## 2027-01-01 — Core / Web (Mac) — `@AppStorage` survives a reload on Web
+
+- **Shared surface (core, `State/AppStorage.swift`):** new
+  `appStorageDidWrite`, called after each `@AppStorage` write with the key,
+  the stored value and the store. Nothing sets it except the Web backend.
+- **Impact:** Web copies an app's values from `localStorage` at launch and
+  saves each write there. Values in a `store:` of your own, or written
+  straight to `UserDefaults`, still last for the page only. GTK4 and Win32
+  don't change. Android could use the hook for its own store.
+- **Ping:** Mac (core, Web).
+
 ## 2027-01-01 — Core / GTK4 (Mac), Win32 (Windows) — only the first scene opens at launch
 
 - **Shared surface (core, new `App/SceneLaunch.swift`):**

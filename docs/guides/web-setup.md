@@ -245,5 +245,6 @@ Requires Google Chrome installed at `/Applications/Google Chrome.app`.
 - **Debug builds are large** — ~59MB per example (includes full Swift runtime). Release builds with `wasm-opt` would be much smaller.
 - **Spacer doesn't expand** — CSS `flex:1` doesn't work the same as native flex layout without a constrained parent height
 - **Full re-render on state change** — no DOM diffing yet; entire view tree is rebuilt. Fine for small examples, would need optimization for larger apps.
+- **`UserDefaults` lasts for the page only** — use `@AppStorage` (without `store:`), which is also kept in the browser's `localStorage`. Storing an array in `UserDefaults` crashes the page (swift-corelibs-foundation, Swift 6.4.4).
 - **Import maps for standalone serving** — when serving the pages as static files without Vite (e.g. from any static host), each HTML page needs an import map for `@bjorn3/browser_wasi_shim`. The `build-wasm.sh` script generates these automatically.
 - **macOS-only toolchain** — Wasm cross-compilation requires the open-source Swift toolchain, which `./configure` installs on macOS. Linux hosts can also cross-compile but are not covered by the setup script.

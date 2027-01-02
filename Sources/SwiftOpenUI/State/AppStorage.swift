@@ -153,6 +153,11 @@ private func appStorageURL(_ stored: Any) -> URL? {
 
 // MARK: - Storage
 
+/// Called after each `@AppStorage` write with the key, the value as stored
+/// (nil if the key was removed) and the store. For a backend whose
+/// `UserDefaults` doesn't outlive the app, to keep the value elsewhere.
+public var appStorageDidWrite: ((_ key: String, _ value: Any?, _ store: UserDefaults) -> Void)?
+
 /// The backing storage for `@AppStorage`. It reads through to the store,
 /// and a write rebuilds the hosts of every storage with the same key. Its
 /// generation is the key's, so a child that read the key is rebuilt when any
@@ -185,7 +190,8 @@ public final class AppStorageStorage<Value>: AnyStateStorage, GenerationTracked 
     }
 
     public func setValue(_ newValue: Value) {
-        if let stored = write(newValue) {
+        let stored = write(newValue)
+        if let stored {
             store.set(stored, forKey: key)
         } else {
             store.removeObject(forKey: key)
@@ -194,6 +200,7 @@ public final class AppStorageStorage<Value>: AnyStateStorage, GenerationTracked 
         // Foundation writes to disk by itself only on Apple's platforms.
         _ = store.synchronize()
         #endif
+        appStorageDidWrite?(key, stored, store)
         AppStorageRegistry.shared.didWrite(key)
     }
 
