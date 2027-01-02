@@ -1,10 +1,10 @@
 # Text and Symbol Modifiers
 
-Summary: 37 total, 13 implemented, 1 partial, 23 missing.
+Summary: 37 total, 14 implemented, 1 partial, 22 missing.
 
 ## Text and Symbol Modifiers (~50)
 
-37 total, 13 implemented, 1 partial, 23 missing.
+37 total, 14 implemented, 1 partial, 22 missing.
 
 | Feature | Seen In | SwiftUI Availability | SwiftUI Status | SwiftOpenUI | Evidence | Notes |
 |---|---|---|---|---|---|---|
@@ -25,7 +25,7 @@ Summary: 37 total, 13 implemented, 1 partial, 23 missing.
 | `keyboardType` | Both | iOS 13 / visionOS 1 | Current | Missing | `-` | iOS/visionOS-only |
 | `lineLimit` | Both | iOS 13 / macOS 10.15 / watchOS 6 / tvOS 13 / visionOS 1 | Current | Partial | `Sources/SwiftOpenUI/Modifiers/TextModifiers.swift` | Public surface exists, but only 1 overload(s) are present vs 2 in the curated reference families. \| GTK: GtkLabel wrap/lines; Win32: wraps by height for width (#342), caps lines; Web: -webkit-line-clamp |
 | `lineSpacing` | Both | iOS 13 / macOS 10.15 / watchOS 6 / tvOS 13 / visionOS 1 | Current | Implemented | `Sources/SwiftOpenUI/Modifiers/TextModifiers.swift` | GTK/Web: CSS line-height; Win32: through the environment (\.lineSpacing, core); a wrapped label paints its spaced lines itself |
-| `minimumScaleFactor` | Both | iOS 13 / macOS 10.15 / watchOS 6 / tvOS 13 / visionOS 1 | Current | Missing | `-` | - |
+| `minimumScaleFactor` | Both | iOS 13 / macOS 10.15 / watchOS 6 / tvOS 13 / visionOS 1 | Current | Implemented | `Sources/SwiftOpenUI/Modifiers/TypographyModifiers.swift` | - |
 | `monospaced` | Both | iOS 15.4 / macOS 12.3 / watchOS 8.5 / tvOS 15.4 / visionOS 1 | Current | Missing | `-` | - |
 | `monospacedDigit` | Both | iOS 15 / macOS 12 / watchOS 8 / tvOS 15 / visionOS 1 | Current | Implemented | `Sources/SwiftOpenUI/Modifiers/TypographyModifiers.swift` | - |
 | `multilineTextAlignment` | Both | iOS 13 / macOS 10.15 / watchOS 6 / tvOS 13 / visionOS 1 | Current | Implemented | `Sources/SwiftOpenUI/Modifiers/TextModifiers.swift` | GTK: justify + xalign; Win32: SS_LEFT/CENTER/RIGHT; Web: text-align |
