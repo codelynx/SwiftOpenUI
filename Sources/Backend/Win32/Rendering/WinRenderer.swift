@@ -43,6 +43,11 @@ public func winRenderView<V: View>(_ view: V, in context: RenderContext) -> HWND
         return winRenderDistributedList(elements, in: context)
     }
     if let renderable = view as? WinRenderable {
+        // Rows down a grid, list, form or scroll view: a Divider in them is
+        // a line across, whatever stack is around.
+        if view is Win32RowsDown, getCurrentEnvironment().win32InHStack {
+            return win32InStack(horizontal: false) { winRenderView(view, in: context) }
+        }
         // A marked primitive tracks its own reads piece by piece, so child
         // hosts inside it keep their reads to themselves (#463).
         return view is WinRendersChildrenUntracked
@@ -773,15 +778,49 @@ private let focusTrackingProc: SUBCLASSPROC = { (hwnd, uMsg, wParam, lParam, uId
 /// light separator color.
 let win32DividerAlpha: Float = 0.1
 
+/// Whether the nearest stack around is an HStack: a Divider in it is
+/// vertical, also inside a frame or another wrapper.
+struct Win32InHStackKey: EnvironmentKey {
+    static let defaultValue = false
+}
+
+extension EnvironmentValues {
+    var win32InHStack: Bool {
+        get { self[Win32InHStackKey.self] }
+        set { self[Win32InHStackKey.self] = newValue }
+    }
+}
+
+/// A container whose children run down in rows.
+protocol Win32RowsDown {}
+extension Grid: Win32RowsDown {}
+extension List: Win32RowsDown {}
+extension Form: Win32RowsDown {}
+extension Section: Win32RowsDown {}
+extension ScrollView: Win32RowsDown {}
+
+/// Run `body`, rendering a stack's children, as in a stack of that axis.
+func win32InStack<T>(horizontal: Bool, _ body: () -> T) -> T {
+    let previous = getCurrentEnvironment()
+    guard previous.win32InHStack != horizontal else { return body() }
+    var environment = previous
+    environment.win32InHStack = horizontal
+    setCurrentEnvironment(environment)
+    defer { setCurrentEnvironment(previous) }
+    return body()
+}
+
 extension Divider: WinRendersChildrenUntracked, WinRenderable {
     public func winCreateWidget(in context: RenderContext) -> HWND? {
         registerD2DViewClassIfNeeded(hInstance: context.hInstance)
 
-        // 2px tall, stretched by stack layout
+        // 2px across, stretched along by stack layout: a line across a
+        // VStack, or down an HStack.
+        let vertical = getCurrentEnvironment().win32InHStack
         let hwnd = CreateWindowExW(
             0, d2dViewClassName, nil,
             DWORD(WS_CHILD | WS_VISIBLE),
-            0, 0, 100, 2,
+            0, 0, vertical ? 2 : 100, vertical ? 100 : 2,
             context.parent, nil, context.hInstance, nil
         )
 
@@ -805,7 +844,7 @@ extension Divider: WinRendersChildrenUntracked, WinRenderable {
         }
         let ptr = Unmanaged.passRetained(state).toOpaque()
         SetWindowSubclass(hwnd, d2dViewProc, 50, DWORD_PTR(UInt(bitPattern: ptr)))
-        markExpandWidth(hwnd)
+        if vertical { markExpandHeight(hwnd) } else { markExpandWidth(hwnd) }
 
         return hwnd
     }
@@ -2236,6 +2275,10 @@ func createCustomLabelButton<Label: View>(label: Label, action: @escaping () -> 
         naturalH = childRect.bottom - childRect.top
     }
     SetWindowPos(container, nil, 0, 0, naturalW, naturalH, UINT(SWP_NOZORDER | SWP_NOMOVE))
+    // A label that stretches (a Color, a frame with only a height) makes
+    // the button stretch, as in SwiftUI: a row of such buttons shares the
+    // width.
+    if let child = childHwnd { propagateExpandFlags(from: child, to: container) }
 
     // Center the label inside the container
     if let child = childHwnd {
@@ -2728,9 +2771,11 @@ private let customButtonProc: SUBCLASSPROC = { (hwnd, uMsg, wParam, lParam, uIdS
             // The label gets the width the button has, up to its own: its
             // texts wrap, or are cut short with "…" (#626).
             let containerW = containerRect.right - containerRect.left
-            let cw = min(info.childNatural.width, max(0, containerW))
-            let ch = win32HeightForWidth(child, cw, natural: info.childNatural)
             let containerH = containerRect.bottom - containerRect.top
+            // A label that stretches fills the button along that axis.
+            let cw = shouldExpandWidth(child) ? max(0, containerW) : min(info.childNatural.width, max(0, containerW))
+            let ch = shouldExpandHeight(child) ? max(0, containerH)
+                : win32HeightForWidth(child, cw, natural: info.childNatural)
             let x = (containerW - cw) / 2
             let y = (containerH - ch) / 2
             SetWindowPos(child, nil, x, y, cw, ch, UINT(SWP_NOZORDER))
@@ -2830,7 +2875,7 @@ extension VStack: WinRendersChildrenUntracked, WinRenderable {
         markHostedNodeKind(container, .vStack)
 
         let childContext = RenderContext(parent: container, hInstance: context.hInstance)
-        let childHwnds = winRenderChildren(content, in: childContext)
+        let childHwnds = win32InStack(horizontal: false) { winRenderChildren(content, in: childContext) }
 
         var flexibleIndices = Set<Int>()
         for (i, child) in childHwnds.enumerated() {
@@ -2919,7 +2964,7 @@ extension HStack: WinRendersChildrenUntracked, WinRenderable {
         markHostedNodeKind(container, .hStack)
 
         let childContext = RenderContext(parent: container, hInstance: context.hInstance)
-        let childHwnds = winRenderChildren(content, in: childContext)
+        let childHwnds = win32InStack(horizontal: true) { winRenderChildren(content, in: childContext) }
 
         var flexibleIndices = Set<Int>()
         for (i, child) in childHwnds.enumerated() {

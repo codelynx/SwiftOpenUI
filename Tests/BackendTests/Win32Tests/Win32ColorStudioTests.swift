@@ -104,6 +104,32 @@ final class Win32ColorStudioTests: XCTestCase {
         assertColor(327 - 24, 12, (255, 0, 0), "the number field's place, inside the row")
     }
 
+    // MARK: The palette row
+
+    /// Harmony: 2 chips, a short line down, 3 chips; the chips are plain
+    /// buttons whose label stretches, so they share the width.
+    func testPlainButtonsShareTheRowAndAFramedDividerIsVertical() throws {
+        try show(HStack(spacing: 6) {
+            Button(action: {}) { Color.red.frame(height: 26) }.buttonStyle(.plain)
+            Button(action: {}) { Color.green.frame(height: 26) }.buttonStyle(.plain)
+            Divider().frame(height: 21)
+            Button(action: {}) { Color.blue.frame(height: 26) }.buttonStyle(.plain)
+        }.frame(width: 300))
+        let views = studioDescendants(root)
+        let buttons = views.filter { hostedNodeKind(of: $0) == .button }
+        XCTAssertEqual(buttons.count, 3)
+        let widths = buttons.map { b -> Int32 in var r = RECT(); GetWindowRect(b, &r); return r.right - r.left }
+        XCTAssertEqual(widths.count, 3)
+        // 300 - 3 x 6 - the divider's few pixels, in three.
+        for w in widths { XCTAssertGreaterThan(w, 85, "\(widths)"); XCTAssertEqual(w, widths[0], accuracy: 1, "\(widths)") }
+        assertColor(40, 13, (255, 0, 0), "the first chip's color fills it")
+        let divider = try XCTUnwrap(views.first { isDividerHwnd($0) })
+        var r = RECT()
+        GetWindowRect(divider, &r)
+        XCTAssertLessThan(r.right - r.left, 4, "across")
+        XCTAssertEqual(r.bottom - r.top, 21, accuracy: 1, "down, as tall as its frame")
+    }
+
     // MARK: Text fields
 
     /// A number field: plain, on a faint box over the dark window, in the
