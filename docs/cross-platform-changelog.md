@@ -21,6 +21,18 @@ backend.
 
 ---
 
+## 2027-01-02 — Core / GTK4, Win32 — `Path` as a view, `trim`, strokes in the foreground color
+
+- **Shared surface (core):**
+  - `Path { path in }`, `addArc` with `Angle`, and `Path` is a `Shape`.
+  - New `Shape.trim(from:to:)` (`TrimmedShape`).
+  - New `.stroke(lineWidth:)` and `.stroke(style:)` without a color.
+    `StrokedShape.usesForegroundColor` is set for them.
+- **Impact:** GTK4 and Win32 draw all of these. Web colors such a stroke with
+  `currentColor`; Web and Android don't draw a bare `Path` or trimmed shape
+  yet.
+- **Ping:** Mac (core).
+
 ## 2027-01-02 — Core / GTK4 (Mac), Win32 (Windows) — `openWindow(id:)` opens a `WindowGroup`
 
 - **Shared surface (core):**

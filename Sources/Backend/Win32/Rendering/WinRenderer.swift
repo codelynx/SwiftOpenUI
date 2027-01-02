@@ -13073,6 +13073,25 @@ extension Ellipse: WinRenderable {
     }
 }
 
+extension Path: WinRenderable {
+    public func winCreateWidget(in context: RenderContext) -> HWND? {
+        createBareScaledShape(self, context: context)
+    }
+}
+
+extension TrimmedShape: WinRenderable {
+    public func winCreateWidget(in context: RenderContext) -> HWND? {
+        createBareScaledShape(self, context: context)
+    }
+}
+
+private func createBareScaledShape(_ shape: some Shape, context: RenderContext) -> HWND? {
+    let scale = dpiScaleFactor(for: context.parent)
+    return createBareShape({
+        win32ShapePathInPixels(shape, width: Float($0.width), height: Float($0.height), scale: scale)
+    }, context: context)
+}
+
 // Shape modifiers
 
 extension FilledShape: WinRenderable {
@@ -13088,6 +13107,8 @@ extension FilledShape: WinRenderable {
     }
 }
 
+private final class StrokeWindowBox { var hwnd: HWND? }
+
 extension StrokedShape: WinRenderable {
     public func winCreateWidget(in context: RenderContext) -> HWND? {
         let r = Float(color.red), g = Float(color.green)
@@ -13101,11 +13122,16 @@ extension StrokedShape: WinRenderable {
         strokeStyle.dash = strokeStyle.dash.map { $0 * scale }
         strokeStyle.dashPhase *= scale
         let pathScale = Double(scale)
-        return createShapeSurface(draw: { rt, brush, w, h in
+        let usesForegroundColor = self.usesForegroundColor
+        let box = StrokeWindowBox()
+        let surface = createShapeSurface(draw: { rt, brush, w, h in
             let path = win32ShapePathInPixels(shape, width: w, height: h, scale: pathScale)
-            d2dStrokePath(path, rt: rt, brush: brush, r: r, g: g, b: b, a: a,
-                          style: strokeStyle)
+            let foreground = usesForegroundColor ? box.hwnd.map(win32BareShapeColor) : nil
+            d2dStrokePath(path, rt: rt, brush: brush, r: foreground?.r ?? r, g: foreground?.g ?? g,
+                          b: foreground?.b ?? b, a: foreground?.a ?? a, style: strokeStyle)
         }, context: context)
+        box.hwnd = surface
+        return surface
     }
 }
 
