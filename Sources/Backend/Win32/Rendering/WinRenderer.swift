@@ -2383,8 +2383,10 @@ private let mouseTransparentProc: SUBCLASSPROC = { (hwnd, uMsg, wParam, lParam, 
 
 /// Recursively make an HWND and all its descendants pass mouse events
 /// through to the parent container, without affecting painting.
+private let mouseTransparentSubclassID: UINT_PTR = 31
+
 private func makeMouseTransparent(_ hwnd: HWND) {
-    SetWindowSubclass(hwnd, mouseTransparentProc, 31, 0)
+    SetWindowSubclass(hwnd, mouseTransparentProc, mouseTransparentSubclassID, 0)
 
     var child = GetWindow(hwnd, UINT(GW_CHILD))
     while let c = child {
@@ -12288,6 +12290,46 @@ private func installGestureRecursively<T: AnyObject>(
         installGestureRecursively(on: c, handler: handler, proc: proc, subclassID: subclassID)
         child = GetWindow(c, UINT(GW_HWNDNEXT))
     }
+}
+
+/// Windows made later inside a view with a pointer subclass (a child with
+/// its own state rebuilt alone, a lazy row built on scroll) take the
+/// subclasses their parent has, as if they had been there when the
+/// gesture was rendered: a press on them still starts a tap, a long press
+/// or a drag, and a custom button's label still lets clicks through.
+/// Windows that have one of their own keep it: it's an inner gesture.
+func win32InheritPointerSubclasses(into subtree: HWND, from parent: HWND) {
+    let kinds: [(proc: SUBCLASSPROC, id: UINT_PTR, retained: Bool)] = [
+        (mouseTransparentProc, mouseTransparentSubclassID, false),
+        (longPressGestureProc, longPressSubclassID, true),
+        (tapGestureProc, tapGestureSubclassID, true),
+        (win32DragSubclass.proc, win32DragSubclass.id, false),
+    ]
+    var inherited: [(proc: SUBCLASSPROC, id: UINT_PTR, ref: DWORD_PTR, retained: Bool)] = []
+    for kind in kinds {
+        var ref: DWORD_PTR = 0
+        if GetWindowSubclass(parent, kind.proc, kind.id, &ref) {
+            inherited.append((kind.proc, kind.id, ref, kind.retained))
+        }
+    }
+    guard !inherited.isEmpty else { return }
+    func install(_ hwnd: HWND) {
+        for kind in inherited {
+            var own: DWORD_PTR = 0
+            guard !GetWindowSubclass(hwnd, kind.proc, kind.id, &own) else { continue }
+            // Each window releases its handler when it's destroyed.
+            if kind.retained, kind.ref != 0, let raw = UnsafeRawPointer(bitPattern: UInt(kind.ref)) {
+                _ = Unmanaged<AnyObject>.fromOpaque(raw).retain()
+            }
+            SetWindowSubclass(hwnd, kind.proc, kind.id, kind.ref)
+        }
+        var child = GetWindow(hwnd, UINT(GW_CHILD))
+        while let c = child {
+            install(c)
+            child = GetWindow(c, UINT(GW_HWNDNEXT))
+        }
+    }
+    install(subtree)
 }
 
 // --- Tap gesture ---

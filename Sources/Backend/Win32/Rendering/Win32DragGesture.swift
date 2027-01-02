@@ -57,6 +57,8 @@ private var win32TakingDragCapture = false
 var win32CurrentDragPress: DragPress? { win32DragPressState?.press }
 
 private let dragSubclassID: UINT_PTR = 62
+/// For windows made later inside a drag view (`win32InheritPointerSubclasses`).
+let win32DragSubclass = (proc: win32DragProc, id: dragSubclassID)
 private let dragCaptureSubclassID: UINT_PTR = 63
 
 /// Make `hwnd`, the window of a drag view, and the windows below it start

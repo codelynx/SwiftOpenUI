@@ -113,6 +113,88 @@ final class Win32DragGestureTests: XCTestCase {
         XCTAssertEqual(log.ended.map { Double($0.width) }, [30])
     }
 
+    // MARK: A child rebuilt alone
+
+    /// A child with its own state inside a drag rebuilds alone, with new
+    /// windows: a press on them still starts the drag.
+    func testAPressOnAChildRebuiltAloneStartsTheDrag() throws {
+        let events = Events()
+        let counter = Counter()
+        try show(CounterPad(counter: counter).frame(width: 200, height: 120)
+            .gesture(DragGesture(minimumDistance: 0)
+                .onChanged { events.log.append(describe("changed", $0)) }
+                .onEnded { events.log.append(describe("ended", $0)) }))
+        let (x, y) = try childCenter()
+        let before = windowAt((x, y))
+        counter.n += 1
+        pump()
+        XCTAssertTrue(texts().contains("child 1"), "the child rebuilt: \(texts())")
+        XCTAssertNotEqual(windowAt((x, y)), before, "the child has new windows")
+        press((x, y))
+        move((x + 10, y))
+        release((x + 10, y))
+        XCTAssertEqual(events.log.map { $0.components(separatedBy: " at ")[0] },
+                       ["changed 0,0", "changed 10,0", "ended 10,0"])
+    }
+
+    /// The same for a tap around the child.
+    func testAPressOnAChildRebuiltAloneIsATap() throws {
+        let events = Events()
+        let counter = Counter()
+        try show(CounterPad(counter: counter).frame(width: 200, height: 120)
+            .onTapGesture { events.log.append("tap") })
+        let (x, y) = try childCenter()
+        let before = windowAt((x, y))
+        counter.n += 1
+        pump()
+        XCTAssertNotEqual(windowAt((x, y)), before, "the child has new windows")
+        press((x, y))
+        release((x, y))
+        XCTAssertEqual(events.log, ["tap"])
+    }
+
+    /// A lazy row built on scroll, inside a tap around the stack.
+    func testAPressOnALazyRowBuiltOnScrollIsATap() throws {
+        let events = Events()
+        try show(ScrollView {
+            LazyVStack(spacing: 0) {
+                // The Color takes the click: a Text lets it through to its parent.
+                ForEach(0..<200, id: \.self) { i in ZStack { Color.gray; Text("row \(i)") }.frame(height: 30) }
+            }
+        }
+        .frame(width: 200, height: 150)
+        .onTapGesture { events.log.append("tap") })
+        let built = Set(texts())
+        let scroll = try XCTUnwrap(descendants(of: root).first { className($0) == "SwiftUIScrollView" })
+        for _ in 0..<5 {
+            SendMessageW(scroll, UINT(WM_VSCROLL), WPARAM(SB_PAGEDOWN), 0)
+            pump()
+        }
+        var scrollRect = RECT()
+        GetWindowRect(scroll, &scrollRect)
+        let row = try XCTUnwrap(descendants(of: root).first { hwnd in
+            var rect = RECT()
+            GetWindowRect(hwnd, &rect)
+            let text = windowText(hwnd)
+            return text.hasPrefix("row ") && !built.contains(text) && IsWindowVisible(hwnd)
+                && rect.top >= scrollRect.top && rect.bottom <= scrollRect.bottom
+        }, "a row built on scroll, in view")
+        let (x, y) = center(of: row)
+        press((x, y))
+        release((x, y))
+        XCTAssertEqual(events.log, ["tap"], "a click on \(windowText(row))")
+    }
+
+    private func childCenter() throws -> (Int32, Int32) {
+        center(of: try XCTUnwrap(descendants(of: root).first { windowText($0).hasPrefix("child ") }, "the child"))
+    }
+
+    private func windowAt(_ point: (Int32, Int32)) -> HWND {
+        var screen = POINT(x: point.0, y: point.1)
+        ClientToScreen(root, &screen)
+        return deepest(at: screen)
+    }
+
     // MARK: Rules
 
     func testDistanceZeroBeginsWithThePress() throws {
@@ -352,6 +434,35 @@ private struct Redrawing: View {
     }
 }
 
+final class DragCounter: SwiftOpenUI.ObservableObject {
+    @SwiftOpenUI.Published var n = 0
+}
+private typealias Counter = DragCounter
+
+/// The child at the top left has its own host: a change of `counter`
+/// rebuilds it alone.
+private struct CounterPad: View {
+    let counter: Counter
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            CounterChild(counter: counter)
+            Spacer()
+        }
+    }
+}
+
+private struct CounterChild: View {
+    @ObservedObject var counter: Counter
+    var body: some View {
+        // A change of shape: the host builds new windows, not the same ones
+        // updated in place.
+        ZStack {
+            if counter.n.isMultiple(of: 2) { Color.green } else { Color.blue.padding(1) }
+            Text("child \(counter.n)")
+        }.frame(width: 100, height: 60)
+    }
+}
+
 private final class Events {
     var log: [String] = []
 }
@@ -458,6 +569,12 @@ private func descendants(of parent: HWND) -> [HWND] {
         child = GetWindow(c, UINT(GW_HWNDNEXT))
     }
     return result
+}
+
+private func className(_ hwnd: HWND) -> String {
+    var buffer = [WCHAR](repeating: 0, count: 64)
+    GetClassNameW(hwnd, &buffer, 64)
+    return String(decodingCString: buffer, as: UTF16.self)
 }
 
 private func isButton(_ hwnd: HWND) -> Bool {

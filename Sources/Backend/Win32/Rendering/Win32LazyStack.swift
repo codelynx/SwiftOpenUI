@@ -1494,6 +1494,8 @@ private func winCreateVirtualizedLines<Data, Content: View>(
         // row's lifecycle.
         let splits = win32SplitViewCount
         let rowHwnd = winRenderView(view, in: rowContext)
+        // A row built on scroll, inside a gesture around the stack.
+        if let rowHwnd { win32InheritPointerSubclasses(into: rowHwnd, from: rowContext.parent) }
         return (rowHwnd, win32SplitViewCount == splits ? signature : nil)
     }
     let describeRow: (Int) -> [String]? = { index in

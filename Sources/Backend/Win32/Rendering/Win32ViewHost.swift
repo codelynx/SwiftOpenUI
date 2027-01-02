@@ -836,6 +836,8 @@ public class Win32ViewHost: AnyViewHost, DependencyTrackingHost {
 
         if let newChild = newChild {
             currentChild = newChild
+            // Rebuilt alone, inside a gesture of the view around it.
+            win32InheritPointerSubclasses(into: newChild, from: container)
             let previousExpansion = Win32Expansion(of: container)
             syncExpandFlagsFromChild()
             let expansionChanged = Win32Expansion(of: container) != previousExpansion
