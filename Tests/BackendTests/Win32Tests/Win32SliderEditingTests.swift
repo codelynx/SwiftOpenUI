@@ -5,6 +5,25 @@ import WinSDK
 import CWin32
 
 final class Win32SliderEditingTests: XCTestCase {
+    func testADragThatLosesTheCaptureStillEnds() throws {
+        let instance = GetModuleHandleW(nil)!
+        let root = "STATIC".withCString(encodedAs: UTF16.self) { name in
+            CreateWindowExW(0, name, nil, DWORD(WS_OVERLAPPEDWINDOW), 0, 0, 400, 300, nil, nil, instance, nil)
+        }!
+        defer { DestroyWindow(root) }
+
+        var events: [Bool] = []
+        let slider = try XCTUnwrap(winRenderView(
+            Slider(value: .constant(0), in: 0...1) { events.append($0) },
+            in: RenderContext(parent: root, hInstance: instance)))
+
+        SendMessageW(slider, UINT(WM_LBUTTONDOWN), 0, LPARAM(100))
+        SendMessageW(slider, UINT(WM_CAPTURECHANGED), 0, 0)
+        SendMessageW(slider, UINT(WM_LBUTTONUP), 0, LPARAM(100))
+
+        XCTAssertEqual(events, [true, false])
+    }
+
     func testADragReportsItsStartAndItsEndAfterTheValue() throws {
         let instance = GetModuleHandleW(nil)!
         let root = "STATIC".withCString(encodedAs: UTF16.self) { name in

@@ -4801,6 +4801,11 @@ private class D2DSliderState: Win32D2DPrintable {
         hosts.forEach { $0.endInteractiveUpdate() }
     }
 
+    func finishDrag() {
+        onEditingChanged?(false)
+        endInteraction()
+    }
+
     func ensureTarget(width: UInt32, height: UInt32) {
         if renderTarget == nil && width > 0 && height > 0 {
             renderTarget = D2DRenderer.shared.createRenderTarget(for: hwnd, width: width, height: height)
@@ -4965,14 +4970,20 @@ private let d2dSliderProc: SUBCLASSPROC = { (hwnd, uMsg, wParam, lParam, uIdSubc
         if state.dragging {
             state.dragging = false
             ReleaseCapture()
-            state.onEditingChanged?(false)
-            state.endInteraction()
+            state.finishDrag()
+        }
+        return 0
+
+    case UINT(WM_CAPTURECHANGED):
+        if state.dragging {
+            state.dragging = false
+            state.finishDrag()
         }
         return 0
 
     case UINT(WM_NCDESTROY):
         if state.dragging {
-            state.endInteraction()
+            state.finishDrag()
         }
         Unmanaged<D2DSliderState>.fromOpaque(
             UnsafeMutableRawPointer(bitPattern: UInt(dwRefData))!

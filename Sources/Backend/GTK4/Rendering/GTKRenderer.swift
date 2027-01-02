@@ -4704,7 +4704,8 @@ extension Slider: GTKRenderable, GTKDescribable {
         GTK4DescriptorNode(
             kind: .slider, typeName: "Slider",
             props: .slider(GTK4SliderDescriptor(
-                value: value.wrappedValue, range: range, step: step)))
+                value: value.wrappedValue, range: range, step: step,
+                onEditingChanged: onEditingChanged)))
     }
 
     public func gtkCreateWidget() -> OpaquePointer {
@@ -4761,7 +4762,21 @@ extension Slider: GTKRenderable, GTKDescribable {
     }
 }
 
+private let gtkSliderStateKey = "gtk-swift-slider-state"
+
+func gtkSetSliderEditingHandler(slotID: Int, _ handler: ((Bool) -> Void)?) -> Bool {
+    guard let widget = gtkWidgetFromSlotID(slotID), gtk_swift_is_widget(widget) != 0 else { return false }
+    let gobject = UnsafeMutableRawPointer(widget).assumingMemoryBound(to: GObject.self)
+    if let raw = g_object_get_data(gobject, gtkSliderStateKey) {
+        Unmanaged<SliderState>.fromOpaque(raw).takeUnretainedValue().onEditingChanged = handler
+    }
+    return true
+}
+
 private func gtkTrackEditing(of scale: UnsafeMutablePointer<GtkWidget>, state: SliderState) {
+    g_object_set_data(
+        UnsafeMutableRawPointer(scale).assumingMemoryBound(to: GObject.self), gtkSliderStateKey,
+        Unmanaged.passUnretained(state).toOpaque())
     let events = gtk_event_controller_legacy_new()!
     gtk_event_controller_set_propagation_phase(events, GTK_PHASE_CAPTURE)
     g_signal_connect_data(

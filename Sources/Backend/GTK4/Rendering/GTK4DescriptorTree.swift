@@ -111,6 +111,12 @@ public struct GTK4SliderDescriptor: Equatable {
     public let value: Double
     public let range: ClosedRange<Double>
     public let step: Double
+    var onEditingChanged: ((Bool) -> Void)? = nil
+
+    public static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.value == rhs.value && lhs.range == rhs.range && lhs.step == rhs.step
+            && (lhs.onEditingChanged == nil) == (rhs.onEditingChanged == nil)
+    }
 }
 
 public enum GTK4AlignmentDescriptor: String, Equatable {
@@ -875,6 +881,8 @@ public func gtkPlanDescriptorTree(old: GTK4RetainedDescriptorNode?,
     if [.canvas, .button, .timeline].contains(new.descriptor.kind) {
         // Closures can't be compared, so these are refreshed on every pass.
         localKind = .update
+    } else if case let .slider(slider) = new.descriptor.props, slider.onEditingChanged != nil {
+        localKind = .update
     } else {
         localKind = old.descriptor.props == new.descriptor.props ? .reuse : .update
     }
@@ -916,6 +924,7 @@ private func gtkUpdateIntent(old: GTK4DescriptorNode,
             return .sliderConfiguration
         }
         return oldSlider.range == newSlider.range && oldSlider.step == newSlider.step
+            && (oldSlider.onEditingChanged == nil) == (newSlider.onEditingChanged == nil)
             ? .sliderValue : .sliderConfiguration
     case .text:          return .textContent
     case .vStack:        return .vStackLayout
@@ -1225,7 +1234,12 @@ private func gtkSliderValueHook(action: GTK4ExecutorAction,
     if performMutation,
        case let .slider(sliderDesc) = action.currentDescriptor.props,
        let slotID = action.resultingNode.nativeSlotID ?? action.previousNode?.nativeSlotID {
-        mutationSucceeded = gtkSetSliderValue(slotID: slotID, value: sliderDesc.value)
+        if case let .slider(previous) = action.previousDescriptor?.props, previous.value == sliderDesc.value {
+            mutationSucceeded = gtkSetSliderEditingHandler(slotID: slotID, sliderDesc.onEditingChanged)
+        } else {
+            mutationSucceeded = gtkSetSliderValue(slotID: slotID, value: sliderDesc.value)
+                && gtkSetSliderEditingHandler(slotID: slotID, sliderDesc.onEditingChanged)
+        }
     } else if performMutation {
         mutationSucceeded = false
     }
