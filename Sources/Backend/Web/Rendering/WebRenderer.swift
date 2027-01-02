@@ -5726,10 +5726,14 @@ extension DrawingContext {
         _ = c.beginPath!()
     }
     public func paint() {
+        // All of it, whatever the scale.
         let c = jsCtx.object!
         let w = c.canvas.object!.width.number ?? 0
         let h = c.canvas.object!.height.number ?? 0
+        _ = c.save!()
+        _ = c.setTransform!(1, 0, 0, 1, 0, 0)
         _ = c.fillRect!(0, 0, w, h)
+        _ = c.restore!()
     }
 
     // MARK: - State
@@ -5842,8 +5846,6 @@ extension Canvas: WebRenderable {
         let canvas = document.createElement("canvas")
         let w = width > 0 ? width : 300
         let h = height > 0 ? height : 150
-        canvas.width = .number(Double(w))
-        canvas.height = .number(Double(h))
         canvas.style = .string("width: \(w)px; height: \(h)px;")
 
         // Get 2D context and wrap for DrawingContext
@@ -5855,6 +5857,7 @@ extension Canvas: WebRenderable {
         let drawCtx = DrawingContext(cr: OpaquePointer(ptr))
 
         // Call the draw handler
+        webSizeCanvas(canvas, jsCtx, width: w, height: h)
         _ = jsCtx.object!.beginPath!()
         drawHandler(drawCtx, w, h)
 
@@ -5886,9 +5889,7 @@ extension Canvas: WebRenderable {
             let size = (width: Int(observed.width.rounded()), height: Int(observed.height.rounded()))
             guard size != lastSize else { return .undefined }
             lastSize = size
-            // Setting the bitmap size clears it.
-            canvas.width = .number(Double(size.width))
-            canvas.height = .number(Double(size.height))
+            webSizeCanvas(canvas, jsCtx, width: size.width, height: size.height)
             guard size.width > 0, size.height > 0 else { return .undefined }
             _ = jsCtx.object!.beginPath!()
             draw(drawCtx, size.width, size.height)
@@ -5900,6 +5901,29 @@ extension Canvas: WebRenderable {
         webSetFlexAxes(wrapper, webCanvasFlexAxes(usesLayoutSize: true))
         return wrapper
     }
+}
+
+/// Give `canvas` a bitmap with the screen's pixels for `width` x `height`
+/// points, so that it's as sharp as text, and scale the drawing to points.
+/// This clears the canvas and its drawing state.
+private func webSizeCanvas(_ canvas: JSValue, _ context: JSValue, width: Int, height: Int) {
+    let ratio = JSObject.global.devicePixelRatio.number ?? 1
+    let scale = webCanvasScale(width: width, height: height, pixelRatio: ratio)
+    let pixels = (width: (Double(width) * scale).rounded(.up), height: (Double(height) * scale).rounded(.up))
+    canvas.width = .number(pixels.width)
+    canvas.height = .number(pixels.height)
+    guard width > 0, height > 0 else { return }
+    _ = context.object!.scale!(pixels.width / Double(width), pixels.height / Double(height))
+}
+
+/// Pixels per point for a <canvas> of `width` x `height` points: the
+/// screen's, but fewer for a canvas so large that its bitmap would pass
+/// 16,777,216 pixels. Safari on iOS shows nothing for a larger one.
+func webCanvasScale(width: Int, height: Int, pixelRatio: Double) -> Double {
+    guard pixelRatio > 0, pixelRatio.isFinite else { return 1 }
+    guard pixelRatio > 1, width > 0, height > 0 else { return pixelRatio }
+    let largest = (16_777_216 / (Double(width) * Double(height))).squareRoot()
+    return max(1, min(pixelRatio, largest))
 }
 
 /// `Canvas { context, size in }` takes the space offered on both axes, as

@@ -43,7 +43,7 @@ natural size. Whether that should be treated as points (scaled up, softer at
 | --- | --- | --- |
 | macOS | SwiftUI points | Nothing; native SwiftUI |
 | GTK4 | GTK logical pixels (GDK applies the scale factor) | Nothing; pass values through |
-| Web | CSS pixels (the browser applies `devicePixelRatio`) | Nothing; pass values through |
+| Web | CSS pixels (the browser applies `devicePixelRatio`) | Nothing; pass values through. Only a `Canvas` sizes its own bitmap for the screen (`webSizeCanvas`); after a change of zoom or screen it stays as it is until it is drawn again |
 | Android | Jetpack Compose `dp` | Pass values through as `dp`; pointer input arrives in pixels and is divided by `density` (`ComposeRenderHost.kt`) |
 | Win32 | Physical pixels (`HWND` geometry; Direct2D targets pinned to 96 DPI) | Converts explicitly through a chokepoint, below |
 

@@ -49,4 +49,19 @@ final class WebCanvasPathTests: XCTestCase {
         path.addEllipse(in: CGRect(x: 0, y: 0, width: 0, height: 10))
         XCTAssertEqual(webCanvasPathOps(path), [])
     }
+
+    func testCanvasHasTheScreensPixels() {
+        XCTAssertEqual(webCanvasScale(width: 600, height: 400, pixelRatio: 1), 1)
+        XCTAssertEqual(webCanvasScale(width: 600, height: 400, pixelRatio: 2), 2)
+        XCTAssertEqual(webCanvasScale(width: 600, height: 400, pixelRatio: 1.5), 1.5)
+        XCTAssertEqual(webCanvasScale(width: 600, height: 400, pixelRatio: 0.5), 0.5)
+        XCTAssertEqual(webCanvasScale(width: 0, height: 0, pixelRatio: 2), 2)
+        XCTAssertEqual(webCanvasScale(width: 600, height: 400, pixelRatio: 0), 1)
+    }
+
+    /// A bitmap of more than 16,777,216 pixels stays empty in Safari on iOS.
+    func testLargeCanvasGetsFewerPixels() {
+        XCTAssertEqual(webCanvasScale(width: 4096, height: 1024, pixelRatio: 3), 2, accuracy: 1e-9)
+        XCTAssertEqual(webCanvasScale(width: 8000, height: 8000, pixelRatio: 2), 1)
+    }
 }
