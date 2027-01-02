@@ -18,4 +18,8 @@ extension View {
     public func controlSize(_ size: ControlSize) -> Self {
         self
     }
+
+    public func minimumScaleFactor(_: Double) -> Self {
+        self
+    }
 }

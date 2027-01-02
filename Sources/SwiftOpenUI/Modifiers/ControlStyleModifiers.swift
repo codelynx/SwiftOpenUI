@@ -125,12 +125,18 @@ public struct TextFieldStyleModifier<Content: View>: View, PrimitiveView {
     public var body: Never { fatalError() }
 }
 
+public enum ButtonSizing: Sendable, Equatable { case automatic, flexible, fitted }
+
 // MARK: - View Extensions
 
 extension View {
     /// Sets the style for buttons within this view.
     public func buttonStyle(_ style: ButtonStyleType) -> ButtonStyleModifier<Self> {
         ButtonStyleModifier(content: self, style: style)
+    }
+
+    public func buttonSizing(_ sizing: ButtonSizing) -> FrameView<Self> {
+        frame(maxWidth: sizing == .flexible ? .infinity : nil, alignment: .leading)
     }
 
     /// Sets the style for toggles within this view.
