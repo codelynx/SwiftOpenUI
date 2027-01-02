@@ -7206,6 +7206,12 @@ class OverlayInfo {
 /// shape-fill overlays (stroke borders, filled shapes) where the
 /// overlay HWND is stretched to fill the content bounds.
 private func applyHollowBorderRegion(_ hwnd: HWND, w: Int32, h: Int32) {
+    // A shape: exactly what it draws, so the content under it shows
+    // everywhere else, up to the outline.
+    if let region = win32ShapeCoverageRegion(hwnd, width: w, height: h) {
+        SetWindowRgn(hwnd, region, true)
+        return
+    }
     let margin = px(6, for: hwnd)
     guard w > margin * 2, h > margin * 2 else {
         // Too small for a meaningful border — hide overlay entirely
@@ -7242,6 +7248,17 @@ let overlayProc: SUBCLASSPROC = { (hwnd, uMsg, wParam, lParam, uIdSubclass, dwRe
         }
         // Non-shape overlays keep their creation-time position/size
         return 0
+
+    case UINT(WM_ERASEBKGND):
+        return eraseWithInheritedBackground(hwnd: hwnd!, wParam: wParam)
+
+    case UINT(WM_CTLCOLORSTATIC), UINT(WM_CTLCOLORBTN):
+        // What is behind the overlay, from an ancestor's `.background`; not
+        // the system's face color.
+        if let parent = GetParent(hwnd!) {
+            return SendMessageW(parent, uMsg, wParam, lParam)
+        }
+        return LRESULT(Int(bitPattern: GetSysColorBrush(COLOR_WINDOW)))
 
     case UINT(WM_NCDESTROY):
         Unmanaged<OverlayInfo>.fromOpaque(
@@ -12683,6 +12700,9 @@ private class CanvasDrawState: Win32D2DPrintable {
     var renderTarget: D2DRenderTarget?
     var brush: D2DBrush?
     let conicBrushes = Win32ConicBrushCache()
+    /// What is behind the canvas (an ancestor's `.background`, or the
+    /// window color): a canvas draws on it, as on a transparent view.
+    var backgroundCache = InheritedBackgroundCache()
 
     init(_ handler: @escaping (DrawingContext, Int, Int) -> Void,
          sized: ((DrawingContext, CGSize) -> Void)? = nil) {
@@ -12746,12 +12766,9 @@ private let canvasPaintProc: SUBCLASSPROC = { (hwnd, uMsg, wParam, lParam, uIdSu
 
             if let rt = state.renderTarget, let brush = state.brush {
                 d2d1_RenderTarget_BeginDraw(rt)
-                // Clear with window background
-                let bgColor = GetSysColor(COLOR_WINDOW)
-                d2d1_RenderTarget_Clear(rt,
-                    Float(win32_GetRValue(bgColor)) / 255.0,
-                    Float(win32_GetGValue(bgColor)) / 255.0,
-                    Float(win32_GetBValue(bgColor)) / 255.0, 1.0)
+                // What is behind the canvas, not the window color.
+                let bg = state.backgroundCache.color(for: hwnd)
+                d2d1_RenderTarget_Clear(rt, bg.r, bg.g, bg.b, 1.0)
 
                 let d2dCtx = D2DCanvasContext(renderTarget: rt, brush: brush)
                 d2dCtx.pixelWidth = Int(w)
@@ -12820,6 +12837,8 @@ private class ShapeDrawState: Win32D2DPrintable {
     let draw: (D2DRenderTarget, D2DBrush, Float, Float) -> Void
     var renderTarget: D2DRenderTarget?
     var brush: D2DBrush?
+    /// What is behind the shape: around it, it shows that, not a box.
+    var backgroundCache = InheritedBackgroundCache()
 
     init(_ draw: @escaping (D2DRenderTarget, D2DBrush, Float, Float) -> Void) {
         self.draw = draw
@@ -12851,6 +12870,55 @@ private let shapeStatePropName: UnsafePointer<WCHAR> = {
     }
 }()
 
+/// The pixels a shape surface draws on, as a region, for a `w` x `h`
+/// window: its outline and nothing else, for an overlay through which the
+/// view under it shows. Nil if `hwnd` isn't a shape surface.
+func win32ShapeCoverageRegion(_ hwnd: HWND, width w: Int32, height h: Int32) -> HRGN? {
+    guard w > 0, h > 0, let ptr = GetPropW(hwnd, shapeStatePropName),
+          let factory = D2DRenderer.shared.d2dFactory else { return nil }
+    let state = Unmanaged<ShapeDrawState>.fromOpaque(ptr).takeUnretainedValue()
+    var info = BITMAPINFO()
+    info.bmiHeader.biSize = DWORD(MemoryLayout<BITMAPINFOHEADER>.size)
+    info.bmiHeader.biWidth = w
+    info.bmiHeader.biHeight = -h  // top-down
+    info.bmiHeader.biPlanes = 1
+    info.bmiHeader.biBitCount = 32
+    info.bmiHeader.biCompression = DWORD(BI_RGB)
+    guard let dc = CreateCompatibleDC(nil) else { return nil }
+    defer { DeleteDC(dc) }
+    var raw: UnsafeMutableRawPointer?
+    guard let dib = CreateDIBSection(dc, &info, UINT(DIB_RGB_COLORS), &raw, nil, 0), let raw else { return nil }
+    defer { DeleteObject(dib) }
+    let old = SelectObject(dc, dib)
+    defer { SelectObject(dc, old) }
+    var target: D2DRenderTarget?
+    guard d2d1_Factory_CreateDCRenderTarget(factory, &target) >= 0, let target else { return nil }
+    defer { d2d1_DCRenderTarget_Release(target) }
+    guard d2d1_DCRenderTarget_BindDC(target, dc, w, h) >= 0,
+          let brush = D2DRenderer.shared.createBrush(target, r: 0, g: 0, b: 0) else { return nil }
+    defer { D2DRenderer.shared.releaseBrush(brush) }
+    d2d1_RenderTarget_BeginDraw(target)
+    d2d1_RenderTarget_Clear(target, 0, 0, 0, 0)
+    state.draw(target, brush, Float(w), Float(h))
+    guard d2d1_RenderTarget_EndDraw(target) >= 0 else { return nil }
+    GdiFlush()
+    let pixels = raw.assumingMemoryBound(to: UInt32.self)
+    let region = CreateRectRgn(0, 0, 0, 0)!
+    for y in 0..<Int(h) {
+        var x = 0
+        while x < Int(w) {
+            guard pixels[y * Int(w) + x] >> 24 != 0 else { x += 1; continue }
+            let start = x
+            while x < Int(w), pixels[y * Int(w) + x] >> 24 != 0 { x += 1 }
+            if let run = CreateRectRgn(Int32(start), Int32(y), Int32(x), Int32(y + 1)) {
+                CombineRgn(region, region, run, Int32(RGN_OR))
+                DeleteObject(run)
+            }
+        }
+    }
+    return region
+}
+
 private let shapePaintProc: SUBCLASSPROC = { (hwnd, uMsg, wParam, lParam, uIdSubclass, dwRefData) in
     switch uMsg {
     case UINT(WM_PRINTCLIENT):
@@ -12877,11 +12945,9 @@ private let shapePaintProc: SUBCLASSPROC = { (hwnd, uMsg, wParam, lParam, uIdSub
 
             if let rt = state.renderTarget, let brush = state.brush {
                 d2d1_RenderTarget_BeginDraw(rt)
-                let bgColor = GetSysColor(COLOR_WINDOW)
-                d2d1_RenderTarget_Clear(rt,
-                    Float(win32_GetRValue(bgColor)) / 255.0,
-                    Float(win32_GetGValue(bgColor)) / 255.0,
-                    Float(win32_GetBValue(bgColor)) / 255.0, 1.0)
+                // What is behind the shape, not the window color.
+                let bg = state.backgroundCache.color(for: hwnd)
+                d2d1_RenderTarget_Clear(rt, bg.r, bg.g, bg.b, 1.0)
 
                 state.draw(rt, brush, Float(w), Float(h))
 

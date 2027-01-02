@@ -1,0 +1,166 @@
+import XCTest
+@testable import SwiftOpenUI
+@testable import BackendWin32
+import WinSDK
+import CWin32
+import CWin32Bridge
+
+/// What the shared Color Studio (Examples/Showcase/ColorMixer) needs from
+/// Win32, piece by piece, measured on the screen: a visible top-level
+/// window, its pixels read back as they are shown.
+final class Win32ColorStudioTests: XCTestCase {
+    private var window: HWND!
+    private var root: HWND!
+
+    override func setUp() {
+        super.setUp()
+        let hi = GetModuleHandleW(nil)!
+        window = CreateWindowExW(DWORD(WS_EX_TOPMOST), Array("STATIC".utf16) + [0], nil,
+                                 DWORD(WS_POPUP), 40, 40, 400, 300, nil, nil, hi, nil)
+        SetWindowSubclass(window, studioRootProc, 97, 0)
+    }
+
+    override func tearDown() {
+        if GetCapture() != nil { ReleaseCapture() }
+        DestroyWindow(window)
+        pump()
+        super.tearDown()
+    }
+
+    /// `view` at the top left of a dark window, as in Color Studio.
+    private func show(_ view: some View, width: Int32 = 400, height: Int32 = 300) throws {
+        let hi = GetModuleHandleW(nil)!
+        root = try XCTUnwrap(winRenderView(
+            VStack(alignment: .leading, spacing: 0) {
+                HStack(spacing: 0) { view; Spacer(minLength: 0) }
+                Spacer(minLength: 0)
+            }
+            .frame(width: Double(width), height: Double(height))
+            .background(Color(white: 0.105))
+            .foregroundColor(Color(white: 0.87)),
+            in: RenderContext(parent: window, hInstance: hi)))
+        SetWindowPos(window, HWND(bitPattern: -1), 40, 40, width, height, UINT(SWP_NOACTIVATE))
+        SetWindowPos(root, nil, 0, 0, width, height, UINT(SWP_NOZORDER))
+        ShowWindow(window, SW_SHOWNOACTIVATE)
+        for _ in 0..<4 { pump() }
+        RedrawWindow(window, nil, nil, UINT(RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_UPDATENOW | RDW_ERASE))
+        pump()
+    }
+
+    /// The color on the screen at `x`, `y` of the window, as (r, g, b).
+    private func pixel(_ x: Int32, _ y: Int32) -> (Int, Int, Int) {
+        var point = POINT(x: x, y: y)
+        ClientToScreen(window, &point)
+        let dc = GetDC(nil)
+        defer { ReleaseDC(nil, dc) }
+        let c = GetPixel(dc, point.x, point.y)
+        return (Int(c & 0xFF), Int((c >> 8) & 0xFF), Int((c >> 16) & 0xFF))
+    }
+
+    private func dump() -> String {
+        func line(_ hwnd: HWND, _ depth: Int) -> [String] {
+            var rect = RECT()
+            GetWindowRect(hwnd, &rect)
+            var origin = POINT(x: rect.left, y: rect.top)
+            ScreenToClient(window, &origin)
+            let text = studioWindowText(hwnd)
+            var out = ["\(String(repeating: "  ", count: depth))\(studioClassName(hwnd)) "
+                + "(\(origin.x),\(origin.y) \(rect.right - rect.left)x\(rect.bottom - rect.top))"
+                + (IsWindowVisible(hwnd) ? "" : " hidden") + (text.isEmpty ? "" : " \"\(text)\"")]
+            var child = GetWindow(hwnd, UINT(GW_CHILD))
+            while let c = child {
+                out += line(c, depth + 1)
+                child = GetWindow(c, UINT(GW_HWNDNEXT))
+            }
+            return out
+        }
+        return line(root, 0).joined(separator: "\n")
+    }
+
+    private func assertColor(_ x: Int32, _ y: Int32, _ expected: (Int, Int, Int), _ what: String,
+                             file: StaticString = #filePath, line: UInt = #line) {
+        let c = pixel(x, y)
+        XCTAssertTrue(abs(c.0 - expected.0) <= 3 && abs(c.1 - expected.1) <= 3 && abs(c.2 - expected.2) <= 3,
+                      "\(what) at \(x),\(y): \(c), not \(expected)", file: file, line: line)
+    }
+
+    private let dark = (26, 26, 26)
+
+    // MARK: What is behind a Direct2D view
+
+    /// The hue ring's Canvas: around what it draws, the background.
+    func testACanvasShowsTheBackgroundBehindIt() throws {
+        try show(Canvas { context, _ in
+            context.fill(Path(CGRect(x: 10, y: 10, width: 10, height: 10)), with: .color(.red))
+        }.frame(width: 34, height: 34))
+        assertColor(1, 1, dark, "the canvas's corner")
+        assertColor(15, 15, (255, 0, 0), "what it draws")
+    }
+
+    /// A track's round handle.
+    func testAShapeShowsTheBackgroundAroundIt() throws {
+        try show(Circle().fill(.red).frame(width: 34, height: 34))
+        assertColor(1, 1, dark, "outside the circle")
+        assertColor(17, 17, (255, 0, 0), "the circle")
+    }
+
+    /// A chip: a color clipped round, with an outline over it.
+    func testAnOutlineOverAClippedColorLeavesItsCorners() throws {
+        try show(Color.blue
+            .clipShape(RoundedRectangle(cornerRadius: 8))
+            .overlay(RoundedRectangle(cornerRadius: 8).stroke(.white.opacity(0.15), lineWidth: 0.75))
+            .frame(width: 34, height: 34))
+        assertColor(1, 1, dark, "outside the corner")
+        assertColor(17, 17, (0, 0, 255), "the color under the outline")
+        assertColor(3, 17, (0, 0, 255), "the color near the edge, inside the outline")
+        assertColor(17, 3, (0, 0, 255), "the color near the top")
+    }
+}
+
+private let studioRootProc: SUBCLASSPROC = { (hwnd, uMsg, wParam, lParam, _, _) in
+    if uMsg == WM_SWIFTUI_REBUILD {
+        let ptr = UnsafeMutableRawPointer(bitPattern: Int(lParam))!
+        Unmanaged<Win32ViewHost>.fromOpaque(ptr).takeRetainedValue().rebuild()
+        return 0
+    }
+    if uMsg == WM_SWIFTUI_INVOKE {
+        dispatchInvoke(lParam: lParam)
+        return 0
+    }
+    return DefSubclassProc(hwnd, uMsg, wParam, lParam)
+}
+
+private func pump() {
+    var msg = MSG()
+    let start = GetTickCount()
+    repeat {
+        while PeekMessageW(&msg, nil, 0, 0, UINT(PM_REMOVE)) {
+            TranslateMessage(&msg)
+            DispatchMessageW(&msg)
+        }
+        Sleep(1)
+    } while GetTickCount() - start < 30
+}
+
+private func studioDescendants(_ hwnd: HWND) -> [HWND] {
+    var result: [HWND] = []
+    var child = GetWindow(hwnd, UINT(GW_CHILD))
+    while let c = child {
+        result.append(c)
+        result += studioDescendants(c)
+        child = GetWindow(c, UINT(GW_HWNDNEXT))
+    }
+    return result
+}
+
+private func studioClassName(_ hwnd: HWND) -> String {
+    var buffer = [WCHAR](repeating: 0, count: 64)
+    GetClassNameW(hwnd, &buffer, 64)
+    return String(decodingCString: buffer, as: UTF16.self)
+}
+
+private func studioWindowText(_ hwnd: HWND) -> String {
+    var buffer = [WCHAR](repeating: 0, count: 64)
+    GetWindowTextW(hwnd, &buffer, 64)
+    return String(decodingCString: buffer, as: UTF16.self)
+}
