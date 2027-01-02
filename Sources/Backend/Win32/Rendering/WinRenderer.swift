@@ -416,8 +416,11 @@ extension TextField: WinRenderable {
         guard let hwnd = hwnd else { return nil }
         // Focus and selection find it again by identity (#291).
         win32KeyInput(hwnd, Self.self)
-        // The font set around it, as a text's.
-        assignOwnedFont(win32CreateFontAround(hwnd: hwnd), to: hwnd)
+        // The font set around it, as a text's, but not a line through or
+        // under its input: that decorates texts.
+        assignOwnedFont(win32WithTextAround({ $0.underline = nil; $0.strikeout = nil }) {
+            win32CreateFontAround(hwnd: hwnd)
+        }, to: hwnd)
         // A plain field has no box: what is behind it and the color around.
         if tfStyle == .plain { win32MakePlainEdit(hwnd) }
         // SwiftUI text fields take the available width.
