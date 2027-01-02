@@ -16,8 +16,8 @@ public struct AppScene {
 /// that has it opens, and no other.
 ///
 /// One difference: where SwiftUI opens nothing, because the first scene is a
-/// `MenuBarExtra` or a suppressed `Window`, the first `WindowGroup` opens.
-/// `openWindow(id:)` can't open one here, so it could never be reached.
+/// `MenuBarExtra` or a suppressed `Window`, the first `WindowGroup` without
+/// an id opens: `openWindow(id:)` can't open it, so it could never be reached.
 public func appScenes(in root: some Scene) -> [AppScene] {
     let leaves = leafScenes(of: root, path: "0")
     let opening = scenesOpenedAtLaunch(leaves.map(\.scene))
@@ -31,7 +31,7 @@ private func scenesOpenedAtLaunch(_ scenes: [any Scene]) -> Set<Int> {
     let presented = behaviors.indices.filter { behaviors[$0] == .presented }
     if !presented.isEmpty { return Set(presented) }
     if behaviors.first == .automatic { return [0] }
-    return Set(scenes.firstIndex { $0 is WindowGroupScene }.map { [$0] } ?? [])
+    return Set(scenes.firstIndex { ($0 as? WindowGroupScene)?.hasID == false }.map { [$0] } ?? [])
 }
 
 private func leafScenes<S: Scene>(of scene: S, path: String) -> [(scene: any Scene, path: String)] {
@@ -57,8 +57,11 @@ private protocol LaunchBehaviorScene {
 
 extension Window: LaunchBehaviorScene {}
 
-private protocol WindowGroupScene: LaunchBehaviorScene {}
+private protocol WindowGroupScene: LaunchBehaviorScene {
+    var hasID: Bool { get }
+}
 
 extension WindowGroup: WindowGroupScene {
     fileprivate var launchBehavior: WindowLaunchBehavior { .automatic }
+    fileprivate var hasID: Bool { id != nil }
 }

@@ -17,12 +17,19 @@ public protocol Scene {
 
 extension Never: Scene {}
 
-/// A scene that presents a window.
+/// A scene that presents any number of windows with the same content.
+///
+/// With an `id`, `openWindow(id:)` opens a new window each time, as in
+/// SwiftUI. Each window has its own state.
 public struct WindowGroup<Content: View>: Scene {
     public typealias Body = Never
 
     public let title: String
-    public let content: Content
+    public let id: String?
+    /// The content of a new window: made anew each time it is read, so that
+    /// windows don't share their `@State`. Read it once for each window.
+    public var content: Content { makeContent() }
+    let makeContent: () -> Content
     public let defaultWindowWidth: Double?
     public let defaultWindowHeight: Double?
     public let minWindowWidth: Double?
@@ -33,13 +40,18 @@ public struct WindowGroup<Content: View>: Scene {
     public let windowResizeBehavior: WindowResizeBehavior?
     public let windowResizability: WindowResizability?
 
-    public init(_ title: String, @ViewBuilder content: () -> Content) {
-        self.init(title: title, content: content())
+    public init(_ title: String, @ViewBuilder content: @escaping () -> Content) {
+        self.init(title: title, id: nil, makeContent: content)
+    }
+
+    public init(_ title: String, id: String, @ViewBuilder content: @escaping () -> Content) {
+        self.init(title: title, id: id, makeContent: content)
     }
 
     init(
         title: String,
-        content: Content,
+        id: String?,
+        makeContent: @escaping () -> Content,
         defaultWindowWidth: Double? = nil,
         defaultWindowHeight: Double? = nil,
         minWindowWidth: Double? = nil,
@@ -51,7 +63,8 @@ public struct WindowGroup<Content: View>: Scene {
         windowResizability: WindowResizability? = nil
     ) {
         self.title = title
-        self.content = content
+        self.id = id
+        self.makeContent = makeContent
         self.defaultWindowWidth = defaultWindowWidth
         self.defaultWindowHeight = defaultWindowHeight
         self.minWindowWidth = minWindowWidth

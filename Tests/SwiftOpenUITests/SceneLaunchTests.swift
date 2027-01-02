@@ -49,6 +49,26 @@ final class SceneLaunchTests: XCTestCase {
         XCTAssertEqual(opened(TupleScene(window("W", .suppressed), group("G"))), ["G"])
     }
 
+    /// As in SwiftUI: openWindow can open this one.
+    func testAWindowGroupWithAnIDWaitsForOpenWindow() {
+        let group = WindowGroup("G", id: "g") { Text("G") }.defaultWindowSize(width: 200, height: 100)
+        XCTAssertEqual(opened(TupleScene(group, window("W"))), ["G"])
+        XCTAssertEqual(opened(TupleScene(window("W"), group)), ["W"])
+        XCTAssertEqual(opened(TupleScene(menu, group)), [])
+        XCTAssertEqual(opened(TupleScene(menu, TupleScene(group, self.group("without")))), ["without"])
+    }
+
+    func testEachWindowOfAGroupHasItsOwnState() {
+        struct Counter: View {
+            @State var count = 0
+            var body: some View { Text("\(count)") }
+        }
+        let group = WindowGroup("G", id: "g") { Counter() }.windowSizing(.content)
+        let (first, second) = (group.content, group.content)
+        first.count = 1
+        XCTAssertEqual([first.count, second.count], [1, 0])
+    }
+
     func testScenesOfACustomSceneAreInItsPlace() {
         struct Both: Scene {
             var body: some Scene {

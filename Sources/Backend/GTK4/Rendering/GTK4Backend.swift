@@ -175,16 +175,22 @@ extension WindowGroup: GTKWindowRenderable {
     }
 
     func gtkRender(app: OpaquePointer, opensAtLaunch: Bool) {
-        guard opensAtLaunch else {
-            print("SwiftOpenUI: the WindowGroup \"\(title)\" isn't shown; only the first scene opens at launch.")
-            return
+        if let id {
+            // Each open makes a new window, as no live one is recorded.
+            GTK4WindowRegistry.shared.register(id: id) { gtkCreateWindow(app: app) }
+        } else if !opensAtLaunch {
+            print("SwiftOpenUI: the WindowGroup \"\(title)\" isn't shown; only the first scene opens at launch, and openWindow needs an id.")
         }
+        if opensAtLaunch { gtkCreateWindow(app: app) }
+    }
+
+    private func gtkCreateWindow(app: OpaquePointer) {
         let window = gtk_application_window_new(gtkApplicationPointer(app))!
         let winPtr = windowPointer(window)
         gtk_window_set_title(winPtr, title)
 
         // Set window ID in environment for keyboard shortcut scoping
-        var wgEnv = getCurrentEnvironment()
+        var wgEnv = getCurrentEnvironment().gtkShownElsewhere
         wgEnv.windowID = Int(bitPattern: winPtr)
         setCurrentEnvironment(wgEnv)
 
@@ -742,7 +748,7 @@ public struct GTK4Backend: RenderBackend {
 
         let factory: (OpaquePointer) -> Void = { appPtr in
             // Inject openWindow action into the environment so views
-            // can programmatically open Window scenes by id.
+            // can programmatically open windows by id.
             var env = getCurrentEnvironment()
             env.openWindow = OpenWindowAction { id in
                 GTK4WindowRegistry.shared.open(id: id)
@@ -875,8 +881,8 @@ func gtkRenderScenes(of root: some Scene, app: OpaquePointer) {
     }
 }
 
-/// Registry for single-instance Window scenes. Tracks factories and live
-/// window pointers to enforce the one-window-per-id contract.
+/// What `openWindow(id:)` can open. For a `Window` it also tracks the live
+/// window, as there is only one; a `WindowGroup` opens a new one each time.
 class GTK4WindowRegistry {
     static let shared = GTK4WindowRegistry()
     private var factories: [String: () -> Void] = [:]
