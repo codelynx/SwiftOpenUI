@@ -62,7 +62,7 @@ Reviewed against `fbbfbe23` on 2027-01-01. See [documentation](../index.md), the
 | ViewThatFits | Y | Y | Y | Y | ~ | ~ | Batch A fallback on Web: initial-mount first-fit selection with fallback-to-last, but no resize reevaluation yet. GTK: GtkStack + tick-driven remeasurement; Win32: WM_SIZE remeasurement. Android: always the first candidate |
 | Menu | Y | Y | Y | Y | Y | - | SwiftUI-shaped generic `Menu<Label,Content>`. GTK4: GtkMenuButton (view label) + popover (view items); Win32: native popup (TrackPopupMenu) built from the content views, text-only items; Web: button trigger + dropdown of the rendered items |
 | ConfirmationDialog | Y | Y | Y | Y | Y | - | GTK: vertical modal; Win32: task dialog; Web: inline overlay |
-| Canvas | Y | Y | Y | ~ | Y | - | GTK: Cairo; Win32: D2D subset; Web: Canvas 2D API. `Canvas { context, size in }` takes the space offered on Web (#149); fill/stroke consume the path on every backend (Web: #150). `.linearGradient` and `.conicGradient` shading on Web, as in SwiftUI; GTK and Win32 draw the first stop's color so far. No repeating, mirrored or radial ones |
+| Canvas | Y | Y | Y | ~ | Y | - | GTK: Cairo; Win32: D2D subset; Web: Canvas 2D API. `Canvas { context, size in }` takes the space offered on Web (#149); fill/stroke consume the path on every backend (Web: #150). `.linearGradient` and `.conicGradient` shading on Web and Win32, as in SwiftUI; GTK draws the first stop's color so far. No repeating, mirrored or radial ones |
 | Circle | Y | Y | Y | Y | Y | Y | Shape protocol + path(in:); GTK: Cairo; Win32: D2D; Web: SVG |
 | Rectangle | Y | Y | Y | Y | Y | Y | GTK4: Cairo; Win32: D2D; Web: SVG |
 | RoundedRectangle | Y | Y | Y | Y | Y | Y | cornerRadius + RoundedCornerStyle; GTK4: Cairo; Win32: D2D; Web: SVG |
@@ -92,7 +92,7 @@ Reviewed against `fbbfbe23` on 2027-01-01. See [documentation](../index.md), the
 | .onTapGesture() | Y | Y | Y | Y | Y | Y | count parameter. Android: a single tap waits for a second one only if a double tap is asked for |
 | .onLongPressGesture() | Y | Y | Y | Y | Y | Y | minimumDuration |
 | .onDrag() | Y | Y | Y | Y | Y | ~ | Android sends drag updates and the final position. Compose uses its own gesture threshold and does not consume the requested minimumDistance. |
-| .gesture() | Y | ~ | ~ | ~ | Y | ~ | Takes a `DragGesture` only (`minimumDistance`, `onChanged`, `onEnded`); no `Gesture` protocol, `.updating` or combined gestures. Web: as measured in SwiftUI: begins with the press at distance 0, goes on through redraws, leaves a click to a button or tap inside. GTK4 and Win32: as `.onDrag()`, so nothing happens at the press itself, and a redraw may end the drag. Android: as `.onDrag()` |
+| .gesture() | Y | ~ | ~ | Y | Y | ~ | Takes a `DragGesture` only (`minimumDistance`, `onChanged`, `onEnded`); no `Gesture` protocol, `.updating` or combined gestures. Web and Win32: as measured in SwiftUI: begins with the press at distance 0, goes on through redraws, leaves a click to a button or tap inside. GTK4: as `.onDrag()`, so nothing happens at the press itself, and a redraw may end the drag. Android: as `.onDrag()` |
 | .contentShape() | Y | ~ | ~ | ~ | ~ | ~ | `Rectangle` only. It changes nothing: a view's whole rectangle reacts to gestures anyway, where in SwiftUI the empty parts of a stack don't |
 | .disabled() | Y | Y | ~ | Y | ~ | Y | Batch A on GTK/Win32/Web: inherited `isEnabled` environment; main interactive controls disabled. Web fallback: priority controls covered, but non-priority controls like Link/Menu remain enabled. Android: buttons, navigation links, pickers, fields, toggles and sliders. Taps, long presses and drags inside it stop too on Win32, Web and Android; not yet on GTK |
 | .environmentObject() | Y | Y | Y | Y | Y | Y | |
@@ -241,7 +241,7 @@ Each cell counts rows marked `Y` and shows the percentage of rows in that sectio
 | Category | Rows | Core | GTK4 | Win32 | Web | Android |
 |---|---:|---:|---:|---:|---:|---:|
 | Views | 54 | 53 (98%) | 53 (98%) | 51 (94%) | 50 (93%) | 32 (59%) |
-| Modifiers | 80 | 76 (95%) | 71 (89%) | 66 (82%) | 64 (80%) | 33 (41%) |
+| Modifiers | 80 | 76 (95%) | 71 (89%) | 67 (84%) | 64 (80%) | 33 (41%) |
 | State & Data | 15 | 12 (80%) |  |  |  |  |
 | Navigation | 8 | 7 (88%) | 7 (88%) | 7 (88%) | 7 (88%) | 4 (50%) |
 | App Structure | 21 | 10 (48%) |  |  |  |  |

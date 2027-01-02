@@ -21,6 +21,15 @@ backend.
 
 ---
 
+## 2027-01-02 — Win32 (Windows) — gradients and drags
+
+- `Canvas` draws linear and conic gradients. `.gesture(DragGesture())` and
+  `.onDrag` follow SwiftUI, as on Web, also through full rebuilds.
+- **Impact (GTK4):** two bugs there showed only with a real mouse: a click that
+  moved the focus held the rebuilds until the release, and a repeated move at the
+  same point, after each rebuild, made an endless loop. Please check for both.
+- **Ping:** Windows worker.
+
 ## 2027-01-02 — Core / Web (Mac) — the shared Color Studio
 
 - **Shared surface (core):** `Color(white:opacity:)` and `.background(_:in:)` with
