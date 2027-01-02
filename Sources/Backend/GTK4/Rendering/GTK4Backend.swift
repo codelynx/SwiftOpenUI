@@ -74,7 +74,8 @@ private class AppActivateBox {
 
 /// Protocol for scenes that can render onto a GtkApplication.
 protocol GTKWindowRenderable {
-    func gtkRender(app: OpaquePointer)
+    /// Set the scene up, and open its window if it opens at launch.
+    func gtkRender(app: OpaquePointer, opensAtLaunch: Bool)
 }
 
 /// Root GTK window content should fill the proposed size; leaf alignment is
@@ -173,7 +174,11 @@ extension WindowGroup: GTKWindowRenderable {
         }
     }
 
-    func gtkRender(app: OpaquePointer) {
+    func gtkRender(app: OpaquePointer, opensAtLaunch: Bool) {
+        guard opensAtLaunch else {
+            print("SwiftOpenUI: the WindowGroup \"\(title)\" isn't shown; only the first scene opens at launch.")
+            return
+        }
         let window = gtk_application_window_new(gtkApplicationPointer(app))!
         let winPtr = windowPointer(window)
         gtk_window_set_title(winPtr, title)
@@ -745,7 +750,7 @@ public struct GTK4Backend: RenderBackend {
             setCurrentEnvironment(env)
 
             let instance = A()
-            gtkRenderScene(instance.body, app: appPtr)
+            gtkRenderScenes(of: instance.body, app: appPtr)
         }
 
         let box = Unmanaged.passRetained(AppActivateBox(factory)).toOpaque()
@@ -784,17 +789,16 @@ public struct GTK4Backend: RenderBackend {
 
 /// GTK4 rendering for Window scenes (single-instance, identified windows).
 extension Window: GTKWindowRenderable {
-    func gtkRender(app: OpaquePointer) {
+    func gtkRender(app: OpaquePointer, opensAtLaunch: Bool) {
         // Register a factory for all Window scenes so openWindow(id:) works
         // regardless of launch behavior.
         GTK4WindowRegistry.shared.register(id: id) { [self] in
             self.gtkCreateWindow(app: app)
         }
 
-        // For non-suppressed windows, use the registry's open(id:) to
-        // create or refocus. This prevents duplicates when the GtkApplication
+        // Use the registry's open(id:) to create or refocus. This prevents duplicates when the GtkApplication
         // "activate" signal fires more than once (e.g., app re-activation).
-        if launchBehavior != .suppressed {
+        if opensAtLaunch {
             GTK4WindowRegistry.shared.open(id: id)
         }
     }
@@ -861,15 +865,13 @@ extension Window: GTKWindowRenderable {
 /// Where the scene being rendered sits in the app's scene tree.
 private(set) var gtkScenePath = "0"
 
-/// GTK4 rendering for TupleScene — renders both child scenes.
-extension TupleScene: GTKWindowRenderable {
-    func gtkRender(app: OpaquePointer) {
-        let path = gtkScenePath
-        defer { gtkScenePath = path }
-        gtkScenePath = path + ".0"
-        gtkRenderScene(scene0, app: app)
-        gtkScenePath = path + ".1"
-        gtkRenderScene(scene1, app: app)
+/// Render the scenes an app's body is made of. Core decides which of them
+/// open their window at launch.
+func gtkRenderScenes(of root: some Scene, app: OpaquePointer) {
+    defer { gtkScenePath = "0" }
+    for appScene in appScenes(in: root) {
+        gtkScenePath = appScene.path
+        (appScene.scene as? GTKWindowRenderable)?.gtkRender(app: app, opensAtLaunch: appScene.opensAtLaunch)
     }
 }
 
@@ -908,18 +910,5 @@ class GTK4WindowRegistry {
         }
         // Window was closed or never created — invoke the factory.
         factories[id]?()
-    }
-}
-
-/// Recursively render a Scene. Terminal scenes (WindowGroup, Window) render
-/// directly; composite scenes recurse through their body.
-private func gtkRenderScene<S: Scene>(_ scene: S, app: OpaquePointer) {
-    if let renderable = scene as? GTKWindowRenderable {
-        renderable.gtkRender(app: app)
-        return
-    }
-    // Composite scene — recurse through body
-    if S.Body.self != Never.self {
-        gtkRenderScene(scene.body, app: app)
     }
 }

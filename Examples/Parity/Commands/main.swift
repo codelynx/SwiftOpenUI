@@ -82,6 +82,7 @@ struct MainContentView: View {
 	@StateObject private var counter = CounterState()
 	#else
 	@SwiftOpenUI.StateObject private var counter = CounterState()
+	@Environment(\.openWindow) private var openWindow
 	#endif
 
 	var body: some View {
@@ -104,6 +105,10 @@ struct MainContentView: View {
 				.font(.caption)
 			Text("Menu commands are enabled here.")
 				.font(.caption)
+
+			#if !os(macOS) && !os(WASI)
+			Button("Open Secondary Window") { openWindow(id: "secondary") }
+			#endif
 		}
 		.padding()
 		#if os(macOS)

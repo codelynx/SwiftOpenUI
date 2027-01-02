@@ -72,6 +72,8 @@ Each ViewHost coalesces state changes into a single rebuild per frame:
 
 ## Window Scene Lifecycle
 
+Core's `appScenes(in:)` lists the scenes an app's body is made of and says which of them open at launch: the first one, or every `Window` that is `.presented`. GTK4 uses it; Win32 doesn't yet, and Web has rules of its own (a page has one window).
+
 The `Window` scene type provides single-instance windows opened via `OpenWindowAction` (an environment key). Each backend manages window lifecycle differently:
 
 | Platform | Window Management |

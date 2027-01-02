@@ -69,8 +69,11 @@ public struct Window<Content: View>: Scene {
 
 /// Controls whether a window is shown at application launch.
 public enum WindowLaunchBehavior: Sendable {
-    /// Backend default — typically shown at launch.
+    /// The window opens if it is the app's first scene, and no other window
+    /// is `.presented`.
     case automatic
+    /// The window opens at launch, instead of the first scene.
+    case presented
     /// Window is not shown at launch; opened programmatically via `openWindow`.
     case suppressed
 }

@@ -577,10 +577,10 @@ final class GTK4StatusItem {
 }
 
 extension MenuBarExtra: GTKWindowRenderable {
-    func gtkRender(app: OpaquePointer) {
+    func gtkRender(app: OpaquePointer, opensAtLaunch: Bool) {
         // Registered for the menu style too, for the fallback window.
         let scene = window(scenePath: gtkScenePath)
-        scene.gtkRender(app: app)
+        scene.gtkRender(app: app, opensAtLaunch: false)
         let environment = getCurrentEnvironment()
         GTK4StatusItem.install(
             app: app, title: title, imagePath: imagePath, systemImage: systemImage,
