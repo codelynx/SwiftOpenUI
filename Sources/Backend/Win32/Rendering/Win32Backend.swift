@@ -58,8 +58,8 @@ private final class MainWindowState {
     var rerenderContent: (() -> HWND?)?
     /// Window size constraints in logical points, re-converted on DPI change.
     var constraintPoints: (minW: Double?, minH: Double?, maxW: Double?, maxH: Double?) = (nil, nil, nil, nil)
-    /// Main windows size and center by the content's natural size and
-    /// expansion; Window scenes always fill.
+    /// Whether the natural size and expansion above follow the content when
+    /// it is rendered again (on a DPI change).
     var tracksContentSizing = false
 
     init(
@@ -85,6 +85,65 @@ private final class MainWindowState {
         self.maxClientWidth = maxClientWidth
         self.maxClientHeight = maxClientHeight
     }
+}
+
+/// Places a window's root content in its client area, as SwiftUI does for a
+/// window's root view: content that expands fills the area on that axis (up
+/// to a finite maxWidth/maxHeight), other content keeps its natural size,
+/// and the content is centered. WindowGroup and Window windows share it.
+private func layoutRootContent(_ state: MainWindowState, in hwnd: HWND) {
+    var clientRect = RECT()
+    GetClientRect(hwnd, &clientRect)
+    let clientW = clientRect.right - clientRect.left
+    let clientH = clientRect.bottom - clientRect.top
+    let content = state.contentHwnd
+    let cw = state.expandsWidth
+        ? min(clientW, expandMaxWidth(content) ?? clientW) : min(state.naturalContentW, clientW)
+    // Its height at that width: text narrower than its line wraps onto more
+    // lines (#342).
+    let ch = state.expandsHeight
+        ? min(clientH, expandMaxHeight(content) ?? clientH)
+        : min(clientH, win32HeightForWidth(content, cw,
+                                           natural: (state.naturalContentW, state.naturalContentH)))
+    SetWindowPos(content, nil, (clientW - cw) / 2, (clientH - ch) / 2, cw, ch, UINT(SWP_NOZORDER))
+}
+
+/// Marks a WindowGroup or Window window, whose GWLP_USERDATA is its
+/// MainWindowState (other windows keep other things there).
+private let rootWindowPropName: [WCHAR] = Array("SwiftOpenUI.RootWindow".utf16) + [0]
+
+/// Attaches `state` to a WindowGroup or Window window.
+private func attachMainWindowState(_ state: MainWindowState, to hwnd: HWND) {
+    let retained = Unmanaged.passRetained(state).toOpaque()
+    win32_SetWindowLongPtrW(hwnd, GWLP_USERDATA, LONG_PTR(Int(bitPattern: retained)))
+    _ = rootWindowPropName.withUnsafeBufferPointer { SetPropW(hwnd, $0.baseAddress!, HANDLE(bitPattern: 1)) }
+}
+
+/// The state behind a WindowGroup or Window window, if its content is set
+/// up; nil for any other window.
+private func mainWindowState(of hwnd: HWND) -> MainWindowState? {
+    guard rootWindowPropName.withUnsafeBufferPointer({ GetPropW(hwnd, $0.baseAddress!) }) != nil else { return nil }
+    let userData = win32_GetWindowLongPtrW(hwnd, GWLP_USERDATA)
+    guard userData != 0 else { return nil }
+    return Unmanaged<MainWindowState>.fromOpaque(UnsafeMutableRawPointer(bitPattern: Int(userData))!)
+        .takeUnretainedValue()
+}
+
+/// A WindowGroup or Window window's root content was rebuilt with a new
+/// natural size, or only starts or stops expanding (`natural` nil): keep
+/// the size, follow its expansion, and place it again. Returns false when
+/// `content` isn't such a window's root content.
+@discardableResult
+func win32RootContentChanged(_ content: HWND, in window: HWND, naturalSize natural: WinSize?) -> Bool {
+    guard let state = mainWindowState(of: window), state.contentHwnd == content else { return false }
+    if let natural {
+        state.naturalContentW = natural.width
+        state.naturalContentH = natural.height
+    }
+    state.expandsWidth = shouldExpandWidth(content)
+    state.expandsHeight = shouldExpandHeight(content)
+    layoutRootContent(state, in: window)
+    return true
 }
 
 private func adjustedWindowSize(clientWidth: Int32, clientHeight: Int32, style: DWORD) -> (Int32, Int32) {
@@ -235,22 +294,6 @@ extension WindowGroup: Win32WindowRenderable {
             // VStack with Spacer). Mirror that by checking expand flags.
             let wantsFillW = shouldExpandWidth(contentHwnd)
             let wantsFillH = shouldExpandHeight(contentHwnd)
-            var actualClientRect = RECT()
-            GetClientRect(hwnd, &actualClientRect)
-            let actualW = Int32(actualClientRect.right - actualClientRect.left)
-            let actualH = Int32(actualClientRect.bottom - actualClientRect.top)
-            let contentW: Int32 = wantsFillW
-                ? min(actualW, expandMaxWidth(contentHwnd) ?? actualW) : min(naturalContentW, actualW)
-            let contentH: Int32 = wantsFillH
-                ? min(actualH, expandMaxHeight(contentHwnd) ?? actualH) : min(naturalContentH, actualH)
-            let contentX: Int32 = (actualW - contentW) / 2
-            let contentY: Int32 = (actualH - contentH) / 2
-            SetWindowPos(
-                contentHwnd, nil,
-                contentX, contentY,
-                contentW, contentH,
-                UINT(SWP_NOZORDER)
-            )
             let state = MainWindowState(
                 contentHwnd: contentHwnd,
                 style: style,
@@ -272,8 +315,8 @@ extension WindowGroup: Win32WindowRenderable {
                 setCurrentEnvironment(env)
                 return winRenderRootView(rootContent, in: RenderContext(parent: hwnd, hInstance: hInstance))
             }
-            let retained = Unmanaged.passRetained(state).toOpaque()
-            win32_SetWindowLongPtrW(hwnd, GWLP_USERDATA, LONG_PTR(Int(bitPattern: retained)))
+            attachMainWindowState(state, to: hwnd)
+            layoutRootContent(state, in: hwnd)
         }
 
         // Set up menu bar from Commands if declared
@@ -360,24 +403,8 @@ private let mainWindowProc: WNDPROC = { (hwnd, uMsg, wParam, lParam) in
         return DefWindowProcW(hwnd, uMsg, wParam, lParam)
 
     case UINT(WM_SIZE):
-        let userData = win32_GetWindowLongPtrW(hwnd!, GWLP_USERDATA)
-        if userData != 0 {
-            let state = Unmanaged<MainWindowState>.fromOpaque(UnsafeMutableRawPointer(bitPattern: Int(userData))!).takeUnretainedValue()
-            var clientRect = RECT()
-            GetClientRect(hwnd, &clientRect)
-            let clientW = clientRect.right - clientRect.left
-            let clientH = clientRect.bottom - clientRect.top
-
-            // Center intrinsic content; fill expanding content.
-            // Bounded expanders (finite maxWidth/maxHeight) stop at their cap.
-            let content = state.contentHwnd
-            let cw = state.expandsWidth
-                ? min(clientW, expandMaxWidth(content) ?? clientW) : min(state.naturalContentW, clientW)
-            let ch = state.expandsHeight
-                ? min(clientH, expandMaxHeight(content) ?? clientH) : min(state.naturalContentH, clientH)
-            let cx = (clientW - cw) / 2
-            let cy = (clientH - ch) / 2
-            SetWindowPos(state.contentHwnd, nil, cx, cy, cw, ch, UINT(SWP_NOZORDER))
+        if let state = mainWindowState(of: hwnd!) {
+            layoutRootContent(state, in: hwnd!)
         }
         return 0
 
@@ -451,6 +478,7 @@ private let mainWindowProc: WNDPROC = { (hwnd, uMsg, wParam, lParam) in
         if userData != 0 {
             _ = Unmanaged<MainWindowState>.fromOpaque(UnsafeMutableRawPointer(bitPattern: Int(userData))!).takeRetainedValue()
             win32_SetWindowLongPtrW(hwnd!, GWLP_USERDATA, 0)
+            _ = rootWindowPropName.withUnsafeBufferPointer { RemovePropW(hwnd!, $0.baseAddress!) }
         }
         Win32WindowRegistry.shared.hasMainWindow = false
         if !Win32WindowRegistry.shared.hasStatusItem {
@@ -904,24 +932,23 @@ extension Window: Win32WindowRenderable {
         // Render the content view tree
         let context = RenderContext(parent: hwnd, hInstance: hInstance)
         if let contentHwnd = winRenderRootView(content, in: context) {
-            var clientRect = RECT()
-            GetClientRect(hwnd, &clientRect)
-            SetWindowPos(
-                contentHwnd, nil,
-                0, 0,
-                clientRect.right - clientRect.left,
-                clientRect.bottom - clientRect.top,
-                UINT(SWP_NOZORDER)
-            )
-
+            // Like a WindowGroup window: content that expands fills the
+            // window, other content keeps its natural size, centered.
+            var contentRect = RECT()
+            GetWindowRect(contentHwnd, &contentRect)
             let state = MainWindowState(
                 contentHwnd: contentHwnd,
                 style: style,
                 minClientWidth: minWindowWidth.map { px($0, for: hwnd) },
                 minClientHeight: minWindowHeight.map { px($0, for: hwnd) },
                 maxClientWidth: nil,
-                maxClientHeight: nil
+                maxClientHeight: nil,
+                expandsWidth: shouldExpandWidth(contentHwnd),
+                expandsHeight: shouldExpandHeight(contentHwnd),
+                naturalContentW: contentRect.right - contentRect.left,
+                naturalContentH: contentRect.bottom - contentRect.top
             )
+            state.tracksContentSizing = true
             state.constraintPoints = (minWindowWidth, minWindowHeight, nil, nil)
             let rootContent = content
             state.rerenderContent = {
@@ -930,8 +957,8 @@ extension Window: Win32WindowRenderable {
                 setCurrentEnvironment(env)
                 return winRenderRootView(rootContent, in: RenderContext(parent: hwnd, hInstance: hInstance))
             }
-            let retained = Unmanaged.passRetained(state).toOpaque()
-            win32_SetWindowLongPtrW(hwnd, GWLP_USERDATA, LONG_PTR(Int(bitPattern: retained)))
+            attachMainWindowState(state, to: hwnd)
+            layoutRootContent(state, in: hwnd)
         }
 
         // Set up menu bar from Commands if declared (shared app-wide)
@@ -970,17 +997,9 @@ private let windowSceneWndProc: WNDPROC = { (hwnd, uMsg, wParam, lParam) in
         return DefWindowProcW(hwnd, uMsg, wParam, lParam)
 
     case UINT(WM_SIZE):
-        let userData = win32_GetWindowLongPtrW(hwnd!, GWLP_USERDATA)
-        if userData != 0 {
-            let state = Unmanaged<MainWindowState>.fromOpaque(
-                UnsafeMutableRawPointer(bitPattern: Int(userData))!
-            ).takeUnretainedValue()
-            var clientRect = RECT()
-            GetClientRect(hwnd, &clientRect)
-            SetWindowPos(state.contentHwnd, nil, 0, 0,
-                        clientRect.right - clientRect.left,
-                        clientRect.bottom - clientRect.top,
-                        UINT(SWP_NOZORDER))
+        // Lay the content out like a WindowGroup window's.
+        if let state = mainWindowState(of: hwnd!) {
+            layoutRootContent(state, in: hwnd!)
         }
         return 0
 
@@ -1053,6 +1072,7 @@ private let windowSceneWndProc: WNDPROC = { (hwnd, uMsg, wParam, lParam) in
                 UnsafeMutableRawPointer(bitPattern: Int(userData))!
             ).takeRetainedValue()
             win32_SetWindowLongPtrW(hwnd!, GWLP_USERDATA, 0)
+            _ = rootWindowPropName.withUnsafeBufferPointer { RemovePropW(hwnd!, $0.baseAddress!) }
         }
         // Clear registry entry for this window
         Win32WindowRegistry.shared.clearLiveWindow(for: hwnd!)
