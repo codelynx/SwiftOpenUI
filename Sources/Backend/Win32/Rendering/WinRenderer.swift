@@ -298,14 +298,9 @@ extension Text: WinRendersChildrenUntracked, WinRenderable {
             // A Static sized to its line as it draws it, in that font; it was
             // DirectWrite's measure padded twice (+8 × +4 px), so text
             // backgrounds overran their text and centered text sat left.
-            if !selectable, let hfont = HFONT(bitPattern: UInt(bitPattern: Int(SendMessageW(hwnd, UINT(WM_GETFONT), 0, 0)))) {
+            if let hfont = HFONT(bitPattern: UInt(bitPattern: Int(SendMessageW(hwnd, UINT(WM_GETFONT), 0, 0)))) {
                 let size = winTextLineSize(hwnd, text: content, hfont: hfont)
                 SetWindowPos(hwnd, nil, 0, 0, size.width, size.height, UINT(SWP_NOZORDER | SWP_NOMOVE | SWP_NOACTIVATE))
-            } else if selectable, !useEmoji, getCurrentEnvironment().win32TextAround.setsAnything,
-                      let hfont = HFONT(bitPattern: UInt(bitPattern: Int(SendMessageW(hwnd, UINT(WM_GETFONT), 0, 0)))) {
-                // Sized for the font around, as a text modifier sizes it when
-                // it's there at the first build (#681).
-                remeasureControlIfNeeded(hwnd: hwnd, hfont: hfont)
             }
             win32ApplyTextLayoutAround(to: hwnd, selectable: selectable)
         }

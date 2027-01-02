@@ -443,12 +443,10 @@ let gdiMeasuredTextPropName: UnsafePointer<WCHAR> = {
     }
 }()
 
-/// The natural size a `Text` would have for `text`: for a Static, its
-/// line in its own font as GDI draws it (`winTextLineSize`); a selectable
-/// Text (an Edit, with margins of its own) as measured when created.
+/// The natural size a `Text` would have for `text`: its line in its own
+/// font as GDI draws it (`winTextLineSize`).
 func winTextControlNaturalSize(_ hwnd: HWND, text: String) -> WinSize {
-    if !win32IsSelectableText(hwnd),
-       let hfont = HFONT(bitPattern: UInt(bitPattern: Int(SendMessageW(hwnd, UINT(WM_GETFONT), 0, 0)))) {
+    if let hfont = HFONT(bitPattern: UInt(bitPattern: Int(SendMessageW(hwnd, UINT(WM_GETFONT), 0, 0)))) {
         return winTextLineSize(hwnd, text: text, hfont: hfont)
     }
     let fontFamily = containsEmoji(text) ? "Segoe UI Emoji" : "Segoe UI"
@@ -477,7 +475,8 @@ func winTextLineSize(_ hwnd: HWND, text: String, hfont: HFONT) -> WinSize {
     }
     if text.isEmpty { return WinSize(width: 0, height: line("Ag").bottom) }
     let r = line(text)
-    return WinSize(width: r.right, height: r.bottom)
+    let editSlack = win32IsSelectableText(hwnd) ? px(2, for: hwnd) : 0
+    return WinSize(width: r.right + editSlack, height: r.bottom)
 }
 
 /// A Static or Button sized for `text` in `hfont`, measured with GDI: a
