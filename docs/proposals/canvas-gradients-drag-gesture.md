@@ -1,8 +1,7 @@
 # RFC: Canvas gradients and DragGesture
 
-> **Status: accepted 2027-01-02. Done: parts 1 and 2 in the core and on the
-> Web, and part 3 there; parts 1 and 2 on Win32. Open: all of it on GTK4, and
-> part 3 on Win32.** Written against
+> **Status: accepted 2027-01-02. Done: all parts in the core, on the Web, on
+> GTK4 and on Android; parts 1 and 2 on Win32. Open: part 3 on Win32.** Written against
 > `develop` @ `2283934c`. The SwiftUI behavior below was measured on macOS 27.3.1.
 
 ## Goal

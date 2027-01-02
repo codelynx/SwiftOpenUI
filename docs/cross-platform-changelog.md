@@ -21,6 +21,17 @@ backend.
 
 ---
 
+## 2027-01-02 — GTK4 (Linux) — gradients, drags and Color Studio
+
+- `Canvas` draws linear and conic gradients, and `.gesture(DragGesture())` and
+  `.onDrag` follow SwiftUI's rules through full rebuilds, both with the core's
+  `conicGradientPixels` and `DragPress`.
+- Plain text fields have no box and take the font, color and alignment around
+  them; a Divider in an HStack is upright also in a frame; Escape goes to the
+  focused field's `.onExitCommand`.
+- **Impact:** GTK4 only. A tap inside or around a drag now waits for the release.
+- **Ping:** Linux agent.
+
 ## 2027-01-02 — Web (Mac) — a drag around another one in an `AnyView`
 
 - After a redraw during the drag, the inner drag called the outer one's handlers:
