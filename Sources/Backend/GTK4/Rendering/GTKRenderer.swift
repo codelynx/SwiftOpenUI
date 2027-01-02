@@ -7704,6 +7704,14 @@ extension ToolbarItem: GTKRendersChildrenUntracked, GTKRenderable {
     }
 }
 
+/// A group outside a `.toolbar` (which doesn't compile in SwiftUI): its views
+/// in a row, as in a bar, instead of a crash in its `body`.
+extension ToolbarItemGroup: GTKRendersChildrenUntracked, GTKRenderable {
+    public func gtkCreateWidget() -> OpaquePointer {
+        gtkRenderView(HStack { content })
+    }
+}
+
 extension ToolbarView: GTKRendersChildrenUntracked, GTKRenderable {
     public func gtkCreateWidget() -> OpaquePointer {
         // Render the content; toolbar items are extracted by NavigationStack
