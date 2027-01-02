@@ -718,10 +718,7 @@ extension Button: GTKRendersChildrenUntracked, GTKRenderable, GTKDescribable {
             childWantsHExpand = gtk_widget_get_hexpand(childWidget) != 0
             let btnPtr = UnsafeMutableRawPointer(button).assumingMemoryBound(to: GtkButton.self)
             gtk_button_set_child(btnPtr, childWidget)
-            // Remove GTK default button border/padding so custom-styled
-            // labels (with .background/.frame) render cleanly. A borderless
-            // one keeps the outline, which shows the focus.
-            if buttonStyleType != .borderless {
+            if buttonStyleType == .plain {
                 applyCSSToWidget(button, properties: """
                     border: none;
                     outline: none;

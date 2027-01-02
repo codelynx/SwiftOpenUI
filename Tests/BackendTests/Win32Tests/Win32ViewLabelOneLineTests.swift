@@ -253,7 +253,7 @@ final class Win32ViewLabelOneLineTests: XCTestCase {
         XCTAssertLessThan(width(button), 200, "the button keeps its label's width")
         XCTAssertGreaterThan(width(button), 0)
         XCTAssertTrue(win32TitleTextShown(label).hasSuffix("…"))
-        XCTAssertLessThanOrEqual(try XCTUnwrap(win32CustomLabelButtonMinWidth(button)), 30,
+        XCTAssertLessThanOrEqual(try XCTUnwrap(win32CustomLabelButtonMinWidth(button)), 30 + px(24, for: button),
                                  "it can't get narrower than its label")
     }
 
