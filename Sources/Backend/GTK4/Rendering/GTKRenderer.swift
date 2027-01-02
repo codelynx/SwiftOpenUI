@@ -4513,16 +4513,20 @@ private func gtkAlignFromAlignment(_ alignment: Alignment) -> (GtkAlign, GtkAlig
 
 extension Toggle: GTKRenderable {
     public func gtkCreateWidget() -> OpaquePointer {
-        let toggleStyleType = getCurrentEnvironment().toggleStyle
+        let environment = getCurrentEnvironment()
+        let shownLabel = environment.labelsHidden ? "" : label
 
-        if toggleStyleType == .switch {
-            return gtkCreateSwitchWidget()
-        }
         // .automatic and .checkbox use GtkCheckButton
-        return gtkCreateCheckButtonWidget()
+        let widget = environment.toggleStyle == .switch
+            ? gtkCreateSwitchWidget(shownLabel)
+            : gtkCreateCheckButtonWidget(shownLabel)
+        if environment.labelsHidden && !label.isEmpty {
+            gtk_swift_accessible_set_label(widgetFromOpaque(widget), label)
+        }
+        return widget
     }
 
-    private func gtkCreateCheckButtonWidget() -> OpaquePointer {
+    private func gtkCreateCheckButtonWidget(_ label: String) -> OpaquePointer {
         let check = label.isEmpty
             ? gtk_check_button_new()!
             : gtk_check_button_new_with_label(label)!
@@ -4557,7 +4561,7 @@ extension Toggle: GTKRenderable {
         return opaqueFromWidget(check)
     }
 
-    private func gtkCreateSwitchWidget() -> OpaquePointer {
+    private func gtkCreateSwitchWidget(_ label: String) -> OpaquePointer {
         let sw = gtk_swift_switch_new()!
         gtk_swift_switch_set_active(sw, isOn.wrappedValue ? 1 : 0)
 

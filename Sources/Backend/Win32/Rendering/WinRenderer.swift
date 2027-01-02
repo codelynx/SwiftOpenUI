@@ -4709,14 +4709,13 @@ private func extractTextFromView<V: View>(_ view: V) -> String? {
 extension Toggle: WinRenderable {
     public func winCreateWidget(in context: RenderContext) -> HWND? {
         let toggleStyle = getCurrentEnvironment().toggleStyle
-        let text = label.isEmpty ? "Toggle" : label
+        let isLabelHidden = getCurrentEnvironment().labelsHidden
+        let text = isLabelHidden ? "" : label.isEmpty ? "Toggle" : label
         let measured = measureText(text, hwnd: context.parent)
-        let checkWidth = measured.width + px(24, for: context.parent)  // space for checkbox
+        let isSwitch = toggleStyle == .switch
+        let checkWidth = measured.width + px(isSwitch ? 44 : 24, for: context.parent)
         let checkHeight = max(measured.height + px(4, for: context.parent), px(20, for: context.parent))
 
-        // Both .checkbox and .switch use BS_AUTOCHECKBOX on Win32 —
-        // no native switch control. .switch falls back to checkbox.
-        _ = toggleStyle  // consumed — both styles produce checkbox
         let hwnd = text.withCString(encodedAs: UTF16.self) { wstr in
             win32_CreateChildWindow(
                 win32_WC_BUTTON(),
@@ -4751,8 +4750,90 @@ extension Toggle: WinRenderable {
             }
         }
         SetWindowSubclass(hwnd, buttonCleanupProc, 0, DWORD_PTR(controlID))
+        if isSwitch {
+            SetWindowSubclass(hwnd, switchToggleProc, switchToggleSubclassID, 0)
+        }
+        if isLabelHidden && !label.isEmpty {
+            win32SetAccessibleLabel(hwnd, label)
+        }
 
         return hwnd
+    }
+}
+
+private let switchToggleSubclassID: UINT_PTR = 0x53574954
+
+private let switchRepaintMessages: Set<UINT> = [
+    UINT(BM_SETCHECK), UINT(BM_SETSTATE), UINT(WM_ENABLE), UINT(WM_SETFOCUS), UINT(WM_KILLFOCUS),
+    UINT(WM_LBUTTONDOWN), UINT(WM_LBUTTONUP), UINT(WM_KEYDOWN), UINT(WM_KEYUP), UINT(WM_UPDATEUISTATE),
+]
+
+private let switchToggleProc: SUBCLASSPROC = { hwnd, uMsg, wParam, lParam, uIdSubclass, _ in
+    guard let hwnd else { return DefSubclassProc(hwnd, uMsg, wParam, lParam) }
+    switch uMsg {
+    case UINT(WM_PAINT):
+        var ps = PAINTSTRUCT()
+        if let hdc = BeginPaint(hwnd, &ps) { win32DrawSwitch(hwnd, into: hdc) }
+        EndPaint(hwnd, &ps)
+        return 0
+    case UINT(WM_PRINTCLIENT):
+        if let hdc = HDC(bitPattern: UInt(wParam)) { win32DrawSwitch(hwnd, into: hdc) }
+        return 0
+    case UINT(WM_ERASEBKGND):
+        return 1
+    case UINT(WM_NCDESTROY):
+        RemoveWindowSubclass(hwnd, switchToggleProc, uIdSubclass)
+        return DefSubclassProc(hwnd, uMsg, wParam, lParam)
+    default:
+        let result = DefSubclassProc(hwnd, uMsg, wParam, lParam)
+        if switchRepaintMessages.contains(uMsg), IsWindow(hwnd) {
+            RedrawWindow(hwnd, nil, nil, UINT(RDW_INVALIDATE | RDW_UPDATENOW))
+        }
+        return result
+    }
+}
+
+private func win32DrawSwitch(_ hwnd: HWND, into hdc: HDC) {
+    var rect = RECT()
+    GetClientRect(hwnd, &rect)
+    guard rect.right > 0, rect.bottom > 0 else { return }
+
+    let isOn = SendMessageW(hwnd, UINT(BM_GETCHECK), 0, 0) == LRESULT(BST_CHECKED)
+    let opacity: Float = IsWindowEnabled(hwnd) ? 1 : 0.4
+    let background = inheritedBackgroundColor(for: hwnd)
+    let width = Float(rect.right), height = Float(rect.bottom)
+    let trackWidth = Float(pxExact(36, for: hwnd)), trackHeight = Float(pxExact(18, for: hwnd))
+    let inset = Float(pxExact(2, for: hwnd))
+    let left = width - trackWidth - inset, top = (height - trackHeight) / 2
+    let knobRadius = trackHeight / 2 - inset
+    let knobCenter = isOn ? left + trackWidth - inset - knobRadius : left + inset + knobRadius
+    var buffer = [WCHAR](repeating: 0, count: 256)
+    GetWindowTextW(hwnd, &buffer, Int32(buffer.count))
+    let label = String(decodingCString: buffer, as: UTF16.self)
+
+    win32DrawIntoDC(hdc, width: Int(rect.right), height: Int(rect.bottom)) { target, brush in
+        d2d1_RenderTarget_Clear(target, background.r, background.g, background.b, 1)
+        if isOn {
+            d2d1_SolidColorBrush_SetColor(brush, 0, 0.48, 1, opacity)
+        } else {
+            d2d1_SolidColorBrush_SetColor(brush, 0.72, 0.72, 0.75, opacity)
+        }
+        d2d1_RenderTarget_FillRoundedRectangle(
+            target, brush, left, top, trackWidth, trackHeight, trackHeight / 2, trackHeight / 2)
+        d2d1_SolidColorBrush_SetColor(brush, 1, 1, 1, 1)
+        d2d1_RenderTarget_FillEllipse(target, brush, knobCenter, height / 2, knobRadius, knobRadius)
+        if GetFocus() == hwnd {
+            d2d1_SolidColorBrush_SetColor(brush, 0, 0.48, 1, 0.6)
+            d2d1_RenderTarget_DrawRoundedRectangle(
+                target, brush, left - 1, top - 1, trackWidth + 2, trackHeight + 2,
+                trackHeight / 2 + 1, trackHeight / 2 + 1, 1.5)
+        }
+        if !label.isEmpty, let format = D2DRenderer.shared.textFormat(for: hwnd) {
+            d2d1_SolidColorBrush_SetColor(brush, 0.1, 0.1, 0.1, opacity)
+            D2DRenderer.shared.drawText(
+                label, target: target, format: format, brush: brush,
+                x: 0, y: 0, width: max(0, left - inset), height: height)
+        }
     }
 }
 
