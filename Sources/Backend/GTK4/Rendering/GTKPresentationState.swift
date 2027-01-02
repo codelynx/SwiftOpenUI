@@ -44,12 +44,14 @@ final class GTKPresentedContent {
     func update(_ view: any View) {
         self.view = view
         let previous = (environment.gtkForegroundColor, environment.gtkFontAround)
+        let wasEnabled = environment.isEnabled
         takeSurroundings()
         guard let host else { return }
         host.join(presenter)
         let hasNewLook = previous != (environment.gtkForegroundColor, environment.gtkFontAround)
         if hasNewLook { setInheritedCSS() }
-        host.contentReplaced(environment: contentEnvironment, hasNewLook: hasNewLook)
+        host.contentReplaced(environment: contentEnvironment,
+                             hasNewLook: hasNewLook || wasEnabled != environment.isEnabled)
     }
 
     private func takeSurroundings() {

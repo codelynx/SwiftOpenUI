@@ -657,6 +657,7 @@ extension Button: GTKRendersChildrenUntracked, GTKRenderable, GTKDescribable {
         var skipsLabelWidgets = title != nil
         var labelHostedKinds: [GTK4HostedNodeKind] = []
         var labelHasHost = false
+        var labelModels = GTKModels()
         if title == nil {
             // A label that isn't completely described can't be updated in
             // place. Its structure and described values are compared instead:
@@ -681,6 +682,7 @@ extension Button: GTKRendersChildrenUntracked, GTKRenderable, GTKDescribable {
                 skipsLabelWidgets = gtkLabelIsComparedByValue(described)
                 labelHostedKinds = gtkHostedKinds(of: described)
             }
+            labelModels = GTKModels(in: described)
         }
         var node = GTK4DescriptorNode(
             kind: .button, typeName: "Button",
@@ -690,6 +692,7 @@ extension Button: GTKRendersChildrenUntracked, GTKRenderable, GTKDescribable {
                 action: action)),
             children: children)
         node.isEnoughOnlyDuringDrag = labelHasHost
+        node.models = labelModels
         return node
     }
 

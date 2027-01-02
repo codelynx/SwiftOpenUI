@@ -112,6 +112,135 @@ final class GTK4PresentedContentTests: XCTestCase {
         }
     }
 
+    /// The parent hands over another model: the content follows that one.
+    func testContentFollowsAnotherModel() {
+        for kind in Kind.allCases {
+            for content in [Content.models, .statefulModels] {
+                for start in [0, 10] { // the same text as the first model's, or another
+                    let name = "\(kind), \(content), \(start)"
+                    open = nil
+                    models = [Model(), Model()]
+                    models[1].count = start
+                    let window = show(Parent(kind: kind, content: content))
+                    set(open, true)
+                    set(value, 1)
+                    XCTAssertEqual(shown(), ["value \(start)"], name)
+                    for n in start + 1...start + 2 {
+                        models[1].count = n
+                        spin()
+                        XCTAssertEqual(shown(), ["value \(n)"], name)
+                    }
+                    set(value, 0)
+                    models[0].count = 5
+                    spin()
+                    XCTAssertEqual(shown(), ["value 5"], "\(name): back")
+                    close(window)
+                }
+            }
+        }
+    }
+
+    /// Without a presentation: a view switches models by its own state.
+    func testAViewFollowsAnotherModel() {
+        for content in [Content.models, .statefulModels, .bindableModels, .optionalModels, .observedOwner] {
+            for start in [0, 10] {
+                models = [Model(), Model()]
+                models[1].count = start
+                let window = show(Switching(content: content))
+                set(value, 1)
+                models[1].count = start + 1
+                spin()
+                XCTAssertNotNil(find(window) { text(of: $0) == "value \(start + 1)" }, "\(content), \(start)")
+                close(window)
+            }
+        }
+    }
+
+    /// The same with an ObservableObject, which the view itself observes.
+    func testAViewFollowsAnotherObservableObject() {
+        for start in [0, 10] {
+            objects = [Counter(), Counter()]
+            objects[1].count = start
+            let window = show(Switching(content: .objects))
+            set(value, 1)
+            objects[1].count = start + 1
+            spin()
+            XCTAssertNotNil(find(window) { text(of: $0) == "value \(start + 1)" }, "\(start)")
+            close(window)
+        }
+    }
+
+    /// Updates in place don't pile up observers on the model.
+    func testUpdatesInPlaceEndTheirScopes() throws {
+        models = [Model(), Model()]
+        let window = show(Switching(content: .models))
+        set(value, 1)
+        let label = try XCTUnwrap(find(window) { text(of: $0) == "value 0" })
+        g_object_ref(gpointer(label))
+        let scopes = GTKObservationScope.liveScopes
+        for n in 2...9 { set(value, n % 2) }
+        XCTAssertEqual(GTKObservationScope.liveScopes, scopes)
+        XCTAssertEqual(find(window) { text(of: $0) == "value 0" }, label, "not in place")
+        g_object_unref(gpointer(label))
+        close(window)
+    }
+
+    /// A model that a view beside makes itself is no reason to rebuild, which
+    /// would end a slider's drag.
+    func testAViewsOwnModelDoesNotRebuildItsParent() throws {
+        for isSplit in [false, true] {
+            let window = show(BesideAnOwner(isSplit: isSplit))
+            let label = try XCTUnwrap(find(window) { text(of: $0) == "value 0" })
+            g_object_ref(gpointer(label))
+            for n in 1...3 {
+                set(value, n)
+                XCTAssertEqual(find(window) { text(of: $0) == "value \(n)" }, label, "not in place, \(isSplit)")
+            }
+            g_object_unref(gpointer(label))
+            close(window)
+        }
+    }
+
+    /// A button's label of only an icon, in a view that gets another model.
+    func testAnIconLabelFollowsAnotherModel() {
+        models = [Model(), Model()]
+        let window = show(BadgeButton())
+        func icon() -> String? {
+            var found: String?
+            _ = find(window) { found = text(of: $0); return found != nil }
+            return found
+        }
+        let empty = icon()
+        XCTAssertNotNil(empty)
+        set(value, 1)
+        models[1].count = 1
+        spin()
+        XCTAssertNotEqual(icon(), empty)
+        close(window)
+    }
+
+    /// Covers and popovers are disabled with their presenting view, also when
+    /// that changes while they are open.
+    func testControlsFollowThePresentersEnabledState() {
+        for kind in [Kind.cover, .popover] {
+            open = nil
+            let window = show(Disabling(kind: kind))
+            set(open, true)
+            func isSensitive() -> Int32? {
+                roots().first.flatMap { find($0) { gtk_widget_has_css_class($0, "text-button") != 0 } }
+                    .map { gtk_widget_is_sensitive($0) }
+            }
+            XCTAssertEqual(isSensitive(), 1, "\(kind)")
+            let before = roots()
+            for n in [1, 0, 1] {
+                set(value, n)
+                XCTAssertEqual(isSensitive(), n == 1 ? 0 : 1, "\(kind), \(n)")
+            }
+            XCTAssertEqual(roots(), before, "\(kind): reopened")
+            close(window)
+        }
+    }
+
     /// `onDismiss` is the latest one, with the parent's new values.
     func testOnDismissIsTheLatest() {
         for kind in Kind.allCases where kind != .popover {
@@ -275,9 +404,11 @@ final class GTK4PresentedContentTests: XCTestCase {
 // MARK: - Fixtures
 
 private enum Kind: CaseIterable { case sheet, itemSheet, cover, popover }
-private enum Content { case text, rows, stateful, binding, environment, counting, model, dismissing, button, field, nested }
+private enum Content { case text, rows, stateful, binding, environment, counting, model, dismissing, button, field, nested, models, statefulModels,
+    bindableModels, optionalModels, observedOwner, objects }
 
 @Observable private final class Model { var count = 0 }
+private final class Counter: SwiftOpenUI.ObservableObject { @SwiftOpenUI.Published var count = 0 }
 private struct Item: Identifiable { let id = 1; var n = 0 }
 private struct ValueKey: EnvironmentKey { static let defaultValue = -1 }
 extension EnvironmentValues {
@@ -290,6 +421,8 @@ nonisolated(unsafe) private var own: Binding<Int>?
 nonisolated(unsafe) private var shownBinding: Binding<Int>?
 nonisolated(unsafe) private var dismissAction: DismissAction?
 nonisolated(unsafe) private var model = Model()
+nonisolated(unsafe) private var models = [Model(), Model()]
+nonisolated(unsafe) private var objects = [Counter(), Counter()]
 nonisolated(unsafe) private var log: [String] = []
 
 private struct Parent: View {
@@ -344,6 +477,12 @@ private struct Shown: View {
         case .environment: FromEnvironment()
         case .counting: Counting(n: n)
         case .model: Text("value \(model.count)")
+        case .models: Text("value \(models[n].count)")
+        case .statefulModels: StatefulModel(model: models[n])
+        case .bindableModels: BindableModel(model: models[n])
+        case .optionalModels: OptionalModel(model: models[n])
+        case .observedOwner: ObservedOwner(counter: objects[0], n: n)
+        case .objects: ObservedCounter(counter: objects[n])
         case .dismissing: Dismissing(n: n)
         case .button: Button("Save") { log.append("saved \(n)") }
         case .field:
@@ -354,6 +493,100 @@ private struct Shown: View {
         case .nested:
             Text("value \(n)").sheet(isPresented: Binding(get: { n > 0 }, set: { _ in })) { Text("value inner \(n)") }
         }
+    }
+}
+
+private struct StatefulModel: View {
+    let model: Model
+    @SwiftOpenUI.State private var unused = 0
+    var body: some View { Text("value \(model.count)") }
+}
+
+private struct BindableModel: View {
+    @SwiftOpenUI.Bindable var model: Model
+    @SwiftOpenUI.State private var unused = 0
+    var body: some View { Text("value \(model.count)") }
+}
+
+private struct OptionalModel: View {
+    let model: Model?
+    @SwiftOpenUI.State private var unused = 0
+    var body: some View { Text("value \(model?.count ?? -1)") }
+}
+
+private struct ObservedCounter: View {
+    @ObservedObject var counter: Counter
+    var body: some View { Text("value \(counter.count)") }
+}
+
+private struct ModelOwner: View {
+    @SwiftOpenUI.State private var model = Model()
+    var body: some View { BindableModel(model: model).padding(1) }
+}
+
+/// Two views side by side in a stack around it.
+private struct SplitOwner: View {
+    @SwiftOpenUI.State private var model = Model()
+    var body: some View {
+        BindableModel(model: model)
+        Text("x")
+    }
+}
+
+/// Has a host for its model, but no state.
+private struct PanelOfSplit: View {
+    let model: Model
+    var body: some View { VStack { SplitOwner() } }
+}
+
+/// The model it passes on is from outside, as its own object.
+private struct ObservedOwner: View {
+    @ObservedObject var counter: Counter
+    let n: Int
+    var body: some View { BindableModel(model: models[n]) }
+}
+
+private struct BesideAnOwner: View {
+    let isSplit: Bool
+    @SwiftOpenUI.State private var n = 0
+    var body: some View {
+        value = $n
+        return VStack {
+            Text("value \(n)")
+            if isSplit { PanelOfSplit(model: model) } else { ModelOwner().padding(2) }
+        }
+    }
+}
+
+private struct Badge: View {
+    let model: Model
+    var body: some View { Image(systemName: model.count > 0 ? "star" : "heart") }
+}
+
+private struct BadgeButton: View {
+    @SwiftOpenUI.State private var n = 0
+    var body: some View {
+        value = $n
+        return Button { } label: { Badge(model: models[n]) }
+    }
+}
+
+private struct Switching: View {
+    let content: Content
+    @SwiftOpenUI.State private var n = 0
+    var body: some View {
+        value = $n
+        return Shown(content: content, n: n, value: $n)
+    }
+}
+
+private struct Disabling: View {
+    let kind: Kind
+    @SwiftOpenUI.State private var n = 0
+    @SwiftOpenUI.State private var isOpen = false
+    var body: some View {
+        if open == nil { value = $n; open = $isOpen }
+        return Presenting(kind: kind, content: .button, open: $isOpen, value: .constant(0)).disabled(n == 1)
     }
 }
 

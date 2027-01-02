@@ -116,6 +116,8 @@ final class GTKDescribing {
     let lifecycle: GTKLifecycle?
     /// A split view was described with its initial state.
     private(set) var usedInitialState = false
+    /// That state was made for the copy, and so may be a model in it.
+    private var madeState = false
     private static var current: GTKDescribing?
 
     private init(_ lifecycle: GTKLifecycle?) { self.lifecycle = lifecycle }
@@ -138,6 +140,7 @@ final class GTKDescribing {
         let describing = GTKDescribing(nil)
         var node = with(describing, describe)
         if describing.usedInitialState { node.holdsState = true }
+        if describing.madeState { node.removeModels() }
         return node
     }
 
@@ -155,6 +158,7 @@ final class GTKDescribing {
             guard gtkViewHoldsState(view) else { return view.body }
             guard let lifecycle = current?.lifecycle else {
                 current?.usedInitialState = true
+                if gtkViewMakesState(view) { current?.madeState = true }
                 return view.body
             }
             let identity = ViewIdentity(path: currentViewPath, type: V.self)

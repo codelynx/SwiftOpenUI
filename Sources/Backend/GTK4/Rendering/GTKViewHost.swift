@@ -888,6 +888,10 @@ public class GTKViewHost: AnyViewHost, DependencyTrackingHost {
     /// Changed by each new build, which ends the scopes of the build before
     /// it, and when the host goes.
     private let buildToken = GTKBuildToken()
+    /// Of the last update in place, whose scopes the next one ends: the
+    /// build's stay, as the body may read more than its description does.
+    private let describeToken = GTKBuildToken()
+    private var isDescribingToUpdate = false
     #endif
     /// Counts this host's builds. A scope the token doesn't end remembers
     /// the build that opened it, and is ignored after the next one began.
@@ -960,6 +964,7 @@ public class GTKViewHost: AnyViewHost, DependencyTrackingHost {
         // Nothing will rebuild this host, so nothing else ends its scopes:
         // they'd stay on the model until what they read changes (#472).
         buildToken.endScopes()
+        describeToken.endScopes()
         #endif
     }
 
@@ -983,7 +988,7 @@ public class GTKViewHost: AnyViewHost, DependencyTrackingHost {
     /// What the body shows was replaced from outside (an open sheet's
     /// content, by its presenting view's rebuild): rebuild, though no state
     /// the body read changed. In place if that's enough, which it isn't for
-    /// another color, font or text setting around it (`hasNewLook`).
+    /// another color, font, text setting or enabled state (`hasNewLook`).
     func contentReplaced(environment: EnvironmentValues, hasNewLook: Bool) {
         capturedEnvironment = environment
         // The objects the last body read may have been replaced too; those
@@ -1174,6 +1179,7 @@ public class GTKViewHost: AnyViewHost, DependencyTrackingHost {
         // last build too: they'd pile up on the model with every rebuild,
         // and rebuild this host for properties it no longer reads.
         buildToken.endScopes()
+        describeToken.endScopes()
         #endif
         let result = tracksOwnReads
             ? GTKObservationScope.with(owner: self, buildBody)
@@ -1255,7 +1261,7 @@ public class GTKViewHost: AnyViewHost, DependencyTrackingHost {
     fileprivate func withObservationRebuild<T>(_ work: () -> T) -> T {
         #if canImport(Observation)
         if #available(macOS 14.0, iOS 17.0, *) {
-            let token = buildToken
+            let token = isDescribingToUpdate ? describeToken : buildToken
             lock.lock()
             let generation = buildGeneration
             lock.unlock()
@@ -1284,6 +1290,19 @@ public class GTKViewHost: AnyViewHost, DependencyTrackingHost {
         }
         #endif
         return work()
+    }
+
+    /// Describe the body for an update in place. What it reads may be new to
+    /// this host, as another model: a change to that must rebuild it too.
+    private func describeTracked(
+        _ describeBody: () -> GTK4DescriptorNode
+    ) -> (descriptor: GTK4DescriptorNode, canvasPayloads: [GTK4CanvasPayload]) {
+        #if canImport(Observation)
+        describeToken.endScopes()
+        isDescribingToUpdate = true
+        defer { isDescribingToUpdate = false }
+        #endif
+        return GTKObservationScope.with(owner: self) { gtkDescribeCapturingCanvasPayloads(describeBody) }
     }
 
     /// How many hosts are in `rebuild()`. Render thread only.
@@ -1330,9 +1349,9 @@ public class GTKViewHost: AnyViewHost, DependencyTrackingHost {
         // label, action closures), so an accepted narrow pass could leave the
         // widget stale and the one-shot observation without some dependencies.
         // The exception is a drag in flight inside this host: a full rebuild
-        // would destroy the dragged widget and cancel the gesture. Then the
-        // describe pass runs under observation tracking, and a full rebuild
-        // when the drag ends picks up whatever the narrow passes missed.
+        // would destroy the dragged widget and cancel the gesture. Then a
+        // full rebuild when the drag ends picks up whatever the narrow passes
+        // missed.
         // A nested view that owns @State is described from a fresh copy, so
         // the pass applies only if it changes nothing inside one (#263): an
         // unrelated stateful sibling describes the same every time and
@@ -1346,6 +1365,9 @@ public class GTKViewHost: AnyViewHost, DependencyTrackingHost {
         // - anything the narrow path can't apply (a view appearing or going
         //   away, a leaf without a description such as a Toggle or TextField,
         //   a modifier other than text, color, padding or slider value).
+        // A view with a host of its own that gets another model needs the full
+        // rebuild too, as its host observes the one it has. That waits for
+        // the end of any drag.
         let duringDrag = fromObservation && hasDragInFlight()
         // A new look waits for the drag to end too.
         if !forceFull, !fromObservation || duringDrag, !hasNewLook || hasDragInFlight(),
@@ -1356,9 +1378,7 @@ public class GTKViewHost: AnyViewHost, DependencyTrackingHost {
 
             let previousEnv = getCurrentEnvironment()
             installRebuildEnvironment()
-            let described = duringDrag
-                ? GTKObservationScope.with(owner: self) { gtkDescribeCapturingCanvasPayloads(describeBody) }
-                : gtkDescribeCapturingCanvasPayloads(describeBody)
+            let described = describeTracked(describeBody)
             setCurrentEnvironment(previousEnv)
 
             let newIdentified = gtkIdentifyDescriptorTree(described.descriptor)
@@ -1374,7 +1394,9 @@ public class GTKViewHost: AnyViewHost, DependencyTrackingHost {
                 : gtkRefreshNativeSlots(
                     from: currentChild, descriptorRoot: newIdentified, executorRoot: retainedExecutor)
 
+            let hasOtherModels = gtkPlanChangesModels(plan)
             if gtkCanApplyTextColorHostMutation(plan: plan, duringDrag: duringDrag),
+               !hasOtherModels || hasDragInFlight(),
                !duringDrag || gtkPlanLeavesStatefulViewsAlone(plan) {
                 let action = gtkExecuteDescriptorPlan(
                     old: oldExecutor,
@@ -1392,7 +1414,7 @@ public class GTKViewHost: AnyViewHost, DependencyTrackingHost {
                         self.retainedExecutor = action.resultingNode
                         slotsRebuildCount = GTKViewHost.widgetRebuildCount
                         updateHostsInside()
-                        if duringDrag || hasNewLook {
+                        if duringDrag || hasNewLook || hasOtherModels {
                             GTKViewHost.hostsToReconcile[ObjectIdentifier(self)] = self
                         }
                         return

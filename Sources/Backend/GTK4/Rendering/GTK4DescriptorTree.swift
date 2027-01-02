@@ -2,6 +2,9 @@ import SwiftOpenUI
 import Foundation
 import CGTK
 import CGTKBridge
+#if canImport(Observation)
+import Observation
+#endif
 
 // MARK: - Descriptor kinds and property types
 
@@ -331,7 +334,7 @@ public struct GTK4DescriptorNode: Equatable {
     public let kind: GTK4DescriptorKind
     public let typeName: String
     public let props: GTK4DescriptorProps
-    public let children: [GTK4DescriptorNode]
+    public private(set) var children: [GTK4DescriptorNode]
     /// Nothing the subtree shows is missing from its description, and no view
     /// in it has a host of its own. Only then may the description stand in for
     /// a button's label.
@@ -343,6 +346,15 @@ public struct GTK4DescriptorNode: Equatable {
     /// description is of a fresh copy, with that state's initial values
     /// (#263).
     var holdsState = false
+    /// The models given to the views described by this node that have hosts of
+    /// their own, which observe them.
+    var models = GTKModels()
+
+    mutating func removeModels() {
+        models = GTKModels()
+        for i in children.indices { children[i].removeModels() }
+    }
+
     /// Some of what the node shows isn't in its description and isn't in its
     /// children's either (ScrollView's axes, a gesture's callback). A leaf
     /// without a description (an icon) shows only what its widgets show.
@@ -694,13 +706,18 @@ public func gtkDescribeView<V: View>(_ view: V) -> GTK4DescriptorNode {
         // A view with a host of its own tracks its own reads (#449).
         let hasHost = hasReactiveProperties(view)
         var node = hasHost
-            ? GTKObservationScope.with(owner: nil) { GTKDescribing.insideOtherHost { gtkDescribeAnyView(view.body) } }
+            ? GTKObservationScope.with(owner: nil) {
+                GTKDescribing.insideOtherHost {
+                    GTKModels.ignored(if: gtkViewMakesState(view)) { gtkDescribeAnyView(view.body) }
+                }
+            }
             : gtkDescribeAnyView(gtkTrackOwnReads { view.body })
         if hasHost {
             node.isComplete = false
             // Not the name, which two types may share.
             node.hostType = ObjectIdentifier(V.self)
             node.holdsState = node.holdsState || gtkViewHoldsState(view)
+            if !GTKModels.areIgnored { node.models.objects += gtkModels(of: view) }
         }
         return node
     }
@@ -1092,6 +1109,69 @@ func gtkPlanLeavesStatefulViewsAlone(_ plan: GTK4DescriptorPlan,
     }
     return plan.children.allSatisfy {
         gtkPlanLeavesStatefulViewsAlone($0, insideStatefulView: inside)
+    }
+}
+
+/// Whether a view with a host of its own gets another model than before.
+func gtkPlanChangesModels(_ plan: GTK4DescriptorPlan) -> Bool {
+    plan.oldDescriptor.map { $0.models != plan.newDescriptor.models } ?? false
+        || plan.children.contains(where: gtkPlanChangesModels)
+}
+
+/// Models, the same if they are the same objects. Holds them: a new one could
+/// get the address of one that went.
+struct GTKModels: Equatable {
+    var objects: [AnyObject] = []
+
+    /// Inside a view with state of its own, described from a copy: a model it
+    /// makes is a new one each time, and its own host sees to the views in it.
+    private(set) static var areIgnored = false
+
+    static func ignored<T>(if ignores: Bool, _ work: () -> T) -> T {
+        let previous = areIgnored
+        areIgnored = previous || ignores
+        defer { areIgnored = previous }
+        return work()
+    }
+
+    /// All those recorded in `node`.
+    init(in node: GTK4DescriptorNode) {
+        objects = node.models.objects + node.children.flatMap { GTKModels(in: $0).objects }
+    }
+
+    init() {}
+
+    static func == (a: GTKModels, b: GTKModels) -> Bool {
+        a.objects.elementsEqual(b.objects, by: ===)
+    }
+}
+
+/// A property wrapper around a model from outside the view: given to it, or
+/// nil if it finds that itself.
+private protocol GTKTakesModel { var gtkModel: AnyObject? { get } }
+extension ObservedObject: GTKTakesModel { var gtkModel: AnyObject? { storage.object } }
+extension Bindable: GTKTakesModel { var gtkModel: AnyObject? { wrappedValue } }
+extension EnvironmentObject: GTKTakesModel { var gtkModel: AnyObject? { nil } }
+
+/// The models in `view`'s own properties, optional ones too.
+private func gtkModels(of view: some View) -> [AnyObject] {
+    func model(_ value: Any) -> AnyObject? {
+        if let holder = value as? any GTKTakesModel { return holder.gtkModel }
+        if let object = value as? any ObservableObject { return object }
+        #if canImport(Observation)
+        if type(of: value) is AnyClass, value is any Observable { return value as AnyObject }
+        #endif
+        let mirror = Mirror(reflecting: value)
+        return mirror.displayStyle == .optional ? mirror.children.first.flatMap { model($0.value) } : nil
+    }
+    return Mirror(reflecting: view).children.compactMap { model($0.value) }
+}
+
+/// Whether a copy of `view` has state of its own, not only objects from
+/// outside (`@ObservedObject`, `@EnvironmentObject`).
+func gtkViewMakesState(_ view: some View) -> Bool {
+    Mirror(reflecting: view).children.contains {
+        $0.value is AnyStateStorageProvider && !($0.value is any GTKTakesModel)
     }
 }
 
