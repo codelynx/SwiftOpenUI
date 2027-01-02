@@ -354,6 +354,55 @@ final class Win32DragGestureTests: XCTestCase {
         XCTAssertEqual(events.log, ["in", "in", "in", "in", "in"], "\(events.log)")
     }
 
+    /// A drag released outside the window is over: a press and a move
+    /// elsewhere afterwards call nothing.
+    func testAfterADragReleasedOutsideAPressElsewhereCallsNothing() throws {
+        let log = Log()
+        try show(VStack(alignment: .leading, spacing: 0) {
+            Redrawing(log: log)
+            Color.gray.frame(width: 300, height: 100)
+        })
+        press((50, 50))
+        move((80, 50))
+        move((900, 50))
+        release((900, 50))
+        XCTAssertEqual(log.ended.count, 1, "onEnded at the release outside")
+        let changed = log.changed.count
+        press((50, 250))
+        move((60, 260))
+        release((60, 260))
+        XCTAssertEqual(log.changed.count, changed, "a press on the gray isn't the drag: \(log.changed)")
+        XCTAssertEqual(log.ended.count, 1)
+    }
+
+    /// A real press whose release never comes (the button let go outside
+    /// the window, where Windows may not send it): once the button is up,
+    /// the drag ends there, with onEnded, and the next press elsewhere
+    /// isn't the drag.
+    func testADragWhoseReleaseIsLostEndsWhenTheButtonIsUp() throws {
+        var buttonDown = true
+        let saved = win32LeftButtonIsDown
+        win32LeftButtonIsDown = { buttonDown }
+        defer { win32LeftButtonIsDown = saved }
+        let log = Log()
+        try show(VStack(alignment: .leading, spacing: 0) {
+            Redrawing(log: log)
+            Color.gray.frame(width: 300, height: 100)
+        })
+        press((50, 50))
+        move((80, 50))
+        // The button goes up; no WM_LBUTTONUP arrives.
+        buttonDown = false
+        for _ in 0..<10 { pump(); Sleep(20) }
+        XCTAssertEqual(log.ended.count, 1, "onEnded once the button is up")
+        XCTAssertNil(GetCapture(), "the capture is let go")
+        let changed = log.changed.count
+        press((50, 250))
+        move((60, 260))
+        release((60, 260))
+        XCTAssertEqual(log.changed.count, changed, "a press on the gray isn't the drag")
+    }
+
     /// The outer one gets a click the inner one doesn't take, at the release.
     func testTheOuterDragGetsAClickTheInnerDoesNotTake() throws {
         let events = Events()

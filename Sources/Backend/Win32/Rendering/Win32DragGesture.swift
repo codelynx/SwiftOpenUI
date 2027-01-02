@@ -144,6 +144,10 @@ private func win32BeginPress(on target: HWND, at point: (x: Double, y: Double)) 
         guard win32DragPressState?.press === press else { return }
     }
     SetWindowSubclass(window, win32DragCaptureProc, dragCaptureSubclassID, 0)
+    // A real press: watch the button, in case its release never comes.
+    if win32LeftButtonIsDown() {
+        win32DragReleaseWatch = SetTimer(nil, 0, 50, win32DragReleaseWatchProc)
+    }
     // Nothing inside takes the click: the press is the drags' from here.
     if press.active != nil || !(press.drags.first?.hasClickInside ?? false) {
         win32TakeDragCapture(window)
@@ -187,6 +191,10 @@ private func win32ReleasePress(at point: (x: Double, y: Double)) -> (took: Bool,
 
 /// End the press, calling nothing.
 private func win32EndPress() {
+    if win32DragReleaseWatch != 0 {
+        KillTimer(nil, win32DragReleaseWatch)
+        win32DragReleaseWatch = 0
+    }
     guard let (_, window, _) = win32DragPressState else { return }
     win32DragPressState = nil
     RemoveWindowSubclass(window, win32DragCaptureProc, dragCaptureSubclassID)
@@ -239,6 +247,44 @@ private let win32DragProc: SUBCLASSPROC = { (hwnd, uMsg, wParam, lParam, uIdSubc
     return DefSubclassProc(hwnd, uMsg, wParam, lParam)
 }
 
+/// The release of the press, at `point` on the screen, as the window
+/// with the capture got it.
+private func win32FinishPress(at point: (x: Double, y: Double), window: HWND, wParam: WPARAM) {
+    guard let (took, target) = win32ReleasePress(at: point) else { return }
+    // No drag took it: the window it began on gets its release, for a
+    // tap around the drags.
+    if !took, target != window, IsWindow(target) {
+        var client = POINT(x: LONG(point.x), y: LONG(point.y))
+        ScreenToClient(target, &client)
+        let lp = LPARAM(UInt16(bitPattern: Int16(truncatingIfNeeded: client.x)))
+            | (LPARAM(UInt16(bitPattern: Int16(truncatingIfNeeded: client.y))) << 16)
+        SendMessageW(target, UINT(WM_LBUTTONUP), wParam, lp)
+    }
+}
+
+/// Whether the left mouse button is down now, on the device. Tests, whose
+/// presses are messages, replace it.
+var win32LeftButtonIsDown: () -> Bool = { GetAsyncKeyState(Int32(VK_LBUTTON)) < 0 }
+
+/// Watches the button during a real press.
+private var win32DragReleaseWatch: UINT_PTR = 0
+
+/// The button is up and no release came (it may not, as when it's let go
+/// outside the window): the press ends there, as a release at the
+/// cursor. Otherwise the drag would go on with the next press anywhere.
+/// A timer runs only when the queue is empty, so a release on its way is
+/// handled first.
+private let win32DragReleaseWatchProc: TIMERPROC = { _, _, _, _ in
+    guard let (_, window, _) = win32DragPressState else {
+        if win32DragReleaseWatch != 0 { KillTimer(nil, win32DragReleaseWatch); win32DragReleaseWatch = 0 }
+        return
+    }
+    guard !win32LeftButtonIsDown() else { return }
+    var cursor = POINT()
+    GetCursorPos(&cursor)
+    win32FinishPress(at: (Double(cursor.x), Double(cursor.y)), window: window, wParam: 0)
+}
+
 /// On the top-level window during a press: it holds the capture, so the
 /// moves and the release come here, wherever the pointer is and whatever
 /// a rebuild did to the views.
@@ -252,17 +298,7 @@ private let win32DragCaptureProc: SUBCLASSPROC = { (hwnd, uMsg, wParam, lParam, 
         return 0
 
     case UINT(WM_LBUTTONUP):
-        let point = screenPoint(hwnd, lParam)
-        guard let (took, target) = win32ReleasePress(at: point) else { return 0 }
-        // No drag took it: the window it began on gets its release, for a
-        // tap around the drags.
-        if !took, target != hwnd, IsWindow(target) {
-            var client = POINT(x: LONG(point.x), y: LONG(point.y))
-            ScreenToClient(target, &client)
-            let lp = LPARAM(UInt16(bitPattern: Int16(truncatingIfNeeded: client.x)))
-                | (LPARAM(UInt16(bitPattern: Int16(truncatingIfNeeded: client.y))) << 16)
-            SendMessageW(target, UINT(WM_LBUTTONUP), wParam, lp)
-        }
+        win32FinishPress(at: screenPoint(hwnd, lParam), window: hwnd, wParam: wParam)
         return 0
 
     case UINT(WM_CAPTURECHANGED):
