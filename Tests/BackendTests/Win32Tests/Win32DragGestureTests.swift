@@ -1,0 +1,488 @@
+import XCTest
+@testable import SwiftOpenUI
+@testable import BackendWin32
+import WinSDK
+import CWin32
+import CWin32Bridge
+
+/// `.gesture(DragGesture(...))` on Win32, with SwiftUI's rules
+/// (docs/proposals/canvas-gradients-drag-gesture.md). Mouse messages go where
+/// Windows sends them: to the window with the capture, else to the deepest
+/// window under the pointer.
+final class Win32DragGestureTests: XCTestCase {
+    private var window: HWND!
+    private var root: HWND!
+
+    override func setUp() {
+        super.setUp()
+        let hi = GetModuleHandleW(nil)!
+        window = CreateWindowExW(0, Array("STATIC".utf16) + [0], nil, DWORD(WS_OVERLAPPEDWINDOW),
+                                 0, 0, 700, 500, nil, nil, hi, nil)
+        SetWindowSubclass(window, rootProc, 98, 0)
+    }
+
+    override func tearDown() {
+        if GetCapture() != nil { ReleaseCapture() }
+        DestroyWindow(window)
+        pump()
+        super.tearDown()
+    }
+
+    private func show(_ view: some View) throws {
+        let hi = GetModuleHandleW(nil)!
+        root = try XCTUnwrap(winRenderView(TopLeading(content: view), in: RenderContext(parent: window, hInstance: hi)))
+        SetWindowPos(root, nil, 0, 0, 600, 400, UINT(SWP_NOZORDER))
+        ShowWindow(window, SW_SHOWNOACTIVATE)
+        // On top, so the window under a point is ours, as for a real click.
+        SetWindowPos(window, HWND(bitPattern: -1), 40, 40, 0, 0, UINT(SWP_NOSIZE | SWP_NOACTIVATE))
+        pump()
+    }
+
+    // MARK: Pointer
+
+    /// Press, move and release at `point`, in the root's client pixels.
+    private func press(_ point: (Int32, Int32)) { send(UINT(WM_LBUTTONDOWN), point, buttons: MK_LBUTTON) }
+    private func move(_ point: (Int32, Int32)) { send(UINT(WM_MOUSEMOVE), point, buttons: MK_LBUTTON) }
+    private func release(_ point: (Int32, Int32)) { send(UINT(WM_LBUTTONUP), point, buttons: 0) }
+
+    private func send(_ message: UINT, _ point: (Int32, Int32), buttons: Int32) {
+        var screen = POINT(x: point.0, y: point.1)
+        ClientToScreen(root, &screen)
+        let target = GetCapture() ?? deepest(at: screen)
+        var client = screen
+        ScreenToClient(target, &client)
+        let lParam = LPARAM(UInt16(bitPattern: Int16(client.x))) | (LPARAM(UInt16(bitPattern: Int16(client.y))) << 16)
+        SendMessageW(target, message, WPARAM(buttons), lParam)
+        pump()
+    }
+
+    /// The window Windows sends a click at `screen` to.
+    private func deepest(at screen: POINT) -> HWND {
+        if let hit = WindowFromPoint(screen), hit == window || IsChild(window, hit) { return hit }
+        var parent: HWND = window
+        while true {
+            var client = screen
+            ScreenToClient(parent, &client)
+            guard let child = ChildWindowFromPointEx(parent, client, UINT(CWP_SKIPINVISIBLE)), child != parent else {
+                return parent
+            }
+            parent = child
+        }
+    }
+
+    private func texts() -> [String] { descendants(of: root).map(windowText).filter { !$0.isEmpty } }
+
+    // MARK: The redraw test
+
+    /// The dragged view's text and Canvas change at every step, and a child
+    /// comes and goes: the drag goes on, the newest handlers are called, and
+    /// the window shows each step during the drag.
+    func testTheDragGoesOnWhileTheViewRedraws() throws {
+        let log = Log()
+        try show(Redrawing(log: log))
+        press((50, 50))
+        for step in 1...4 {
+            move((50 + Int32(step) * 10, 50))
+            XCTAssertEqual(log.changed.last.map { Double($0.width) }, Double(step * 10), "onChanged at step \(step)")
+            XCTAssertTrue(texts().contains("x \(step * 10)"), "the text during the drag at step \(step): \(texts())")
+            XCTAssertEqual(log.drawn, Double(step * 10), "the canvas during the drag at step \(step)")
+            XCTAssertEqual(texts().contains("child"), step % 2 == 1, "the child at step \(step)")
+            XCTAssertEqual(log.handlerVersions.last, step - 1, "the newest handlers at step \(step)")
+        }
+        release((90, 50))
+        XCTAssertEqual(log.ended.map { Double($0.width) }, [40], "onEnded once, at the release")
+    }
+
+    /// A real click moves focus, and a focus change holds full rebuilds
+    /// until the release so a pressed button keeps its click. A drag that
+    /// has the press ends that hold: the window shows each step.
+    func testTheDragRedrawsAfterAClickThatMovedFocus() throws {
+        let log = Log()
+        try show(Redrawing(log: log))
+        let hosts = descendants(of: window).compactMap(win32ViewHost(ofContainer:))
+        XCTAssertFalse(hosts.isEmpty, "the view's host")
+        defer { winEndMouseReleaseHold() }
+        hosts.forEach { winHoldFullRebuildsUntilMouseRelease($0, watchingTheButton: false) }
+        press((50, 50))
+        for step in 1...3 {
+            move((50 + Int32(step) * 10, 50))
+            XCTAssertTrue(texts().contains("x \(step * 10)"), "the text during the drag at step \(step): \(texts())")
+            XCTAssertEqual(log.drawn, Double(step * 10), "the canvas during the drag at step \(step)")
+        }
+        release((80, 50))
+        XCTAssertEqual(log.ended.map { Double($0.width) }, [30])
+    }
+
+    // MARK: Rules
+
+    func testDistanceZeroBeginsWithThePress() throws {
+        let events = Events()
+        try show(Pad(events: events, distance: 0))
+        press((20, 30))
+        XCTAssertEqual(events.log, ["changed 0,0 at 20,30"], "onChanged at once, with no translation")
+        move((25, 30))
+        release((25, 30))
+        XCTAssertEqual(events.log, ["changed 0,0 at 20,30", "changed 5,0 at 25,30", "ended 5,0 at 25,30"])
+    }
+
+    /// Windows sends a move at the same point after each full rebuild.
+    func testAMoveToTheSamePointCallsNothing() throws {
+        let events = Events()
+        try show(Pad(events: events, distance: 0))
+        press((20, 30))
+        move((20, 30))
+        move((25, 30))
+        move((25, 30))
+        XCTAssertEqual(events.log, ["changed 0,0 at 20,30", "changed 5,0 at 25,30"])
+    }
+
+    func testAClickWithoutMovingAtDistanceZeroCallsBoth() throws {
+        let events = Events()
+        try show(Pad(events: events, distance: 0))
+        press((20, 30))
+        release((20, 30))
+        XCTAssertEqual(events.log, ["changed 0,0 at 20,30", "ended 0,0 at 20,30"])
+    }
+
+    func testDistanceTenBeginsAtTenWithTheWholeTranslation() throws {
+        let events = Events()
+        try show(Pad(events: events, distance: 10))
+        press((20, 30))
+        move((26, 30))
+        XCTAssertEqual(events.log, [], "under the distance")
+        move((32, 30))
+        XCTAssertEqual(events.log, ["changed 12,0 at 32,30"])
+        move((24, 30))
+        XCTAssertEqual(events.log.last, "changed 4,0 at 24,30", "back under the distance, the drag goes on")
+        release((24, 30))
+        XCTAssertEqual(events.log.last, "ended 4,0 at 24,30")
+    }
+
+    func testReleasedBeforeTheDistanceCallsNeither() throws {
+        let events = Events()
+        try show(Pad(events: events, distance: 10))
+        press((20, 30))
+        move((25, 30))
+        release((25, 30))
+        XCTAssertEqual(events.log, [])
+    }
+
+    func testMovingFarEnoughOnlyWithTheReleaseCallsOnlyOnEnded() throws {
+        let events = Events()
+        try show(Pad(events: events, distance: 10))
+        press((20, 30))
+        release((40, 30))
+        XCTAssertEqual(events.log, ["ended 20,0 at 40,30"])
+    }
+
+    /// Outside the view, with negative locations too.
+    func testTheDragGoesOnOutsideTheView() throws {
+        let events = Events()
+        try show(Pad(events: events, distance: 0))
+        press((20, 30))
+        move((-15, 250))
+        release((-15, 250))
+        XCTAssertEqual(events.log.suffix(2), ["changed -35,220 at -15,250", "ended -35,220 at -15,250"])
+    }
+
+    /// Locations are in the view's own coordinates.
+    func testLocationsAreInTheViewsCoordinates() throws {
+        let events = Events()
+        try show(Pad(events: events, distance: 0).padding(.leading, 40).padding(.top, 20))
+        press((60, 50))
+        release((60, 50))
+        XCTAssertEqual(events.log, ["changed 0,0 at 20,30", "ended 0,0 at 20,30"])
+    }
+
+    func testAButtonInsideKeepsItsClickUpToFourPoints() throws {
+        let events = Events()
+        try show(Pad(events: events, distance: 0, inner: .button))
+        let (x, y) = try center(of: XCTUnwrap(descendants(of: root).first(where: isButton), "the button"))
+        press((x, y))
+        move((x + 4, y))
+        release((x + 4, y))
+        XCTAssertEqual(events.log, ["button"], "a click, no drag")
+    }
+
+    func testFromFivePointsAButtonInsideIsADragFromTranslationZero() throws {
+        let events = Events()
+        try show(Pad(events: events, distance: 0, inner: .button))
+        let (x, y) = try center(of: XCTUnwrap(descendants(of: root).first(where: isButton), "the button"))
+        press((x, y))
+        XCTAssertEqual(events.log, [], "the button has the press")
+        move((x + 5, y))
+        release((x + 5, y))
+        XCTAssertEqual(events.log.map { $0.components(separatedBy: " at ")[0] },
+                       ["changed 0,0", "changed 5,0", "ended 5,0"], "the button isn't called")
+    }
+
+    func testATapInsideKeepsItsClickAndLosesItToADrag() throws {
+        let events = Events()
+        try show(Pad(events: events, distance: 0, inner: .tap))
+        let tapped = try XCTUnwrap(descendants(of: root).first { win32TapGestureSequence(of: $0) != nil }, "the tap")
+        let (x, y) = center(of: tapped)
+        press((x, y))
+        move((x + 3, y))
+        release((x + 3, y))
+        XCTAssertEqual(events.log, ["tap"])
+        events.log = []
+        press((x, y))
+        move((x + 6, y))
+        release((x + 6, y))
+        XCTAssertEqual(events.log.map { $0.components(separatedBy: " at ")[0] },
+                       ["changed 0,0", "changed 6,0", "ended 6,0"])
+    }
+
+    func testATapAroundADragAtDistanceZeroLosesTheClick() throws {
+        let events = Events()
+        try show(Pad(events: events, distance: 0).onTapGesture { events.log.append("tap") })
+        press((20, 30))
+        release((20, 30))
+        XCTAssertEqual(events.log, ["changed 0,0 at 20,30", "ended 0,0 at 20,30"])
+    }
+
+    func testATapAroundADragAtDistanceTenKeepsAClick() throws {
+        let events = Events()
+        try show(Pad(events: events, distance: 10).onTapGesture { events.log.append("tap") })
+        press((20, 30))
+        release((20, 30))
+        XCTAssertEqual(events.log, ["tap"])
+    }
+
+    func testTheInnerDragGoesFirst() throws {
+        let events = Events()
+        try show(Pad(events: events, distance: 0).padding(10)
+            .gesture(DragGesture(minimumDistance: 0).onChanged { _ in events.log.append("outer") }))
+        press((30, 40))
+        move((40, 40))
+        release((40, 40))
+        XCTAssertFalse(events.log.contains("outer"), "\(events.log)")
+        XCTAssertEqual(events.log.count, 3)
+    }
+
+    /// The outer one gets a click the inner one doesn't take, at the release.
+    func testTheOuterDragGetsAClickTheInnerDoesNotTake() throws {
+        let events = Events()
+        try show(Pad(events: events, distance: 10).padding(10)
+            .gesture(DragGesture(minimumDistance: 0)
+                .onChanged { events.log.append("outer changed \(Int($0.translation.width))") }
+                .onEnded { events.log.append("outer ended \(Int($0.translation.width))") }))
+        press((30, 40))
+        XCTAssertEqual(events.log, [], "nothing at the press")
+        release((30, 40))
+        XCTAssertEqual(events.log, ["outer changed 0", "outer ended 0"])
+    }
+
+    func testLostCaptureEndsTheDragWithoutOnEnded() throws {
+        let events = Events()
+        try show(Pad(events: events, distance: 0))
+        press((20, 30))
+        move((30, 30))
+        let other = CreateWindowExW(0, Array("STATIC".utf16) + [0], nil, DWORD(WS_OVERLAPPEDWINDOW),
+                                    0, 0, 100, 100, nil, nil, GetModuleHandleW(nil)!, nil)!
+        defer { DestroyWindow(other) }
+        SetCapture(other)
+        ReleaseCapture()
+        move((40, 30))
+        release((40, 30))
+        XCTAssertEqual(events.log, ["changed 0,0 at 20,30", "changed 10,0 at 30,30"])
+        XCTAssertNil(win32CurrentDragPress)
+    }
+
+    func testADisabledDragDoesNothing() throws {
+        let events = Events()
+        try show(Pad(events: events, distance: 0).disabled(true))
+        press((20, 30))
+        move((40, 30))
+        release((40, 30))
+        XCTAssertEqual(events.log, [])
+    }
+
+    func testTheDragGoesOnWhenItsViewGoesAway() throws {
+        let events = Events()
+        try show(Disappearing(events: events))
+        press((20, 30))
+        move((60, 30))
+        XCTAssertFalse(texts().contains("pad"), "the view went away: \(texts())")
+        move((70, 30))
+        release((70, 30))
+        XCTAssertEqual(events.log.suffix(2), ["changed 50,0 at 70,30", "ended 50,0 at 70,30"])
+    }
+
+    /// At 200%, values are still in points.
+    func testValuesAreInPointsAtAnyScale() {
+        var values: [DragGestureValue] = []
+        let press = Win32DragPress(start: (120, 80), scale: 2)
+        press.add(.init(minimumDistance: 10, origin: (100, 60),
+                        handlers: .init(onChanged: { values.append($0) }, onEnded: nil)))
+        press.move(to: (138, 80))
+        XCTAssertTrue(values.isEmpty, "9 points")
+        press.move(to: (140, 80))
+        XCTAssertEqual(values.count, 1)
+        XCTAssertEqual(values[0].startLocation.x, 10)
+        XCTAssertEqual(values[0].location.x, 20)
+        XCTAssertEqual(values[0].translation.width, 10)
+    }
+
+    private func center(of hwnd: HWND) -> (Int32, Int32) {
+        var rect = RECT()
+        GetWindowRect(hwnd, &rect)
+        var point = POINT(x: (rect.left + rect.right) / 2, y: (rect.top + rect.bottom) / 2)
+        ScreenToClient(root, &point)
+        return (point.x, point.y)
+    }
+}
+
+// MARK: - Fixtures
+
+private final class Log {
+    var changed: [CGSize] = []
+    var ended: [CGSize] = []
+    var drawn: Double = -1
+    /// The render each called handler came from.
+    var handlerVersions: [Int] = []
+}
+
+private struct Redrawing: View {
+    let log: Log
+    @State var x = 0.0
+    @State var renders = 0
+
+    var body: some View {
+        let version = Int(x / 10)
+        VStack(spacing: 4) {
+            Text("x \(Int(x))")
+            Canvas(width: 100, height: 40) { _, _, _ in log.drawn = x }
+            if version % 2 == 1 { Text("child") }
+            Spacer()
+        }
+        .frame(width: 300, height: 200)
+        .gesture(DragGesture(minimumDistance: 0)
+            .onChanged { value in
+                log.handlerVersions.append(version)
+                log.changed.append(value.translation)
+                x = value.translation.width
+            }
+            .onEnded { log.ended.append($0.translation) })
+    }
+}
+
+private final class Events {
+    var log: [String] = []
+}
+
+private func describe(_ kind: String, _ value: DragGestureValue) -> String {
+    func n(_ v: Double) -> String { String(Int(v.rounded())) }
+    return "\(kind) \(n(value.translation.width)),\(n(value.translation.height)) at \(n(value.location.x)),\(n(value.location.y))"
+}
+
+private func describe(_ kind: String, _ value: DragGesture.Value) -> String {
+    describe(kind, DragGestureValue(
+        startLocation: (Double(value.startLocation.x), Double(value.startLocation.y)),
+        location: (Double(value.location.x), Double(value.location.y)),
+        translation: (Double(value.translation.width), Double(value.translation.height))))
+}
+
+/// A 200 x 120 pad with a drag; inside it, a button or a tap at the top
+/// left.
+private struct Pad: View {
+    enum Inner { case none, button, tap }
+    let events: Events
+    let distance: Double
+    var inner: Inner = .none
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            switch inner {
+            case .none: Text("pad")
+            case .button: Button("Inner") { events.log.append("button") }.padding(20)
+            case .tap: Color.blue.frame(width: 60, height: 60).onTapGesture { events.log.append("tap") }
+            }
+            Spacer()
+        }
+        .frame(width: 200, height: 120)
+        .gesture(DragGesture(minimumDistance: distance)
+            .onChanged { events.log.append(describe("changed", $0)) }
+            .onEnded { events.log.append(describe("ended", $0)) })
+    }
+}
+
+/// The pad goes away at the first step of its drag.
+private struct Disappearing: View {
+    let events: Events
+    @State var shown = true
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            if shown {
+                ZStack { Color.gray; Text("pad") }
+                    .frame(width: 200, height: 120)
+                    .onDrag(minimumDistance: 0, onChanged: { value in
+                        events.log.append(describe("changed", value))
+                        if value.translation.width > 0 { shown = false }
+                    }, onEnded: { events.log.append(describe("ended", $0)) })
+            } else {
+                Text("gone")
+            }
+            Spacer()
+        }
+    }
+}
+
+/// Window content as an app has it, top-leading in a stretched root.
+private struct TopLeading<Content: View>: View {
+    let content: Content
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 0) { content; Spacer() }
+            Spacer()
+        }
+    }
+}
+
+/// As a real root window: rebuilds and deferred actions.
+private let rootProc: SUBCLASSPROC = { (hwnd, uMsg, wParam, lParam, _, _) in
+    if uMsg == WM_SWIFTUI_REBUILD {
+        let ptr = UnsafeMutableRawPointer(bitPattern: Int(lParam))!
+        Unmanaged<Win32ViewHost>.fromOpaque(ptr).takeRetainedValue().rebuild()
+        return 0
+    }
+    if uMsg == WM_SWIFTUI_INVOKE {
+        dispatchInvoke(lParam: lParam)
+        return 0
+    }
+    return DefSubclassProc(hwnd, uMsg, wParam, lParam)
+}
+
+private func pump() {
+    var msg = MSG()
+    for _ in 0..<4 {
+        while PeekMessageW(&msg, nil, 0, 0, UINT(PM_REMOVE)) {
+            TranslateMessage(&msg)
+            DispatchMessageW(&msg)
+        }
+        Sleep(1)
+    }
+}
+
+private func descendants(of parent: HWND) -> [HWND] {
+    var result: [HWND] = []
+    var child = GetWindow(parent, UINT(GW_CHILD))
+    while let c = child {
+        result.append(c)
+        result.append(contentsOf: descendants(of: c))
+        child = GetWindow(c, UINT(GW_HWNDNEXT))
+    }
+    return result
+}
+
+private func isButton(_ hwnd: HWND) -> Bool {
+    var buffer = [WCHAR](repeating: 0, count: 64)
+    GetClassNameW(hwnd, &buffer, 64)
+    return win32TakesClicks(hwnd) || String(decodingCString: buffer, as: UTF16.self) == "Button"
+}
+
+private func windowText(_ hwnd: HWND) -> String {
+    var buffer = [WCHAR](repeating: 0, count: 256)
+    GetWindowTextW(hwnd, &buffer, Int32(buffer.count))
+    return String(decodingCString: buffer, as: UTF16.self)
+}

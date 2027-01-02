@@ -185,6 +185,29 @@ HRESULT d2d1_RenderTarget_CreateRadialGradientBrush(
     return hr;
 }
 
+HRESULT d2d1_RenderTarget_CreateBitmapBrush(
+    D2DRenderTarget target,
+    const UINT32 *pixels, UINT32 width, UINT32 height,
+    D2DBrush *ppBrush
+) {
+    ID2D1Bitmap *bitmap = nullptr;
+    D2D1_BITMAP_PROPERTIES props = D2D1::BitmapProperties(
+        D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED), 96.0f, 96.0f);
+    HRESULT hr = AS_TARGET(target)->CreateBitmap(D2D1::SizeU(width, height), pixels, width * 4, &props, &bitmap);
+    if (FAILED(hr)) return hr;
+    hr = AS_TARGET(target)->CreateBitmapBrush(
+        bitmap,
+        D2D1::BitmapBrushProperties(D2D1_EXTEND_MODE_CLAMP, D2D1_EXTEND_MODE_CLAMP,
+                                    D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR),
+        reinterpret_cast<ID2D1BitmapBrush **>(ppBrush));
+    bitmap->Release();
+    return hr;
+}
+
+void d2d1_Brush_SetTransform(D2DBrush brush, float m11, float m12, float m21, float m22, float dx, float dy) {
+    AS_BRUSH(brush)->SetTransform(D2D1::Matrix3x2F(m11, m12, m21, m22, dx, dy));
+}
+
 void d2d1_Brush_Release(D2DBrush brush) {
     if (brush) AS_BRUSH(brush)->Release();
 }

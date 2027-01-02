@@ -93,6 +93,15 @@ HRESULT d2d1_RenderTarget_CreateRadialGradientBrush(
     float centerX, float centerY, float radiusX, float radiusY,
     D2DBrush *ppBrush
 );
+// A brush that paints `width` x `height` premultiplied BGRA pixels, one
+// pixel a unit of the brush's space, the edge pixels going on outside.
+HRESULT d2d1_RenderTarget_CreateBitmapBrush(
+    D2DRenderTarget target,
+    const UINT32 *pixels, UINT32 width, UINT32 height,
+    D2DBrush *ppBrush
+);
+// The brush's own transform, applied before the target's.
+void d2d1_Brush_SetTransform(D2DBrush brush, float m11, float m12, float m21, float m22, float dx, float dy);
 void d2d1_Brush_Release(D2DBrush brush);
 
 // Fill shapes
