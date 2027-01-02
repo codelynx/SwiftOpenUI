@@ -186,11 +186,15 @@ final class GTKDragTarget {
 extension DragGestureView: GTKRendersChildrenUntracked, GTKRenderable, GTKDescribable {
     private var handlers: DragHandlers { DragHandlers(onChanged: onChanged, onEnded: onEnded) }
 
+    /// One step down the path: a drag right inside, as in
+    /// `AnyView(x.gesture(a)).gesture(b)`, is another place than this one.
+    private func atContentPath<R>(_ body: () -> R) -> R { withViewPathComponent(.child(0), body) }
+
     public func gtkDescribeNode() -> GTK4DescriptorNode {
         // Transparent wrapper: describe content so Canvas (and other
         // describable children) participate in the narrow mutation path.
         // The new handlers go to the rendered view if that path is taken.
-        let childDescriptor = gtkDescribeView(content)
+        let childDescriptor = atContentPath { gtkDescribeView(content) }
         GTKDescribedDrags.note(ViewIdentity(path: currentViewPath, type: Self.self), handlers)
         return GTK4DescriptorNode(
             kind: .composite,
@@ -200,7 +204,7 @@ extension DragGestureView: GTKRendersChildrenUntracked, GTKRenderable, GTKDescri
     }
 
     public func gtkCreateWidget() -> OpaquePointer {
-        let widget = gtkGestureTarget(gtkRenderView(content))
+        let widget = gtkGestureTarget(atContentPath { gtkRenderView(content) })
         let lifecycle = gtkCurrentPassLifecycle()
         let identity = ViewIdentity(path: currentViewPath, type: Self.self)
         let registration = GTKDragRegistration(minimumDistance: minimumDistance, handlers: handlers,

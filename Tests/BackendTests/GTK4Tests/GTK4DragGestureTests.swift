@@ -337,6 +337,29 @@ final class GTK4DragGestureTests: XCTestCase {
         XCTAssertEqual(calls, ["out changed 0", "out ended 0"])
     }
 
+    /// Two drags that only an AnyView separates are two places: each keeps
+    /// its own handlers in a full rebuild, which an AnyView always takes. Two
+    /// without one keep theirs in an update in place.
+    func testNestedDragsKeepTheirHandlers() throws {
+        for full in [true, false] {
+            calls = []
+            show(Nested(full: full))
+            let (x, y) = try middle { text($0) == "in" }
+            let label = try XCTUnwrap(all().first { text($0) == "in" })
+            g_object_ref(gpointer(label)) // so a new widget can't reuse its address
+            defer { g_object_unref(gpointer(label)) }
+            press(x, y)
+            settleWindows(atLeast: 0)
+            for step in 1...4 { move(x + Double(step * 10), y) }
+            XCTAssertEqual(all().contains(label), !full, "full: \(full)")
+            release(x + 40, y)
+            XCTAssertEqual(calls, ["in 0 by 0", "in 10 by 1", "in 20 by 2", "in 30 by 3", "in 40 by 4", "in ended by 5"],
+                           "full: \(full)")
+            gtk_window_destroy(windowPointer(window))
+            window = nil
+        }
+    }
+
     func testDisabled() {
         show(Pad().disabled(true))
         press(200, 150)
@@ -398,6 +421,27 @@ private struct WithState: View {
 private struct WithModel: View {
     let model: Model
     var body: some View { Shown(moved: model.moved) { model.moved = $0 } }
+}
+
+private struct Nested: View {
+    let full: Bool
+    @SwiftOpenUI.State private var steps = 0
+    private func drag(_ name: String) -> DragGesture {
+        DragGesture(minimumDistance: 0)
+            .onChanged { calls.append("\(name) \(Int($0.translation.width)) by \(steps)"); steps += 1 }
+            .onEnded { _ in calls.append("\(name) ended by \(steps)") }
+    }
+    var body: some View {
+        VStack {
+            Text("steps \(steps)")
+            if full, steps % 2 == 1 { Text("child") }
+            if full {
+                AnyView(AnyView(Text("in")).gesture(drag("in"))).gesture(drag("out"))
+            } else {
+                Text("in").gesture(drag("in")).gesture(drag("out"))
+            }
+        }
+    }
 }
 
 private struct Tappable: View {
