@@ -18,7 +18,7 @@ final class Win32WindowSceneLayoutTests: XCTestCase {
 
     private func open<Content: View>(_ id: String, @ViewBuilder _ content: () -> Content) throws -> HWND {
         let scene = Window("Layout \(id)", id: id, content: content).defaultWindowSize(width: 400, height: 300)
-        scene.win32CreateWindow(hInstance: GetModuleHandleW(nil)!)
+        scene.win32CreateWindow(hInstance: GetModuleHandleW(nil)!, environment: getCurrentEnvironment())
         let window = try XCTUnwrap(Win32WindowRegistry.shared.liveWindow(id: id))
         windows.append(window)
         // The first SW_SHOWDEFAULT in a process takes the show state the test

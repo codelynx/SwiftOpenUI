@@ -160,10 +160,23 @@ protocol Win32WindowRenderable {
 
 extension WindowGroup: Win32WindowRenderable {
     func win32Render(hInstance: HINSTANCE, opensAtLaunch: Bool) {
-        guard opensAtLaunch else {
-            print("SwiftOpenUI: the WindowGroup \"\(title)\" isn't shown; only the first scene opens at launch.")
-            return
+        // The app's environment: a window opened from a button doesn't take
+        // that button's font, colour or disabled state.
+        let environment = getCurrentEnvironment()
+        if let id {
+            // No live window is recorded for it, so each open makes a new one.
+            Win32WindowRegistry.shared.register(id: id) { [self] in
+                win32CreateWindow(hInstance: hInstance, environment: environment)
+            }
+        } else if !opensAtLaunch {
+            print("SwiftOpenUI: the WindowGroup \"\(title)\" isn't shown; only the first scene opens at launch, and openWindow needs an id.")
         }
+        if opensAtLaunch {
+            win32CreateWindow(hInstance: hInstance, environment: environment)
+        }
+    }
+
+    private func win32CreateWindow(hInstance: HINSTANCE, environment: EnvironmentValues) {
         // Register the main window class
         let className: [WCHAR] = Array("SwiftOpenUIMainWindow".utf16) + [0]
 
@@ -225,13 +238,14 @@ extension WindowGroup: Win32WindowRenderable {
         }!
 
         // Set window ID in environment for keyboard shortcut scoping
-        var env = getCurrentEnvironment()
-        env.windowID = Int(bitPattern: hwnd)
-        setCurrentEnvironment(env)
+        let windowEnvironment = { var env = environment; env.windowID = Int(bitPattern: hwnd); return env }()
+        setCurrentEnvironment(windowEnvironment)
 
-        // Render the content view tree into the window
+        // Render the content view tree into the window. `content` is new
+        // each time it is read: read it once, so this window keeps its state.
+        let rootContent = content
         let context = RenderContext(parent: hwnd, hInstance: hInstance)
-        if let contentHwnd = winRenderRootView(content, in: context) {
+        if let contentHwnd = winRenderRootView(rootContent, in: context) {
             let contentRect: RECT = {
                 var rect = RECT()
                 GetWindowRect(contentHwnd, &rect)
@@ -313,11 +327,8 @@ extension WindowGroup: Win32WindowRenderable {
             )
             state.tracksContentSizing = true
             state.constraintPoints = (minWindowWidth, minWindowHeight, maxWindowWidth, maxWindowHeight)
-            let rootContent = content
             state.rerenderContent = {
-                var env = getCurrentEnvironment()
-                env.windowID = Int(bitPattern: hwnd)
-                setCurrentEnvironment(env)
+                setCurrentEnvironment(windowEnvironment)
                 return winRenderRootView(rootContent, in: RenderContext(parent: hwnd, hInstance: hInstance))
             }
             attachMainWindowState(state, to: hwnd)
@@ -337,7 +348,7 @@ extension WindowGroup: Win32WindowRenderable {
             }
         }
 
-        Win32WindowRegistry.shared.hasMainWindow = true
+        Win32WindowRegistry.shared.addGroupWindow(hwnd)
         ShowWindow(hwnd, SW_SHOWDEFAULT)
         UpdateWindow(hwnd)
     }
@@ -485,7 +496,7 @@ private let mainWindowProc: WNDPROC = { (hwnd, uMsg, wParam, lParam) in
             win32_SetWindowLongPtrW(hwnd!, GWLP_USERDATA, 0)
             _ = rootWindowPropName.withUnsafeBufferPointer { RemovePropW(hwnd!, $0.baseAddress!) }
         }
-        Win32WindowRegistry.shared.hasMainWindow = false
+        Win32WindowRegistry.shared.removeGroupWindow(hwnd!)
         // Quit with the last window, as a Window scene's window does: other
         // windows, or a tray icon, keep the app running.
         if Win32WindowRegistry.shared.hasNoLiveWindows {
@@ -895,9 +906,11 @@ var win32NothingOpenedAtLaunch: Bool {
 extension Window: Win32WindowRenderable {
     func win32Render(hInstance: HINSTANCE, opensAtLaunch: Bool) {
         // Register a factory so openWindow(id:) can create or refocus later,
-        // whether or not it opens now.
+        // whether or not it opens now. It gets the app's environment, not
+        // that of the button that opens it.
+        let environment = getCurrentEnvironment()
         Win32WindowRegistry.shared.register(id: id) { [self] in
-            self.win32CreateWindow(hInstance: hInstance)
+            self.win32CreateWindow(hInstance: hInstance, environment: environment)
         }
 
         if opensAtLaunch {
@@ -905,7 +918,7 @@ extension Window: Win32WindowRenderable {
         }
     }
 
-    func win32CreateWindow(hInstance: HINSTANCE) {
+    func win32CreateWindow(hInstance: HINSTANCE, environment: EnvironmentValues) {
         // Use a per-id window class name to avoid collisions with the main window.
         let className = "SwiftOpenUIWindow_\(id)"
         let classNameWide: [WCHAR] = Array(className.utf16) + [0]
@@ -944,8 +957,7 @@ extension Window: Win32WindowRenderable {
         }!
 
         // Set window ID in environment for keyboard shortcut scoping
-        var sceneEnv = getCurrentEnvironment()
-        sceneEnv.windowID = Int(bitPattern: hwnd)
+        let sceneEnv = { var env = environment; env.windowID = Int(bitPattern: hwnd); return env }()
         setCurrentEnvironment(sceneEnv)
 
         // Render the content view tree
@@ -971,9 +983,7 @@ extension Window: Win32WindowRenderable {
             state.constraintPoints = (minWindowWidth, minWindowHeight, nil, nil)
             let rootContent = content
             state.rerenderContent = {
-                var env = getCurrentEnvironment()
-                env.windowID = Int(bitPattern: hwnd)
-                setCurrentEnvironment(env)
+                setCurrentEnvironment(sceneEnv)
                 return winRenderRootView(rootContent, in: RenderContext(parent: hwnd, hInstance: hInstance))
             }
             attachMainWindowState(state, to: hwnd)
@@ -1127,8 +1137,8 @@ private(set) var win32ScenePath = "0"
 
 // MARK: - Win32 Window Registry
 
-/// Registry for single-instance Window scenes. Tracks factories and live
-/// HWND handles to enforce the one-window-per-id contract.
+/// What `openWindow(id:)` can open. For a `Window` it also tracks the live
+/// window, as there is only one; a `WindowGroup` opens a new one each time.
 class Win32WindowRegistry {
     static let shared = Win32WindowRegistry()
 
@@ -1155,8 +1165,15 @@ class Win32WindowRegistry {
         }
     }
 
-    /// Track whether a WindowGroup main window is alive.
-    var hasMainWindow: Bool = false
+    /// The open windows of `WindowGroup`s: several can be open at once.
+    private var groupWindows: Set<HWND> = []
+
+    func addGroupWindow(_ hwnd: HWND) { groupWindows.insert(hwnd) }
+
+    func removeGroupWindow(_ hwnd: HWND) { groupWindows.remove(hwnd) }
+
+    /// Whether a window of a `WindowGroup` is open.
+    var hasMainWindow: Bool { !groupWindows.isEmpty }
 
     /// A `MenuBarExtra` whose icon is in the tray keeps the app running with
     /// no window open.
