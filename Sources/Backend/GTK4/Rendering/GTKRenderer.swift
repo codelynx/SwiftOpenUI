@@ -4203,6 +4203,7 @@ extension ProgressView: GTKRenderable {
             gtk_progress_bar_set_fraction(OpaquePointer(bar), max(0, min(1, value / total)))
         }
         // TODO: indeterminate mode (pulse) when value is nil
+        applyCSSToWidget(bar, properties: "min-width: 10px;", descendant: " > trough")
         if let tint = getCurrentEnvironment().tint {
             let color = "rgba(\(Int(tint.red * 255)), \(Int(tint.green * 255)), \(Int(tint.blue * 255)), \(tint.alpha))"
             applyCSSToWidget(

@@ -21,6 +21,12 @@ backend.
 
 ---
 
+## 2027-01-02 — GTK4 — a ProgressView bar can be narrower than 150px
+
+- **Shared surface:** none in core; a visible change of the GTK4 backend.
+- **Impact:** the theme's 150px minimum no longer applies, so bars side by side share the width offered, as on macOS.
+- **Ping:** lorypelli
+
 ## 2027-01-02 — Core / GTK4 (Mac), Win32 (Windows) — `openWindow(id:)` opens a `WindowGroup`
 
 - **Shared surface (core):**
