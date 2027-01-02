@@ -57,7 +57,8 @@ extension WindowGroup {
     public func defaultWindowSize(width: Double, height: Double) -> WindowGroup<Content> {
         WindowGroup(
             title: title,
-            content: content,
+            id: id,
+            makeContent: makeContent,
             defaultWindowWidth: width,
             defaultWindowHeight: height,
             minWindowWidth: minWindowWidth,
@@ -80,7 +81,8 @@ extension WindowGroup {
     ) -> WindowGroup<Content> {
         WindowGroup(
             title: title,
-            content: content,
+            id: id,
+            makeContent: makeContent,
             defaultWindowWidth: defaultWindowWidth,
             defaultWindowHeight: defaultWindowHeight,
             minWindowWidth: minWidth ?? minWindowWidth,
@@ -97,7 +99,8 @@ extension WindowGroup {
     public func windowSizing(_ sizing: WindowSizing) -> WindowGroup<Content> {
         WindowGroup(
             title: title,
-            content: content,
+            id: id,
+            makeContent: makeContent,
             defaultWindowWidth: defaultWindowWidth,
             defaultWindowHeight: defaultWindowHeight,
             minWindowWidth: minWindowWidth,
@@ -114,7 +117,8 @@ extension WindowGroup {
     public func windowResizeBehavior(_ behavior: WindowResizeBehavior) -> WindowGroup<Content> {
         WindowGroup(
             title: title,
-            content: content,
+            id: id,
+            makeContent: makeContent,
             defaultWindowWidth: defaultWindowWidth,
             defaultWindowHeight: defaultWindowHeight,
             minWindowWidth: minWindowWidth,
@@ -134,7 +138,8 @@ extension WindowGroup {
     public func windowResizability(_ resizability: WindowResizability) -> WindowGroup<Content> {
         WindowGroup(
             title: title,
-            content: content,
+            id: id,
+            makeContent: makeContent,
             defaultWindowWidth: defaultWindowWidth,
             defaultWindowHeight: defaultWindowHeight,
             minWindowWidth: minWindowWidth,

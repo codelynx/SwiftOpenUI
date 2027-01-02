@@ -15,8 +15,8 @@ Items mentioned in the curated reference that do not fit cleanly into the direct
 | `Path` | Curated only | iOS, macOS 10.15, watchOS 6, tvOS 13, visionOS 1 | Current | Implemented | `Sources/SwiftOpenUI/Views/Path.swift` | - |
 | `Settings` | Curated only | macOS | Current | Missing | `-` | macOS only in SwiftUI |
 | `Volume` | Curated only | visionOS | Current | Missing | `-` | - |
-| `Window` | Curated only | macOS | Current | Implemented | `Sources/SwiftOpenUI/App/Window.swift` | Single-instance identified scene; GTK4 + Win32 render it and support openWindow(id:) (OpenWindowAction). As in SwiftUI, only the app's first scene opens at launch, or the windows with .defaultLaunchBehavior(.presented) instead. Where SwiftUI opens nothing (the first scene is a MenuBarExtra or is suppressed), the first WindowGroup opens, as nothing else can open it |
-| `WindowGroup` | Curated only | iOS, macOS 11, watchOS 7, tvOS 14, visionOS 1 | Current | Implemented | `Sources/SwiftOpenUI/App/App.swift` | Title + content. Centers its root view on each axis where the view doesn't expand (Win32; GTK4 #137; Web #147) |
+| `Window` | Curated only | macOS | Current | Implemented | `Sources/SwiftOpenUI/App/Window.swift` | Single-instance identified scene; GTK4 + Win32 render it and support openWindow(id:) (OpenWindowAction). As in SwiftUI, only the app's first scene opens at launch, or the windows with .defaultLaunchBehavior(.presented) instead. Where SwiftUI opens nothing (the first scene is a MenuBarExtra or is suppressed), the first WindowGroup without an id opens, as nothing else can open it |
+| `WindowGroup` | Curated only | iOS, macOS 11, watchOS 7, tvOS 14, visionOS 1 | Current | Implemented | `Sources/SwiftOpenUI/App/App.swift` | Title + content, and an optional id: as in SwiftUI, each openWindow(id:) opens a new window with its own state (GTK4, Win32). No WindowGroup(for:). Centers its root view on each axis where the view doesn't expand (Win32; GTK4 #137; Web #147) |
 
 ## Modifier-Adjacent
 

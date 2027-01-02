@@ -120,6 +120,10 @@ struct MainContentView: View {
 }
 
 struct SecondaryContentView: View {
+	#if !os(macOS)
+	@Environment(\.openWindow) private var openWindow
+	#endif
+
 	var body: some View {
 		VStack(spacing: 16) {
 			Text("Secondary Window")
@@ -127,6 +131,10 @@ struct SecondaryContentView: View {
 			Text("No @FocusedValue here.")
 			Text("Menu commands should be disabled.")
 				.font(.caption)
+
+			#if !os(macOS) && !os(WASI)
+			Button("Open Another Main Window") { openWindow(id: "main") }
+			#endif
 		}
 		.padding()
 	}
@@ -141,7 +149,7 @@ struct ParityCommandsApp: App {
 			MainContentView()
 		}
 		#else
-		WindowGroup("Commands Parity") {
+		WindowGroup("Commands Parity", id: "main") {
 			MainContentView()
 		}
 		.commands {

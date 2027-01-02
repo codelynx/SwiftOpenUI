@@ -21,6 +21,21 @@ backend.
 
 ---
 
+## 2027-01-02 — Core / GTK4 (Mac), Win32 (Windows) — `openWindow(id:)` opens a `WindowGroup`
+
+- **Shared surface (core):**
+  - New `WindowGroup(_:id:)`. As in SwiftUI, each `openWindow(id:)` opens a
+    new window with its own state, also after the others were closed.
+  - `WindowGroup.content` is made anew each time it is read: read it once
+    for each window.
+  - `appScenes(in:)`: a group with an id no longer opens at launch in place
+    of a `MenuBarExtra` or suppressed `Window` before it. One without still
+    does.
+- **Impact:** GTK4 and Win32 open such groups. There, a window opened from a
+  button also no longer takes that button's environment (tint, disabled): it
+  has the app's. Web and Android show one window, as before.
+- **Ping:** Mac (core, GTK4); Windows (Win32).
+
 ## 2027-01-01 — Core / Web (Mac) — `@AppStorage` survives a reload on Web
 
 - **Shared surface (core, `State/AppStorage.swift`):** new
