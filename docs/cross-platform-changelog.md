@@ -21,6 +21,12 @@ backend.
 
 ---
 
+## 2027-01-02 — Core — buttonSizing and minimumScaleFactor
+
+- **Shared surface (core):** new `.buttonSizing(_:)` (`.flexible` takes the width offered, through `frame(maxWidth:)`) and `.minimumScaleFactor(_:)`.
+- **Impact:** SwiftUI code using them now compiles. `.minimumScaleFactor` is accepted for API parity and does not shrink text on any backend, like `.controlSize`.
+- **Ping:** lorypelli
+
 ## 2027-01-02 — Core / GTK4 (Mac), Win32 (Windows) — `openWindow(id:)` opens a `WindowGroup`
 
 - **Shared surface (core):**
