@@ -2954,7 +2954,7 @@ extension Group: WinRendersChildrenUntracked, WinRenderable {
         let childContext = RenderContext(parent: container, hInstance: context.hInstance)
         let childHwnds = winRenderChildren(content, in: childContext)
 
-        let info = StackLayoutInfo(direction: .vertical, spacing: 0, children: childHwnds, flexibleIndices: [])
+        let info = win32TransparentStackInfo(childHwnds, in: container)
         let infoPtr = Unmanaged.passRetained(info).toOpaque()
         SetWindowSubclass(container, stackLayoutProc, 1, DWORD_PTR(UInt(bitPattern: infoPtr)))
 
@@ -2964,6 +2964,13 @@ extension Group: WinRendersChildrenUntracked, WinRenderable {
 
         return container
     }
+}
+
+private func win32TransparentStackInfo(_ children: [HWND], in container: HWND) -> StackLayoutInfo {
+    if children.contains(where: { shouldExpandWidth($0) }) { markExpandWidth(container) }
+    if children.contains(where: { shouldExpandHeight($0) }) { markExpandHeight(container) }
+    return StackLayoutInfo(direction: .vertical, spacing: 0, children: children,
+                           flexibleIndices: Set(children.indices.filter { isSpacerHwnd(children[$0]) }))
 }
 
 extension ForEach: WinRendersChildrenUntracked, WinRenderable, WinMultiChildRenderable {
@@ -2992,7 +2999,7 @@ extension ForEach: WinRendersChildrenUntracked, WinRenderable, WinMultiChildRend
         let childContext = RenderContext(parent: container, hInstance: context.hInstance)
         let childHwnds = winRenderChildren(in: childContext)
 
-        let info = StackLayoutInfo(direction: .vertical, spacing: 0, children: childHwnds, flexibleIndices: [])
+        let info = win32TransparentStackInfo(childHwnds, in: container)
         let infoPtr = Unmanaged.passRetained(info).toOpaque()
         SetWindowSubclass(container, stackLayoutProc, 1, DWORD_PTR(UInt(bitPattern: infoPtr)))
 
