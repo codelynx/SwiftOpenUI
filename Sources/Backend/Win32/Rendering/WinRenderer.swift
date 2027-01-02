@@ -4709,7 +4709,8 @@ private func extractTextFromView<V: View>(_ view: V) -> String? {
 extension Toggle: WinRenderable {
     public func winCreateWidget(in context: RenderContext) -> HWND? {
         let toggleStyle = getCurrentEnvironment().toggleStyle
-        let text = label.isEmpty ? "Toggle" : label
+        let isLabelHidden = getCurrentEnvironment().labelsHidden
+        let text = isLabelHidden ? "" : label.isEmpty ? "Toggle" : label
         let measured = measureText(text, hwnd: context.parent)
         let checkWidth = measured.width + px(24, for: context.parent)  // space for checkbox
         let checkHeight = max(measured.height + px(4, for: context.parent), px(20, for: context.parent))
@@ -4751,6 +4752,9 @@ extension Toggle: WinRenderable {
             }
         }
         SetWindowSubclass(hwnd, buttonCleanupProc, 0, DWORD_PTR(controlID))
+        if isLabelHidden && !label.isEmpty {
+            win32SetAccessibleLabel(hwnd, label)
+        }
 
         return hwnd
     }
