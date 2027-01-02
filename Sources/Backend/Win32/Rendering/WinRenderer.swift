@@ -906,17 +906,74 @@ extension Color: WinRendersChildrenUntracked, WinRenderable {
             blue: self.blue,
             opacity: self.alpha
         )
+        // Translucent over another view (a checkerboard behind a swatch):
+        // a layered window with the color's alpha, drawn at full strength,
+        // so Windows blends it with what is beneath. Decided when it
+        // paints, once it's laid out.
+        let see = Win32TranslucentColor(alpha: ca, red: cr, green: cg, blue: cb)
         state.drawCallback = { rt, brush, w, h in
-            d2d1_SolidColorBrush_SetColor(brush, cr, cg, cb, ca)
+            d2d1_SolidColorBrush_SetColor(brush, cr, cg, cb, see.layered ? 1 : ca)
             d2d1_RenderTarget_FillRectangle(rt, brush, 0, 0, w, h)
         }
         let ptr = Unmanaged.passRetained(state).toOpaque()
         SetPropW(container, d2dViewStatePropName, HANDLE(ptr))
         SetWindowSubclass(container, d2dViewProc, 50, DWORD_PTR(UInt(bitPattern: ptr)))
+        if ca < 1 {
+            SetWindowSubclass(container, translucentColorProc, 52,
+                              DWORD_PTR(UInt(bitPattern: Unmanaged.passRetained(see).toOpaque())))
+        }
         markHostedNodeKind(container, .color)
 
         return container
     }
+}
+
+final class Win32TranslucentColor {
+    let alpha: Float
+    /// The color at full strength, for GDI.
+    let solid: COLORREF
+    var layered = false
+    init(alpha: Float, red: Float, green: Float, blue: Float) {
+        self.alpha = alpha
+        solid = win32_RGB(UInt8((red * 255).rounded()), UInt8((green * 255).rounded()), UInt8((blue * 255).rounded()))
+    }
+}
+
+/// Before a translucent color paints: with a view beneath it, it becomes
+/// a layered window with its alpha.
+private let translucentColorProc: SUBCLASSPROC = { (hwnd, uMsg, wParam, lParam, uId, ref) in
+    guard let hwnd, ref != 0 else { return DefSubclassProc(hwnd, uMsg, wParam, lParam) }
+    let see = Unmanaged<Win32TranslucentColor>.fromOpaque(UnsafeRawPointer(bitPattern: UInt(ref))!)
+    switch uMsg {
+    case UINT(WM_PAINT):
+        let see = see.takeUnretainedValue()
+        if !see.layered, win32HasViewBeneath(hwnd) {
+            see.layered = true
+            let ex = win32_GetWindowLongPtrW(hwnd, GWL_EXSTYLE)
+            win32_SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex | LONG_PTR(WS_EX_LAYERED))
+            SetLayeredWindowAttributes(hwnd, 0, BYTE((see.alpha * 255).rounded()), DWORD(LWA_ALPHA))
+        }
+        // Layered, it's one flat fill: GDI, not a Direct2D window target.
+        if see.layered {
+            var ps = PAINTSTRUCT()
+            let hdc = BeginPaint(hwnd, &ps)
+            var rect = RECT()
+            GetClientRect(hwnd, &rect)
+            let brush = CreateSolidBrush(see.solid)
+            FillRect(hdc, &rect, brush)
+            DeleteObject(brush)
+            EndPaint(hwnd, &ps)
+            return 0
+        }
+    case UINT(WM_ERASEBKGND):
+        if see.takeUnretainedValue().layered { return 1 }
+    case UINT(WM_NCDESTROY):
+        see.release()
+        RemoveWindowSubclass(hwnd, translucentColorProc, uId)
+    default:
+        break
+    }
+    return DefSubclassProc(hwnd, uMsg, wParam, lParam)
 }
 
 /// Subclass proc for `Color.clear` placeholders: paints nothing, erasing

@@ -214,6 +214,28 @@ final class Win32ColorStudioTests: XCTestCase {
         XCTAssertEqual(seen.count, 150, "and it follows the pointer")
     }
 
+    // MARK: Alpha
+
+    /// A translucent color over a checkerboard, as a swatch at 50%: the
+    /// checkerboard shows through, light and dark squares differ.
+    func testATranslucentColorShowsTheCheckerboardBeneath() throws {
+        try show(Color.red.opacity(0.5)
+            .background(Canvas { context, size in
+                for y in stride(from: 0, to: Int(size.height), by: 5) {
+                    for x in stride(from: 0, to: Int(size.width), by: 5) {
+                        let light = ((x + y) / 5).isMultiple(of: 2)
+                        context.fill(Path(CGRect(x: x, y: y, width: 5, height: 5)),
+                                     with: .color(light ? Color.white : Color(white: 0.6)))
+                    }
+                }
+            })
+            .frame(width: 40, height: 40))
+        let light = pixel(2, 2), dark = pixel(7, 2)
+        XCTAssertEqual(light.0, 255, accuracy: 4, "red over white: \(light)")
+        XCTAssertEqual(light.1, 128, accuracy: 6, "half of white: \(light)")
+        XCTAssertEqual(dark.1, 77, accuracy: 6, "half of the gray: \(dark)")
+    }
+
     // MARK: Text fields
 
     /// A number field: plain, on a faint box over the dark window, in the
