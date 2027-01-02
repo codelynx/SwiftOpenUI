@@ -1,7 +1,8 @@
 # RFC: Canvas gradients and DragGesture
 
-> **Status: proposed, not implemented (2027-01-02).** Written against `develop`
-> @ `2283934c`. The SwiftUI behavior below was measured on macOS 27.3.1.
+> **Status: accepted 2027-01-02. Done: gradients in the core and on the Web.
+> Open: gradients on GTK4 and Win32, and parts 2 and 3.** Written against
+> `develop` @ `2283934c`. The SwiftUI behavior below was measured on macOS 27.3.1.
 
 ## Goal
 
@@ -43,6 +44,7 @@ Points are in the Canvas's own coordinates, in logical points, and follow
 | One stop | A solid color |
 | No stops | Nothing is drawn |
 | Start and end are the same point | The last stop's color |
+| Stops outside 0...1 | The gradient is cut there: the color it has at 0 or 1 goes on |
 | Conic, angle 0 | Starts at the right (3 o'clock) and runs clockwise |
 | Conic, angle -90 | Starts at the top and runs clockwise |
 | Transparency | Colors blend with their alpha applied: red to clear blue stays red, with no purple in between |
@@ -54,7 +56,8 @@ stops in between. In a calculation with 16 steps the difference from SwiftUI
 stays under one color level of 255. Neighboring stops with equal alpha need none.
 
 Core also handles sorting and the one-stop, no-stop and same-point cases. A
-backend only ever gets a sorted list of two or more stops, or a solid color.
+backend only ever gets a sorted list of two or more stops from 0 to 1, or a solid
+color, or nothing to draw: it reads `Shading.paint` (`Shading.swift`).
 
 ### Backends
 

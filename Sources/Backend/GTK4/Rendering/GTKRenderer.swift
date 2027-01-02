@@ -7878,6 +7878,11 @@ extension DrawingContext {
         gtk_swift_cairo_stroke(cr)
     }
 
+    /// Stroke a Path with the given shading and line width.
+    public func stroke(_ path: Path, with shading: Shading, lineWidth: Double) {
+        stroke(path, with: shading, style: StrokeStyle(lineWidth: lineWidth))
+    }
+
     /// Fill a Path with the given shading.
     public func fill(_ path: Path, with shading: Shading) {
         let (r, g, b, a) = shading.colorComponents

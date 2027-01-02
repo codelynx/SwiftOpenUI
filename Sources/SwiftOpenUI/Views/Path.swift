@@ -144,16 +144,3 @@ public struct StrokeStyle {
         self.dashPhase = dashPhase
     }
 }
-
-/// Describes how a shape is filled or stroked in a Canvas.
-public enum Shading {
-    case color(Color)
-
-    /// Extract RGBA values.
-    public var colorComponents: (r: Double, g: Double, b: Double, a: Double) {
-        switch self {
-        case .color(let c):
-            return (r: c.red, g: c.green, b: c.blue, a: c.alpha)
-        }
-    }
-}

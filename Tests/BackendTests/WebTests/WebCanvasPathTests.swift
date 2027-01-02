@@ -49,4 +49,9 @@ final class WebCanvasPathTests: XCTestCase {
         path.addEllipse(in: CGRect(x: 0, y: 0, width: 0, height: 10))
         XCTAssertEqual(webCanvasPathOps(path), [])
     }
+
+    func testGradientStopColor() {
+        XCTAssertEqual(webCanvasColor(Color(red: 1, green: 0.5, blue: 0, opacity: 0.25)),
+                       "rgba(255, 128, 0, 0.25)")
+    }
 }

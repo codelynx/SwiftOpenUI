@@ -21,6 +21,21 @@ backend.
 
 ---
 
+## 2027-01-02 — Core / Web (Mac) — gradients in `Canvas`
+
+- **Shared surface (core):**
+  - New `Shading.linearGradient(_:startPoint:endPoint:)` and
+    `Shading.conicGradient(_:center:angle:)`. `Shading` moved to
+    `Views/Shading.swift`.
+  - New `Shading.paint`: what a backend draws, with SwiftUI's rules for the
+    stops already applied. `colorComponents` gives a gradient's first color.
+  - New `DrawingContext.stroke(_:with:lineWidth:)` in the GTK4, Win32 and Web
+    backends.
+- **Impact:** only Web draws the gradients. GTK4 and Win32 draw the first
+  stop's color until they read `Shading.paint` in `stroke` and `fill`.
+- **Ping:** Mac coordinator.
+- **Refs:** `docs/proposals/canvas-gradients-drag-gesture.md`
+
 ## 2027-01-02 — Core / GTK4 (Mac), Win32 (Windows) — `openWindow(id:)` opens a `WindowGroup`
 
 - **Shared surface (core):**

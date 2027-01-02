@@ -137,7 +137,7 @@ The [manifest](../../Package.swift) also defines `Win32ReviewSmoke` as a separat
 
 | Example | Target | What it demonstrates |
 |---------|--------|---------------------|
-| GradientDemo | `GradientDemo` | Linear and radial gradients |
+| GradientDemo | `GradientDemo` | Linear and radial gradients, and linear and conic ones in a `Canvas` |
 | HelloWorld | `HelloWorld` | Text with padding — minimal app |
 | Stopwatch | `Stopwatch` | Timer, ObservableObject, start/stop/lap |
 | ColorMixer | `ColorMixer` | Sliders, color swatches, harmony, dark theme |

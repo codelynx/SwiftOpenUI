@@ -5741,8 +5741,7 @@ extension DrawingContext {
 
     /// Stroke a Path with the given shading and style.
     public func stroke(_ path: Path, with shading: Shading, style: StrokeStyle = StrokeStyle()) {
-        let (r, g, b, a) = shading.colorComponents
-        setColor(r: r, g: g, b: b, a: a)
+        guard setPaint(shading) else { return }
         setLineWidth(Double(style.lineWidth))
         setLineCap(style.lineCap)
         setLineJoin(style.lineJoin)
@@ -5759,15 +5758,51 @@ extension DrawingContext {
         c.lineDashOffset = .number(0)
     }
 
+    /// Stroke a Path with the given shading and line width.
+    public func stroke(_ path: Path, with shading: Shading, lineWidth: Double) {
+        stroke(path, with: shading, style: StrokeStyle(lineWidth: lineWidth))
+    }
+
     /// Fill a Path with the given shading.
     public func fill(_ path: Path, with shading: Shading) {
-        let (r, g, b, a) = shading.colorComponents
-        setColor(r: r, g: g, b: b, a: a)
+        guard setPaint(shading) else { return }
         applyPathOps(webCanvasPathOps(path))
         let c = jsCtx.object!
         _ = c.fill!()
         // Consume the path, like the low-level fill().
         _ = c.beginPath!()
+    }
+
+    /// Set what the next stroke or fill paints with. False: nothing to paint.
+    private func setPaint(_ shading: Shading) -> Bool {
+        let c = jsCtx.object!
+        let gradient: JSValue
+        let stops: [Gradient.Stop]
+        switch shading.paint {
+        case .nothing:
+            return false
+        case .color(let color):
+            setColor(r: color.red, g: color.green, b: color.blue, a: color.alpha)
+            return true
+        case .linearGradient(let s, let start, let end):
+            stops = s
+            gradient = c.createLinearGradient!(Double(start.x), Double(start.y), Double(end.x), Double(end.y))
+        case .conicGradient(let s, let center, let startAngle):
+            stops = s
+            // Browsers before 2022-2023 don't have it: one color there.
+            guard c.createConicGradient.function != nil else {
+                let (r, g, b, a) = shading.colorComponents
+                setColor(r: r, g: g, b: b, a: a)
+                return true
+            }
+            gradient = c.createConicGradient!(startAngle, Double(center.x), Double(center.y))
+        }
+        for stop in stops {
+            _ = gradient.object!.addColorStop!(stop.location, webCanvasColor(stop.color))
+        }
+        jsCtx.strokeStyle = gradient
+        jsCtx.fillStyle = gradient
+        return true
     }
 
     /// Start a new Canvas2D path and replay `ops` on it.
@@ -5791,6 +5826,12 @@ extension DrawingContext {
             }
         }
     }
+}
+
+/// A gradient stop's color for Canvas 2D, rounded to whole levels.
+func webCanvasColor(_ color: Color) -> String {
+    func level(_ value: Double) -> Int { Int((value * 255).rounded()) }
+    return "rgba(\(level(color.red)), \(level(color.green)), \(level(color.blue)), \(color.alpha))"
 }
 
 /// One Canvas2D path call. `webCanvasPathOps` maps a Path to these, so the
